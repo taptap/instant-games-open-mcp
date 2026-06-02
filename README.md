@@ -102,7 +102,8 @@ Maker 远端但构建失败。只有用户明确说“不提交，只构建云�
 读取 `runtime_logs.state_file`。
 
 `maker_pull_runtime_logs` 只做固定的一次性业务流：调用远端 `query_runtime_logs`，默认只拉
-`user_script`（客户端 Lua 脚本）和 `server_user_script`（服务端 Lua 脚本）。本地只追加写入一份
+`engine`、`user_script`（客户端 Lua 脚本）和 `server_user_script`（服务端 Lua 脚本）。
+本地只追加写入一份
 `.maker/logs/runtime/runtime.log`，保持 server 日志行格式（`t/topic/level/msg/userId` 等），
 但去掉无用的 `id` 字段，也不再补 `time/message` 重复字段；`.maker/logs/runtime/state.json`
 保存下一次查询游标和 watcher 心跳状态，包括最近轮询时间、最近成功时间、最近写入条数、
