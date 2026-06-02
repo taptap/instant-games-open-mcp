@@ -131,7 +131,8 @@ MCP 运行期能力：
   后续分析游戏运行结果或 Lua 报错时，Agent 应读取 `runtime_logs.local_file`；判断 watcher
   是否正常时读取 `runtime_logs.state_file`。
 - 如果 push 被拒绝、远端有新提交、认证失败或存在冲突，`maker_build_current_directory` 会在 build 前停止并返回失败阶段。Agent 应解释失败原因，并根据 `classification` 选择恢复路径：`remote_rejected` 才协助 pull/rebase，`branch_not_allowed` 切回 main 并迁移本地 commit，`forbidden_path` 按远端 forbidden pattern 从未推送 commit 移除禁止路径，`auth` 才刷新 PAT。
-- 构建前本地改动检查会忽略 `.gitignore` 和 `.maker-mcp/` 的本地辅助变化；这些变化不应单独触发提交。
+- 构建前本地改动检查会忽略 `.maker-mcp/` 的本地配置变化；`.gitignore` 是 Maker 项目必要文件，
+  首次 init 后如果出现或变化，应随游戏代码一起提交。
 - 已绑定项目的状态输出会包含 `Maker remote sync`。该段会 fetch Maker 远端并比较 `HEAD...origin/main`：本地干净且远端领先时提示先 fast-forward pull；本地有未提交改动时提示不要直接 pull，让本地 Agent 先引导提交、stash 或取消同步。
 - 频繁轮询状态或只需要快速本地状态时，调用 `maker_status_lite` 应传
   `skip_remote_sync=true`，避免每次状态查询都触发 `git fetch origin` 网络往返。
@@ -165,7 +166,9 @@ Maker 内置三个业务流程 skill，目标是让本地 AI/Agent 参与本地�
 
 ### AI dev kit 准备
 
-PAT 验证通过、用户选择 app 后，`taptap-maker init` 会在绑定 Maker 项目前自动准备 AI dev kit。
+PAT 验证通过、用户选择 app 后，`taptap-maker init` 会自动准备 AI dev kit，并通过项目根
+`.gitignore` 忽略 dev-kit 辅助文件和本地运行状态。`.gitignore` 本身是 Maker 项目必要文件，
+应提交到 Maker Git。
 
 默认下载地址（按 `TAPTAP_MCP_ENV` 自动切换）：
 
@@ -202,11 +205,9 @@ CLI 负责确定性文件处理：
   `skill_install_summary`，用于检查 `.claude/.codex/.cursor/.gemini` 下的 skill 安装状态。
 - 跳过 ZIP 顶层 `scripts` 目录，避免和 Maker 项目 clone 后的 `scripts` 冲突。
 - 删除下载完成并解压后的 `ai-dev-kit.zip`。
-- clone 前生成 `.gitignore.dev-kit-before-clone` 临时 block，把 dev-kit 顶层内容和
-  Agent skill 发现目录标记为 local-only。
-- clone 成功后自动把临时 block 合并到远端 `.gitignore`，并删除临时文件。
-- 该 managed block 也会固定包含 `.maker/`，因为 `.maker/logs/runtime/` 是本地运行日志和游标状态，
-  不应该提交到 Maker Git。
+- dev-kit 准备成功后会刷新项目根 `.gitignore`，把 dev-kit 顶层内容、Agent skill 发现目录和
+  `.maker/` 本地运行状态标记为忽略项。`.gitignore` 文件本身是 Maker 项目必要文件，
+  应提交到 Maker Git，尤其是首次 init 生成时。
 
 如果 clone 失败，CLI 会返回 `partial_state`，说明目标目录是否已经初始化 `.git`、是否已经绑定 `.maker-mcp/config.json`、dev kit 是否已落盘、以及是否可以直接重试。skill 负责把这些状态解释给用户；不要自动删除半初始化文件。对新手用户，连续失败时优先建议换一个全新的独立目录重新 clone。
 
