@@ -95,7 +95,7 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
   if (!storageAvailable) context.sessionStorage = undefined as never;
   const exposed = script().replace(
     /\}\)\(\);\s*$/,
-    `return {api, selectDialog, confirmQrcode, previewActions, graphLayout, runAction, runProjectAction, loadProject, safePreviewUrl, taskPreviewUrl, healthLabel,
+    `return {api, selectDialog, confirmQrcode, previewActions, graphLayout, gitPolyline, gitEdgePoints, gitGraphTrunk, gitHistoryRows, runAction, runProjectAction, loadProject, safePreviewUrl, taskPreviewUrl, healthLabel,
       qrcodeImageSource: typeof qrcodeImageSource === 'function' ? qrcodeImageSource : undefined,
       clearConsoleLogs: typeof clearConsoleLogs === 'function' ? clearConsoleLogs : undefined,
       consoleLogText, logView, tasksFor, loadFortuneFrame, logLineClass, markdownNodes,
@@ -2013,6 +2013,77 @@ describe('Maker console standalone UI', () => {
       ['c', 'd'],
     ]);
     expect(graph.nodes[1].lane).not.toBe(graph.nodes[2].lane);
+    expect(graph.reach).toEqual([1, 1, 1, 1]);
+    const yCenters = [29, 87, 145, 203];
+    const xOf = (lane: number) => 18 + lane * 15;
+    const branchPath = api.gitPolyline(api.gitEdgePoints(graph.edges[1], yCenters, xOf));
+    expect(branchPath).toContain(' Q ');
+    expect(branchPath).not.toContain(' C ');
+  });
+
+  it('folds consecutive auto-sync snapshots and keeps the oldest parent', () => {
+    const { api } = harness();
+    const timeline = api.gitHistoryRows(
+      [
+        {
+          hash: 'n',
+          parents: ['m1'],
+          author: 'Maker',
+          subject: '[1795967337428] sync at 2026/11/29 23:48:57',
+        },
+        {
+          hash: 'm1',
+          parents: ['m2'],
+          author: 'Maker',
+          subject: '[1795967337426] sync at 2026/11/29 23:48:50',
+        },
+        {
+          hash: 'm2',
+          parents: ['base'],
+          author: 'Maker',
+          subject: '[1795967337420] sync at 2026/11/29 23:48:40',
+        },
+        { hash: 'base', parents: [], author: 'Mac Cindy', subject: 'base' },
+      ],
+      'base',
+      new Set()
+    );
+    expect(timeline.rows.map((row: { hash: string }) => row.hash)).toEqual(['n', 'base']);
+    expect(timeline.rows[0].parents).toEqual(['base']);
+    expect(timeline.groupsByHead.get('n')).toHaveLength(3);
+    expect(timeline.displayHashes.get('m2')).toBe('n');
+  });
+
+  it('draws an outside parent as a short stub instead of a full edge', () => {
+    const { api } = harness();
+    const xOf = (lane: number) => 18 + lane * 15;
+    const outside = api.graphLayout([{ hash: 'a', parents: ['missing'] }]);
+    expect(outside.edges[0].boundary).toBe(true);
+    expect(api.gitEdgePoints(outside.edges[0], [29], xOf)).toEqual([
+      [18, 29],
+      [18, 50],
+    ]);
+
+    const merge = api.graphLayout([
+      { hash: 'a', parents: ['b', 'c'] },
+      { hash: 'b', parents: [] },
+      { hash: 'c', parents: [] },
+    ]);
+    const branch = merge.edges[1];
+    expect(branch.first).toBe(false);
+    const points = api.gitEdgePoints(branch, [29, 87, 145], xOf);
+    // 分叉先斜切进自己的泳道，再直下到父提交所在行；汇入端与父同泳道时没有第三段。
+    expect(points).toEqual([
+      [18, 29],
+      [xOf(1), 50],
+      [xOf(1), 145],
+    ]);
+  });
+
+  it('keeps graph row heights in sync with the row styles', () => {
+    const styles = getConsoleHtml();
+    expect(styles).toContain('.git-row{height:58px;');
+    expect(styles).toContain('.git-row.is-folded{height:44px;');
   });
 
   it('includes stale-response guards, visible-only polling and accessible confirmations', () => {

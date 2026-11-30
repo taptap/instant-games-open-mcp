@@ -3,8 +3,8 @@ import { architecturePreviewStyles } from './architecturePreview.js';
 
 export const consoleStyles = String.raw`
 ${consoleThemeStyles}
-:root{--maker-bg-pattern:url(/console-bg-pattern-dark.jpg)}
-:root[data-theme="light"]{--maker-bg-pattern:url(/console-bg-pattern.jpg)}
+:root{--maker-bg-pattern:url(/console-bg-pattern-dark.jpg);--git-lane-0:#2dd4bf;--git-lane-1:#a78bfa;--git-lane-2:#f0b454;--git-lane-3:#60a5fa;--git-lane-4:#f472b6;--git-lane-5:#86efac;--git-lane-6:#fb923c;--git-lane-7:#38bdf8;--git-node-bg:#16171d;--git-sheet-shadow:0 -16px 40px rgba(0,0,0,.46)}
+:root[data-theme="light"]{--maker-bg-pattern:url(/console-bg-pattern.jpg);--git-lane-0:#0d8f82;--git-lane-1:#6d4aff;--git-lane-2:#b87400;--git-lane-3:#2563eb;--git-lane-4:#c44576;--git-lane-5:#4d8822;--git-lane-6:#c7562c;--git-lane-7:#0e8388;--git-node-bg:#f7f8fa;--git-sheet-shadow:0 -14px 34px rgba(15,23,42,.13)}
 *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb) transparent}
 ::-webkit-scrollbar{width:7px;height:7px}
 ::-webkit-scrollbar-track{background:transparent}
@@ -372,18 +372,38 @@ details[data-key="git-changes"]>summary:hover{background:var(--soft)}
 .git-list-pane{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--border);background:var(--surface-alt)}
 .git-pane-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--top);font-size:12px;font-weight:600;color:var(--muted);flex-shrink:0}
 .git-scroll{flex:1;min-height:0;overflow:auto}
-.git-history{position:relative;min-width:280px}
-.git-graph{position:absolute;inset:0 auto auto 0;pointer-events:none}
-.git-rows{position:relative}
-.git-row{height:60px;display:flex;flex-direction:column;justify-content:center;gap:4px;padding:0 12px 0 6px;border-bottom:1px solid var(--border);cursor:pointer;position:relative;transition:background .12s ease}
+.git-history{position:relative;min-width:0}
+.git-graph{position:absolute;inset:0 auto auto 0;z-index:2;pointer-events:none;overflow:visible}
+.git-edge{fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;opacity:.56;transition:opacity .15s ease,stroke-width .15s ease}
+.git-edge.is-boundary{stroke-dasharray:2.5 4.5;opacity:.4}
+.git-edge.is-trunk{stroke-width:2.35;opacity:.96}
+.git-node{stroke:var(--git-node-bg);stroke-width:2.2}
+.git-node.is-merge{fill:var(--git-node-bg);stroke-width:2.1}
+.git-node.is-folded{stroke:var(--git-node-bg);stroke-width:2;opacity:.85}
+.git-node-ring{fill:none;stroke-width:1.75;opacity:0;transition:opacity .15s ease}
+.git-node-ring.is-visible{opacity:.38}
+.git-node-ring.is-active{opacity:.58}
+.git-rows{position:relative;z-index:1}
+.git-row{height:58px;display:flex;flex-direction:column;justify-content:center;gap:4px;padding:0 14px 0 var(--git-indent,34px);border-bottom:1px solid var(--border);cursor:pointer;position:relative;transition:background .12s ease}
 .git-row:last-child{border-bottom:0}
 .git-row:hover{background:var(--soft)}
 .git-row.is-selected{background:var(--track-active)}
-.git-row.is-selected::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--primary)}
+.git-row.is-selected::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2.5px;border-radius:0 2px 2px 0;background:var(--primary)}
+.git-row.is-folded{height:44px;flex-direction:row;align-items:center;justify-content:space-between;gap:10px}
+.git-row.is-folded::before{top:6px;bottom:6px}
 .git-row-top{display:flex;align-items:center;gap:6px;min-width:0}
+.git-row.is-folded .git-row-top{flex:1;min-width:0}
 .git-row .subject{display:block;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500;color:var(--text);line-height:1.35;text-decoration:none}
 .git-row .subject:hover{text-decoration:none;color:var(--text)}
 .git-row.is-selected .subject{font-weight:600}
+.git-row.is-auto:not(.is-folded) .subject{color:var(--muted);font-size:12px}
+.git-row.is-auto:not(.is-folded):hover .subject,.git-row.is-auto.is-selected .subject{color:var(--text)}
+.git-row.is-folded .subject{display:inline-flex;align-items:center;gap:6px;flex:none;max-width:100%;font-size:12px;color:var(--muted)}
+.git-row.is-folded:hover .subject{color:var(--text);text-decoration:none}
+.git-fold-chevron{display:inline-block;font-size:11px;color:var(--muted-dim);line-height:1}
+.git-auto-count{display:inline-flex;align-items:center;padding:0 6px;border-radius:var(--radius-pill);background:var(--soft);border:1px solid var(--border);font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--muted);line-height:1.5;flex:none}
+.git-row .git-group-toggle{flex:none;display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:var(--radius-pill);background:var(--soft);border:1px solid var(--border);font-size:11px;color:var(--muted);text-decoration:none}
+.git-row .git-group-toggle:hover:not(:disabled){color:var(--text);border-color:var(--border-strong);text-decoration:none}
 .git-head-pill{flex:none;padding:1px 6px;border-radius:var(--radius-xs);background:var(--soft);border:1px solid var(--border-strong);color:var(--text);font:10.5px/1.4 "SFMono-Regular",Consolas,monospace;font-weight:600}
 .git-row-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .git-row-meta-start{display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden}
@@ -394,8 +414,10 @@ details[data-key="git-changes"]>summary:hover{background:var(--soft)}
 .git-row-author{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .git-row time{font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted-dim);white-space:nowrap;flex:none}
 .git-more{margin:10px 12px;align-self:stretch}
-.git-detail{min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px 24px 28px;background:transparent}
-.git-detail:empty{display:none}
+.git-detail{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:transparent}
+.git-sheet-bar{display:none}
+.git-detail-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px 24px 28px}
+.git-detail-body:empty{display:none}
 .git-commit-header{padding-bottom:14px;border-bottom:1px solid var(--border)}
 .git-commit-header h2{font-size:16px;font-weight:600;line-height:1.4;margin:0 0 8px;overflow-wrap:anywhere}
 .git-commit-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:12px;color:var(--muted)}
@@ -572,10 +594,31 @@ body.canvas-mode .canvas-toolbar{display:flex;gap:8px;padding:10px 16px;backgrou
   main[data-view="build"]{height:auto;overflow:visible;grid-template-columns:1fr;grid-template-rows:auto;grid-template-areas:"head" "ctrl" "logs" "cache" "hist"}
   main[data-view="build"]>.build-sidebar{display:contents}
   main[data-view="build"]>.console-logs{height:520px}
-  main[data-view="git"]{height:auto}
-  .git-layout{grid-template-columns:1fr;min-height:0}
-  .git-list-pane{border-right:0;border-bottom:1px solid var(--border);max-height:340px}
-  .git-detail{max-height:none}
+  main[data-view="git"]{height:100%;min-height:0}
+  .git-layout{--git-sheet-h:clamp(240px,52vh,480px);position:relative;grid-template-columns:1fr;min-height:380px;flex:1;overflow:hidden}
+  .git-list-pane{border-right:0;border-bottom:0;max-height:none;min-height:0;height:100%}
+  /* 给底部抽屉让位用「缩短列表」而不是 padding-bottom：padding 的百分比按宽度解析，
+     抽屉的 height 百分比按高度解析，两者会差出几十像素。 */
+  .git-layout.has-sheet-open .git-list-pane{height:calc(100% - var(--git-sheet-h))}
+  .git-layout.has-sheet-open .git-scroll{padding-bottom:0}
+  .git-detail{position:absolute;inset:auto 0 0 0;z-index:8;height:var(--git-sheet-h);max-height:calc(100% - 40px);background:color-mix(in srgb,var(--surface-solid) 95%,var(--bg));backdrop-filter:blur(16px);border-top:1px solid var(--border-strong);border-radius:var(--radius-md) var(--radius-md) 0 0;box-shadow:var(--git-sheet-shadow);transform:translateY(calc(100% + 24px));opacity:0;visibility:hidden;pointer-events:none;transition:transform .22s cubic-bezier(.2,.8,.2,1),height .22s cubic-bezier(.2,.8,.2,1),opacity .16s ease,visibility 0s linear .22s}
+  .git-layout.has-sheet-open .git-detail{transform:translateY(0);opacity:1;visibility:visible;pointer-events:auto;transition:transform .22s cubic-bezier(.2,.8,.2,1),height .22s cubic-bezier(.2,.8,.2,1),opacity .16s ease,visibility 0s}
+  .git-layout.has-sheet-open.is-sheet-expanded .git-detail{height:calc(100% - 40px)}
+  .git-layout.has-sheet-open.is-sheet-expanded .git-list-pane{height:40px}
+  .git-sheet-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px 8px;border-bottom:1px solid var(--border);flex-shrink:0;position:relative}
+  button.git-sheet-grip{position:absolute;top:5px;left:50%;transform:translateX(-50%);width:34px;height:4px;min-height:0;padding:0;border:0;border-radius:999px;background:var(--border-strong);cursor:pointer}
+  button.git-sheet-grip:hover:not(:disabled){background:color-mix(in srgb,var(--text) 32%,transparent);transform:translateX(-50%)}
+  button.git-sheet-grip:active:not(:disabled){transform:translateX(-50%) scaleX(.94)}
+  .git-sheet-title{font-size:12px;font-weight:600;color:var(--muted);min-width:0}
+  .git-sheet-actions{display:inline-flex;align-items:center;gap:6px;flex:none}
+  button.git-sheet-expand{min-height:26px;padding:2px 10px;font-size:12px;border-radius:var(--radius-xs);background:var(--soft);border-color:var(--border);color:var(--muted)}
+  button.git-sheet-expand:hover:not(:disabled){color:var(--text);background:var(--soft-hover)}
+  button.git-sheet-close{width:26px;min-height:26px;padding:0;border-radius:var(--radius-xs);background:transparent;border-color:transparent;color:var(--muted);font-size:16px;line-height:1}
+  button.git-sheet-close:hover:not(:disabled){background:var(--soft);color:var(--text)}
+  .git-detail-body{padding:14px 16px 24px}
+}
+@media(prefers-reduced-motion:reduce){
+  .git-detail,.git-edge,.git-node-ring{transition:none!important}
 }
 @media(max-width:760px){
   body{overflow:auto}
@@ -602,7 +645,17 @@ body.canvas-mode .canvas-toolbar{display:flex;gap:8px;padding:10px 16px;backgrou
   body.canvas-mode .workspace-shell{flex:1;min-height:0}
   .navigation{padding:0 14px}
   .navigation #context{display:none}
-  main,main[data-view="overview"],main[data-view="build"],main[data-view="git"]{padding:20px 16px 36px}
+  main,main[data-view="overview"],main[data-view="build"]{padding:20px 16px 36px}
+  main[data-view="git"]{height:auto;padding:16px 12px 28px;gap:10px}
+  main[data-view="git"]>.heading h1{font-size:19px}
+  main[data-view="git"].has-sheet-open{padding-bottom:calc(54dvh + 28px)}
+  main[data-view="git"].has-sheet-open.is-sheet-expanded{padding-bottom:calc(100dvh - 36px)}
+  .git-layout{min-height:0;overflow:visible;backdrop-filter:none;-webkit-backdrop-filter:none}
+  /* 手机上抽屉是 fixed 浮层，不占用列表空间；中和 1120 断点里的压缩规则。 */
+  .git-list-pane,.git-layout.has-sheet-open .git-list-pane,.git-layout.has-sheet-open.is-sheet-expanded .git-list-pane{height:auto;border-radius:var(--radius-md);overflow:hidden}
+  .git-scroll,.git-layout.has-sheet-open .git-scroll,.git-layout.has-sheet-open.is-sheet-expanded .git-scroll{overflow:visible;padding-bottom:0}
+  .git-detail{position:fixed;left:0;right:0;bottom:0;z-index:25;height:54dvh;max-height:calc(100dvh - 48px);border-left:0;border-right:0}
+  .git-layout.has-sheet-open.is-sheet-expanded .git-detail{height:calc(100dvh - 48px)}
   .env-strip{grid-template-columns:1fr;gap:10px}
   .document-layout{grid-template-columns:1fr;height:auto}
   #document-directory{max-height:220px;border-right:0;border-bottom:1px solid var(--border)}
