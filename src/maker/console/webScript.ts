@@ -3304,12 +3304,13 @@ function renderGit(keepScroll = false) {
   const edgesGroup = svgNode('g',{class:'git-edges'});
   const nodesGroup = svgNode('g',{class:'git-nodes'});
   graph.edges.forEach(edge => {
-    const strokeColor = GIT_LANE_COLORS[edge.color % GIT_LANE_COLORS.length];
+    const colorIdx = edge.color % GIT_LANE_COLORS.length;
+    const strokeColor = GIT_LANE_COLORS[colorIdx];
     const d = gitPolyline(gitEdgePoints(edge, yCenters, xOf));
     if (!d) return;
     const line = svgNode('path',{
       d,
-      class: 'git-edge' + (edge.boundary ? ' is-boundary' : ''),
+      class: 'git-edge git-lane-' + colorIdx + (edge.boundary ? ' is-boundary' : ''),
       stroke: strokeColor,
       'data-edge-index': String(edge.index),
     });
@@ -3318,14 +3319,16 @@ function renderGit(keepScroll = false) {
   graph.nodes.forEach(n => {
     const commit = commits[n.index];
     const isFolded = timeline.groupsByHead.has(commit.hash) && !expandedGitGroups.has(commit.hash);
-    const laneColor = GIT_LANE_COLORS[n.color % GIT_LANE_COLORS.length];
+    const colorIdx = n.color % GIT_LANE_COLORS.length;
+    const laneColor = GIT_LANE_COLORS[colorIdx];
+    const laneClass = ' git-lane-' + colorIdx;
     const cx = xOf(n.lane);
     const cy = yCenters[n.index];
     const ring = svgNode('circle',{
       cx,
       cy,
       r: 8.5,
-      class: 'git-node-ring',
+      class: 'git-node-ring' + laneClass,
       stroke: laneColor,
       'data-ring-hash': n.hash,
     });
@@ -3333,7 +3336,7 @@ function renderGit(keepScroll = false) {
       cx,
       cy,
       r: isFolded ? 3.4 : (n.merge ? 4.1 : 4.4),
-      class: 'git-node' + (n.merge ? ' is-merge' : '') + (isFolded ? ' is-folded' : ''),
+      class: 'git-node' + laneClass + (n.merge ? ' is-merge' : '') + (isFolded ? ' is-folded' : ''),
       fill: n.merge ? 'var(--git-node-bg)' : laneColor,
       stroke: n.merge ? laneColor : 'var(--git-node-bg)',
       'data-commit-hash': n.hash,
@@ -3411,13 +3414,13 @@ function renderGit(keepScroll = false) {
     rows.append(r);
   });
   history.append(svg,rows); scroll.append(history);
+  if (!commits.length) scroll.append(node('p','暂无提交记录','empty'));
+  if (git.hasMore) scroll.append(button(gitLoading ? '正在读取' : '加载更多提交',() => void loadGit(true),{disabled:gitLoading,className:'git-more'}));
   const gitLayout = node('div',undefined,'git-layout');
   const gitListPane = node('div',undefined,'git-list-pane');
   const listHead = node('div', undefined, 'git-pane-head');
   listHead.append(node('span', '提交历史'), node('span', String(rawCommits.length), 'git-count-badge'));
   gitListPane.append(listHead, scroll);
-  if (!commits.length) gitListPane.append(node('p','暂无提交记录','empty'));
-  if (git.hasMore) gitListPane.append(button(gitLoading ? '正在读取' : '加载更多提交',() => void loadGit(true),{disabled:gitLoading,className:'git-more'}));
   const commitDetail = node('section',undefined,'git-detail');
   commitDetail.id = 'commit-detail';
   commitDetail.setAttribute('aria-label', '提交详情');

@@ -374,13 +374,14 @@ details[data-key="git-changes"]>summary:hover{background:var(--soft)}
 .git-scroll{flex:1;min-height:0;overflow:auto}
 .git-history{position:relative;min-width:0}
 .git-graph{position:absolute;inset:0 auto auto 0;z-index:2;pointer-events:none;overflow:visible}
-.git-edge{fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;opacity:.56;transition:opacity .15s ease,stroke-width .15s ease}
+.git-lane-0{--git-lane:var(--git-lane-0)}.git-lane-1{--git-lane:var(--git-lane-1)}.git-lane-2{--git-lane:var(--git-lane-2)}.git-lane-3{--git-lane:var(--git-lane-3)}.git-lane-4{--git-lane:var(--git-lane-4)}.git-lane-5{--git-lane:var(--git-lane-5)}.git-lane-6{--git-lane:var(--git-lane-6)}.git-lane-7{--git-lane:var(--git-lane-7)}
+.git-edge{fill:none;stroke:var(--git-lane,var(--git-lane-0));stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;opacity:.56;transition:opacity .15s ease,stroke-width .15s ease}
 .git-edge.is-boundary{stroke-dasharray:2.5 4.5;opacity:.4}
 .git-edge.is-trunk{stroke-width:2.35;opacity:.96}
-.git-node{stroke:var(--git-node-bg);stroke-width:2.2}
-.git-node.is-merge{fill:var(--git-node-bg);stroke-width:2.1}
+.git-node{fill:var(--git-lane,var(--git-lane-0));stroke:var(--git-node-bg);stroke-width:2.2}
+.git-node.is-merge{fill:var(--git-node-bg);stroke:var(--git-lane,var(--git-lane-0));stroke-width:2.1}
 .git-node.is-folded{stroke:var(--git-node-bg);stroke-width:2;opacity:.85}
-.git-node-ring{fill:none;stroke-width:1.75;opacity:0;transition:opacity .15s ease}
+.git-node-ring{fill:none;stroke:var(--git-lane,var(--git-lane-0));stroke-width:1.75;opacity:0;transition:opacity .15s ease}
 .git-node-ring.is-visible{opacity:.38}
 .git-node-ring.is-active{opacity:.58}
 .git-rows{position:relative;z-index:1}
@@ -413,7 +414,7 @@ details[data-key="git-changes"]>summary:hover{background:var(--soft)}
 .git-row.is-selected code{color:var(--text);border-color:var(--border-strong)}
 .git-row-author{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .git-row time{font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted-dim);white-space:nowrap;flex:none}
-.git-more{margin:10px 12px;align-self:stretch}
+.git-more{display:flex;width:calc(100% - 24px);margin:10px 12px}
 .git-detail{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:transparent}
 .git-sheet-bar{display:none}
 .git-detail-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px 24px 28px}
@@ -595,13 +596,13 @@ body.canvas-mode .canvas-toolbar{display:flex;gap:8px;padding:10px 16px;backgrou
   main[data-view="build"]>.build-sidebar{display:contents}
   main[data-view="build"]>.console-logs{height:520px}
   main[data-view="git"]{height:100%;min-height:0}
-  .git-layout{--git-sheet-h:clamp(240px,52vh,480px);position:relative;grid-template-columns:1fr;min-height:380px;flex:1;overflow:hidden}
+  .git-layout{--git-sheet-h:clamp(220px,50dvh,460px);position:relative;grid-template-columns:1fr;grid-template-rows:minmax(0,1fr);min-height:380px;flex:1;overflow:hidden}
   .git-list-pane{border-right:0;border-bottom:0;max-height:none;min-height:0;height:100%}
-  /* 给底部抽屉让位用「缩短列表」而不是 padding-bottom：padding 的百分比按宽度解析，
-     抽屉的 height 百分比按高度解析，两者会差出几十像素。 */
-  .git-layout.has-sheet-open .git-list-pane{height:calc(100% - var(--git-sheet-h))}
+  /* 抽屉与列表共用对称的限高公式：min(S, H - 160px) + max(160px, H - S) === H，
+     即使展开工作区变更压缩了 .git-layout，列表也始终保底留有 160px 可滚动高度且不重叠。 */
+  .git-layout.has-sheet-open .git-list-pane{height:max(160px,calc(100% - var(--git-sheet-h)))}
   .git-layout.has-sheet-open .git-scroll{padding-bottom:0}
-  .git-detail{position:absolute;inset:auto 0 0 0;z-index:8;height:var(--git-sheet-h);max-height:calc(100% - 40px);background:color-mix(in srgb,var(--surface-solid) 95%,var(--bg));backdrop-filter:blur(16px);border-top:1px solid var(--border-strong);border-radius:var(--radius-md) var(--radius-md) 0 0;box-shadow:var(--git-sheet-shadow);transform:translateY(calc(100% + 24px));opacity:0;visibility:hidden;pointer-events:none;transition:transform .22s cubic-bezier(.2,.8,.2,1),height .22s cubic-bezier(.2,.8,.2,1),opacity .16s ease,visibility 0s linear .22s}
+  .git-detail{position:absolute;inset:auto 0 0 0;z-index:8;height:min(var(--git-sheet-h),calc(100% - 160px));max-height:calc(100% - 40px);background:color-mix(in srgb,var(--surface-solid) 95%,var(--bg));backdrop-filter:blur(16px);border-top:1px solid var(--border-strong);border-radius:var(--radius-md) var(--radius-md) 0 0;box-shadow:var(--git-sheet-shadow);transform:translateY(calc(100% + 24px));opacity:0;visibility:hidden;pointer-events:none;transition:transform .22s cubic-bezier(.2,.8,.2,1),height .22s cubic-bezier(.2,.8,.2,1),opacity .16s ease,visibility 0s linear .22s}
   .git-layout.has-sheet-open .git-detail{transform:translateY(0);opacity:1;visibility:visible;pointer-events:auto;transition:transform .22s cubic-bezier(.2,.8,.2,1),height .22s cubic-bezier(.2,.8,.2,1),opacity .16s ease,visibility 0s}
   .git-layout.has-sheet-open.is-sheet-expanded .git-detail{height:calc(100% - 40px)}
   .git-layout.has-sheet-open.is-sheet-expanded .git-list-pane{height:40px}
@@ -648,9 +649,9 @@ body.canvas-mode .canvas-toolbar{display:flex;gap:8px;padding:10px 16px;backgrou
   main,main[data-view="overview"],main[data-view="build"]{padding:20px 16px 36px}
   main[data-view="git"]{height:auto;padding:16px 12px 28px;gap:10px}
   main[data-view="git"]>.heading h1{font-size:19px}
-  main[data-view="git"].has-sheet-open{padding-bottom:calc(54dvh + 28px)}
+  main[data-view="git"].has-sheet-open{padding-bottom:calc(min(54dvh,100dvh - 48px) + 28px)}
   main[data-view="git"].has-sheet-open.is-sheet-expanded{padding-bottom:calc(100dvh - 36px)}
-  .git-layout{min-height:0;overflow:visible;backdrop-filter:none;-webkit-backdrop-filter:none}
+  .git-layout{grid-template-rows:auto;min-height:0;overflow:visible;backdrop-filter:none;-webkit-backdrop-filter:none}
   /* 手机上抽屉是 fixed 浮层，不占用列表空间；中和 1120 断点里的压缩规则。 */
   .git-list-pane,.git-layout.has-sheet-open .git-list-pane,.git-layout.has-sheet-open.is-sheet-expanded .git-list-pane{height:auto;border-radius:var(--radius-md);overflow:hidden}
   .git-scroll,.git-layout.has-sheet-open .git-scroll,.git-layout.has-sheet-open.is-sheet-expanded .git-scroll{overflow:visible;padding-bottom:0}

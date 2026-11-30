@@ -2080,10 +2080,17 @@ describe('Maker console standalone UI', () => {
     ]);
   });
 
-  it('keeps graph row heights in sync with the row styles', () => {
+  it('keeps graph row heights, merge ring stroke and compact sheet bounds consistent', () => {
     const styles = getConsoleHtml();
     expect(styles).toContain('.git-row{height:58px;');
     expect(styles).toContain('.git-row.is-folded{height:44px;');
+    expect(styles).toContain(
+      '.git-node.is-merge{fill:var(--git-node-bg);stroke:var(--git-lane,var(--git-lane-0));'
+    );
+    expect(styles).toContain(
+      '.git-layout.has-sheet-open .git-list-pane{height:max(160px,calc(100% - var(--git-sheet-h)))}'
+    );
+    expect(styles).toContain('height:min(var(--git-sheet-h),calc(100% - 160px))');
   });
 
   it('includes stale-response guards, visible-only polling and accessible confirmations', () => {
