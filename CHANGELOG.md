@@ -1,3 +1,30 @@
+## <small>1.24.16 (2026-11-30)</small>
+
+### Features
+
+* maker: Git 历史支持自动同步折叠与折线流线 (#1024) (3505c49)
+
+### Bug Fixes
+
+* signer: sign multipart uploads with the native signer (#1026) (9768656)
+
+### Documentation
+
+* maker: 补录 0.0.42 正式版更新日志 (a1f9c66)
+
+### CI
+
+* release: build the Intel signer on macos-15-intel (#1027) (e6d374d)
+
+### Chores
+
+* release: 1.24.15 (#1014) (5061e5f)
+
+### Other Changes
+
+* Merge pull request #1015 from taptap/chore/update-maker-version-policy-0.0.42 (04bef90)
+* Merge pull request #1016 from taptap/docs/maker-0.0.42-changelog (7ff8f22)
+
 ## <small>1.24.15 (2026-11-27)</small>
 
 ### Features
