@@ -128,7 +128,7 @@ console.log('Signature:', signature);
 - `method`: HTTP 方法 (GET, POST 等)
 - `url`: 请求 URL 路径（包含 query string）
 - `headersPart`: 排序后的 X-Tap-\* headers，格式 `key:value\nkey:value`
-- `body`: 请求体（GET 请求传空字符串）
+- `body`: 文本请求传 UTF-8 字符串，GET 请求传空字符串，multipart 请求传包含 boundary 和文件内容的完整原始 `Buffer`。
 
 **返回：** Base64 编码的 HMAC-SHA256 签名
 

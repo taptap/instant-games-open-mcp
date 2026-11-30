@@ -23,13 +23,7 @@ import crypto from 'node:crypto';
 import { logger } from '../utils/logger.js';
 import { EnvConfig } from '../utils/env.js';
 
-// Types for native module
-interface NativeSignerModule {
-  computeTapSign: (method: string, url: string, headersPart: string, body: string) => string;
-  getClientId: () => string;
-  verifyIntegrity: () => boolean;
-  getVersion: () => string;
-}
+type NativeSignerModule = typeof import('../../../native/index.js');
 
 // Native module state
 let nativeModule: NativeSignerModule | null = null;
@@ -209,7 +203,7 @@ export function computeTapSignSync(
   method: string,
   url: string,
   headersPart: string,
-  body: string
+  body: string | Buffer
 ): string {
   if (nativeModule) {
     try {
@@ -220,7 +214,10 @@ export function computeTapSignSync(
   }
 
   // Fallback to JS implementation
-  return computeTapSignJSSync(method, url, headersPart, body);
+  if (typeof body === 'string') {
+    return computeTapSignJSSync(method, url, headersPart, body);
+  }
+  return computeTapSignBufferJS(method, url, headersPart, body);
 }
 
 /**
@@ -316,9 +313,7 @@ export async function isSignerAvailable(): Promise<boolean> {
 }
 
 /**
- * Compute X-Tap-Sign signature with binary body (for multipart uploads)
- *
- * Uses Node.js crypto module to correctly handle binary data.
+ * JavaScript fallback for multipart uploads. Sign the raw bytes with the environment key.
  *
  * @param method - HTTP method
  * @param url - Request URL path with query string
@@ -326,7 +321,7 @@ export async function isSignerAvailable(): Promise<boolean> {
  * @param bodyBuffer - Request body as Buffer
  * @returns Base64-encoded HMAC-SHA256 signature
  */
-export function computeTapSignWithBuffer(
+function computeTapSignBufferJS(
   method: string,
   url: string,
   headersPart: string,
@@ -340,19 +335,10 @@ export function computeTapSignWithBuffer(
     );
   }
 
-  // Build sign parts: method\nurl\nheaders\nbody\n
-  const prefix = `${method}\n${url}\n${headersPart}\n`;
-  const suffix = '\n';
-
-  // Concatenate as Buffer to preserve binary data
-  const signBuffer = Buffer.concat([
-    Buffer.from(prefix, 'utf8'),
-    bodyBuffer,
-    Buffer.from(suffix, 'utf8'),
-  ]);
-
-  // Use Node.js crypto for correct binary handling
-  const hmac = crypto.createHmac('sha256', signingKey);
-  hmac.update(signBuffer);
-  return hmac.digest('base64');
+  return crypto
+    .createHmac('sha256', signingKey)
+    .update(`${method}\n${url}\n${headersPart}\n`)
+    .update(bodyBuffer)
+    .update('\n')
+    .digest('base64');
 }
