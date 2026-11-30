@@ -25,7 +25,7 @@
  * * `url` - Request URL path with query string (e.g., "/api/v1/apps?client_id=xxx")
  * * `headers_part` - Sorted X-Tap-* headers in format "key:value
 key:value"
- * * `body` - Request body (empty string for GET requests)
+ * * `body` - UTF-8 text or the raw request Buffer (empty string for GET requests)
  *
  * ## Returns
  *
@@ -43,7 +43,7 @@ x-tap-ts:1234567890",
  * );
  * ```
  */
-export declare function computeTapSign(method: string, url: string, headersPart: string, body: string): string
+export declare function computeTapSign(method: string, url: string, headersPart: string, body: string | Buffer): string
 /**
  * Get the embedded CLIENT_ID
  *

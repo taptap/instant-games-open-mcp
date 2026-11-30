@@ -16,6 +16,8 @@ module.exports = {
   ],
   moduleFileExtensions: ['ts', 'js', 'json'],
   moduleNameMapper: {
+    // The server bundle places the native loader next to server.js.
+    '^\\./native/index\\.js$': '<rootDir>/native/index.js',
     '^@/(.*)$': '<rootDir>/src/$1',
     '^(\\.{1,2}/.*)\\.js$': '$1'
   },
