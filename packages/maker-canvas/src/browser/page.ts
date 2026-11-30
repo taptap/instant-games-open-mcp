@@ -2943,6 +2943,9 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '          player.canvasBinding.play = play;',
       '          syncVideoPlay(play, player);',
       '          const bar = canvasWebVideoBar(player);',
+      // These controls outlive the card, so a busy pass that locked them must not leave them disabled.
+      '          play.disabled = false;',
+      "          bar.querySelectorAll('button').forEach(function (control) { control.disabled = false; });",
       '          card.append(play, bar);',
       // The card joins the world later in this pass, and focus() on a detached node is a no-op.
       '          const refocus = focusBeforeRender && (play === focusBeforeRender || bar.contains(focusBeforeRender)) ? focusBeforeRender : null;',
@@ -4778,14 +4781,16 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       "  document.addEventListener('compositionstart', function (event) { if (selectionToolbar.contains(event.target)) composerComposing = true; }, true);",
       "  document.addEventListener('compositionend', function () { if (!composerComposing) return; composerComposing = false; if (!composerRenderPending) return; composerRenderPending = false; setTimeout(render, 0); }, true);",
       '  function restoreComposerFocus(panel, previous) {',
-      "    if (!previous.matches || !previous.matches('textarea, input') || !previous.classList.length) return;",
+      "    if (!previous.matches || !previous.matches('textarea, input, .generation-asset-constraints, .generation-asset-switch, .generation-asset-reset') || !previous.classList.length) return;",
       '    const selector = previous.tagName.toLowerCase() + "." + previous.classList[0];',
+      "    const assetPopover = previous.closest('.generation-asset-popover');",
       '    const start = previous.selectionStart;',
       '    const end = previous.selectionEnd;',
       // After the frame: the web mention wrapper moves new prompt fields in a MutationObserver.
       '    requestAnimationFrame(function () {',
-      '      const next = panel.isConnected ? panel.querySelector(selector) : null;',
-      '      if (!next || (document.activeElement && document.activeElement !== document.body)) return;',
+      '      if (!panel.isConnected || (document.activeElement && document.activeElement !== document.body)) return;',
+      "      const next = panel.querySelector(selector) || (assetPopover && panel.querySelector('.generation-asset-constraints'));",
+      '      if (!next || next.disabled) return;',
       '      next.focus({ preventScroll: true });',
       "      if (typeof start === 'number' && typeof end === 'number') { try { next.setSelectionRange(Math.min(start, next.value.length), Math.min(end, next.value.length)); } catch (error) { void error; } }",
       '    });',
@@ -4795,7 +4800,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     "      if (panelOpen) { const panel = document.createElement('div');",
-    "      const composerKey = panelOpen ? canvasComposerKey(documentState, node, [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(node.id), restricted, adjusting]) : '';\n      if (panelOpen && previousComposer && (previousComposer.dataset.composerKey === composerKey || (composerFocus && composerComposing))) { if (previousComposer.dataset.composerKey !== composerKey) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey;"
+    "      const composerKey = panelOpen ? canvasComposerKey(documentState, node, [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(node.id), restricted, adjusting, generationUi.composerViewKey()]) : '';\n      if (panelOpen && previousComposer && (previousComposer.dataset.composerKey === composerKey || (composerFocus && composerComposing))) { if (previousComposer.dataset.composerKey !== composerKey) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey;"
   );
   page = replaceCanvasPageText(
     page,
