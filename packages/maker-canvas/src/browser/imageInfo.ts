@@ -9,7 +9,8 @@ export function renderImageInfo(
   onSize?: () => void
 ): void {
   const image = card.querySelector('img');
-  if (!image) return;
+  // A card still loading shows a placeholder pixel, not the image: nothing to measure yet.
+  if (!image || image.dataset?.mediaPlaceholder) return;
   const label = document.createElement('small');
   label.className = 'image-size-info';
   const assetPath = node?.assetPath;
@@ -19,7 +20,10 @@ export function renderImageInfo(
       const info = { width: image.naturalWidth, height: image.naturalHeight };
       const ratio = imageRatioInfo(info);
       if (node && node.assetPath === assetPath) {
-        node.imageInfo = info;
+        // Keep the stored object (and its thumbhash) while the size is unchanged; every render
+        // re-runs this on load, and a new object would drop data written from the same pixels.
+        if (node.imageInfo?.width !== info.width || node.imageInfo?.height !== info.height)
+          node.imageInfo = info;
         onSize?.();
       }
       label.textContent +=

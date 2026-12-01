@@ -4,6 +4,7 @@ import { canvasEditorLayout } from '../../../../packages/maker-canvas/src/browse
 import { canvasGroupNodes } from '../../../../packages/maker-canvas/src/features/documentCommands.js';
 import { canvasMediaPriority } from '../../../../packages/maker-canvas/src/browser/mediaLoading.js';
 import { isCanvasThumbHash } from '../../../../packages/maker-canvas/src/features/thumbhash.js';
+import { renderImageInfo } from '../../../../packages/maker-canvas/src/browser/imageInfo.js';
 import type { CanvasDocument } from '../../../../packages/maker-canvas/src/contracts.js';
 
 const html = getCanvasPageHtml();
@@ -332,6 +333,8 @@ describe('opening draws first and fills images in afterwards', () => {
       'refreshOpenedMediaVersions',
       'canvasMediaLoading',
       'markCanvasMediaLoading',
+      'thumbhashKey',
+      'attachThumbhash',
       'canvasMediaDecoded',
       'dirty',
     ];
@@ -352,10 +355,14 @@ describe('opening draws first and fills images in afterwards', () => {
       'let savedKey = "same"; function layout() { return "same"; }',
       'function mediaUrl(path) { return store.mediaUrl(path); }',
       'function requestAnimationFrame(run) { run(); return 1; }',
-      'function setTimeout(run) { run(); return 1; }',
+      'function setTimeout(run) { run(); return 1; } function clearTimeout() {}',
       'function canvasThumbHashDataUrl(hash) { return "data:thumb," + hash; }',
       'function canvasThumbHashFromImage() { return "AAAAAAAAAA=="; }',
       vars,
+      script.slice(
+        script.indexOf('  var thumbhashByImage'),
+        script.indexOf('\n', script.indexOf('  var thumbhashByImage'))
+      ),
       ...names.map(pageFunction),
       'return { media, missingMedia, decodedMedia, get seq() { return metadataSaveSeq; }, setView(next) { documentState.viewport = next; },',
       '  call: function (name) { return ({' +
@@ -473,6 +480,7 @@ describe('opening draws first and fills images in afterwards', () => {
       const style = new Map<string, string>();
       return {
         tagName: 'IMG',
+        dataset: {},
         classList: {
           add: (name: string) => classes.add(name),
           remove: (name: string) => classes.delete(name),
@@ -515,5 +523,110 @@ describe('opening draws first and fills images in afterwards', () => {
     );
     expect(script).not.toContain('if (node.assetPath) await loadMedia(node.assetPath);');
     expect(html).toContain('.card img.media-loading {');
+  });
+});
+
+describe('mirror sync renders do not keep saving', () => {
+  function decodeRuntime() {
+    const names = ['thumbhashKey', 'attachThumbhash', 'canvasMediaDecoded'];
+    const start = script.indexOf('  var CANVAS_BLANK_IMAGE');
+    const vars = script.slice(start, script.indexOf('\n  function scheduleMediaRender', start));
+    const cache = script.slice(
+      script.indexOf('  var thumbhashByImage'),
+      script.indexOf('\n', script.indexOf('  var thumbhashByImage'))
+    );
+    const env = {
+      nodes: [] as any[],
+      markDirty: jest.fn(),
+      computed: jest.fn(() => 'AAAAAAAAAA=='),
+    };
+    const body = [
+      'let documentState = { id: "canvas", nodes: env.nodes }; const host = {}; const markDirty = env.markDirty;',
+      'var timers = new Map(); var timerId = 0;',
+      'function setTimeout(run, delay) { if (!delay) { run(); return 0; } timers.set(++timerId, run); return timerId; }',
+      'function clearTimeout(id) { timers.delete(id); }',
+      'function canvasThumbHashFromImage() { return env.computed(); }',
+      vars,
+      cache,
+      ...names.map(pageFunction),
+      'return { get seq() { return metadataSaveSeq; }, decode: canvasMediaDecoded, flush: function () { const due = Array.from(timers.values()); timers.clear(); due.forEach(function (run) { run(); }); } };',
+    ].join('\n');
+    const api = new Script('(function (env) {' + body + '})').runInNewContext({ Map, Set, Object })(
+      env
+    );
+    return { api, env };
+  }
+  function image(width: number, height: number, placeholder = false) {
+    const classes = new Set<string>();
+    return {
+      tagName: 'IMG',
+      naturalWidth: width,
+      naturalHeight: height,
+      dataset: placeholder ? { mediaPlaceholder: '1' } : {},
+      title: '',
+      addEventListener() {},
+      classList: {
+        add: (name: string) => classes.add(name),
+        remove: (name: string) => classes.delete(name),
+        contains: (name: string) => classes.has(name),
+      },
+      style: { setProperty() {}, removeProperty() {} },
+    };
+  }
+  const previous = (globalThis as any).document;
+  beforeEach(() => {
+    (globalThis as any).document = { createElement: () => ({ hidden: false, textContent: '' }) };
+  });
+  afterEach(() => {
+    (globalThis as any).document = previous;
+  });
+
+  test('ten sync cycles over mirror cards save the thumbhash once and keep it', () => {
+    const { api, env } = decodeRuntime();
+    const cards = ['sprite-gen', 'ui-split', undefined].map((source, index) => ({
+      id: 'card-' + index,
+      type: 'image',
+      x: index * 300,
+      y: 0,
+      width: 220,
+      height: 206,
+      assetPath: 'assets/image/card-' + index + '.png',
+      imageInfo: { width: 320, height: 240 },
+      ...(source ? { mirror: { source, key: 'k' + index } } : {}),
+    }));
+    env.nodes.push(...cards);
+    // Each sync re-renders: a new <img> per card, the page's load handler runs first (capture),
+    // then the card's size label reads the same pixels.
+    for (let cycle = 0; cycle < 10; cycle++)
+      for (const card of cards) {
+        const img = image(320, 240);
+        api.decode(img, card);
+        renderImageInfo({ querySelector: () => img, append() {} } as any, undefined, card as any);
+      }
+    api.flush();
+    expect(api.seq).toBe(1);
+    expect(env.markDirty).toHaveBeenCalledTimes(1);
+    expect(env.computed).toHaveBeenCalledTimes(3);
+    for (const card of cards)
+      expect(card.imageInfo).toEqual({ width: 320, height: 240, thumbhash: 'AAAAAAAAAA==' });
+  });
+
+  test('a loading placeholder is never measured and a real size change drops the old hash', () => {
+    const card: any = {
+      id: 'card',
+      type: 'image',
+      width: 220,
+      height: 206,
+      assetPath: 'a.png',
+      imageInfo: { width: 320, height: 240, thumbhash: 'AAAAAAAAAA==' },
+    };
+    renderImageInfo(
+      { querySelector: () => image(1, 1, true), append() {} } as any,
+      undefined,
+      card
+    );
+    expect(card.imageInfo).toEqual({ width: 320, height: 240, thumbhash: 'AAAAAAAAAA==' });
+    renderImageInfo({ querySelector: () => image(640, 480), append() {} } as any, undefined, card);
+    expect(card.imageInfo).toEqual({ width: 640, height: 480 });
   });
 });
