@@ -614,7 +614,16 @@ export function createImageAssetsUiWithHost(options: {
       }
       return open(edge.from, id);
     },
-    render(card: HTMLElement, node: CanvasNode) {
+    /**
+     * `resolve` (pages that prepare media themselves) returns the URL once an item is ready,
+     * undefined while it is still loading and null when it could not be read. Without it the
+     * store URL is used directly.
+     */
+    render(
+      card: HTMLElement,
+      node: CanvasNode,
+      resolve?: (path: string) => string | null | undefined
+    ) {
       const content = document.createElement('div');
       content.className = 'image-assets-content';
       const items = node.imageAssetsInfo?.items || [];
@@ -627,17 +636,28 @@ export function createImageAssetsUiWithHost(options: {
       for (const item of items) {
         const figure = document.createElement('figure');
         const image = document.createElement('img');
-        image.src = options.store.previewMediaUrl
-          ? options.store.previewMediaUrl(item.assetPath)
-          : options.store.mediaUrl(item.assetPath);
-        image.alt = item.name;
-        image.addEventListener('error', () => {
-          image.alt = '图片丢失：' + item.name;
-        });
-        image.loading = 'lazy';
-        image.draggable = false;
         const name = document.createElement('figcaption');
         name.textContent = item.name + '.png';
+        const showMissing = () => {
+          image.style.visibility = 'hidden';
+          name.textContent = '图片丢失：' + item.name;
+        };
+        const ready = resolve ? resolve(item.assetPath) : undefined;
+        image.alt = item.name;
+        image.loading = 'lazy';
+        image.draggable = false;
+        image.addEventListener('error', showMissing);
+        if (!resolve)
+          image.src = options.store.previewMediaUrl
+            ? options.store.previewMediaUrl(item.assetPath)
+            : options.store.mediaUrl(item.assetPath);
+        else if (ready) image.src = ready;
+        else if (ready === undefined) {
+          image.src =
+            'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+          image.dataset.mediaPlaceholder = '1';
+          image.classList.add('media-loading');
+        } else showMissing();
         figure.append(image, name);
         grid.append(figure);
       }

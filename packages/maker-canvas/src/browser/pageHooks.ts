@@ -340,20 +340,34 @@ function applyMediaLoadingPatches(source: string): string {
       "  var CANVAS_BLANK_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';",
       '  var mediaLoadToken = null; var mediaQueue = []; var mediaQueueNodes = new Map(); var mediaActive = 0; var mediaVersionsPending = false;',
       '  var decodedMedia = new Set(); var thumbUrls = new Map(); var mediaRenderFrame = 0;',
-      '  var metadataSaveSeq = 0; var metadataSavedSeq = 0; var mediaQueueHold = false;',
+      '  var metadataSaveSeq = 0; var metadataSavedSeq = 0; var mediaQueueHold = false; var canvasMediaInFlight = new Set();',
       '  function scheduleMediaRender() {',
       '    if (mediaRenderFrame) return;',
       '    mediaRenderFrame = requestAnimationFrame(function () { mediaRenderFrame = 0; render(); });',
       '  }',
-      '  function enqueueCanvasMedia(node) {',
-      '    const path = node.assetPath;',
-      '    if (!path) return;',
-      "    if (!store.prepareMedia || node.type === 'model') { if (!media[path]) { missingMedia.delete(path); media[path] = mediaUrl(path); } return; }",
+      // Every path a card shows: its own asset, and the item thumbnails of an image-assets card.
+      '  function canvasCardMediaPaths(node) {',
+      '    const paths = node.assetPath ? [node.assetPath] : [];',
+      "    if (node.type === 'image-assets' && node.imageAssetsInfo && Array.isArray(node.imageAssetsInfo.items)) node.imageAssetsInfo.items.forEach(function (item) { if (item && item.assetPath && paths.indexOf(item.assetPath) < 0) paths.push(item.assetPath); });",
+      '    return paths;',
+      '  }',
+      '  function enqueueCanvasMedia(node) { canvasCardMediaPaths(node).forEach(function (path) { enqueueCanvasMediaPath(path, node); }); }',
+      '  function enqueueCanvasMediaPath(path, node) {',
+      "    if (!store.prepareMedia || node.type === 'model') { if (path === node.assetPath && !media[path]) { missingMedia.delete(path); media[path] = mediaUrl(path); } return; }",
       '    if (media[path] && !missingMedia.has(path)) return;',
       '    const nodes = mediaQueueNodes.get(path);',
-      '    if (nodes) { nodes.push(node); return; }',
+      '    if (nodes) { if (nodes.indexOf(node) < 0) nodes.push(node); return; }',
+      '    if (canvasMediaInFlight.has(path)) return;',
       '    mediaQueueNodes.set(path, [node]); mediaQueue.push(path);',
       '    if (!mediaQueueHold) pumpCanvasMedia();',
+      '  }',
+      '  function canvasMediaWanted(path) { return Boolean(documentState) && documentState.nodes.some(function (node) { return canvasCardMediaPaths(node).indexOf(path) >= 0; }); }',
+      // Nested thumbnails (image-assets items): URL when ready, undefined while queued, null when unreadable.
+      '  function canvasNestedMedia(path, node) {',
+      '    if (missingMedia.has(path)) return null;',
+      '    if (media[path]) return media[path];',
+      '    enqueueCanvasMediaPath(path, node);',
+      '    return undefined;',
       '  }',
       '  function startCanvasMediaLoad(token) {',
       '    mediaLoadToken = token; mediaQueue = []; mediaQueueNodes = new Map();',
@@ -380,12 +394,13 @@ function applyMediaLoadingPatches(source: string): string {
       '    const token = mediaLoadToken;',
       '    while (mediaActive < 4 && mediaQueue.length) {',
       '      const path = takeCanvasMedia();',
-      '      mediaActive++;',
+      '      mediaActive++; canvasMediaInFlight.add(path);',
       '      Promise.resolve().then(function () { return store.prepareMedia(path); }).then(function () {',
-      '        missingMedia.delete(path); media[path] = mediaUrl(path); if (!media[path]) missingMedia.add(path);',
-      '      }, function () { missingMedia.add(path); }).then(function () {',
+      '        media[path] = mediaUrl(path); if (media[path]) missingMedia.delete(path); else missingMedia.add(path);',
+      '      }).catch(function () { delete media[path]; missingMedia.add(path); }).then(function () {',
       '        mediaActive--;',
-      '        if (documentState && documentState.nodes.some(function (node) { return node.assetPath === path; })) scheduleMediaRender();',
+      '        canvasMediaInFlight.delete(path);',
+      '        if (canvasMediaWanted(path)) scheduleMediaRender();',
       '        pumpCanvasMedia();',
       '      });',
       '    }',
@@ -433,14 +448,16 @@ function applyMediaLoadingPatches(source: string): string {
       '    return added;',
       '  }',
       '  function canvasMediaDecoded(img, node) {',
-      '    const path = node.assetPath; decodedMedia.add(path);',
+      '    const path = node.assetPath;',
+      '    if (missingMedia.has(path) || (img.dataset && (img.dataset.mediaPlaceholder || img.dataset.mediaFailed))) return;',
+      '    decodedMedia.add(path);',
       "    if (img.classList.contains('media-loading')) { img.classList.remove('media-loading'); img.style.removeProperty('--media-thumb'); img.classList.add('media-fade'); }",
-      "    if (host.readOnly || img.tagName !== 'IMG' || (img.dataset && img.dataset.mediaPlaceholder) || node.type !== 'image' || !node.imageInfo || node.imageInfo.thumbhash) return;",
+      "    if (host.readOnly || img.tagName !== 'IMG' || node.type !== 'image' || !node.imageInfo || node.imageInfo.thumbhash) return;",
       '    const key = thumbhashKey(node);',
       '    if (thumbhashByImage.has(key)) { const known = thumbhashByImage.get(key); if (known) attachThumbhash(path, known); return; }',
       "    thumbhashByImage.set(key, '');",
       '    setTimeout(function () {',
-      '      if (!documentState || documentState.nodes.indexOf(node) < 0 || !node.imageInfo || node.imageInfo.thumbhash) return;',
+      '      if (!documentState || documentState.nodes.indexOf(node) < 0 || node.assetPath !== path || missingMedia.has(path) || (img.dataset && img.dataset.mediaFailed) || !node.imageInfo || node.imageInfo.thumbhash) { thumbhashByImage.delete(key); return; }',
       '      const hash = canvasThumbHashFromImage(img);',
       '      if (!hash) return;',
       '      thumbhashByImage.set(key, hash);',
@@ -467,12 +484,18 @@ function applyMediaLoadingPatches(source: string): string {
   page = replaceOnce(
     page,
     "  ['load', 'loadedmetadata'].forEach(function (name) { world.addEventListener(name, function (event) { const hit = mediaCard(event); if (hit && missingMedia.delete(hit.node.assetPath)) render(); }, true); });\n",
-    "  ['load', 'loadedmetadata'].forEach(function (name) { world.addEventListener(name, function (event) { const hit = mediaCard(event); if (hit && missingMedia.delete(hit.node.assetPath)) render(); }, true); });\n  world.addEventListener('load', function (event) { const hit = mediaCard(event); if (hit) canvasMediaDecoded(event.target, hit.node); }, true);\n"
+    "  ['load', 'loadedmetadata'].forEach(function (name) { world.addEventListener(name, function (event) { const hit = mediaCard(event); if (hit && missingMedia.delete(hit.node.assetPath)) render(); }, true); });\n  world.addEventListener('load', function (event) { const hit = mediaCard(event); if (hit) canvasMediaDecoded(event.target, hit.node); }, true);\n  world.addEventListener('error', function (event) { const element = event.target; if (element && element.tagName === 'IMG' && element.dataset) element.dataset.mediaFailed = '1'; }, true);\n"
   );
   page = replaceOnce(
     page,
     "      if (node.type === 'image' && node.assetPath && media[node.assetPath]) {\n        const img = document.createElement('img');\n        img.alt = node.title;\n        img.src = store.previewMediaUrl ? store.previewMediaUrl(node.assetPath) : media[node.assetPath];\n",
-    "      if (node.type === 'image' && node.assetPath && (media[node.assetPath] || canvasMediaLoading(node))) {\n        const img = document.createElement('img');\n        img.alt = node.title;\n        img.src = !media[node.assetPath] ? CANVAS_BLANK_IMAGE : store.previewMediaUrl ? store.previewMediaUrl(node.assetPath) : store.mediaUrl(node.assetPath) || media[node.assetPath];\n        if (!media[node.assetPath]) img.dataset.mediaPlaceholder = '1';\n        markCanvasMediaLoading(img, node);\n"
+    "      if (node.type === 'image' && node.assetPath && (media[node.assetPath] || canvasMediaLoading(node))) {\n        const img = document.createElement('img');\n        img.alt = node.title;\n        img.src = !media[node.assetPath] ? CANVAS_BLANK_IMAGE : store.previewMediaUrl ? store.previewMediaUrl(node.assetPath) : store.mediaUrl(node.assetPath) || media[node.assetPath];\n        if (!media[node.assetPath]) img.dataset.mediaPlaceholder = '1'; else if (mediaMissing(node)) img.dataset.mediaFailed = '1';\n        markCanvasMediaLoading(img, node);\n"
+  );
+  // image-assets cards show their item thumbnails through the same queue on prepareMedia hosts.
+  page = replaceOnce(
+    page,
+    'imageAssetsUi.render(card, node); }',
+    'imageAssetsUi.render(card, node, store.prepareMedia ? function (path) { return canvasNestedMedia(path, node); } : undefined); }'
   );
   // Draw as soon as the document is ready: no per-card waits, and before generation history.
   // The early render may apply layout fixes, so "clean" is decided on arrival as before.

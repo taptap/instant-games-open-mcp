@@ -9,12 +9,13 @@ export function renderImageInfo(
   onSize?: () => void
 ): void {
   const image = card.querySelector('img');
-  // A card still loading shows a placeholder pixel, not the image: nothing to measure yet.
-  if (!image || image.dataset?.mediaPlaceholder) return;
+  // A loading placeholder or an unreadable file is not the image: keep the stored size.
+  if (!image || image.dataset?.mediaPlaceholder || image.dataset?.mediaFailed) return;
   const label = document.createElement('small');
   label.className = 'image-size-info';
   const assetPath = node?.assetPath;
   const update = () => {
+    if (image.dataset?.mediaFailed || image.complete === false) return;
     label.textContent = imageSizeLabel(image.naturalWidth, image.naturalHeight, target);
     if (image.naturalWidth && image.naturalHeight) {
       const info = { width: image.naturalWidth, height: image.naturalHeight };

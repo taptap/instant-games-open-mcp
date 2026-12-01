@@ -5,6 +5,7 @@ import { canvasGroupNodes } from '../../../../packages/maker-canvas/src/features
 import { canvasMediaPriority } from '../../../../packages/maker-canvas/src/browser/mediaLoading.js';
 import { isCanvasThumbHash } from '../../../../packages/maker-canvas/src/features/thumbhash.js';
 import { renderImageInfo } from '../../../../packages/maker-canvas/src/browser/imageInfo.js';
+import { createImageAssetsUiWithHost } from '../../../../packages/maker-canvas/src/browser/imageAssetsUi.js';
 import type { CanvasDocument } from '../../../../packages/maker-canvas/src/contracts.js';
 
 const html = getCanvasPageHtml();
@@ -326,7 +327,11 @@ describe('opening draws first and fills images in afterwards', () => {
     const names = [
       'mediaMissing',
       'scheduleMediaRender',
+      'canvasCardMediaPaths',
       'enqueueCanvasMedia',
+      'enqueueCanvasMediaPath',
+      'canvasMediaWanted',
+      'canvasNestedMedia',
       'startCanvasMediaLoad',
       'takeCanvasMedia',
       'pumpCanvasMedia',
@@ -354,7 +359,7 @@ describe('opening draws first and fills images in afterwards', () => {
       'const render = env.render; const markDirty = env.markDirty; const setError = env.setError;',
       'let savedKey = "same"; function layout() { return "same"; }',
       'function mediaUrl(path) { return store.mediaUrl(path); }',
-      'function requestAnimationFrame(run) { run(); return 1; }',
+      'function requestAnimationFrame(run) { setImmediate(run); return 1; }',
       'function setTimeout(run) { run(); return 1; } function clearTimeout() {}',
       'function canvasThumbHashDataUrl(hash) { return "data:thumb," + hash; }',
       'function canvasThumbHashFromImage() { return "AAAAAAAAAA=="; }',
@@ -379,6 +384,7 @@ describe('opening draws first and fills images in afterwards', () => {
       Infinity,
       String,
       Boolean,
+      setImmediate,
       canvasMediaPriority,
       isCanvasThumbHash,
     })(env);
@@ -429,6 +435,7 @@ describe('opening draws first and fills images in afterwards', () => {
     // Panning to the far right moves those cards forward.
     page.setView({ x: -8600, y: 0, scale: 1 });
     waiting.get('assets/seen.png')!.resolve();
+    await flush();
     await flush();
     expect(order()[4]).toBe('assets/right.png');
     expect(page.media['assets/seen.png']).toBe('blob:assets/seen.png');
@@ -514,6 +521,188 @@ describe('opening draws first and fills images in afterwards', () => {
     expect(page.call('dirty')).toBe(true);
   });
 
+  test('image-assets item thumbnails are prepared by the page, viewport first', async () => {
+    const waiting = new Map<string, { resolve(): void; reject(error: Error): void }>();
+    const store = {
+      prepareMedia: jest.fn(
+        (path: string) =>
+          new Promise<void>((resolve, reject) => waiting.set(path, { resolve, reject }))
+      ),
+      mediaUrl: (path: string) => 'blob:' + path,
+      mediaVersions: jest.fn(async (paths: string[]) =>
+        Object.fromEntries(paths.map((path) => [path, 'v']))
+      ),
+    };
+    const assets = card('assets', 100, {
+      type: 'image-assets',
+      assetPath: undefined,
+      imageAssetsInfo: {
+        grid: { columns: 2 },
+        items: [
+          { name: 'sword', assetPath: 'assets/image/sword.png' },
+          { name: 'shield', assetPath: 'assets/image/shield.png' },
+        ],
+      },
+    });
+    const far = card('far', 9000);
+    const page = mediaRuntime(store, [far, assets]);
+    page.call('startCanvasMediaLoad', {});
+    await flush();
+    // The visible image-assets card goes before the far image card.
+    expect(store.prepareMedia.mock.calls.map(([path]) => path)).toEqual([
+      'assets/image/sword.png',
+      'assets/image/shield.png',
+      'assets/far.png',
+    ]);
+    expect(page.call('canvasNestedMedia', 'assets/image/sword.png', assets)).toBeUndefined();
+    await flush();
+    expect(store.prepareMedia).toHaveBeenCalledTimes(3);
+    waiting.get('assets/image/sword.png')!.resolve();
+    waiting
+      .get('assets/image/shield.png')!
+      .reject(Object.assign(new Error('404'), { status: 404 }));
+    await flush();
+    await flush();
+    expect(page.call('canvasNestedMedia', 'assets/image/sword.png', assets)).toBe(
+      'blob:assets/image/sword.png'
+    );
+    expect(page.call('canvasNestedMedia', 'assets/image/shield.png', assets)).toBeNull();
+    expect(page.env.render).toHaveBeenCalled();
+    // No duplicate request while a render asks again.
+    page.call('canvasNestedMedia', 'assets/image/sword.png', assets);
+    expect(store.prepareMedia).toHaveBeenCalledTimes(3);
+    waiting.get('assets/far.png')!.resolve();
+    for (let round = 0; round < 4; round++) await flush();
+    // Versions stay a single batch of card assets.
+    expect(store.mediaVersions).toHaveBeenCalledTimes(1);
+    expect(store.mediaVersions.mock.calls[0][0]).toEqual(['assets/far.png']);
+    expect(script).toContain(
+      'imageAssetsUi.render(card, node, store.prepareMedia ? function (path) { return canvasNestedMedia(path, node); } : undefined); }'
+    );
+  });
+
+  test('image-assets cards draw loading, ready and unreadable items from the resolver', () => {
+    const made: any[] = [];
+    const element = () => {
+      const node: any = {
+        children: [] as any[],
+        dataset: {},
+        style: {},
+        classes: new Set<string>(),
+        append(...items: any[]) {
+          node.children.push(...items);
+        },
+        addEventListener(event: string, listener: () => void) {
+          node[event] = listener;
+        },
+      };
+      node.classList = { add: (name: string) => node.classes.add(name) };
+      made.push(node);
+      return node;
+    };
+    const previous = (globalThis as any).document;
+    (globalThis as any).document = { createElement: element };
+    try {
+      const ui = createImageAssetsUiWithHost({
+        store: { mediaUrl: (path: string) => 'url:' + path },
+      } as any);
+      const node: any = {
+        id: 'assets',
+        type: 'image-assets',
+        imageAssetsInfo: {
+          grid: { columns: 3 },
+          items: ['ready', 'loading', 'gone'].map((name) => ({ name, assetPath: name + '.png' })),
+        },
+      };
+      const states: Record<string, string | null | undefined> = {
+        'ready.png': 'blob:ready',
+        'loading.png': undefined,
+        'gone.png': null,
+      };
+      ui.render(element() as any, node, (path) => states[path]);
+      const images = made.filter((item) => 'alt' in item);
+      expect(
+        images.map((image) => [image.src || '', [...image.classes].join(), image.style.visibility])
+      ).toEqual([
+        ['blob:ready', '', undefined],
+        [expect.stringMatching(/^data:image\/gif/), 'media-loading', undefined],
+        ['', '', 'hidden'],
+      ]);
+      images[0].error();
+      expect(images[0].style.visibility).toBe('hidden');
+      expect(made.map((item) => item.textContent)).toEqual(
+        expect.arrayContaining(['图片丢失：ready', '图片丢失：gone'])
+      );
+      // Hosts without the resolver keep the old direct URLs.
+      made.length = 0;
+      ui.render(element() as any, node);
+      expect(made.filter((item) => 'alt' in item).map((image) => image.src)).toEqual([
+        'url:ready.png',
+        'url:loading.png',
+        'url:gone.png',
+      ]);
+    } finally {
+      (globalThis as any).document = previous;
+    }
+  });
+
+  test('an unreadable image never changes imageInfo or gets a thumbhash', () => {
+    const page = mediaRuntime({ mediaUrl: (path: string) => path }, []);
+    const broken: any = card('broken', 0, { imageInfo: { width: 1024, height: 1024 } });
+    page.env.document.nodes.push(broken);
+    page.missingMedia.add(broken.assetPath);
+    const failed = {
+      tagName: 'IMG',
+      naturalWidth: 1,
+      naturalHeight: 1,
+      dataset: { mediaFailed: '1' },
+      addEventListener() {},
+      classList: { add() {}, remove() {}, contains: () => false },
+      style: { setProperty() {}, removeProperty() {} },
+    };
+    page.call('canvasMediaDecoded', failed, broken);
+    const previous = (globalThis as any).document;
+    (globalThis as any).document = { createElement: () => ({ hidden: false, textContent: '' }) };
+    try {
+      renderImageInfo({ querySelector: () => failed, append() {} } as any, undefined, broken);
+    } finally {
+      (globalThis as any).document = previous;
+    }
+    expect(broken.imageInfo).toEqual({ width: 1024, height: 1024 });
+    expect(page.seq).toBe(0);
+    expect(page.decodedMedia.has(broken.assetPath)).toBe(false);
+    expect(page.env.markDirty).not.toHaveBeenCalled();
+    expect(script).toContain(
+      "world.addEventListener('error', function (event) { const element = event.target; if (element && element.tagName === 'IMG' && element.dataset) element.dataset.mediaFailed = '1'; }, true);"
+    );
+    expect(script).toContain("else if (mediaMissing(node)) img.dataset.mediaFailed = '1';");
+  });
+
+  test('an img error after size observation starts prevents later metadata writes', () => {
+    const node = card('broken', 0, { imageInfo: { width: 1024, height: 1024 } });
+    const listeners = new Map<string, () => void>();
+    const img = {
+      complete: false,
+      naturalWidth: 1,
+      naturalHeight: 1,
+      dataset: {} as Record<string, string>,
+      addEventListener: (event: string, listener: () => void) => listeners.set(event, listener),
+    };
+    const previous = (globalThis as any).document;
+    (globalThis as any).document = { createElement: () => ({}) };
+    const onSize = jest.fn();
+    try {
+      renderImageInfo({ querySelector: () => img, append() {} } as any, undefined, node, onSize);
+      img.complete = true;
+      img.dataset.mediaFailed = '1';
+      listeners.get('load')!();
+      expect(node.imageInfo).toEqual({ width: 1024, height: 1024 });
+      expect(onSize).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as any).document = previous;
+    }
+  });
+
   test('the page saves a pending thumbhash even though the content layout is unchanged', () => {
     expect(script).toContain(
       "if (submittedLayout === savedKey && !(typeof metadataSaveSeq !== 'undefined' && metadataSubmitted !== metadataSavedSeq)) {"
@@ -541,7 +730,7 @@ describe('mirror sync renders do not keep saving', () => {
       computed: jest.fn(() => 'AAAAAAAAAA=='),
     };
     const body = [
-      'let documentState = { id: "canvas", nodes: env.nodes }; const host = {}; const markDirty = env.markDirty;',
+      'let documentState = { id: "canvas", nodes: env.nodes }; const host = {}; const markDirty = env.markDirty; const missingMedia = new Set();',
       'var timers = new Map(); var timerId = 0;',
       'function setTimeout(run, delay) { if (!delay) { run(); return 0; } timers.set(++timerId, run); return timerId; }',
       'function clearTimeout(id) { timers.delete(id); }',
