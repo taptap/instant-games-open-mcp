@@ -279,25 +279,27 @@ export function canvasDuplicateNodes(
   ids: readonly string[],
   options: { createId(): string; beforeChange?(): void }
 ): { copies: CanvasNode[]; error?: undefined } | { error: string; copies?: undefined } {
-  const copies = document.nodes
-    .filter((node) => ids.indexOf(node.id) >= 0 && node.type !== 'section')
-    .map((node) => {
-      const copy: CanvasNode = JSON.parse(JSON.stringify(node));
-      resetImageFeatureCopy(copy, false);
-      copy.id = options.createId();
-      copy.x += 36;
-      copy.y += 36;
-      delete copy.mirror;
-      delete copy.sectionId;
-      delete copy.templatePending;
-      if (copy.generation)
-        copy.generation = { prompt: copy.generation.prompt, operation: 'generate' };
-      delete copy.sourceSnapshot;
-      delete copy.sourceSnapshots;
-      if (copy.assetPath && copy.videoInputMode === 'first_last_frame') delete copy.videoInputMode;
-      return copy;
-    });
-  if (!copies.length) return { error: '当前选择没有可复制的卡片。' };
+  const originals = document.nodes.filter(
+    (node) => ids.indexOf(node.id) >= 0 && node.type !== 'section'
+  );
+  if (!originals.length) return { error: '当前选择没有可复制的卡片。' };
+  if (document.nodes.length + originals.length > 400) return { error: '画布卡片已达到容量限制。' };
+  const copies = originals.map((node) => {
+    const copy: CanvasNode = JSON.parse(JSON.stringify(node));
+    resetImageFeatureCopy(copy, false);
+    copy.id = options.createId();
+    copy.x += 36;
+    copy.y += 36;
+    delete copy.mirror;
+    delete copy.sectionId;
+    delete copy.templatePending;
+    if (copy.generation)
+      copy.generation = { prompt: copy.generation.prompt, operation: 'generate' };
+    delete copy.sourceSnapshot;
+    delete copy.sourceSnapshots;
+    if (copy.assetPath && copy.videoInputMode === 'first_last_frame') delete copy.videoInputMode;
+    return copy;
+  });
   options.beforeChange?.();
   document.nodes.push(...copies);
   return { copies };
@@ -355,6 +357,7 @@ export function canvasGroupNodes(
   }
   const members = chosen;
   if (!members.length) return { error: '请先选择要放入分区的卡片。' };
+  if (document.nodes.length >= 400) return { error: '画布卡片已达到容量限制。' };
   const refused = options.blocked?.(
     'create',
     members.map((node) => node.id)

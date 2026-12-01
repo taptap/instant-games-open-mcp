@@ -280,6 +280,27 @@ test('a saved external viewport does not echo back when the host keeps its own v
   expect(onDocumentChange).not.toHaveBeenCalled();
 });
 
+test('a saved external layout keeps a held resize outside both save baselines', async () => {
+  const onDocumentChange = jest.fn();
+  const page = runtime({ onDocumentChange });
+  page.state.savedKey = page.call('layout', page.state.documentState);
+  page.state.drag = { kind: 'resize', id: 'a' };
+  page.state.documentState.nodes[0].width = 180;
+
+  const remote = doc({ title: 'remote' });
+  page.call('applyExternalDocument', remote, { saved: true });
+  expect(page.state.documentState.nodes[0].width).toBe(180);
+  expect(page.state.fileBaseline).toBe(page.call('layout', remote));
+  expect(page.state.savedKey).toBe(page.state.fileBaseline);
+  expect(page.call('layout', page.state.documentState)).not.toBe(page.state.savedKey);
+
+  page.state.drag = null;
+  page.call('queueHostSync');
+  await page.tick();
+  expect(onDocumentChange).toHaveBeenCalledTimes(1);
+  expect(onDocumentChange.mock.calls[0][0].nodes[0].width).toBe(180);
+});
+
 test('viewport reports and coordinate conversion', () => {
   const onViewportChange = jest.fn();
   const page = runtime({ onViewportChange });
@@ -802,11 +823,12 @@ describe('mirror sync renders do not keep saving', () => {
       nodes: [] as any[],
       markDirty: jest.fn(),
       computed: jest.fn(() => 'AAAAAAAAAA=='),
+      deferDecode: false,
     };
     const body = [
       'let documentState = { id: "canvas", nodes: env.nodes }; const host = {}; const markDirty = env.markDirty; const missingMedia = new Set();',
       'var timers = new Map(); var timerId = 0;',
-      'function setTimeout(run, delay) { if (!delay) { run(); return 0; } timers.set(++timerId, run); return timerId; }',
+      'function setTimeout(run, delay) { if (!delay && !env.deferDecode) { run(); return 0; } timers.set(++timerId, run); return timerId; }',
       'function clearTimeout(id) { timers.delete(id); }',
       'function canvasThumbHashFromImage() { return env.computed(); }',
       vars,
@@ -864,6 +886,31 @@ describe('mirror sync renders do not keep saving', () => {
     api.decode(image(320, 240), reopened);
     api.flush();
     expect(reopened.imageInfo).toMatchObject({ thumbhash: 'AAAAAAAAAA==' });
+    expect(env.computed).toHaveBeenCalledTimes(1);
+    expect(env.markDirty).toHaveBeenCalledTimes(1);
+  });
+
+  test('first decode backfills ThumbHash after the size listener writes metadata', () => {
+    const { api, env } = decodeRuntime();
+    env.deferDecode = true;
+    const node: CanvasNode = {
+      id: 'image',
+      type: 'image',
+      title: 'image',
+      x: 0,
+      y: 0,
+      width: 320,
+      height: 240,
+      assetPath: 'assets/image/a.png',
+    };
+    const img = image(320, 240);
+    env.nodes.push(node);
+    api.decode(img, node);
+    expect(env.computed).not.toHaveBeenCalled();
+    renderImageInfo({ querySelector: () => img, append() {} } as any, undefined, node);
+    api.flush();
+    api.flush();
+    expect(node.imageInfo).toEqual({ width: 320, height: 240, thumbhash: 'AAAAAAAAAA==' });
     expect(env.computed).toHaveBeenCalledTimes(1);
     expect(env.markDirty).toHaveBeenCalledTimes(1);
   });

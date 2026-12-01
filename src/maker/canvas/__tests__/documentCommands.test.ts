@@ -47,6 +47,32 @@ function ids(prefix = 'id') {
   return () => prefix + '-' + ++next;
 }
 
+test('duplicate and group respect node capacity while joining an existing group remains possible', async () => {
+  const nodes = Array.from({ length: 399 }, (_, index) => card('node-' + index));
+  const createId = jest.fn(ids());
+  const almostFull = documentWith(nodes);
+  const full = documentWith([...nodes, card('section', { type: 'section' })]);
+  await expect(
+    executeDocumentCommand(almostFull, command('duplicate', { ids: ['node-0', 'node-1'] }), {
+      createId,
+    })
+  ).rejects.toThrow('容量限制');
+  await expect(
+    executeDocumentCommand(full, command('duplicate', { ids: ['node-0'] }), { createId })
+  ).rejects.toThrow('容量限制');
+  await expect(
+    executeDocumentCommand(full, command('group', { ids: ['node-0', 'node-1'] }), { createId })
+  ).rejects.toThrow('容量限制');
+  expect(createId).not.toHaveBeenCalled();
+
+  const joined = await executeDocumentCommand(
+    full,
+    command('group', { ids: ['section', 'node-0'] })
+  );
+  expect(joined.document.nodes).toHaveLength(400);
+  expect(joined.document.nodes[0].sectionId).toBe('section');
+});
+
 test('returns a new document and leaves the input untouched', async () => {
   const doc = documentWith([card('a', { assetPath: 'a.png' })]);
   const before = JSON.stringify(doc);
