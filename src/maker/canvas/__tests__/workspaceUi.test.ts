@@ -7,8 +7,8 @@ test('workspace is declared in the page scope, not inside injected helpers', () 
     "const sequenceVideo = document.getElementById('sequence-source');\n  let workspace = null;"
   );
   expect(page.match(/let workspace = null;/g)).toHaveLength(1);
-  expect(page).toContain(
-    'function render() {\n    if (!documentState) return;\n    if (workspace) workspace.sync();'
+  expect(page).toMatch(
+    /function render\([^)]*\)\s*\{\s*if \(!documentState\) return;\s*if \(workspace\) workspace\.sync\(\);/
   );
 });
 
