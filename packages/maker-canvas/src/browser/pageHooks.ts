@@ -1,3 +1,5 @@
+import { CANVAS_MEDIA_LOADING_STYLES } from './mediaLoading.js';
+
 /*
  * Last patch stage of the editor page.
  *
@@ -196,7 +198,7 @@ function applyHostHookPatches(source: string): string {
       '      if (mine && theirs) { theirs.x = mine.x; theirs.y = mine.y; theirs.width = mine.width; theirs.height = mine.height; }',
       '    });',
       '    documentState = incoming;',
-      '    for (const node of documentState.nodes) if (node.assetPath && !media[node.assetPath]) void loadMedia(node.assetPath);',
+      '    for (const node of documentState.nodes) if (node.assetPath && !media[node.assetPath]) enqueueCanvasMedia(node);',
       '    if (options && options.saved) { if (keptViewport) keptViewport = Object.assign({}, next.viewport || keptViewport); savedKey = fileBaseline = layout(documentState); }',
       '    else if (wasClean) savedKey = layout(documentState);',
       '    Array.from(selected).forEach(function (id) { if (!documentState.nodes.some(function (node) { return node.id === id; })) selected.delete(id); });',
@@ -306,5 +308,171 @@ function applyHostHookPatches(source: string): string {
 }
 
 export function applyDocumentHookPatches(page: string): string {
-  return applyHostHookPatches(applySharedPrimitivePatches(page));
+  return applyMediaLoadingPatches(applyHostHookPatches(applySharedPrimitivePatches(page)));
+}
+
+/*
+ * Opening a canvas draws it at once; images arrive afterwards.
+ *
+ * - Hosts with store.prepareMedia (Web): the page prepares each path itself, four at a time,
+ *   cards visible on the board first (the order is recomputed at every pick, so panning or
+ *   zooming moves newly visible cards forward). A card is "ready" when prepareMedia resolves;
+ *   a rejection is a real read failure and shows the missing overlay.
+ * - Hosts without it (local console): media URLs are set at once and the browser loads them;
+ *   the loading look stays until the <img> load event, and only an error event means missing.
+ * - Content versions are read with one store.mediaVersions call after the images, instead of
+ *   one call per card before the first draw.
+ * - Image cards without a thumbhash get one from the first decoded image; it is saved through
+ *   the normal save (imageInfo is outside the content layout, so a pending-metadata counter
+ *   makes that one save happen).
+ */
+function applyMediaLoadingPatches(source: string): string {
+  let page = source;
+  page = replaceOnce(
+    page,
+    '</head>',
+    '<style>\n' + CANVAS_MEDIA_LOADING_STYLES + '\n</style>\n</head>'
+  );
+  page = replaceOnce(
+    page,
+    '  function mediaUrl(assetPath) {\n',
+    [
+      "  var CANVAS_BLANK_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';",
+      '  var mediaLoadToken = null; var mediaQueue = []; var mediaQueueNodes = new Map(); var mediaActive = 0; var mediaVersionsPending = false;',
+      '  var decodedMedia = new Set(); var thumbUrls = new Map(); var mediaRenderFrame = 0;',
+      '  var metadataSaveSeq = 0; var metadataSavedSeq = 0; var mediaQueueHold = false;',
+      '  function scheduleMediaRender() {',
+      '    if (mediaRenderFrame) return;',
+      '    mediaRenderFrame = requestAnimationFrame(function () { mediaRenderFrame = 0; render(); });',
+      '  }',
+      '  function enqueueCanvasMedia(node) {',
+      '    const path = node.assetPath;',
+      '    if (!path) return;',
+      "    if (!store.prepareMedia || node.type === 'model') { if (!media[path]) { missingMedia.delete(path); media[path] = mediaUrl(path); } return; }",
+      '    if (media[path] && !missingMedia.has(path)) return;',
+      '    const nodes = mediaQueueNodes.get(path);',
+      '    if (nodes) { nodes.push(node); return; }',
+      '    mediaQueueNodes.set(path, [node]); mediaQueue.push(path);',
+      '    if (!mediaQueueHold) pumpCanvasMedia();',
+      '  }',
+      '  function startCanvasMediaLoad(token) {',
+      '    mediaLoadToken = token; mediaQueue = []; mediaQueueNodes = new Map();',
+      '    mediaVersionsPending = Boolean(store.mediaVersions); metadataSavedSeq = metadataSaveSeq;',
+      // Queue everything before the first pick so visible cards really go first.
+      '    mediaQueueHold = true; try { if (documentState) documentState.nodes.forEach(function (node) { enqueueCanvasMedia(node); }); } finally { mediaQueueHold = false; }',
+      '    pumpCanvasMedia();',
+      '  }',
+      '  function takeCanvasMedia() {',
+      '    const current = documentState; let best = 0; let bestScore = Infinity;',
+      '    if (current) {',
+      '      const size = { width: board.clientWidth, height: board.clientHeight };',
+      '      mediaQueue.forEach(function (path, index) {',
+      '        let score = Infinity;',
+      '        (mediaQueueNodes.get(path) || []).forEach(function (node) { score = Math.min(score, canvasMediaPriority(node, current.viewport, size)); });',
+      '        if (score < bestScore) { bestScore = score; best = index; }',
+      '      });',
+      '    }',
+      '    const path = mediaQueue.splice(best, 1)[0];',
+      '    mediaQueueNodes.delete(path);',
+      '    return path;',
+      '  }',
+      '  function pumpCanvasMedia() {',
+      '    const token = mediaLoadToken;',
+      '    while (mediaActive < 4 && mediaQueue.length) {',
+      '      const path = takeCanvasMedia();',
+      '      mediaActive++;',
+      '      Promise.resolve().then(function () { return store.prepareMedia(path); }).then(function () {',
+      '        missingMedia.delete(path); media[path] = mediaUrl(path); if (!media[path]) missingMedia.add(path);',
+      '      }, function () { missingMedia.add(path); }).then(function () {',
+      '        mediaActive--;',
+      '        if (documentState && documentState.nodes.some(function (node) { return node.assetPath === path; })) scheduleMediaRender();',
+      '        pumpCanvasMedia();',
+      '      });',
+      '    }',
+      '    if (!mediaActive && !mediaQueue.length && mediaVersionsPending && token === mediaLoadToken) { mediaVersionsPending = false; void refreshOpenedMediaVersions(token); }',
+      '  }',
+      // One batched version read; per-path retries only so one unreadable file keeps the rest.
+      '  async function refreshOpenedMediaVersions(token) {',
+      '    const current = documentState;',
+      '    if (!current || !store.mediaVersions) return;',
+      "    const paths = []; current.nodes.forEach(function (node) { if (node.assetPath && node.type !== 'model' && paths.indexOf(node.assetPath) < 0) paths.push(node.assetPath); });",
+      '    if (!paths.length) return;',
+      "    let versions = {}; let failure = '';",
+      '    try { versions = (await store.mediaVersions(paths)) || {}; }',
+      '    catch (caught) {',
+      '      for (let index = 0; index < paths.length; index += 3) {',
+      '        const settled = await Promise.allSettled(paths.slice(index, index + 3).map(function (path) { return store.mediaVersions([path]); }));',
+      "        settled.forEach(function (result) { if (result.status === 'fulfilled') Object.assign(versions, result.value); else if (!failure) failure = (result.reason && result.reason.message) || String(result.reason); });",
+      '      }',
+      '    }',
+      '    if (token !== mediaLoadToken || current !== documentState) return;',
+      "    if (!failure && paths.some(function (path) { return !versions[path]; })) failure = '未取得素材内容版本，请刷新后重试。';",
+      '    current.nodes.forEach(function (node) {',
+      '      const version = node.assetPath && versions[node.assetPath];',
+      '      if (version && node.assetVersion && node.assetVersion.path === node.assetPath && node.assetVersion.version !== version) node.assetVersion = { path: node.assetPath, version: version };',
+      '    });',
+      '    paths.forEach(function (path) { if (versions[path] && media[path]) { const url = mediaUrl(path); if (url) media[path] = url; } });',
+      '    if (failure) setError(failure);',
+      '    render();',
+      '  }',
+      '  function canvasMediaLoading(node) { return Boolean(node.assetPath) && !media[node.assetPath] && !mediaMissing(node); }',
+      '  function markCanvasMediaLoading(img, node) {',
+      '    if (decodedMedia.has(node.assetPath)) return;',
+      "    img.classList.add('media-loading');",
+      '    const hash = node.imageInfo && node.imageInfo.thumbhash;',
+      '    if (!isCanvasThumbHash(hash)) return;',
+      "    let url = thumbUrls.get(hash); if (url === undefined) { url = canvasThumbHashDataUrl(hash) || ''; thumbUrls.set(hash, url); }",
+      "    if (url) img.style.setProperty('--media-thumb', 'url(\"' + url + '\")');",
+      '  }',
+      '  function canvasMediaDecoded(img, node) {',
+      '    const path = node.assetPath; decodedMedia.add(path);',
+      "    if (img.classList.contains('media-loading')) { img.classList.remove('media-loading'); img.style.removeProperty('--media-thumb'); img.classList.add('media-fade'); }",
+      "    if (host.readOnly || img.tagName !== 'IMG' || node.type !== 'image' || !node.imageInfo || node.imageInfo.thumbhash) return;",
+      '    setTimeout(function () {',
+      '      if (!documentState || documentState.nodes.indexOf(node) < 0 || !node.imageInfo || node.imageInfo.thumbhash) return;',
+      '      const hash = canvasThumbHashFromImage(img);',
+      '      if (!hash) return;',
+      '      documentState.nodes.forEach(function (item) { if (item.assetPath === path && item.imageInfo && !item.imageInfo.thumbhash) item.imageInfo.thumbhash = hash; });',
+      '      metadataSaveSeq++;',
+      '      markDirty();',
+      '    }, 0);',
+      '  }',
+      '  function mediaUrl(assetPath) {',
+      '',
+    ].join('\n')
+  );
+  page = replaceOnce(
+    page,
+    "  ['load', 'loadedmetadata'].forEach(function (name) { world.addEventListener(name, function (event) { const hit = mediaCard(event); if (hit && missingMedia.delete(hit.node.assetPath)) render(); }, true); });\n",
+    "  ['load', 'loadedmetadata'].forEach(function (name) { world.addEventListener(name, function (event) { const hit = mediaCard(event); if (hit && missingMedia.delete(hit.node.assetPath)) render(); }, true); });\n  world.addEventListener('load', function (event) { const hit = mediaCard(event); if (hit) canvasMediaDecoded(event.target, hit.node); }, true);\n"
+  );
+  page = replaceOnce(
+    page,
+    "      if (node.type === 'image' && node.assetPath && media[node.assetPath]) {\n        const img = document.createElement('img');\n        img.alt = node.title;\n        img.src = store.previewMediaUrl ? store.previewMediaUrl(node.assetPath) : media[node.assetPath];\n",
+    "      if (node.type === 'image' && node.assetPath && (media[node.assetPath] || canvasMediaLoading(node))) {\n        const img = document.createElement('img');\n        img.alt = node.title;\n        img.src = !media[node.assetPath] ? CANVAS_BLANK_IMAGE : store.previewMediaUrl ? store.previewMediaUrl(node.assetPath) : store.mediaUrl(node.assetPath) || media[node.assetPath];\n        markCanvasMediaLoading(img, node);\n"
+  );
+  // Draw as soon as the document is ready: no per-card waits, and before generation history.
+  // The early render may apply layout fixes, so "clean" is decided on arrival as before.
+  page = replaceOnce(
+    page,
+    "    for (const node of documentState.nodes) {\n      if (node.assetPath) await loadMedia(node.assetPath);\n      if (opening !== token) return;\n    }\n    setStatus(dirty() ? '未保存' : '已保存');\n    if (generationUi && !dirty()) await generationUi.restore().catch(function () {});\n    setError(dirty() ? '已恢复未保存编辑，请手动保存；版本冲突时请先保留草稿。' : '');\n",
+    "    startCanvasMediaLoad(token);\n    const cleanOnArrival = !dirty();\n    setStatus(cleanOnArrival ? '已保存' : '未保存');\n    render();\n    if (generationUi && cleanOnArrival) await generationUi.restore().catch(function () {});\n    setError(cleanOnArrival ? '' : '已恢复未保存编辑，请手动保存；版本冲突时请先保留草稿。');\n"
+  );
+  // imageInfo is outside the content layout; a pending thumbhash still needs one save.
+  page = replaceOnce(
+    page,
+    '    return Boolean(documentState) && layout(documentState) !== savedKey;\n',
+    "    return Boolean(documentState) && (layout(documentState) !== savedKey || (typeof metadataSaveSeq !== 'undefined' && metadataSaveSeq !== metadataSavedSeq));\n"
+  );
+  page = replaceOnce(
+    page,
+    "    if (typeof keptViewport !== 'undefined' && keptViewport) snapshot.viewport = Object.assign({}, keptViewport);\n    const submittedLayout = layout(snapshot);\n    if (submittedLayout === savedKey) {",
+    "    if (typeof keptViewport !== 'undefined' && keptViewport) snapshot.viewport = Object.assign({}, keptViewport);\n    const submittedLayout = layout(snapshot);\n    const metadataSubmitted = typeof metadataSaveSeq !== 'undefined' ? metadataSaveSeq : 0;\n    if (submittedLayout === savedKey && !(typeof metadataSaveSeq !== 'undefined' && metadataSubmitted !== metadataSavedSeq)) {"
+  );
+  page = replaceOnce(
+    page,
+    '      savedKey = fileBaseline = ack.savedKey;\n',
+    "      savedKey = fileBaseline = ack.savedKey;\n      if (typeof metadataSaveSeq !== 'undefined') metadataSavedSeq = Math.max(metadataSavedSeq, metadataSubmitted);\n"
+  );
+  return page;
 }

@@ -2,6 +2,8 @@ import { Script } from 'node:vm';
 import { getCanvasPageHtml } from '../page.js';
 import { canvasEditorLayout } from '../../../../packages/maker-canvas/src/browser/editorLifecycle.js';
 import { canvasGroupNodes } from '../../../../packages/maker-canvas/src/features/documentCommands.js';
+import { canvasMediaPriority } from '../../../../packages/maker-canvas/src/browser/mediaLoading.js';
+import { isCanvasThumbHash } from '../../../../packages/maker-canvas/src/features/thumbhash.js';
 import type { CanvasDocument } from '../../../../packages/maker-canvas/src/contracts.js';
 
 const html = getCanvasPageHtml();
@@ -316,4 +318,202 @@ test('the page group action and canvasGroupNodes give the same document', () => 
   pageGroup(join, ['section-1', 'c']);
   canvasGroupNodes(joinShared, ['section-1', 'c'], { createId: () => 'unused' });
   expect(joinShared).toEqual(join);
+});
+
+describe('opening draws first and fills images in afterwards', () => {
+  function mediaRuntime(store: Record<string, any>, nodes: any[], view = { x: 0, y: 0, scale: 1 }) {
+    const names = [
+      'mediaMissing',
+      'scheduleMediaRender',
+      'enqueueCanvasMedia',
+      'startCanvasMediaLoad',
+      'takeCanvasMedia',
+      'pumpCanvasMedia',
+      'refreshOpenedMediaVersions',
+      'canvasMediaLoading',
+      'markCanvasMediaLoading',
+      'canvasMediaDecoded',
+      'dirty',
+    ];
+    const start = script.indexOf('  var CANVAS_BLANK_IMAGE');
+    const vars = script.slice(start, script.indexOf('\n  function scheduleMediaRender', start));
+    const env = {
+      document: { id: 'canvas', viewport: view, nodes },
+      store,
+      render: jest.fn(),
+      markDirty: jest.fn(),
+      setError: jest.fn(),
+    };
+    const body = [
+      'let documentState = env.document; const store = env.store; const host = {}; const media = {};',
+      'const missingMedia = new Set(); const board = { clientWidth: 1000, clientHeight: 800 };',
+      "const MEDIA_CARD_TYPES = ['image', 'video-source', 'sequence', 'animation'];",
+      'const render = env.render; const markDirty = env.markDirty; const setError = env.setError;',
+      'let savedKey = "same"; function layout() { return "same"; }',
+      'function mediaUrl(path) { return store.mediaUrl(path); }',
+      'function requestAnimationFrame(run) { run(); return 1; }',
+      'function setTimeout(run) { run(); return 1; }',
+      'function canvasThumbHashDataUrl(hash) { return "data:thumb," + hash; }',
+      'function canvasThumbHashFromImage() { return "AAAAAAAAAA=="; }',
+      vars,
+      ...names.map(pageFunction),
+      'return { media, missingMedia, decodedMedia, get seq() { return metadataSaveSeq; }, setView(next) { documentState.viewport = next; },',
+      '  call: function (name) { return ({' +
+        names.map((name) => name + ': ' + name).join(', ') +
+        '})[name].apply(null, Array.prototype.slice.call(arguments, 1)); } };',
+    ].join('\n');
+    const api = new Script('(function (env) {' + body + '})').runInNewContext({
+      Promise,
+      Math,
+      Map,
+      Set,
+      Object,
+      Array,
+      Infinity,
+      String,
+      Boolean,
+      canvasMediaPriority,
+      isCanvasThumbHash,
+    })(env);
+    api.env = env;
+    return api;
+  }
+  const card = (id: string, x: number, extra: Record<string, unknown> = {}): any => ({
+    id,
+    type: 'image',
+    title: id,
+    x,
+    y: 0,
+    width: 200,
+    height: 150,
+    assetPath: 'assets/' + id + '.png',
+    ...extra,
+  });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  test('prepares visible cards first, four at a time, then reads versions once', async () => {
+    const waiting = new Map<string, { resolve(): void; reject(error: Error): void }>();
+    const store = {
+      prepareMedia: jest.fn(
+        (path: string) =>
+          new Promise<void>((resolve, reject) => waiting.set(path, { resolve, reject }))
+      ),
+      mediaUrl: (path: string) => 'blob:' + path,
+      mediaVersions: jest.fn(async (paths: string[]) =>
+        Object.fromEntries(paths.map((path) => [path, 'v-' + path]))
+      ),
+    };
+    // Cards 0-5 sit far to the right; cards "near" and "seen" are on the board.
+    const nodes = [0, 1, 2, 3, 4, 5].map((index) => card('far' + index, 5000 + index * 400));
+    nodes.push(card('seen', 100), card('near', 1300), card('right', 9000));
+    const page = mediaRuntime(store, nodes);
+    page.call('startCanvasMediaLoad', {});
+    await flush();
+    const order = () => store.prepareMedia.mock.calls.map(([path]) => path);
+    expect(order()).toEqual([
+      'assets/seen.png',
+      'assets/near.png',
+      'assets/far0.png',
+      'assets/far1.png',
+    ]);
+    // Before an image is ready its card is loading, not missing.
+    expect(page.call('canvasMediaLoading', nodes[0])).toBe(true);
+    expect(page.call('mediaMissing', nodes[0])).toBe(false);
+    // Panning to the far right moves those cards forward.
+    page.setView({ x: -8600, y: 0, scale: 1 });
+    waiting.get('assets/seen.png')!.resolve();
+    await flush();
+    expect(order()[4]).toBe('assets/right.png');
+    expect(page.media['assets/seen.png']).toBe('blob:assets/seen.png');
+    expect(page.env.render).toHaveBeenCalled();
+    waiting.get('assets/near.png')!.reject(Object.assign(new Error('404'), { status: 404 }));
+    await flush();
+    expect(page.call('mediaMissing', nodes[7])).toBe(true);
+    expect(page.call('canvasMediaLoading', nodes[7])).toBe(false);
+    expect(store.mediaVersions).not.toHaveBeenCalled();
+    for (let round = 0; round < 5; round++) {
+      for (const [path, entry] of waiting) if (path !== 'assets/near.png') entry.resolve();
+      await flush();
+    }
+    expect(store.prepareMedia).toHaveBeenCalledTimes(9);
+    expect(store.mediaVersions).toHaveBeenCalledTimes(1);
+    expect(store.mediaVersions.mock.calls[0][0]).toHaveLength(9);
+  });
+
+  test('without prepareMedia the URLs are set at once; one unreadable file keeps the other versions', async () => {
+    const store = {
+      mediaUrl: (path: string) => '/media?path=' + path,
+      mediaVersions: jest.fn(async (paths: string[]) => {
+        if (paths.includes('assets/gone.png')) throw new Error('Could not find assets/gone.png');
+        return Object.fromEntries(paths.map((path) => [path, 'v2']));
+      }),
+    };
+    const kept = card('kept', 0, { assetVersion: { path: 'assets/kept.png', version: 'v1' } });
+    const page = mediaRuntime(store, [kept, card('gone', 300)]);
+    page.call('startCanvasMediaLoad', {});
+    expect(page.media['assets/kept.png']).toBe('/media?path=assets/kept.png');
+    expect(page.media['assets/gone.png']).toBe('/media?path=assets/gone.png');
+    for (let round = 0; round < 4; round++) await flush();
+    expect(store.mediaVersions.mock.calls[0][0]).toEqual(['assets/kept.png', 'assets/gone.png']);
+    expect(kept.assetVersion).toEqual({ path: 'assets/kept.png', version: 'v2' });
+    expect(page.env.setError).toHaveBeenCalledWith('Could not find assets/gone.png');
+    // Not reported missing: only the browser's own load error marks a missing file here.
+    expect(page.call('mediaMissing', kept)).toBe(false);
+  });
+
+  test('loading look, fade-in and a one-off thumbhash that forces one save', () => {
+    const store = { mediaUrl: (path: string) => path };
+    const hashed = card('hashed', 0, {
+      imageInfo: { width: 320, height: 240, thumbhash: 'AAAAAAAAAA==' },
+    });
+    const plain = card('plain', 300, { imageInfo: { width: 320, height: 240 } });
+    const page = mediaRuntime(store, [hashed, plain]);
+    const element = () => {
+      const classes = new Set<string>();
+      const style = new Map<string, string>();
+      return {
+        tagName: 'IMG',
+        classList: {
+          add: (name: string) => classes.add(name),
+          remove: (name: string) => classes.delete(name),
+          contains: (name: string) => classes.has(name),
+        },
+        style: {
+          setProperty: (name: string, value: string) => style.set(name, value),
+          removeProperty: (name: string) => style.delete(name),
+        },
+        classes,
+        styles: style,
+      };
+    };
+    const first = element();
+    page.call('markCanvasMediaLoading', first, hashed);
+    expect([...first.classes]).toEqual(['media-loading']);
+    expect(first.styles.get('--media-thumb')).toBe('url("data:thumb,AAAAAAAAAA==")');
+    page.call('canvasMediaDecoded', first, hashed);
+    expect([...first.classes]).toEqual(['media-fade']);
+    expect(page.env.markDirty).not.toHaveBeenCalled();
+    // Later renders of a decoded image skip the loading look.
+    const again = element();
+    page.call('markCanvasMediaLoading', again, hashed);
+    expect(again.classes.size).toBe(0);
+    expect(page.call('dirty')).toBe(false);
+    page.call('canvasMediaDecoded', element(), plain);
+    expect(plain.imageInfo.thumbhash).toBe('AAAAAAAAAA==');
+    expect(page.seq).toBe(1);
+    expect(page.env.markDirty).toHaveBeenCalledTimes(1);
+    // imageInfo is outside the content layout, yet the page now counts as unsaved.
+    expect(page.call('dirty')).toBe(true);
+  });
+
+  test('the page saves a pending thumbhash even though the content layout is unchanged', () => {
+    expect(script).toContain(
+      "if (submittedLayout === savedKey && !(typeof metadataSaveSeq !== 'undefined' && metadataSubmitted !== metadataSavedSeq)) {"
+    );
+    expect(script).toContain(
+      '    startCanvasMediaLoad(token);\n    const cleanOnArrival = !dirty();'
+    );
+    expect(script).not.toContain('if (node.assetPath) await loadMedia(node.assetPath);');
+    expect(html).toContain('.card img.media-loading {');
+  });
 });

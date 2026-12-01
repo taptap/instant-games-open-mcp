@@ -63,6 +63,7 @@ import {
   uiArchiveFingerprint,
   type UiWorkflowArchive,
 } from './uiWorkflowArchive.js';
+import { isCanvasThumbHash } from '../../../packages/maker-canvas/src/features/thumbhash.js';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const RESOURCE_RELATIVE = new RegExp(
@@ -224,6 +225,23 @@ function sortCanvasContent(value: unknown): unknown {
       .map((key) => [key, sortCanvasContent((value as Record<string, unknown>)[key])])
   );
 }
+/** File dimensions, plus the page's blurred preview while the image keeps the same size. */
+function keepThumbhash(
+  info: CanvasImageInfo | undefined,
+  submitted: unknown
+): CanvasImageInfo | undefined {
+  const previous = submitted as Partial<CanvasImageInfo> | null | undefined;
+  if (
+    !info ||
+    !previous ||
+    previous.width !== info.width ||
+    previous.height !== info.height ||
+    !isCanvasThumbHash(previous.thumbhash)
+  )
+    return info;
+  return { width: info.width, height: info.height, thumbhash: previous.thumbhash };
+}
+
 export class MakerCanvasFiles {
   readonly root: string;
 
@@ -878,7 +896,8 @@ export class MakerCanvasFiles {
   async load(id: string): Promise<CanvasDocument> {
     const document = this.read(id, false);
     for (const node of document.nodes)
-      if (node.type === 'image' && node.assetPath) node.imageInfo = this.imageInfo(node.assetPath);
+      if (node.type === 'image' && node.assetPath)
+        node.imageInfo = keepThumbhash(this.imageInfo(node.assetPath), node.imageInfo);
     return document;
   }
 
@@ -1440,10 +1459,15 @@ export class MakerCanvasFiles {
     }
     const nodes = input.nodes.map((item) => this.parseNode(item));
     // Listing and selecting canvases only need document validation, not image file reads.
-    if (includeImageInfo)
-      for (const node of nodes)
-        if (node.type === 'image' && node.assetPath)
-          node.imageInfo = this.imageInfo(node.assetPath);
+    for (const [index, node] of nodes.entries()) {
+      if (node.type !== 'image' || !node.assetPath) continue;
+      const submitted = (input.nodes[index] as { imageInfo?: unknown } | null)?.imageInfo;
+      // Listing and selecting canvases only need document validation, not image file reads.
+      if (includeImageInfo)
+        node.imageInfo = keepThumbhash(this.imageInfo(node.assetPath), submitted);
+      else if (isCanvasThumbHash((submitted as { thumbhash?: unknown } | undefined)?.thumbhash))
+        node.imageInfo = keepThumbhash(submitted as CanvasImageInfo, submitted);
+    }
     const nodeIds = new Set<string>();
     for (const node of nodes) {
       if (nodeIds.has(node.id)) fail('画布节点标识重复。', 400, 'INVALID_DOCUMENT');

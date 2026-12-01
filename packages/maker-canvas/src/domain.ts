@@ -270,3 +270,10 @@ export type {
   CanvasDocumentMediaInput,
   CanvasDerivedTargetDecision,
 } from './features/documentCommands.js';
+
+export {
+  canvasThumbHashEncode,
+  canvasThumbHashDecode,
+  canvasThumbHashAspectRatio,
+  isCanvasThumbHash,
+} from './features/thumbhash.js';

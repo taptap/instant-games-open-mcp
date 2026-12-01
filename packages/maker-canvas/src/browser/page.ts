@@ -117,6 +117,17 @@ import { canvasModelGroup } from '../features/model3d.js';
 import { appendCanvasModelNode } from './model3d.js';
 import { applyDocumentHookPatches } from './pageHooks.js';
 import {
+  canvasThumbHashEncode,
+  canvasThumbHashDecode,
+  canvasThumbHashAspectRatio,
+  isCanvasThumbHash,
+} from '../features/thumbhash.js';
+import {
+  canvasThumbHashFromImage,
+  canvasThumbHashDataUrl,
+  canvasMediaPriority,
+} from './mediaLoading.js';
+import {
   executeDocumentCommand,
   canvasCommandInputFields,
   canvasDocumentCommandActions,
@@ -2452,6 +2463,13 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     canvasAppendSequence.toString(),
     canvasDocumentLayout.toString(),
     canvasAppendModelNode.toString(),
+    canvasThumbHashEncode.toString(),
+    canvasThumbHashDecode.toString(),
+    canvasThumbHashAspectRatio.toString(),
+    isCanvasThumbHash.toString(),
+    canvasThumbHashFromImage.toString(),
+    canvasThumbHashDataUrl.toString(),
+    canvasMediaPriority.toString(),
     validateResourceBundleStructure.toString(),
     encodeCanvasImage.toString(),
     deliverCanvasImage.toString(),
