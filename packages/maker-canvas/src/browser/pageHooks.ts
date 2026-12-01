@@ -192,6 +192,7 @@ function applyHostHookPatches(source: string): string {
       // The view is per person; a card being dragged or resized here keeps its local box.
       '    incoming.viewport = Object.assign({}, local.viewport);',
       '    const held = drag && drag.kind === "move" ? drag.positions.map(function (item) { return item.id; }) : drag && drag.kind === "resize" ? [drag.id] : [];',
+      '    if (options && options.saved && keptViewport) keptViewport = Object.assign({}, next.viewport || keptViewport);',
       '    const incomingLayout = layout(incoming);',
       '    held.forEach(function (id) {',
       '      const mine = local.nodes.find(function (node) { return node.id === id; });',
@@ -200,7 +201,7 @@ function applyHostHookPatches(source: string): string {
       '    });',
       '    documentState = incoming;',
       '    for (const node of documentState.nodes) if (node.assetPath && !media[node.assetPath]) enqueueCanvasMedia(node);',
-      '    if (options && options.saved) { if (keptViewport) keptViewport = Object.assign({}, next.viewport || keptViewport); savedKey = fileBaseline = layout(documentState); }',
+      '    if (options && options.saved) savedKey = fileBaseline = layout(documentState);',
       '    else if (wasClean) savedKey = layout(documentState);',
       '    Array.from(selected).forEach(function (id) { if (!documentState.nodes.some(function (node) { return node.id === id; })) selected.delete(id); });',
       '    hostSyncedLayout = incomingLayout;',

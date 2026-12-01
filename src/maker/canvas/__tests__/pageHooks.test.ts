@@ -261,6 +261,25 @@ test('applyExternalDocument keeps the clean or unsaved state, or adopts a saved 
   expect(dirty.state.fileBaseline).toBe(dirty.state.savedKey);
 });
 
+test('a saved external viewport does not echo back when the host keeps its own view', async () => {
+  const onDocumentChange = jest.fn();
+  const page = runtime({ persistViewport: false, onDocumentChange });
+  page.state.keptViewport = { x: 1, y: 2, scale: 1 };
+  page.state.savedKey = page.call('layout', page.state.documentState);
+  page.call('queueHostSync');
+  await page.tick();
+  onDocumentChange.mockClear();
+
+  const viewport = { x: 30, y: 40, scale: 3 };
+  page.call('applyExternalDocument', doc({ viewport }), { saved: true });
+  expect(page.state.keptViewport).toEqual(viewport);
+  expect(page.state.documentState.viewport).toEqual({ x: 10, y: 20, scale: 2 });
+
+  page.call('queueHostSync');
+  await page.tick();
+  expect(onDocumentChange).not.toHaveBeenCalled();
+});
+
 test('viewport reports and coordinate conversion', () => {
   const onViewportChange = jest.fn();
   const page = runtime({ onViewportChange });
