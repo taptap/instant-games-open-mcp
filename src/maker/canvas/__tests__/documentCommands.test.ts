@@ -325,9 +325,9 @@ test('runs in plain Node without any browser globals', () => {
     fs.writeFileSync(
       script,
       [
-        "import { executeDocumentCommand } from './domain.mjs';",
         "for (const name of ['window', 'document', 'localStorage', 'Image', 'HTMLCanvasElement', 'createImageBitmap'])",
-        "  if (name in globalThis) throw new Error('unexpected browser global ' + name);",
+        "  if (!Reflect.deleteProperty(globalThis, name)) throw new Error('cannot remove browser global ' + name);",
+        "const { executeDocumentCommand } = await import('./domain.mjs');",
         "const doc = { id: 'c', title: 't', revision: 1, viewport: { x: 0, y: 0, scale: 1 }, nodes: [], edges: [] };",
         "const base = { requestId: 'r', pageId: 'p', canvasId: 'c', revision: 1 };",
         "const added = await executeDocumentCommand(doc, { ...base, action: 'add-node', input: { type: 'note' } });",

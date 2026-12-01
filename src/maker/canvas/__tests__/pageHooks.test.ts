@@ -215,7 +215,7 @@ test('an injected history records before/after pairs and serves undo and redo', 
   expect(history.record).toHaveBeenCalledTimes(1);
 });
 
-test('applyExternalDocument keeps local view, selection and dragged boxes without echoing', async () => {
+test('applyExternalDocument keeps the local view and reports the held box once after release', async () => {
   const onDocumentChange = jest.fn();
   const page = runtime({ onDocumentChange });
   page.state.savedKey = page.call('layout', page.state.documentState);
@@ -234,11 +234,16 @@ test('applyExternalDocument keeps local view, selection and dragged boxes withou
   expect(shown.nodes[0]).toMatchObject({ title: 'renamed', x: 55 });
   expect([...page.state.selected]).toEqual(['a']);
   expect(page.render).toHaveBeenCalled();
-  page.state.drag = null;
-  await page.tick();
-  page.call('queueHostSync');
   await page.tick();
   expect(onDocumentChange).not.toHaveBeenCalled();
+  page.state.drag = null;
+  page.call('queueHostSync');
+  await page.tick();
+  expect(onDocumentChange).toHaveBeenCalledTimes(1);
+  expect(onDocumentChange.mock.calls[0][0].nodes[0]).toMatchObject({ title: 'renamed', x: 55 });
+  page.call('queueHostSync');
+  await page.tick();
+  expect(onDocumentChange).toHaveBeenCalledTimes(1);
 });
 
 test('applyExternalDocument keeps the clean or unsaved state, or adopts a saved baseline', () => {
@@ -340,6 +345,7 @@ describe('opening draws first and fills images in afterwards', () => {
       'markCanvasMediaLoading',
       'thumbhashKey',
       'attachThumbhash',
+      'scheduleThumbhashSave',
       'canvasMediaDecoded',
       'dirty',
     ];
@@ -761,7 +767,12 @@ describe('opening draws first and fills images in afterwards', () => {
 
 describe('mirror sync renders do not keep saving', () => {
   function decodeRuntime() {
-    const names = ['thumbhashKey', 'attachThumbhash', 'canvasMediaDecoded'];
+    const names = [
+      'thumbhashKey',
+      'attachThumbhash',
+      'scheduleThumbhashSave',
+      'canvasMediaDecoded',
+    ];
     const start = script.indexOf('  var CANVAS_BLANK_IMAGE');
     const vars = script.slice(start, script.indexOf('\n  function scheduleMediaRender', start));
     const cache = script.slice(
@@ -782,7 +793,7 @@ describe('mirror sync renders do not keep saving', () => {
       vars,
       cache,
       ...names.map(pageFunction),
-      'return { get seq() { return metadataSaveSeq; }, decode: canvasMediaDecoded, flush: function () { const due = Array.from(timers.values()); timers.clear(); due.forEach(function (run) { run(); }); } };',
+      'return { get seq() { return metadataSaveSeq; }, decode: canvasMediaDecoded, switchCanvas: function (id, nodes) { documentState = { id, nodes }; }, flush: function () { const due = Array.from(timers.values()); timers.clear(); due.forEach(function (run) { run(); }); } };',
     ].join('\n');
     const api = new Script('(function (env) {' + body + '})').runInNewContext({ Map, Set, Object })(
       env
@@ -812,6 +823,30 @@ describe('mirror sync renders do not keep saving', () => {
   });
   afterEach(() => {
     (globalThis as any).document = previous;
+  });
+
+  test('reopening a canvas schedules a save when a cached hash fills missing metadata', () => {
+    const { api, env } = decodeRuntime();
+    const node = {
+      id: 'image',
+      type: 'image',
+      assetPath: 'assets/image/a.png',
+      imageInfo: { width: 320, height: 240 },
+    };
+    const reopened = structuredClone(node);
+    env.nodes.push(node);
+    api.decode(image(320, 240), node);
+    api.switchCanvas('other', []);
+    api.flush();
+    expect(env.markDirty).not.toHaveBeenCalled();
+
+    api.switchCanvas('canvas', [reopened]);
+    api.decode(image(320, 240), reopened);
+    api.decode(image(320, 240), reopened);
+    api.flush();
+    expect(reopened.imageInfo).toMatchObject({ thumbhash: 'AAAAAAAAAA==' });
+    expect(env.computed).toHaveBeenCalledTimes(1);
+    expect(env.markDirty).toHaveBeenCalledTimes(1);
   });
 
   test('ten sync cycles over mirror cards save the thumbhash once and keep it', () => {
