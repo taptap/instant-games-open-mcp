@@ -162,6 +162,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   canStopWaiting(nodeId: string): boolean;
   stopWaiting(nodeId: string): void;
   hasUnsettledResult(nodeId: string): boolean;
+  /** Changes whenever composer-only view state does, so the page rebuilds instead of reusing it. */
+  composerViewKey(): number;
   recoverForRetry(
     nodeId: string,
     force?: boolean,
@@ -190,13 +192,20 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   // Texts appended this session, so results of an edited constraint are still stripped on return.
   const sentConstraints = new Set<string>([GAME_ASSET_CONSTRAINTS]);
   let constraintPopover: string | undefined;
+  // The page reuses a focused composer while its key is unchanged; this bumps that key.
+  let composerView = 0;
+  function setConstraintPopover(value: string | undefined): void {
+    if (constraintPopover === value) return;
+    constraintPopover = value;
+    composerView++;
+  }
   // Outside presses close it; otherwise it reopens whenever the same card is selected again.
   globalThis.document?.addEventListener?.(
     'pointerdown',
     (event: any) => {
       const target = event.target;
       if (constraintPopover && !target?.closest?.('.generation-asset-wrap'))
-        constraintPopover = undefined;
+        setConstraintPopover(undefined);
     },
     true
   );
@@ -1018,7 +1027,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
 
   function startGeneration(): void {
     // Sending commits the constraint choice, so the popover should not reopen with the result.
-    constraintPopover = undefined;
+    setConstraintPopover(undefined);
     options.onGenerateStart?.();
   }
   /** Web 素材规范 popover: per-card switch plus the canvas-wide editable constraint text. */
@@ -1073,7 +1082,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     panel.addEventListener('keydown', (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
-      constraintPopover = undefined;
+      setConstraintPopover(undefined);
       options.render();
     });
     panel.append(head, hint, text, reset);
@@ -2857,6 +2866,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
             };
             options.markDirty();
           }
+          composerView++;
           options.render();
         };
         const wrap = document.createElement('span');
@@ -2865,7 +2875,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         const pill = button(
           '素材规范',
           () => {
-            constraintPopover = open ? undefined : settingsKey;
+            setConstraintPopover(open ? undefined : settingsKey);
             options.render();
           },
           {
@@ -3754,6 +3764,9 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
             ['pending', 'running', 'unknown', 'canceled'].includes(attempt.status)
         )
       );
+    },
+    composerViewKey() {
+      return composerView;
     },
     isNodeBusy(nodeId: string) {
       return (

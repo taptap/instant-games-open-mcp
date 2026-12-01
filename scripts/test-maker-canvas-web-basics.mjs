@@ -4775,9 +4775,11 @@ try {
     const pill = panel.locator('.generation-asset-constraints');
     assert.equal(await pill.textContent(), '素材规范');
     assert.equal(await pill.getAttribute('aria-pressed'), 'true');
+    // Focus inside the composer makes the page reuse it; the popover must still open.
+    await panel.locator('textarea.generation-prompt').focus();
     await pill.click();
     const popover = panel.locator('.generation-asset-popover');
-    await popover.waitFor();
+    await popover.waitFor({ timeout: 2000 });
     assert.equal(
       await popover.locator('.generation-asset-hint').textContent(),
       '让结果单体完整、纯色背景，方便抠图和放进游戏'
@@ -4785,6 +4787,29 @@ try {
     assert.equal(await popover.getByRole('switch').getAttribute('aria-checked'), 'true');
     const text = popover.getByRole('textbox', { name: '素材规范内容' });
     assert.match(await text.inputValue(), /^游戏素材约束：/);
+    await pill.focus();
+    await page.keyboard.press('Enter');
+    await popover.waitFor({ state: 'detached', timeout: 2000 });
+    const waitForFocus = (selector) =>
+      page.waitForFunction((value) => document.activeElement?.matches(value), selector, {
+        timeout: 2000,
+      });
+    await waitForFocus('.generation-asset-constraints');
+    await page.keyboard.press('Enter');
+    await popover.waitFor({ timeout: 2000 });
+    await waitForFocus('.generation-asset-constraints');
+    await page.keyboard.press('Tab');
+    await waitForFocus('.generation-asset-switch');
+    await page.keyboard.press('Space');
+    await waitForFocus('.generation-asset-switch');
+    assert.equal(await popover.getByRole('switch').getAttribute('aria-checked'), 'false');
+    await page.keyboard.press('Space');
+    await waitForFocus('.generation-asset-switch');
+    assert.equal(await popover.getByRole('switch').getAttribute('aria-checked'), 'true');
+    await page.keyboard.press('Escape');
+    await popover.waitFor({ state: 'detached', timeout: 2000 });
+    await waitForFocus('.generation-asset-constraints');
+    await page.keyboard.press('Enter');
     assert.equal(await popover.getByRole('button', { name: '恢复默认' }).isDisabled(), true);
     await text.fill('只要一个主体，白色纯色背景');
     assert.equal((await current()).settings.assetConstraintText, '只要一个主体，白色纯色背景');
@@ -4816,6 +4841,9 @@ try {
     assert.match(await text.inputValue(), /^游戏素材约束：/);
     await popover.getByRole('switch').click();
     assert.equal(await pill.getAttribute('aria-pressed'), 'false');
+    assert.equal(await popover.getByRole('switch').getAttribute('aria-checked'), 'false');
+    await pill.click();
+    await popover.waitFor({ state: 'detached', timeout: 2000 });
     assert.deepEqual(errors, []);
     await page.close();
   });
@@ -5015,6 +5043,20 @@ try {
       slotId
     );
     await settle();
+    // The result lands while the card is still busy; its reused play controls must unlock after.
+    const play = card(slotId).locator('.web-video-play');
+    assert.equal(await play.isDisabled(), false, '生成完成后播放键可用');
+    assert.equal(await card(slotId).locator('.web-video-mute').isDisabled(), false);
+    await play.click();
+    await page.waitForFunction(
+      (id) => {
+        const video = document.querySelector('.card[data-id="' + id + '"] video');
+        return video && !video.paused && video.currentTime > 0;
+      },
+      slotId,
+      { timeout: 5000 }
+    );
+    await play.click();
     const [sent] = await page.evaluate(() => window.__canvasCalls.video);
     assert.deepEqual(
       {
