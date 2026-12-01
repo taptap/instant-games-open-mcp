@@ -678,6 +678,50 @@ describe('opening draws first and fills images in afterwards', () => {
     expect(script).toContain("else if (mediaMissing(node)) img.dataset.mediaFailed = '1';");
   });
 
+  test('keeps a known size label through placeholder and pending image redraws', () => {
+    const node = card('known', 0, {
+      width: 320,
+      height: 320,
+      imageInfo: { width: 1024, height: 1024, thumbhash: 'known-hash' },
+    });
+    const labels: { textContent?: string; hidden?: boolean }[] = [];
+    const listeners = new Map<string, () => void>();
+    const image = {
+      complete: false,
+      naturalWidth: 1,
+      naturalHeight: 1,
+      dataset: { mediaPlaceholder: '1' } as Record<string, string>,
+      addEventListener: (event: string, listener: () => void) => listeners.set(event, listener),
+    };
+    const target = {
+      querySelector: () => image,
+      append: (label: HTMLElement) => labels.push(label),
+    };
+    const original = globalThis.document;
+    const onSize = jest.fn();
+    globalThis.document = { createElement: () => ({}) } as unknown as Document;
+    try {
+      renderImageInfo(target as unknown as HTMLElement, undefined, node, onSize);
+      expect(listeners.size).toBe(0);
+      delete image.dataset.mediaPlaceholder;
+      renderImageInfo(target as unknown as HTMLElement, undefined, node, onSize);
+      expect(labels.map(({ textContent, hidden }) => [textContent, hidden])).toEqual([
+        ['实际尺寸：1024 × 1024 · 1:1', false],
+        ['实际尺寸：1024 × 1024 · 1:1', false],
+      ]);
+      expect(onSize).not.toHaveBeenCalled();
+      image.complete = true;
+      image.naturalWidth = image.naturalHeight = 1024;
+      listeners.get('load')!();
+      expect(node.imageInfo).toEqual({ width: 1024, height: 1024, thumbhash: 'known-hash' });
+      expect(onSize).toHaveBeenCalledTimes(1);
+      listeners.get('error')!();
+      expect(labels[1].hidden).toBe(true);
+    } finally {
+      globalThis.document = original;
+    }
+  });
+
   test('an img error after size observation starts prevents later metadata writes', () => {
     const node = card('broken', 0, { imageInfo: { width: 1024, height: 1024 } });
     const listeners = new Map<string, () => void>();
