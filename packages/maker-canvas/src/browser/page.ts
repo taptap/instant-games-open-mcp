@@ -115,6 +115,31 @@ import { canvasModelInput } from '../features/model3d.js';
 import { canvasModelIsCurrent } from '../features/model3d.js';
 import { canvasModelGroup } from '../features/model3d.js';
 import { appendCanvasModelNode } from './model3d.js';
+import { applyDocumentHookPatches } from './pageHooks.js';
+import {
+  executeDocumentCommand,
+  canvasCommandInputFields,
+  canvasDocumentCommandActions,
+  canvasNewNode,
+  canvasFallbackPlacement,
+  canvasDeleteNodes,
+  canvasDuplicateRefusal,
+  canvasDuplicateNodes,
+  canvasGroupNodes,
+  canvasConnectImages,
+  canvasConnectNodes,
+  canvasUnwireEdge,
+  canvasImageSlotTitle,
+  canvasPlaceImage,
+  canvasEnsureRecognitionNote,
+  canvasRecordAgentGeneration,
+  canvasDocumentSnapshot,
+  canvasReplaceDocument,
+  canvasMarkPlacement,
+  canvasAppendSequence,
+  canvasDocumentLayout,
+} from '../features/documentCommands.js';
+import { canvasAppendModelNode } from '../features/model3d.js';
 import { applyCanvasReferences } from '../features/automationReferences.js';
 import { prepareCanvasReferences } from '../features/automationReferences.js';
 import { canvasGenerationParameterChoices } from '../features/automationInfo.js';
@@ -2405,6 +2430,28 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     prepareCanvasNodeUpdatesWithValidation.toString(),
     canvasNodeGeometryValue.toString(),
     createCanvasAutomationUiWithHost.toString(),
+    executeDocumentCommand.toString(),
+    canvasCommandInputFields.toString(),
+    canvasDocumentCommandActions.toString(),
+    canvasNewNode.toString(),
+    canvasFallbackPlacement.toString(),
+    canvasDeleteNodes.toString(),
+    canvasDuplicateRefusal.toString(),
+    canvasDuplicateNodes.toString(),
+    canvasGroupNodes.toString(),
+    canvasConnectImages.toString(),
+    canvasConnectNodes.toString(),
+    canvasUnwireEdge.toString(),
+    canvasImageSlotTitle.toString(),
+    canvasPlaceImage.toString(),
+    canvasEnsureRecognitionNote.toString(),
+    canvasRecordAgentGeneration.toString(),
+    canvasDocumentSnapshot.toString(),
+    canvasReplaceDocument.toString(),
+    canvasMarkPlacement.toString(),
+    canvasAppendSequence.toString(),
+    canvasDocumentLayout.toString(),
+    canvasAppendModelNode.toString(),
     validateResourceBundleStructure.toString(),
     encodeCanvasImage.toString(),
     deliverCanvasImage.toString(),
@@ -5109,6 +5156,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     '    const restored = restoreCanvasEditorDraft(loaded, recovered);\n    sequenceUi.clear();',
     '    if (preloaded && (dirty() || saveConflict || peerReason || hostEditBlocked())) return;\n    const restored = restoreCanvasEditorDraft(loaded, recovered);\n    sequenceUi.clear();'
   );
+  // Must stay last: it patches the final text of the functions above.
+  page = applyDocumentHookPatches(page);
   page = page.replace('/*__HELPERS__*/', () => helperSource);
   return page.replace(
     '<title data-maker-canvas="maker-canvas-page">创作画布</title>',

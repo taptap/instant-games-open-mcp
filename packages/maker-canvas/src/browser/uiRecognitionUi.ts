@@ -20,6 +20,7 @@ import { openUiBboxPreview } from '../browser/uiBboxPreview.js';
 import { hasImageFeature } from '../features/imageFeatures.js';
 import { selectedUiAtlasPlan } from '../features/uiAssetBindings.js';
 import { renderCanvasCardStatus } from './cardStatus.js';
+import { canvasEnsureRecognitionNote } from '../features/documentCommands.js';
 
 export async function drawUiRecognition(
   source: Blob,
@@ -150,20 +151,7 @@ export function createUiRecognitionUiWithHost(options: {
     options.changed();
   }
   function ensureNote(source: CanvasNode) {
-    const current = options.current()!;
-    if (current.nodes.some((node) => node.uiRecognitionSourceId === source.id)) return;
-    if (current.nodes.length >= 400) throw new Error('画布卡片已达到容量限制。');
-    current.nodes.push({
-      id: crypto.randomUUID(),
-      type: 'note',
-      title: '识图元素清单',
-      x: source.x,
-      y: source.y + source.height + 32,
-      width: Math.max(360, source.width),
-      height: 300,
-      sectionId: source.sectionId,
-      uiRecognitionSourceId: source.id,
-    });
+    canvasEnsureRecognitionNote(options.current()!, source, crypto.randomUUID());
   }
   async function recognize(
     source: CanvasNode,

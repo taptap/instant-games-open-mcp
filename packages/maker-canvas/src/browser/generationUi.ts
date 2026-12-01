@@ -122,6 +122,11 @@ export interface CanvasGenerationUiOptions {
   setError(message: string, level?: 'info' | 'warning' | 'error'): void;
   log?(message: string, level: 'info' | 'warning' | 'error', canvasId?: string): void;
   createId(): string;
+  /**
+   * Optional: id for a new result card of this attempt (e.g. derived from the attempt id, so two
+   * pages filling the same result create the same card). Ignored when that id is already used.
+   */
+  resultNodeId?(attemptId: string): string;
   resolveTarget?(
     sourceId: string,
     type: 'image' | 'video',
@@ -195,6 +200,14 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     },
     true
   );
+
+  /** Host-chosen id for a new result card; falls back to a fresh id when absent or taken. */
+  function newResultNodeId(attemptId: string): string {
+    const chosen = options.resultNodeId?.(attemptId);
+    if (chosen && !options.getDocument()?.nodes.some((node: any) => node.id === chosen))
+      return chosen;
+    return options.createId();
+  }
 
   /** The canvas-level edited text wins; blank or absent falls back to the built-in block. */
   function constraintText(): string {
@@ -1205,7 +1218,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       if (targetNode && targetNode.assetPath && !replace) return false;
       if (persist) options.remember();
       const point = options.nextPlacement('image');
-      const resultNodeId = targetNode?.id || options.createId();
+      const resultNodeId = targetNode?.id || newResultNodeId(attempt.id);
       const sourceImageIds = (
         attempt.sourceImageIds?.length
           ? attempt.sourceImageIds
@@ -1341,7 +1354,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
               (node.type === 'video' || node.type === 'video-source')
           )
         : undefined;
-      const videoId = resultNode?.id || options.createId();
+      const videoId = resultNode?.id || newResultNodeId(attempt.id);
       if (persist) options.remember();
       if (resultNode) {
         if (resultNode.type === 'video') {

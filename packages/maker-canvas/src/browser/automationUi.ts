@@ -5,7 +5,6 @@ import type { prepareCanvasNodeUpdatesWithValidation } from '../features/automat
 import type { CanvasDocument, CanvasEdge, CanvasNode } from '../contracts.js';
 import {
   canvasAutomationSnapshot,
-  canvasNodeGeometryValue,
   validateCanvasCommandStructure,
 } from '../features/automation.js';
 import { invalidateCanvasDependents } from '../features/templateWorkflow.js';
@@ -14,7 +13,6 @@ import {
   uiRecognitionSource,
   selectedUiRecognition,
 } from '../features/uiRecognition.js';
-import { selectCanvasSnapshot } from '../features/automationInfo.js';
 import {
   applyCanvasReferences,
   prepareCanvasReferences,
@@ -23,8 +21,12 @@ import {
 import type { createCanvasGroupQueue } from './groupQueue.js';
 import { canvasModelGroup } from '../features/model3d.js';
 import { syncUiBboxWorkflow } from './uiBboxWorkflow.js';
-import { canvasMarkFromInput } from '../core/marks.js';
-import { snapshotCanvasSource } from '../core/dependencies.js';
+import {
+  canvasCommandInputFields,
+  canvasDocumentCommandActions,
+  executeDocumentCommand,
+  type CanvasDocumentCommandAction,
+} from '../features/documentCommands.js';
 import { canvasEditorLayout } from './editorLifecycle.js';
 
 export function createCanvasAutomationUiWithHost(options: {
@@ -152,98 +154,10 @@ export function createCanvasAutomationUiWithHost(options: {
       throw error;
     }
   }
-  function ids(input: Record<string, unknown>, current: CanvasDocument): string[] {
-    if (
-      !Array.isArray(input.ids) ||
-      !input.ids.length ||
-      input.ids.length > 400 ||
-      input.ids.some((id) => typeof id !== 'string')
-    )
-      throw invalid('ids 必须是当前画布中存在的卡片 ID。');
-    if (input.ids.some((id) => !current.nodes.some((node) => node.id === id)))
-      throw coded('NOT_FOUND', 'ids 必须是当前画布中存在的卡片 ID。');
-    return [...new Set(input.ids)] as string[];
-  }
   function node(id: unknown, current: CanvasDocument): CanvasNode {
     const result = current.nodes.find((node) => node.id === id);
     if (!result) throw coded('NOT_FOUND', '卡片或分组不存在。');
     return result;
-  }
-  /** Defaults kind/title before host validation; any Unicode file name is fine, structure is not. */
-  function importInput(input: Record<string, unknown>): Record<string, unknown> {
-    const kind = input.kind === undefined ? 'image' : input.kind;
-    if (kind !== 'image' && kind !== 'video') throw invalid('kind 只能是 image 或 video。');
-    const path = input.assetPath;
-    const segments = typeof path === 'string' ? path.split('/') : [];
-    const extensions = kind === 'image' ? /\.(png|jpe?g|webp)$/i : /\.(mp4|mov|webm)$/i;
-    if (
-      typeof path !== 'string' ||
-      !path ||
-      path.length > 500 ||
-      /[\\\0]/.test(path) ||
-      segments.some((segment) => !segment || segment === '.' || segment === '..') ||
-      !extensions.test(path)
-    )
-      throw invalid(
-        kind === 'image'
-          ? 'assetPath 必须是当前项目内的 PNG/JPEG/WebP 相对路径；视频请传 kind: video。'
-          : 'assetPath 必须是当前项目内的 MP4/MOV/WebM 相对路径。'
-      );
-    if (
-      input.title !== undefined &&
-      (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 80)
-    )
-      throw invalid('title 必须为 1～80 字符；省略时使用文件名。');
-    const title =
-      input.title ?? (segments[segments.length - 1].replace(/\.[^.]+$/, '') || '图片').slice(0, 80);
-    if (
-      input.frameSetInfo !== undefined &&
-      (kind !== 'image' || input.prompt !== undefined || input.sourceId !== undefined)
-    )
-      throw invalid('动画图集不能与视频、prompt 或 sourceId 混用。');
-    return {
-      assetPath: path,
-      kind,
-      title,
-      ...(input.frameSetInfo === undefined ? {} : { frameSetInfo: input.frameSetInfo }),
-      ...(input.targetId === undefined ? {} : { targetId: input.targetId }),
-    };
-  }
-  /** Same generation shape the page writes, so Web treats the card as an AI slot with this prompt. */
-  function recordAgentGeneration(current: CanvasDocument, target: CanvasNode, prompt: string) {
-    const sources: CanvasNode[] = [];
-    for (const edge of current.edges) {
-      const source = current.nodes.find((item) => item.id === edge.from);
-      if (
-        edge.to === target.id &&
-        edge.kind === 'image-variant' &&
-        source?.type === 'image' &&
-        source.assetPath &&
-        !sources.includes(source)
-      )
-        sources.push(source);
-    }
-    delete target.generationDraft;
-    target.generation = {
-      prompt,
-      referenceImagePaths: [],
-      parameters: {},
-      operation: sources.length ? 'variant' : 'generate',
-      origin: 'agent',
-      ...(sources.length
-        ? { sourceImageId: sources[0].id, sourceImageIds: sources.map((item) => item.id) }
-        : {}),
-    };
-    // Snapshots pin the current sources so the result is not reported stale right away.
-    const snapshots = sources.map((item) => snapshotCanvasSource(item)!);
-    if (snapshots.length) {
-      target.sourceSnapshot = snapshots[0];
-      target.sourceSnapshots = snapshots;
-      if (!target.referenceInput) target.referenceInput = { includeSelf: false };
-    } else {
-      delete target.sourceSnapshot;
-      delete target.sourceSnapshots;
-    }
   }
   async function execute(value: CanvasCommand): Promise<unknown> {
     const command = validated(() => validateCanvasCommandStructure(value));
@@ -251,52 +165,8 @@ export function createCanvasAutomationUiWithHost(options: {
     if (!current || command.canvasId !== current.id)
       throw coded('NOT_FOUND', '当前画布已变化，请重新 inspect。');
     const input = command.input;
-    const fields: Record<string, string[]> = {
-      inspect: ['id'],
-      save: [],
-      'recognize-ui': ['id', 'recover', 'attemptId'],
-      create: ['title'],
-      open: ['id'],
-      rename: ['title'],
-      'add-template': ['id'],
-      'add-node': [
-        'type',
-        'sourceId',
-        'shape',
-        'x',
-        'y',
-        'width',
-        'height',
-        'color',
-        'stroke',
-        'point',
-        'direction',
-        'from',
-        'to',
-      ],
-      'sync-ui-batches': ['id', 'artText', 'background'],
-      'update-nodes': ['nodes'],
-      'delete-nodes': ['ids'],
-      duplicate: ['ids'],
-      group: ['ids'],
-      connect: ['from', 'to'],
-      disconnect: ['edgeId'],
-      run: ['id', 'recognition', 'artText', 'background'],
-      'retry-changed-image': ['id'],
-      'confirm-model': ['id', 'reviewId'],
-      'preview-model': ['id'],
-      'preview-image-assets': ['id', 'grid', 'cut'],
-      'confirm-image-assets': ['id', 'reviewId'],
-      stop: ['id'],
-      query: ['id'],
-      import: ['assetPath', 'kind', 'title', 'prompt', 'sourceId', 'frameSetInfo', 'targetId'],
-      export: ['id', 'format', 'loop'],
-      'set-references': ['id', 'sourceIds', 'includeSelf'],
-      undo: [],
-      redo: [],
-      'fill-slot': ['id', 'assetPath', 'prompt'],
-      'replace-image': ['id', 'assetPath', 'prompt'],
-    };
+    const fields = canvasCommandInputFields();
+    const documentActions = canvasDocumentCommandActions();
     for (const key of Object.keys(input))
       if (!fields[command.action].includes(key)) throw invalid('不支持的 input 字段：' + key);
     if (
@@ -316,14 +186,9 @@ export function createCanvasAutomationUiWithHost(options: {
         !/^[a-f0-9-]{36}$/i.test(input.attemptId))
     )
       throw invalid('attemptId 必须为原识图请求编号，并同时传入 recover: true。');
-    if (command.action === 'inspect') {
-      if (input.id !== undefined && typeof input.id !== 'string')
-        throw invalid('id 必须是卡片或分组标识。');
-      const live = snapshot();
-      if (input.id !== undefined && !live.nodes.some((item: CanvasNode) => item.id === input.id))
-        throw coded('NOT_FOUND', '卡片或分组不存在：' + input.id);
-      return selectCanvasSnapshot(live, input.id as string | undefined);
-    }
+    if (command.action === 'inspect')
+      return (await executeDocumentCommand(current, command, { snapshot: () => snapshot() }))
+        .result;
     if (command.action === 'stop') {
       const target = node(input.id, current);
       if (target.type === 'section') {
@@ -629,7 +494,34 @@ export function createCanvasAutomationUiWithHost(options: {
     const wasInert = document.body.inert;
     document.body.inert = true;
     try {
-      if (command.action === 'export') {
+      if (documentActions.includes(command.action as CanvasDocumentCommandAction)) {
+        await executeDocumentCommand(current, command, {
+          nodeBlocked: options.nodeBlocked,
+          checkRecognition: options.checkRecognition,
+          prepareNodeUpdates: options.prepareNodeUpdates,
+          page: {
+            remember: options.remember,
+            changed: options.changed,
+            select: options.select,
+            selected: options.selected,
+            error: options.error,
+            resetDraft: options.resetDraft,
+            current: options.current,
+            add: options.add,
+            placeMark: options.placeMark,
+            addDerived: options.addDerived,
+            importAsset: options.importAsset,
+            deleteSelected: options.deleteSelected,
+            duplicate: options.duplicate,
+            group: options.group,
+            connect: options.connect,
+            fillSlot: options.fillSlot,
+            replaceImage: options.replaceImage,
+            disconnect: options.disconnect,
+            ensureRecognitionNote: options.ensureRecognitionNote,
+          },
+        });
+      } else if (command.action === 'export') {
         const target = node(input.id, current);
         if (options.nodeBlocked(target.id)) throw invalid('此卡片存在待确认任务或草稿，请先处理。');
         if (
@@ -638,63 +530,6 @@ export function createCanvasAutomationUiWithHost(options: {
         )
           throw invalid('请选择导出 format，loop 必须为布尔值。');
         return await options.exportAsset(command, target);
-      } else if (command.action === 'import') {
-        if (input.targetId !== undefined) {
-          if (
-            typeof input.targetId !== 'string' ||
-            input.sourceId !== undefined ||
-            input.prompt !== undefined
-          )
-            throw invalid('targetId 只能用于独立导入动画或视频，不能与 sourceId 或 prompt 混用。');
-          const target = node(input.targetId, current);
-          if (
-            !['animation', 'video-source'].includes(target.type) ||
-            options.nodeBlocked(target.id)
-          )
-            throw invalid('目标不是独立导入动画/视频，或存在未确认任务和草稿。');
-        } else if (current.nodes.length >= 400) throw invalid('画布卡片已达到容量限制。');
-        const asset = importInput(input);
-        const source = input.sourceId === undefined ? undefined : node(input.sourceId, current);
-        if (source) {
-          if (asset.kind !== 'image' || source.type !== 'image' || !source.assetPath)
-            throw invalid('sourceId 必须是已有素材的图片，且只能用于导入图片。');
-          if (options.nodeBlocked(source.id)) throw invalid('来源图片尚未就绪。');
-          if (current.edges.length >= 799) throw invalid('画布连线已达到容量限制。');
-        }
-        if (input.prompt !== undefined && asset.kind !== 'image')
-          throw invalid('prompt 只能用于导入图片。');
-        const before = new Set(current.nodes.map((item) => item.id));
-        await options.importAsset(asset);
-        const created = current.nodes.find((item) => !before.has(item.id));
-        if (created && source) {
-          // Same placement rule as the page's linked slot: right of the source, below any overlap.
-          const gap = 48;
-          created.x = source.x + source.width + gap;
-          created.y = source.y;
-          for (
-            let tries = 0;
-            tries < 20 &&
-            current.nodes.some(
-              (item) =>
-                item !== created &&
-                item.type !== 'section' &&
-                created.x < item.x + item.width + 24 &&
-                item.x < created.x + created.width + 24 &&
-                created.y < item.y + item.height + 24 &&
-                item.y < created.y + created.height + 24
-            );
-            tries++
-          )
-            created.y += created.height + 32;
-          current.edges.push({
-            id: crypto.randomUUID(),
-            from: source.id,
-            to: created.id,
-            kind: 'image-variant',
-          });
-        }
-        if (created && typeof input.prompt === 'string')
-          recordAgentGeneration(current, created, input.prompt);
       } else if (command.action === 'set-references') {
         if (typeof input.id === 'string') node(input.id, current);
         if (Array.isArray(input.sourceIds))
@@ -758,187 +593,12 @@ export function createCanvasAutomationUiWithHost(options: {
         current.edges = next.edges;
         options.select(created.length ? created : [target.id]);
         options.changed();
-      } else if (command.action === 'add-node') {
-        if (
-          ![
-            'image',
-            'video',
-            'note',
-            'mark',
-            'sequence',
-            'animation',
-            'model-views',
-            'model',
-          ].includes(String(input.type))
-        )
-          throw invalid('不支持的卡片类型，请查询 capabilities。');
-        if (current.nodes.length >= 400) throw invalid('画布卡片已达到容量限制。');
-        if (input.type === 'mark') {
-          if (input.sourceId !== undefined) throw invalid('标注不接受 sourceId。');
-          const placed =
-            input.x === undefined && input.y === undefined
-              ? options.placeMark?.(String(input.shape))
-              : undefined;
-          const node = validated(() =>
-            canvasMarkFromInput(
-              {
-                ...input,
-                ...(placed
-                  ? {
-                      x: placed.x,
-                      y: placed.y,
-                      width: input.width === undefined ? placed.width : input.width,
-                      height: input.height === undefined ? placed.height : input.height,
-                    }
-                  : {}),
-              },
-              crypto.randomUUID()
-            )
-          );
-          options.remember();
-          current.nodes.push(node);
-          options.select([node.id]);
-          options.changed();
-        } else {
-          const layout: Partial<Pick<CanvasNode, 'x' | 'y' | 'width' | 'height'>> = {};
-          for (const key of Object.keys(input)) {
-            if (key === 'x' || key === 'y' || key === 'width' || key === 'height')
-              layout[key] = validated(() =>
-                canvasNodeGeometryValue(input.type as CanvasNode['type'], key, input[key])
-              );
-            else if (key !== 'type' && key !== 'sourceId')
-              throw invalid(key + ' 仅适用于标注卡片。');
-          }
-          if (input.type === 'model' || input.type === 'model-views') {
-            const source = node(input.sourceId, current);
-            if (options.nodeBlocked(source.id)) throw invalid('来源卡片正在执行，请稍后创建。');
-            options.addDerived(input.type, source.id);
-          } else if (input.type === 'sequence' || input.type === 'animation') {
-            const source = node(input.sourceId, current);
-            if (
-              options.nodeBlocked(source.id) ||
-              source.templatePending ||
-              !source.assetPath ||
-              source.type !== (input.type === 'sequence' ? 'video-source' : 'sequence')
-            )
-              throw invalid('派生卡片需要已就绪且类型匹配的来源。');
-            options.addDerived(input.type, source.id);
-            if (options.error()) throw new Error(options.error());
-          } else {
-            if (input.sourceId !== undefined) throw invalid('此卡片不接受 sourceId。');
-            options.add(String(input.type));
-          }
-          if (options.error()) throw new Error(options.error());
-          const created = node(options.selected()[0], current);
-          Object.assign(created, layout);
-          options.changed();
-        }
-      } else if (command.action === 'update-nodes') {
-        const updates = validated(() => options.prepareNodeUpdates(current, input));
-        if (updates.some(({ node }) => options.nodeBlocked(node.id)))
-          throw invalid('卡片任务尚未确认或存在未保存草稿，请先处理原任务。');
-        const recognized = updates.filter(
-          ({ node: next }) =>
-            next.uiRecognition?.selectedId !== node(next.id, current).uiRecognition?.selectedId
-        );
-        for (const { node: next } of recognized) {
-          if (!options.checkRecognition || !options.ensureRecognitionNote)
-            throw invalid('请刷新画布后写入识图清单。');
-          await options.checkRecognition(next);
-        }
-        options.remember();
-        for (const update of updates) {
-          const target = node(update.node.id, current);
-          const previousRecognitionIds = new Set(
-            target.uiRecognition?.results.map((item) => item.id)
-          );
-          const previousDuration = target.workDurationMs || 0;
-          if (update.node.uiRecognition)
-            setUiRecognitionMode(current, target, update.node.uiRecognition.enabled);
-          Object.assign(target, update.node);
-          if (recognized.includes(update)) {
-            delete target.templatePending;
-            options.ensureRecognitionNote!(target);
-            const result = target.uiRecognition?.results.find(
-              (item) => item.id === target.uiRecognition?.selectedId
-            );
-            if (result && result.durationMs > 0 && !previousRecognitionIds.has(result.id)) {
-              target.workDurationMs = previousDuration + result.durationMs;
-              const group = current.nodes.find((item) => item.id === target.sectionId);
-              if (group?.workTimingOpen)
-                group.workDurationMs = (group.workDurationMs || 0) + result.durationMs;
-            }
-          }
-          if (update.contentChanged) {
-            options.resetDraft(target.id);
-            invalidateCanvasDependents(current, target.id);
-          }
-        }
-        options.changed();
-      } else if (['delete-nodes', 'duplicate', 'group'].includes(command.action)) {
-        const selected = ids(input, current);
-        if (selected.some(options.nodeBlocked)) throw invalid('选中卡片存在未确认任务或草稿。');
-        options.select(selected);
-        if (command.action === 'delete-nodes') options.deleteSelected();
-        else if (command.action === 'duplicate') options.duplicate();
-        else options.group();
-        if (options.error()) throw new Error(options.error());
-      } else if (command.action === 'connect') {
-        const from = node(input.from, current);
-        const to = node(input.to, current);
-        if (options.nodeBlocked(from.id) || options.nodeBlocked(to.id))
-          throw invalid('引用卡片尚未就绪。');
-        options.connect(from.id, to.id);
-        if (options.error()) throw invalid(options.error());
       } else if (command.action === 'undo' || command.action === 'redo') {
         if (!options.undo || !options.redo) throw invalid('当前宿主未接入撤销/重做。');
         const applied = command.action === 'undo' ? options.undo() : options.redo();
         if (options.error()) throw new Error(options.error());
         if (!applied)
           throw invalid(command.action === 'undo' ? '没有可撤销的修改。' : '没有可重做的修改。');
-      } else if (command.action === 'fill-slot' || command.action === 'replace-image') {
-        const fill = command.action === 'fill-slot';
-        const target = node(input.id, current);
-        if (typeof input.assetPath !== 'string' || !input.assetPath || input.assetPath.length > 500)
-          throw invalid('assetPath 必须是当前项目内的图片路径。');
-        if (target.type !== 'image')
-          throw invalid(fill ? '只能回填空图片槽。' : 'replace-image 只能替换图片卡。');
-        if (fill && target.assetPath)
-          throw invalid('只能回填空图片槽；已有图片请用 replace-image 原位替换。');
-        if (!fill && !target.assetPath) throw invalid('空图片槽请用 fill-slot 回填。');
-        if (options.nodeBlocked(target.id))
-          throw invalid('图片卡存在生成中或未确认的任务，请先处理原任务。');
-        const apply = fill ? options.fillSlot : options.replaceImage;
-        if (!apply) throw invalid('当前宿主未接入图片原位回填。');
-        await apply(target.id, input.assetPath);
-        // A supplied result completes this step; only its consumers need regeneration.
-        delete target.templatePending;
-        if (typeof input.prompt === 'string') recordAgentGeneration(current, target, input.prompt);
-        options.resetDraft(target.id);
-        invalidateCanvasDependents(current, target.id);
-        options.select([target.id]);
-        options.changed();
-      } else if (command.action === 'disconnect') {
-        if (typeof input.edgeId !== 'string') throw invalid('edgeId 必须是连线 ID。');
-        const edge = current.edges.find((edge) => edge.id === input.edgeId);
-        if (!edge) throw coded('NOT_FOUND', '引用连线不存在。');
-        if (options.nodeBlocked(edge.from) || options.nodeBlocked(edge.to))
-          throw invalid('引用卡片尚未就绪。');
-        if (!['first-frame', 'image-variant', 'workflow-step'].includes(edge.kind))
-          throw invalid('首版仅支持移除图片参考连线，派生产物来源请保留。');
-        if (options.disconnect) {
-          const reason = options.disconnect(edge);
-          if (reason) throw invalid(reason);
-        } else {
-          options.remember();
-          current.edges = current.edges.filter((item) => item !== edge);
-          if (edge.kind !== 'workflow-step') {
-            const target = node(edge.to, current);
-            if (target.sectionId) target.templatePending = true;
-            invalidateCanvasDependents(current, edge.to);
-          }
-        }
-        options.changed();
       }
       options.render();
       if (!(await options.save()))

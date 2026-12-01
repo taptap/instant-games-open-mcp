@@ -1,0 +1,310 @@
+/*
+ * Last patch stage of the editor page.
+ *
+ * 1. The page's own edit functions call the shared document primitives in
+ *    features/documentCommands.ts, so buttons, automation commands and hosts without a page
+ *    (executeDocumentCommand) share one implementation.
+ * 2. Optional host hooks for multi-user hosts (CanvasPageHost.onDocumentChange, history,
+ *    nodeIdFor, onViewportChange, persistViewport and the editor handle's
+ *    applyExternalDocument / worldToScreen / screenToWorld). Every hook is inert when the host
+ *    does not provide it, so the local console page behaves exactly as before.
+ *
+ * Searches run against the fully patched page, so this stage must stay last.
+ */
+
+function replaceOnce(page: string, search: string, replacement: string): string {
+  const first = page.indexOf(search);
+  if (first < 0 || page.indexOf(search, first + search.length) >= 0)
+    throw new Error('Canvas page hook patch is out of sync: ' + search.slice(0, 96));
+  return page.slice(0, first) + replacement + page.slice(first + search.length);
+}
+
+/** Replaces [start, end) where both markers are unique; `end` itself stays. */
+function replaceBetween(page: string, start: string, end: string, replacement: string): string {
+  const from = page.indexOf(start);
+  if (from < 0 || page.indexOf(start, from + start.length) >= 0)
+    throw new Error('Canvas page hook patch is out of sync: ' + start.slice(0, 96));
+  const to = page.indexOf(end, from);
+  if (to < 0) throw new Error('Canvas page hook patch is out of sync: ' + end.slice(0, 96));
+  return page.slice(0, from) + replacement + page.slice(to);
+}
+
+const NEW_ID = 'function () { return crypto.randomUUID(); }';
+
+function applySharedPrimitivePatches(source: string): string {
+  let page = source;
+  page = replaceOnce(
+    page,
+    [
+      '    const node = {',
+      '      id: crypto.randomUUID(),',
+      '      type: type,',
+      '      x: point.x,',
+      '      y: point.y,',
+      "      width: type === 'note' ? 180 : 220,",
+      "      height: type === 'note' ? 120 : 150,",
+      "      title: type === 'image' ? '图片' : type === 'video' ? '视频输入' : '便签',",
+      '    };',
+      "    if (type === 'note') node.text = '便签';",
+      '',
+    ].join('\n'),
+    '    const node = canvasNewNode(type, point, crypto.randomUUID());\n'
+  );
+  page = replaceBetween(
+    page,
+    '  function connect(fromId, toId, shouldRemember) {\n    if (groupQueue',
+    '  function createLinkedSlot(',
+    [
+      '  function connectOptions(shouldRemember, allowEmptySource) {',
+      '    return {',
+      '      createId: ' + NEW_ID + ',',
+      '      beforeChange: shouldRemember !== false ? remember : undefined,',
+      '      allowEmptySource: Boolean(allowEmptySource),',
+      "      videoEnabled: canvasFeatureEnabled(host, 'video'),",
+      '      blocked: function (stage, ids) {',
+      "        if (stage === 'pair') return groupQueue && (groupQueue.protects(ids[0]) || groupQueue.protects(ids[1])) ? '请先停止相关队列，再修改引用连线。' : undefined;",
+      "        return (generationUi && (generationUi.isNodeBusy(ids[0]) || generationUi.hasUnsettledResult(ids[0]))) || (groupQueue && groupQueue.protects(ids[0])) ? '目标图片正在生成或有未确认的任务，请稍后再连线。' : undefined;",
+      '      },',
+      '    };',
+      '  }',
+      "  function connectDone(outcome) { if (outcome.error) { setError(outcome.error); return; } setError(''); if (outcome.changed) { markDirty(); render(); } }",
+      '  function connect(fromId, toId, shouldRemember) { connectDone(canvasConnectNodes(documentState, fromId, toId, connectOptions(shouldRemember))); }',
+      '',
+    ].join('\n')
+  );
+  page = replaceBetween(
+    page,
+    '  function connectImages(from, to, shouldRemember, allowEmptySource) {',
+    '  function createImageSlot(source) {',
+    '  function connectImages(from, to, shouldRemember, allowEmptySource) { connectDone(canvasConnectImages(documentState, from, to, connectOptions(shouldRemember, allowEmptySource))); }\n'
+  );
+  page = replaceOnce(
+    page,
+    [
+      '    dismissSpriteMirrors(documentState, Array.from(selected)); if (uiSplitController) uiSplitController.dismiss(Array.from(selected));',
+      '    documentState = removeNodes(documentState, Array.from(selected));',
+      '    if (documentState.templateFlow && documentState.templateFlow.stage === "complete") delete documentState.templateFlow;',
+      '',
+    ].join('\n'),
+    [
+      '    if (uiSplitController) uiSplitController.dismiss(Array.from(selected));',
+      '    documentState = canvasDeleteNodes(documentState, Array.from(selected));',
+      '',
+    ].join('\n')
+  );
+  page = replaceOnce(
+    page,
+    '    if (documentState && documentState.nodes.some(function (node) { return selected.has(node.id) && ["model", "model-views"].includes(node.type); })) { setError("模型卡片依赖完整来源，请通过添加模板或另存模板创建独立流程。"); return; }',
+    '    const duplicateRefusal = documentState && canvasDuplicateRefusal(documentState, Array.from(selected)); if (duplicateRefusal) { setError(duplicateRefusal); return; }'
+  );
+  page = replaceBetween(
+    page,
+    "    const copies = documentState.nodes.filter(function (node) { return selected.has(node.id) && node.type !== 'section'; }).map(function (node) {",
+    '  async function exportCanvasPng() {',
+    [
+      '    const duplicated = canvasDuplicateNodes(documentState, Array.from(selected), { createId: ' +
+        NEW_ID +
+        ', beforeChange: remember });',
+      '    if (duplicated.error) { setError(duplicated.error); return; }',
+      '    selected.clear(); duplicated.copies.forEach(function (node) { selected.add(node.id); }); markDirty(); render();',
+      '  }',
+      '',
+    ].join('\n')
+  );
+  page = replaceBetween(
+    page,
+    '  function unwireEdge(edge) {\n',
+    '  wireUi = createCanvasWireUi({',
+    '  function unwireEdge(edge) { canvasUnwireEdge(documentState, edge, canvasWeb); }\n'
+  );
+  page = replaceOnce(
+    page,
+    "    const named = (assetPath.split('/').pop().replace(/\\.[^.]+$/, '') || '图片').slice(0, 80);\n    const title = /^canvas-[a-f0-9-]{36}$/i.test(named) ? '图片' : named;\n",
+    '    const title = canvasImageSlotTitle(assetPath);\n'
+  );
+  page = replaceBetween(
+    page,
+    '    // In place: id, position, width and connections stay; height follows the image ratio.\n',
+    '    canvasLogs.add((replace ? "替换图片：" : "回填图片：")',
+    '    canvasPlaceImage(slot, Object.assign({}, prepared, { assetVersion: versions && versions[prepared.assetPath] ? { path: prepared.assetPath, version: versions[prepared.assetPath] } : undefined }), replace, title);\n'
+  );
+  return page;
+}
+
+function applyHostHookPatches(source: string): string {
+  let page = source;
+  // Change notification, host history staging, external documents and coordinates.
+  page = replaceOnce(
+    page,
+    "  function markDirty(options) {\n    setStatus('未保存');\n",
+    [
+      '  var hostSyncQueued = false; var hostSyncDeferred = false; var hostSyncedLayout = null;',
+      // persistViewport: false — the file's viewport, used for saves and unsaved checks.
+      '  var reportedViewport = ""; var keptViewport = null;',
+      // A pointer drag or resize reports once on release, not on every move.
+      "  function hostGesture() { return Boolean(drag && (drag.kind === 'move' || drag.kind === 'resize')); }",
+      '  function queueHostSync() {',
+      '    if ((!host.onDocumentChange && !host.history) || hostSyncQueued) return;',
+      '    hostSyncQueued = true;',
+      '    Promise.resolve().then(function () { hostSyncQueued = false; flushHostSync(); });',
+      '  }',
+      '  function flushHostSync() {',
+      '    if (!documentState) return;',
+      '    if (hostGesture()) { hostSyncDeferred = true; return; }',
+      '    hostSyncDeferred = false;',
+      // With injected history, `past` only stages the before-state between two notifications.
+      '    if (host.history && past.length) { const before = past[0]; past = []; future = []; host.history.record(before, structuredClone(documentState)); }',
+      '    if (!host.onDocumentChange) return;',
+      '    const key = layout(documentState);',
+      '    if (key === hostSyncedLayout) return;',
+      '    hostSyncedLayout = key;',
+      '    host.onDocumentChange(structuredClone(documentState));',
+      '  }',
+      '  function reportViewport() {',
+      '    if (!host.onViewportChange || !documentState) return;',
+      '    const view = documentState.viewport; const key = view.x + "," + view.y + "," + view.scale;',
+      '    if (key === reportedViewport) return;',
+      '    reportedViewport = key;',
+      '    host.onViewportChange({ x: view.x, y: view.y, scale: view.scale });',
+      '  }',
+      // Same display steps as undoEdit/redoEdit; the host's document keeps this page's revision and view.
+      '  function showHostHistory(next) {',
+      '    if (!next || !documentState) return;',
+      '    next.revision = documentState.revision; next.viewport = Object.assign({}, documentState.viewport);',
+      '    documentState = next; markDirty(); render(); void syncAllSprites(false);',
+      '    return true;',
+      '  }',
+      '  function worldToScreen(point) {',
+      '    const rect = board.getBoundingClientRect(); const view = documentState ? documentState.viewport : { x: 0, y: 0, scale: 1 };',
+      '    return { x: rect.left + view.x + point.x * view.scale, y: rect.top + view.y + point.y * view.scale };',
+      '  }',
+      '  function screenToWorld(point) {',
+      '    const rect = board.getBoundingClientRect(); const view = documentState ? documentState.viewport : { x: 0, y: 0, scale: 1 };',
+      '    return { x: (point.x - rect.left - view.x) / view.scale, y: (point.y - rect.top - view.y) / view.scale };',
+      '  }',
+      '  function applyExternalDocument(next, options) {',
+      '    if (!documentState || !next || next.id !== documentState.id || !Array.isArray(next.nodes) || !Array.isArray(next.edges)) return false;',
+      '    flushHostSync();',
+      '    const local = documentState; const wasClean = !dirty();',
+      '    const incoming = structuredClone(next);',
+      // The view is per person; a card being dragged or resized here keeps its local box.
+      '    incoming.viewport = Object.assign({}, local.viewport);',
+      '    const held = drag && drag.kind === "move" ? drag.positions.map(function (item) { return item.id; }) : drag && drag.kind === "resize" ? [drag.id] : [];',
+      '    held.forEach(function (id) {',
+      '      const mine = local.nodes.find(function (node) { return node.id === id; });',
+      '      const theirs = incoming.nodes.find(function (node) { return node.id === id; });',
+      '      if (mine && theirs) { theirs.x = mine.x; theirs.y = mine.y; theirs.width = mine.width; theirs.height = mine.height; }',
+      '    });',
+      '    documentState = incoming;',
+      '    for (const node of documentState.nodes) if (node.assetPath && !media[node.assetPath]) void loadMedia(node.assetPath);',
+      '    if (options && options.saved) { if (keptViewport) keptViewport = Object.assign({}, next.viewport || keptViewport); savedKey = fileBaseline = layout(documentState); }',
+      '    else if (wasClean) savedKey = layout(documentState);',
+      '    Array.from(selected).forEach(function (id) { if (!documentState.nodes.some(function (node) { return node.id === id; })) selected.delete(id); });',
+      '    hostSyncedLayout = layout(documentState);',
+      '    render();',
+      '    return true;',
+      '  }',
+      '  function markDirty(options) {',
+      '    queueHostSync();',
+      "    setStatus('未保存');",
+      '',
+    ].join('\n')
+  );
+  page = replaceOnce(
+    page,
+    '  var viewportFrame = 0;\n',
+    [
+      '  board.addEventListener("pointerup", function () { if (hostSyncDeferred) queueHostSync(); });',
+      '  board.addEventListener("pointercancel", function () { if (hostSyncDeferred) queueHostSync(); });',
+      '  var viewportFrame = 0;',
+      '',
+    ].join('\n')
+  );
+  // Undo / redo: an injected history replaces the page's whole-document stacks.
+  page = replaceOnce(
+    page,
+    '    const previous = past.pop();\n    if (!previous || !documentState) return;\n',
+    '    if (host.history) return showHostHistory(documentState && host.history.undo(structuredClone(documentState)));\n    const previous = past.pop();\n    if (!previous || !documentState) return;\n'
+  );
+  page = replaceOnce(
+    page,
+    '    const next = future.shift();\n    if (!next || !documentState) return;\n',
+    '    if (host.history) return showHostHistory(documentState && host.history.redo(structuredClone(documentState)));\n    const next = future.shift();\n    if (!next || !documentState) return;\n'
+  );
+  page = replaceOnce(
+    page,
+    '    documentState = previous;\n    markDirty();\n    render();\n    void syncAllSprites(false);\n  }\n',
+    '    documentState = previous;\n    markDirty();\n    render();\n    void syncAllSprites(false);\n    return true;\n  }\n'
+  );
+  page = replaceOnce(
+    page,
+    '    documentState = next;\n    markDirty();\n    render();\n    void syncAllSprites(false);\n  }\n',
+    '    documentState = next;\n    markDirty();\n    render();\n    void syncAllSprites(false);\n    return true;\n  }\n'
+  );
+  page = replaceOnce(
+    page,
+    'undo: function () { const count = past.length; undoEdit(); return past.length < count; }, redo: function () { const count = future.length; redoEdit(); return future.length < count; }',
+    'undo: function () { return undoEdit() === true; }, redo: function () { return redoEdit() === true; }'
+  );
+  page = replaceOnce(
+    page,
+    '    savedKey = fileBaseline = restored.savedLayout;\n    past = [];\n    future = [];\n',
+    [
+      '    keptViewport = host.persistViewport === false ? Object.assign({}, loaded.viewport) : null;',
+      '    savedKey = fileBaseline = restored.savedLayout;',
+      '    past = [];',
+      '    future = [];',
+      '    hostSyncedLayout = null;',
+      '    if (host.history && host.history.reset) host.history.reset(id);',
+      '',
+    ].join('\n')
+  );
+  page = replaceOnce(
+    page,
+    '      past = []; future = [];\n      const node = appendAnimation(',
+    '      past = []; future = []; if (host.history && host.history.reset) host.history.reset(documentState.id);\n      const node = appendAnimation('
+  );
+  // Result cards: the host may derive the node id from the attempt id.
+  page = replaceOnce(
+    page,
+    '    log: function (message, level, canvasId) { canvasLogs.add(message, level, canvasId); },\n    createId: function () { return crypto.randomUUID(); },\n',
+    '    log: function (message, level, canvasId) { canvasLogs.add(message, level, canvasId); },\n    createId: function () { return crypto.randomUUID(); },\n    resultNodeId: host.nodeIdFor ? function (attemptId) { return host.nodeIdFor(attemptId); } : undefined,\n'
+  );
+  // Viewport reports (settled render and the Web pan/zoom frame).
+  page = replaceOnce(
+    page,
+    '    viewportDrawn = { x: view.x, y: view.y, scale: view.scale };\n',
+    '    viewportDrawn = { x: view.x, y: view.y, scale: view.scale };\n    reportViewport();\n'
+  );
+  page = replaceOnce(
+    page,
+    "    world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';\n    if (viewportDrawn) {",
+    "    world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';\n    reportViewport();\n    if (viewportDrawn) {"
+  );
+  // persistViewport: false keeps the file's viewport in what is saved and compared.
+  page = replaceOnce(
+    page,
+    '  function layout(value) {\n    return canvasEditorLayout(value);\n  }',
+    "  function layout(value) {\n    return canvasEditorLayout(typeof keptViewport !== 'undefined' && keptViewport && value ? Object.assign({}, value, { viewport: keptViewport }) : value);\n  }"
+  );
+  page = replaceOnce(
+    page,
+    '    const snapshot = JSON.parse(JSON.stringify(documentState));\n    const submittedLayout = layout(snapshot);',
+    "    const snapshot = JSON.parse(JSON.stringify(documentState));\n    if (typeof keptViewport !== 'undefined' && keptViewport) snapshot.viewport = Object.assign({}, keptViewport);\n    const submittedLayout = layout(snapshot);"
+  );
+  page = replaceOnce(
+    page,
+    'if (host.readOnly) { const saved = JSON.parse(savedKey); saved.viewport',
+    'if (host.readOnly && host.persistViewport !== false) { const saved = JSON.parse(savedKey); saved.viewport'
+  );
+  page = replaceOnce(
+    page,
+    '  const editorHandle = {\n',
+    '  const editorHandle = {\n    applyExternalDocument: applyExternalDocument, worldToScreen: worldToScreen, screenToWorld: screenToWorld,\n'
+  );
+  return page;
+}
+
+export function applyDocumentHookPatches(page: string): string {
+  return applyHostHookPatches(applySharedPrimitivePatches(page));
+}

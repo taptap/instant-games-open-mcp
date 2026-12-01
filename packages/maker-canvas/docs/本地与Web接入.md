@@ -60,6 +60,26 @@ Web 应直接消费同一份 `browser.getCanvasPageHtml({ hostScript, themeScrip
   文档上添加图片/视频，再调用原保存流程。宿主仍需授权、准备媒体并验证路径；
   保存失败保留原编辑及新卡片。`editor.execute(command)` 继续使用 CLI 的脏状态保护。
 
+### 多人协作钩子与无页面文档命令
+
+协作逻辑（差异、批次、合并、在线状态）由宿主实现；页面只提供以下可选钩子，
+宿主不提供时行为不变。签名与语义以 [pageHost.ts](../src/browser/pageHost.ts) 为准。
+
+- `onDocumentChange(doc)`：每次修改后收到文档副本；同一轮多次修改合并为一次，
+  拖动或缩放卡片在松手后一次，持久化内容未变不重复通知。
+- `editor.applyExternalDocument(doc, { saved? })`：替换当前画布，保留本页视角、仍存在的选中、
+  正在拖动的卡片和按卡片保存的生成输入；不回调 `onDocumentChange`，不进撤销历史。
+- `history`：宿主接管撤销与重做（`record(before, after)`、`undo`、`redo`、可选 `reset`）。
+- `nodeIdFor(attemptId)`：新建生成结果卡时由宿主给出节点 ID，已占用时回退随机 ID。
+- `onViewportChange(viewport)` 与 `editor.worldToScreen` / `screenToWorld`：叠加他人光标和选中框。
+- `persistViewport: false`：保存时保留打开文件时的视角，平移缩放不标记未保存。
+
+`executeDocumentCommand(doc, command, deps)` 从 [domain](../src/domain.ts) 导出，在没有页面时
+执行 add-node、update-nodes、delete-nodes、duplicate、group、connect、disconnect、import、
+fill-slot、replace-image 和 inspect，返回新文档，不使用 DOM 或浏览器存储。素材准备、
+识图校验、占用判断和放置位置由 `deps` 提供，缺省时拒绝或取保守值。页面执行同名命令时
+也经过此函数，按钮与命令共用同一组文档规则。
+
 ## 平台与能力开关
 
 三者职责不同，组合使用，不互相替代：
