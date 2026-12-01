@@ -208,7 +208,8 @@ ${M} .card.image .web-node-handle.is-nw, ${M} .card.image .web-node-handle.is-se
 ${M} .card.image .web-node-handle.is-ne, ${M} .card.image .web-node-handle.is-sw { cursor: nesw-resize; }
 ${M} .card.image .web-node-handle:disabled { opacity: .45; cursor: default; }
 ${M} .card.image > .resize-handle { display: none; }
-${M} .card.image .image-size-info { left: 8px; bottom: 8px; padding: 2px 7px; border-radius: 999px; background: rgba(0,0,0,.5); color: #fffaf0; font-size: 11px; opacity: 0; transition: opacity .12s; }
+/* Media arrivals rebuild cards under the cursor. Show the size pill without replaying a fade. */
+${M} .card.image .image-size-info { left: 8px; bottom: 8px; padding: 2px 7px; border-radius: 999px; background: rgba(0,0,0,.5); color: #fffaf0; font-size: 11px; opacity: 0; }
 ${M} .card.image:hover .image-size-info, ${M} .card.image.selected .image-size-info { opacity: 1; }
 /* Fixed height + line-height keeps the pill shape identical whatever font the host theme loads. */
 ${M} .card.image > .generation-credits { height: 20px; padding: 0 8px; border: 1px solid var(--web-glass-edge); border-radius: 999px; background: var(--web-float-bg); color: var(--web-float-ink); box-shadow: 0 2px 8px rgba(0,0,0,.18); font-size: 11px; font-weight: 500; line-height: 18px; }
