@@ -343,7 +343,7 @@ function applyMediaLoadingPatches(source: string): string {
       '  var metadataSaveSeq = 0; var metadataSavedSeq = 0; var mediaQueueHold = false; var canvasMediaInFlight = new Set();',
       '  function scheduleMediaRender() {',
       '    if (mediaRenderFrame) return;',
-      '    mediaRenderFrame = requestAnimationFrame(function () { mediaRenderFrame = 0; render(); });',
+      '    mediaRenderFrame = requestAnimationFrame(function () { mediaRenderFrame = 0; render(true); });',
       '  }',
       // Every path a card shows: its own asset, and the item thumbnails of an image-assets card.
       '  function canvasCardMediaPaths(node) {',
@@ -422,13 +422,14 @@ function applyMediaLoadingPatches(source: string): string {
       '    }',
       '    if (token !== mediaLoadToken || current !== documentState) return;',
       "    if (!failure && paths.some(function (path) { return !versions[path]; })) failure = '未取得素材内容版本，请刷新后重试。';",
+      '    let changed = false;',
       '    current.nodes.forEach(function (node) {',
       '      const version = node.assetPath && versions[node.assetPath];',
-      '      if (version && node.assetVersion && node.assetVersion.path === node.assetPath && node.assetVersion.version !== version) node.assetVersion = { path: node.assetPath, version: version };',
+      '      if (version && node.assetVersion && node.assetVersion.path === node.assetPath && node.assetVersion.version !== version) { node.assetVersion = { path: node.assetPath, version: version }; changed = true; }',
       '    });',
       '    paths.forEach(function (path) { if (versions[path] && media[path]) { const url = mediaUrl(path); if (url) media[path] = url; } });',
       '    if (failure) setError(failure);',
-      '    render();',
+      '    render(!changed);',
       '  }',
       '  function canvasMediaLoading(node) { return Boolean(node.assetPath) && !media[node.assetPath] && !mediaMissing(node); }',
       '  function markCanvasMediaLoading(img, node) {',
@@ -481,6 +482,57 @@ function applyMediaLoadingPatches(source: string): string {
       '',
     ].join('\n')
   );
+  // Other images arriving must not detach the already-loaded image under the pointer.
+  // Normal renders still rebuild cards so edits and task state update as before.
+  page = replaceOnce(
+    page,
+    '  function render() {\n    if (!documentState) return;',
+    '  function render(mediaOnly, changedSectionId) {\n    if (!documentState) return;'
+  );
+  page = replaceOnce(
+    page,
+    '    animationCards.beginRender(documentState.nodes); world.replaceChildren();',
+    [
+      "    let hoveredImageCard = mediaOnly === true && canvasWeb && !drag && !canvasCrop ? world.querySelector(':scope > .card.image:hover') : null;",
+      "    if (hoveredImageCard && (!hoveredImageCard.querySelector('.image-size-info:not([hidden])') || (changedSectionId && hoveredImageCard.canvasImageLayout && hoveredImageCard.canvasImageLayout.node.sectionId === changedSectionId))) hoveredImageCard = null;",
+      '    animationCards.beginRender(documentState.nodes);',
+      '    if (hoveredImageCard) Array.from(world.children).forEach(function (card) { if (card !== hoveredImageCard) card.remove(); });',
+      '    else world.replaceChildren();',
+    ].join('\n')
+  );
+  page = replaceOnce(
+    page,
+    "      const card = document.createElement('article');",
+    [
+      '      if (hoveredImageCard && hoveredImageCard.dataset.id === node.id) {',
+      "        const img = hoveredImageCard.querySelector('img');",
+      '        const url = media[node.assetPath] && (store.previewMediaUrl ? store.previewMediaUrl(node.assetPath) : store.mediaUrl(node.assetPath) || media[node.assetPath]);',
+      '        const kept = hoveredImageCard;',
+      '        hoveredImageCard = null;',
+      '        const layout = kept.canvasImageLayout;',
+      '        if (layout && layout.node === node && url && !mediaMissing(node) && img && img.complete && img.naturalWidth && !img.dataset.mediaFailed && img.getAttribute("src") === url &&',
+      '            layout.x === node.x && layout.y === node.y && layout.width === node.width && layout.height === node.height &&',
+      '            kept.classList.contains("selected") === selected.has(node.id)) continue;',
+      '        kept.remove();',
+      '      }',
+      "      const card = document.createElement('article');",
+    ].join('\n')
+  );
+  page = replaceOnce(
+    page,
+    "      world.append(card);\n      if (canvasWeb && ['section', 'note']",
+    "      world.insertBefore(card, hoveredImageCard);\n      if (canvasWeb && ['section', 'note']"
+  );
+  page = replaceOnce(
+    page,
+    '      if (node.type === "image" && node.assetPath) renderImageInfo(card, generationUi.imageTarget(node), node, function () {',
+    '      if (node.type === "image" && node.assetPath) card.canvasImageLayout = { node: node, x: node.x, y: node.y, width: node.width, height: node.height };\n      if (node.type === "image" && node.assetPath) renderImageInfo(card, generationUi.imageTarget(node), node, function () {'
+  );
+  page = replaceOnce(
+    page,
+    '    refreshCanvasGroupHeaders(world, documentState.nodes, function (id)',
+    '    if (hoveredImageCard) hoveredImageCard.remove();\n    refreshCanvasGroupHeaders(world, documentState.nodes, function (id)'
+  );
   page = replaceOnce(
     page,
     "  ['load', 'loadedmetadata'].forEach(function (name) { world.addEventListener(name, function (event) { const hit = mediaCard(event); if (hit && missingMedia.delete(hit.node.assetPath)) render(); }, true); });\n",
@@ -490,6 +542,11 @@ function applyMediaLoadingPatches(source: string): string {
     page,
     "      if (node.type === 'image' && node.assetPath && media[node.assetPath]) {\n        const img = document.createElement('img');\n        img.alt = node.title;\n        img.src = store.previewMediaUrl ? store.previewMediaUrl(node.assetPath) : media[node.assetPath];\n",
     "      if (node.type === 'image' && node.assetPath && (media[node.assetPath] || canvasMediaLoading(node))) {\n        const img = document.createElement('img');\n        img.alt = node.title;\n        img.src = !media[node.assetPath] ? CANVAS_BLANK_IMAGE : store.previewMediaUrl ? store.previewMediaUrl(node.assetPath) : store.mediaUrl(node.assetPath) || media[node.assetPath];\n        if (!media[node.assetPath]) img.dataset.mediaPlaceholder = '1'; else if (mediaMissing(node)) img.dataset.mediaFailed = '1';\n        markCanvasMediaLoading(img, node);\n"
+  );
+  page = replaceOnce(
+    page,
+    'if (node.sectionId) layoutUiWorkflowGroup(documentState, node.sectionId); requestAnimationFrame(render); }',
+    'if (node.sectionId) layoutUiWorkflowGroup(documentState, node.sectionId); scheduleMediaRender(); }'
   );
   // image-assets cards show their item thumbnails through the same queue on prepareMedia hosts.
   page = replaceOnce(
