@@ -511,7 +511,10 @@ describe('opening draws first and fills images in afterwards', () => {
         return Object.fromEntries(paths.map((path) => [path, 'v2']));
       }),
     };
-    const kept = card('kept', 0, { assetVersion: { path: 'assets/kept.png', version: 'v1' } });
+    const kept = card('kept', 0, {
+      assetVersion: { path: 'assets/kept.png', version: 'v1' },
+      imageInfo: { width: 320, height: 240, thumbhash: 'AAAAAAAAAA==' },
+    });
     const page = mediaRuntime(store, [kept, card('gone', 300)]);
     page.call('startCanvasMediaLoad', {});
     expect(page.media['assets/kept.png']).toBe('/media?path=assets/kept.png');
@@ -519,6 +522,7 @@ describe('opening draws first and fills images in afterwards', () => {
     for (let round = 0; round < 4; round++) await flush();
     expect(store.mediaVersions.mock.calls[0][0]).toEqual(['assets/kept.png', 'assets/gone.png']);
     expect(kept.assetVersion).toEqual({ path: 'assets/kept.png', version: 'v2' });
+    expect(kept.imageInfo).toEqual({ width: 320, height: 240 });
     expect(page.env.setError).toHaveBeenCalledWith('Could not find assets/gone.png');
     // Not reported missing: only the browser's own load error marks a missing file here.
     expect(page.call('mediaMissing', kept)).toBe(false);

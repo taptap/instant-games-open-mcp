@@ -427,7 +427,7 @@ function applyMediaLoadingPatches(source: string): string {
       '    let changed = false;',
       '    current.nodes.forEach(function (node) {',
       '      const version = node.assetPath && versions[node.assetPath];',
-      '      if (version && node.assetVersion && node.assetVersion.path === node.assetPath && node.assetVersion.version !== version) { node.assetVersion = { path: node.assetPath, version: version }; changed = true; }',
+      '      if (version && node.assetVersion && node.assetVersion.path === node.assetPath && node.assetVersion.version !== version) { node.assetVersion = { path: node.assetPath, version: version }; if (node.imageInfo) delete node.imageInfo.thumbhash; changed = true; }',
       '    });',
       '    paths.forEach(function (path) { if (versions[path] && media[path]) { const url = mediaUrl(path); if (url) media[path] = url; } });',
       '    if (failure) setError(failure);',

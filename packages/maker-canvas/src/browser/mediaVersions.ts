@@ -41,6 +41,7 @@ export async function refreshCanvasMedia(
   for (const { node, path } of before) {
     const version = versions[path];
     if ((capture || node.assetVersion?.path === path) && node.assetVersion?.version !== version) {
+      if (node.assetVersion?.path === path && node.imageInfo) delete node.imageInfo.thumbhash;
       node.assetVersion = { path, version };
       changed = true;
     }
