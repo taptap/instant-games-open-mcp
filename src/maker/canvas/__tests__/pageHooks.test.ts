@@ -6,7 +6,10 @@ import { canvasMediaPriority } from '../../../../packages/maker-canvas/src/brows
 import { isCanvasThumbHash } from '../../../../packages/maker-canvas/src/features/thumbhash.js';
 import { renderImageInfo } from '../../../../packages/maker-canvas/src/browser/imageInfo.js';
 import { createImageAssetsUiWithHost } from '../../../../packages/maker-canvas/src/browser/imageAssetsUi.js';
-import type { CanvasDocument } from '../../../../packages/maker-canvas/src/contracts.js';
+import type {
+  CanvasDocument,
+  CanvasNode,
+} from '../../../../packages/maker-canvas/src/contracts.js';
 
 const html = getCanvasPageHtml();
 const script = html.match(/<script>([\s\S]*?)<\/script>/i)![1];
