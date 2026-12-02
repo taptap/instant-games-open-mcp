@@ -731,6 +731,34 @@ try {
     await page.close();
   });
 
+  await check('本地视频播放器：选中卡片时通知宿主并保留播放器', async () => {
+    const { page, errors } = await openCanvas({ cardState: true });
+    try {
+      const id = await page.evaluate(async () => {
+        const assetPath = await window.__canvasAddVideo();
+        const editor = window.__canvasEditor;
+        await editor.importProjectAsset({ assetPath, kind: 'video', title: '播放器' });
+        return editor.current().nodes.find((node) => node.assetPath === assetPath).id;
+      });
+      const player = page.locator('.card[data-id="' + id + '"] video');
+      await page.waitForFunction(
+        (id) => document.querySelector('.card[data-id="' + id + '"] video')?.readyState >= 1,
+        id
+      );
+      await page.locator('#board').click({ position: { x: 16, y: 110 } });
+      assert.deepEqual(await page.evaluate(() => window.__canvasSelection), []);
+      const result = await player.evaluate(async (element) => {
+        element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+        await Promise.resolve();
+        return { ids: window.__canvasSelection, samePlayer: element.isConnected };
+      });
+      assert.deepEqual(result, { ids: [id], samePlayer: true });
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+
   const { page, errors } = await openCanvas({ features: webFeatures, cardState: true }, true);
   const run = async (action, input = {}, overrides = {}) => {
     // Most cases start from a settled document; the dirty-flush cases call send directly.

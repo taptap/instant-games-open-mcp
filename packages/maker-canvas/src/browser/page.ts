@@ -2974,6 +2974,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '            const node = owned.canvasBinding.node; const card = owned.canvasBinding.card; const renderSelectionToolbar = owned.canvasBinding.toolbar;',
       '            if (canvasWeb || handMode() || event.button !== 0 || selected.has(node.id) || generationUi && generationUi.isNodeBusy(node.id) || templateWorkflow && templateWorkflow.locked(node.id)) return;',
       "            selected.clear(); selected.add(node.id); selectionAction = '';",
+      '            queueHostCardState();',
       "            world.querySelectorAll('.card.selected').forEach(function (item) { item.classList.remove('selected'); });",
       "          card.classList.add('selected'); renderSelectionToolbar();",
       '          });',
