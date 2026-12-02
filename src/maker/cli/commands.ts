@@ -3310,6 +3310,7 @@ function printHelp(): void {
       '  taptap-maker canvas archive-ui --target-dir PATH --canvas-id ID',
       '  taptap-maker canvas ui-delivery|assemble-ui --target-dir PATH --canvas-id ID --id BUNDLE_ID [--new-version] [--design-png assets/...png]',
       '  taptap-maker canvas <action> --target-dir PATH --page-id ID --canvas-id ID --revision N --input-file FILE',
+      '  taptap-maker canvas templates --target-dir PATH [--q KEYWORD] [--category CATEGORY] [--page N]',
       '  taptap-maker canvas status|wait --target-dir PATH --operation-id ID',
       '  taptap-maker canvas import --target-dir PATH --page-id ID --canvas-id ID --revision N --file ABSOLUTE_FILE',
       '  taptap-maker canvas replace-image|fill-slot --target-dir PATH --page-id ID --canvas-id ID --revision N --input-file FILE --file ABSOLUTE_IMAGE',

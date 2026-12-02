@@ -17,6 +17,8 @@ import {
 } from './automation.js';
 import type { CanvasDocument } from './model.js';
 import { MakerCanvasFiles } from './files.js';
+import { templateCategories } from './templatePresentation.js';
+import type { CanvasTemplatePage } from './templates.js';
 import { webRecognitionInput } from './webRecognition.js';
 
 export async function runCanvasCli(
@@ -38,7 +40,7 @@ export async function runCanvasCli(
     'ui-archives': ['canvas_id'],
     'archive-ui': ['canvas_id'],
     list: [],
-    templates: ['page', 'q'],
+    templates: ['page', 'q', 'category'],
     'export-template': ['id', 'revision', 'output_dir'],
     'import-template': ['file'],
     pages: [],
@@ -272,11 +274,18 @@ export async function runCanvasCli(
     return;
   }
   if (action === 'templates') {
+    const category = options.category as (typeof templateCategories)[number] | undefined;
+    if (category !== undefined && !templateCategories.includes(category))
+      throw new Error('--category 可选：' + templateCategories.join('、') + '。');
     const query = new URLSearchParams({
       page: String(options.page || 1),
       q: String(options.q || ''),
     });
-    print(await connection.request('/templates?' + query));
+    if (category && category !== '全部' && category !== '我的模板') query.set('category', category);
+    const result: CanvasTemplatePage = await connection.request('/templates?' + query);
+    if (category && category !== '全部')
+      result.presets = result.presets.filter((item) => item.category === category);
+    print(result);
     return;
   }
   if (action === 'pages') {
