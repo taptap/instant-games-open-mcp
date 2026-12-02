@@ -165,7 +165,7 @@ describe('Maker console git pull', () => {
     git(local, ['checkout', '-b', 'topic']);
     expect(await pull(local)).toMatchObject({
       outcome: 'blocked',
-      message: '当前不在 main，Maker 只使用 main。',
+      message: '当前不在 main，控制台仅支持在 main 上拉取远端代码。',
     });
     expect(commands.some((args) => args[0] === 'fetch')).toBe(false);
 

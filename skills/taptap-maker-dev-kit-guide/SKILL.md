@@ -43,6 +43,7 @@ asks and understands they are local environment files.
 
 Keep validation simple for Maker users. 用户可以直接说“提交”或“构建”:
 
+- For an explicit Git branch-only request, follow the Maker local Git guide and push only when requested.
 - If the current workspace is a bound Maker project and the user says “提交”, “推送”, “构建”,
   “预览”, “跑一下”, “查看结果”, “看看效果”, or “验证游戏效果”, use
   `maker_build_current_directory`. The tool commits when needed, pushes to Maker remote, and then

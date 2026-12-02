@@ -81,7 +81,7 @@ MCP runtime、workspace Roots 和当前项目上下文。
 - 构建成功后监听本地 runtime 日志
 - 返回 Git、鉴权、编译和构建失败的恢复信息
 
-用户明确提出提交、推送、构建或远端 Web 预览时使用该 Tool。
+常规 Maker 提交、推送、构建或远端 Web 预览使用该 Tool。用户明确只要求创建或推送指定 Git 分支时，按该分支执行 Git 操作。
 
 ### 本地窗口预览
 

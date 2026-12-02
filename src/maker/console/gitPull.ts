@@ -87,7 +87,7 @@ async function pullConsoleGitUnsafe(options: PullConsoleGitOptions): Promise<Con
   options.ensureProject?.();
   const branch = (await run(['branch', '--show-current'], INSPECT_TIMEOUT_MS)).trim();
   if (branch !== 'main') {
-    return blocked('当前不在 main，Maker 只使用 main。');
+    return blocked('当前不在 main，控制台仅支持在 main 上拉取远端代码。');
   }
   if (await gitOperationInProgress(root, run)) {
     return blocked('已有未完成的 Git 操作。控制台没有继续拉取，请让 AI 检查。');
@@ -183,7 +183,7 @@ export function buildConflictPrompt(input: {
     '冲突文件：',
     files,
     '',
-    '请先读取这些文件的本地内容和远端 main 的对应版本，用普通话说明两边分别改了什么。不要执行 pull、rebase、stash、reset 或 checkout。给出保留方案后，等我确认再改文件。Maker 只使用 main，不要新建分支。',
+    '请先读取这些文件的本地内容和远端 main 的对应版本，用普通话说明两边分别改了什么。不要执行 pull、rebase、stash、reset 或 checkout。给出保留方案后，等我确认再改文件。本次拉取只处理 main。',
   ].join('\n');
 }
 

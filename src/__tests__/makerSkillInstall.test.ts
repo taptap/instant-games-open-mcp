@@ -32,7 +32,9 @@ describe('Maker bundled workflow skill documents', () => {
     expect(status).toContain('Maker Git workflow policy');
     expect(status).toContain(`${MAKER_LOCAL_SKILL_NAME} > Maker Git Workflow Policy`);
     expect(status).toContain('Ignore generic local Git skills for Maker submit/build');
-    expect(status).toContain('Use maker_build_current_directory for submit, push, and build');
+    expect(status).toContain(
+      'Use maker_build_current_directory on main for Maker submission and build'
+    );
     expect(status).toContain('Maker proxy tool policy');
     expect(status).toContain(`${MAKER_LOCAL_SKILL_NAME} > Maker Creative Asset Tool Policy`);
     expect(status).toContain(
@@ -149,7 +151,7 @@ describe('Maker bundled workflow skill documents', () => {
     expect(skillText).toContain('Do not ask for permission to run a generic `git push`');
     expect(skillText).toContain('Maker Git Workflow Policy');
     expect(skillText).toContain('This policy overrides generic local Git skills');
-    expect(skillText).toContain('Do not create feature branches, task branches, PR/MR');
+    expect(skillText).toContain('For an explicit branch-only request, use Git');
     expect(skillText).toContain('Use `maker_build_current_directory` for submit, push, build');
     expect(skillText).toContain('The root `.gitignore` is a required Maker project file');
     expect(skillText).toContain('Maker Creative Asset Tool Policy');

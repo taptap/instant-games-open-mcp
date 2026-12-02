@@ -3927,7 +3927,7 @@ function formatPushRecoveryLines(submitResult: PushMakerProjectResult): string[]
 function pushRecoveryUserMessage(failure?: MakerGitFailure): string {
   switch (failure?.classification) {
     case 'branch_not_allowed':
-      return '本地提交已经保留，但 Maker 远端只接受 main 分支；请切回 main 并把本地提交迁移到 main 后，再重试 Maker 提交/构建工具。';
+      return '该项目的 Git 远端拒绝了本次分支推送，本地提交已保留。请按 failure.next_action 处理后再重试。';
     case 'forbidden_path':
       return '本地提交已经保留，但包含 Maker 远端禁止提交的路径或目录；请按 failure.stderr 中的 forbidden pattern 从未推送 commit 中移除这些路径，再重试 Maker 提交/构建工具。';
     case 'remote_transient':
@@ -3983,6 +3983,13 @@ function formatBuildLocalExecutionCheckLines(
       '- fallback_check: If Windows PowerShell, CLI, Git, or MCP commands are also blocked locally, ask the user to check the AI client sandbox/access setting and enable Full Access mode ("完全访问模式") only for a trusted project.',
       '- evidence_rule: A remote build failure is not evidence of a local sandbox restriction.',
     ];
+  }
+
+  if (
+    options.failure?.stage === 'remote_sync' &&
+    options.failure.classification === 'branch_not_allowed'
+  ) {
+    return [];
   }
 
   const restrictionSignal = options.failure

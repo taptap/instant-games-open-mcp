@@ -29,8 +29,8 @@ paths do not overlap. Uncommitted edits on other files stay in place. If local c
 the same files changed on both sides, the console does not rewrite history. Overlapping files open
 a copyable prompt. Follow that prompt: explain both sides in plain language and wait for
 confirmation before editing. Do not run pull, rebase, stash, reset, or checkout from that prompt,
-and do not create a branch. If the page says the branch is not `main`, only tell the user Maker
-uses `main`; do not switch branches unless the user asks.
+and do not create a branch. If the page says the branch is not `main`, explain that the console pull action requires
+`main`; do not switch branches unless the user asks.
 
 The user selects the operation in the console. Each operation passes the selected project's
 absolute target directory to the CLI. `console status --json` inspects the service;

@@ -648,8 +648,8 @@ access token、refresh token、MAC key 和 URL 凭证，但保留 user_id、proj
   用户已要求提交/推送且确认需要提交云端改动时，可用
   `taptap-maker git cloud-commit --target-dir <项目目录> --message MSG --all`（仅项目 owner），
   再 `git sync` 合并并重试原操作；提交结果未知先查状态，不盲目重试。云端干净或错误另有原因时
-  按实际原因处理，不反复 sync 或提交。`branch_not_allowed`
-  切回 main 并迁移本地 commit，`forbidden_path` 按远端 forbidden pattern 从未推送 commit 移除禁止
+  按实际原因处理，不反复 sync 或提交。`branch_not_allowed` 的处理见下文「提交和推送约束」。
+  `forbidden_path` 按远端 forbidden pattern 从未推送 commit 移除禁止
   路径，`auth` 才刷新 PAT。
 - 构建前本地改动检查会忽略 `.maker-mcp/` 的本地配置变化；`.gitignore` 是 Maker 项目必要文件，
   首次 init 后如果出现或变化，应随游戏代码一起提交。即使 AI 传了 `files` 白名单，Maker MCP 也会把
@@ -696,10 +696,9 @@ ai-dev-kit 的 Skills 由客户端根据各自描述发现，Maker 索引不控�
 - 提交、推送本地改动。
 - pull 远端改动前检查本地 dirty 状态。
 - 新开对话或继续开发前先读 `maker://status`。显式提交或构建时，`needs_pull` 可直接交给
-  `maker_build_current_directory` 自动 fast-forward；`diverged` 或 `branch_not_allowed` 仍需先处理
-  同步或分支问题，再让用户继续开发。
-- 提交、推送、构建时必须使用 `maker_build_current_directory`；不要为 Maker 项目新建功能分支、
-  任务分支、PR/MR，或绕过 MCP 执行通用 `git commit` / `git push`。
+  `maker_build_current_directory` 自动 fast-forward；`diverged` 时由工具尝试合并 `origin/main`。
+  遇到 `branch_not_allowed` 时，按用户是否需要构建处理。
+- 向 Maker 提交构建时，在 `main` 上使用 `maker_build_current_directory`。用户明确只要求创建或推送指定 Git 分支时，按该分支执行 Git 操作。
 - Maker 项目内 Git 操作的入口是 `taptap-maker-local > Maker Git Workflow Policy`。如果本机 AI
   环境还安装了通用 Git skills，Maker 本地开发应忽略这些通用 Git workflow，优先遵循 Maker
   内置 workflow guide。
@@ -1177,7 +1176,9 @@ settings 文件存在但内容错误本身不会阻断二维码生成，缺少 s
 
 ## 提交和推送约束
 
-当前目录存在 `.maker-mcp/config.json` 时，说明它是 Maker 项目。此时提交/推送/构建请求必须走同一个 Maker MCP 工具：
+已在一个新建的 RND 游戏项目验证可创建并推送非 `main` 分支。其他项目能否推送以该项目 Git 远端的实际响应为准。用户明确只要求创建或推送指定分支时，使用 Git；可用 `git ls-remote --heads origin "refs/heads/<分支名>"` 核对远端提交。
+
+在已绑定的项目中，常规 Maker 提交、推送和远端构建使用以下工具，提交构建流程只接受本地 `main` 分支。
 
 ```text
 maker_build_current_directory()
@@ -1203,7 +1204,8 @@ push
 - 不要求用户提供 TAP/Jira/飞书任务号。
 - commit message 可以由 MCP 根据变更文件自动生成，也可以由用户通过 `message` 显式提供。
 - push 被远端拒绝或出现冲突时，不自动建分支；结合原始错误及云端状态诊断，远端提交需要合并时使用 `taptap-maker git sync`，不要把所有 `remote_rejected` 都当成需要同步。
-- 如果失败是 `branch_not_allowed`，说明 Maker 远端只接受 main 分支。不要 pull/rebase、不要新建分支、不要手动 git push；保留本地 commit，切回 main（必要时从 origin/main 创建），把本地 commit cherry-pick 到 main 后重试 `maker_build_current_directory`。
+- 提交前检查（`failure.stage=remote_sync`）返回 `branch_not_allowed` 时，MCP 在本地检查分支便已停止，本次远端构建尚未启动。可保留原分支；如需构建，先检查工作区，将所需改动整合到 `main`，再从 `main` 运行 `maker_build_current_directory`。
+- 若在实际推送阶段收到 `only refs/heads/main is accepted`，则是该项目远端明确限制了分支。向用户说明远端原始错误。
 - 如果失败是 `forbidden_path`，说明本地 commit 包含 Maker 远端 pre-receive hook 禁止提交的路径或目录。不要刷新 PAT；读取 `stderr` 里的 forbidden pattern，保留工作区文件，把这些路径从未推送 commit 中移除，确认 `git status` 不再包含这些路径后重试。
 - 如果 commit 已完成但 push 失败，工具必须返回 commit hash、git ahead 状态、失败阶段、exit code、stderr/stdout、错误分类、`push_recovery` 和下一步建议。
 - `push_recovery` 必须明确告诉 AI：本地提交已保留但未推送；不要手动执行通用 `git push`；修复原因后直接重试 `maker_build_current_directory`。

@@ -138,6 +138,7 @@ function createMakerAgentsPolicyBody(): string {
     '',
     '- For explicit remote requests such as 构建, build, 远端 Web 预览,',
     '  提交, 提交代码, 推送, or push, call `maker_build_current_directory`.',
+    '- For an explicit Git branch-only request, use Git for the requested branch without a Maker build.',
     '- Do not tell the user to open the Maker web page and click a build button as the default flow.',
     '- Do not use generic Git commit, push, branch, PR, or MR workflows for Maker submit/build',
     '  requests. Follow the result returned by `maker_build_current_directory`.',

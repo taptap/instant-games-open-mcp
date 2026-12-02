@@ -6,7 +6,7 @@
 
 ## 1. 结论
 
-Git 页增加「拉取远端代码」。Maker 只使用 `main`。当前不在 `main` 时只在页面提示，不切换分支。
+Git 页增加「拉取远端代码」。此操作仅支持 `main`。当前不在 `main` 时只在页面提示，不切换分支。
 
 在 `main` 上先 `git fetch origin`，再按文件路径判断：
 
@@ -48,7 +48,7 @@ Maker 控制台无法安全拉取，因为下面的文件在本地和远端都�
 冲突文件：
 {conflictFiles}
 
-请先读取这些文件的本地内容和远端 main 的对应版本，用普通话说明两边分别改了什么。不要执行 pull、rebase、stash、reset 或 checkout。给出保留方案后，等我确认再改文件。Maker 只使用 main，不要新建分支。
+请先读取这些文件的本地内容和远端 main 的对应版本，用普通话说明两边分别改了什么。不要执行 pull、rebase、stash、reset 或 checkout。给出保留方案后，等我确认再改文件。本次拉取只处理 main。
 ```
 
 `conflictFiles` 每行一个路径。本地未提交修改和本地提交都可能造成相交，提示词不需要区分 Git 术语；AI 读到项目路径后自行查看 `git status` 和差异。
