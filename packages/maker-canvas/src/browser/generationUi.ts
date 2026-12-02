@@ -486,7 +486,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         node.generationDraft?.parameters ||
         node.generation?.parameters;
       const selectedModel = node.generationDraft?.parameters?.model ?? settings?.model;
-      const model = !selectedModel || selectedModel === 'auto' ? available?.defaultModel : selectedModel;
+      const model =
+        !selectedModel || selectedModel === 'auto' ? available?.defaultModel : selectedModel;
       return available?.models.find((item) => item.id === model)?.maxReferenceImages ?? 14;
     }
     const mode = currentVideoMode(node);

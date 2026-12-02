@@ -1230,7 +1230,7 @@ describe('generation panels, reference drafts and refresh', () => {
     const fields = elements.find((element) => element.className === 'generation-fields');
     const selects = elements.filter((element) => element.tag === 'select');
     selects[1].value = '2K';
-    fields.events.change();
+    fields.events.change({ target: selects[1] });
     complete(imageModelsFixture());
     await Promise.resolve();
     expect(selects[0].value).toBe('gpt');
@@ -1362,15 +1362,31 @@ describe('generation panels, reference drafts and refresh', () => {
     const fields = elements.find((element) => element.className === 'generation-fields');
     const model = elements.find((element) => element.tag === 'select');
     model.value = 'nanobanana';
-    fields.events.change();
+    fields.events.change({ target: model });
     expect(ui.hasInputDraft()).toBe(true);
     model.value = 'auto';
-    fields.events.change();
+    fields.events.change({ target: model });
     expect(ui.hasInputDraft()).toBe(false);
     elements
       .find((element) => element.title === '移除参考图 1')
       .events.click({ stopPropagation() {} });
     expect(ui.hasInputDraft()).toBe(true);
+  });
+
+  test('model selection updates a saved image draft and notifies the host', async () => {
+    const { document, options, ui, image } = imageFixture();
+    Object.assign(image, { generationDraft: { operation: 'generate', prompt: 'existing' } });
+    ui.render({ append: jest.fn() }, image, document.nodes);
+    await Promise.resolve();
+    const fields = elements.find((element) => element.className === 'generation-fields');
+    const model = elements.find((element) => element.tag === 'select');
+    model.value = 'nanobanana';
+    fields.events.change({ target: model });
+    expect(image).toMatchObject({
+      generationDraft: { prompt: 'existing', parameters: { model: 'nanobanana' } },
+    });
+    expect(options.markDirty).toHaveBeenCalledTimes(1);
+    expect(ui.hasInputDraft()).toBe(false);
   });
 
   test('saved automatic image model uses the discovered service default', async () => {
