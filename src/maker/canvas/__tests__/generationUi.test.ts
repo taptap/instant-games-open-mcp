@@ -1373,9 +1373,14 @@ describe('generation panels, reference drafts and refresh', () => {
     expect(ui.hasInputDraft()).toBe(true);
   });
 
-  test('model selection updates a saved image draft and notifies the host', async () => {
+  test('model selection records the previous saved image draft for undo', async () => {
     const { document, options, ui, image } = imageFixture();
-    Object.assign(image, { generationDraft: { operation: 'generate', prompt: 'existing' } });
+    const draft = { operation: 'generate', prompt: 'existing', parameters: { model: 'auto' } };
+    const node = Object.assign(image, { generationDraft: draft });
+    const history: (typeof draft)[] = [];
+    options.remember.mockImplementation(() => {
+      history.push(structuredClone(node.generationDraft));
+    });
     ui.render({ append: jest.fn() }, image, document.nodes);
     await Promise.resolve();
     const fields = elements.find((element) => element.className === 'generation-fields');
@@ -1385,6 +1390,9 @@ describe('generation panels, reference drafts and refresh', () => {
     expect(image).toMatchObject({
       generationDraft: { prompt: 'existing', parameters: { model: 'nanobanana' } },
     });
+    expect(history).toEqual([
+      { operation: 'generate', prompt: 'existing', parameters: { model: 'auto' } },
+    ]);
     expect(options.markDirty).toHaveBeenCalledTimes(1);
     expect(ui.hasInputDraft()).toBe(false);
   });

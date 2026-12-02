@@ -2828,6 +2828,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       fields.addEventListener('change', (event: Event) => {
         const provider = displayedImageModels.get(settingsKey)?.provider;
         if (event.target === modelSelect && provider?.source === 'maker' && node.generationDraft) {
+          options.remember();
           node.generationDraft.parameters = {
             ...node.generationDraft.parameters,
             model: modelSelect.value,
