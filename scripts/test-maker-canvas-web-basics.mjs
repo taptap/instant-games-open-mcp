@@ -479,6 +479,16 @@ function testHostScript() {
       onReady(editor) {
         window.__canvasEditor = editor;
       },
+      onSelectionChange: config.cardState
+        ? (ids) => {
+            window.__canvasSelection = ids;
+          }
+        : undefined,
+      onBusyNodesChange: config.cardState
+        ? (ids) => {
+            window.__canvasBusyNodes = ids;
+          }
+        : undefined,
       publishUnsaved(value) {
         window.__canvasUnsaved = value;
       },
@@ -721,7 +731,7 @@ try {
     await page.close();
   });
 
-  const { page, errors } = await openCanvas({ features: webFeatures }, true);
+  const { page, errors } = await openCanvas({ features: webFeatures, cardState: true }, true);
   const run = async (action, input = {}, overrides = {}) => {
     // Most cases start from a settled document; the dirty-flush cases call send directly.
     await page.waitForFunction(() => window.__canvasUnsaved === false);
@@ -868,11 +878,26 @@ try {
     const panel = page.locator('#selection-toolbar .generation-panel');
     await panel.locator('textarea.generation-prompt').fill('一只像素风史莱姆');
     await panel.locator('select').first().selectOption('host-second');
-    await panel.getByRole('button', { name: '生成' }).click();
+    assert.deepEqual(await page.evaluate(() => window.__canvasSelection), [slotId]);
+    await page.evaluate(() => {
+      window.__canvasHold = new Promise((resolve) => {
+        window.__canvasReleaseGeneration = resolve;
+      });
+    });
+    try {
+      await panel.getByRole('button', { name: '生成' }).click();
+      await page.waitForFunction((id) => window.__canvasBusyNodes.includes(id), slotId);
+    } finally {
+      await page.evaluate(() => {
+        window.__canvasReleaseGeneration();
+        delete window.__canvasHold;
+      });
+    }
     await page.waitForFunction((id) => {
       const node = window.__canvasEditor.current().nodes.find((item) => item.id === id);
       return node && node.assetPath;
     }, slotId);
+    await page.waitForFunction(() => window.__canvasBusyNodes.length === 0);
     const call = await page.evaluate(() => window.__canvasCalls.generate.at(-1));
     assert.equal(call.targetNodeId, slotId);
     assert.deepEqual(call.sourceImageIds, [sourceId]);

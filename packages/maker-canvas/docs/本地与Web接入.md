@@ -72,6 +72,9 @@ Web 应直接消费同一份 `browser.getCanvasPageHtml({ hostScript, themeScrip
 - `history`：宿主接管撤销与重做（`record(before, after)`、`undo`、`redo`、可选 `reset`）。
 - `nodeIdFor(attemptId)`：新建生成结果卡时由宿主给出节点 ID，已占用时回退随机 ID。
 - `onViewportChange(viewport)` 与 `editor.worldToScreen` / `screenToWorld`：叠加他人光标和选中框。
+- `onSelectionChange(ids)`：打开画布或选中集合变化时回调，空数组表示未选中卡片。
+- `onBusyNodesChange(ids)`：打开画布或卡片忙碌集合变化时回调，复用编辑器判断卡片被本地任务或草稿占用的规则。
+  两个钩子都发送当前集合的副本，同轮变化合并。宿主可在 `onReady` 前缓存初始状态。
 - `persistViewport: false`：保存时保留打开文件时的视角，平移缩放不标记未保存。
 
 `executeDocumentCommand(doc, command, deps)` 从 [domain](../src/domain.ts) 导出，在没有页面时

@@ -7,8 +7,8 @@ import { CANVAS_MEDIA_LOADING_STYLES } from './mediaLoading.js';
  *    features/documentCommands.ts, so buttons, automation commands and hosts without a page
  *    (executeDocumentCommand) share one implementation.
  * 2. Optional host hooks for multi-user hosts (CanvasPageHost.onDocumentChange, history,
- *    nodeIdFor, onViewportChange, persistViewport and the editor handle's
- *    applyExternalDocument / worldToScreen / screenToWorld). Every hook is inert when the host
+ *    nodeIdFor, onViewportChange, onSelectionChange, onBusyNodesChange, persistViewport and the
+ *    editor handle's applyExternalDocument / worldToScreen / screenToWorld). Each hook is inert when the host
  *    does not provide it, so the local console page behaves exactly as before.
  *
  * Searches run against the fully patched page, so this stage must stay last.
@@ -141,6 +141,8 @@ function applyHostHookPatches(source: string): string {
     "  function markDirty(options) {\n    setStatus('未保存');\n",
     [
       '  var hostSyncQueued = false; var hostSyncDeferred = false; var hostSyncedLayout = null;',
+      '  var hostCardStateQueued = false;',
+      '  var reportedSelection = null; var reportedBusy = null;',
       // persistViewport: false — the file's viewport, used for saves and unsaved checks.
       '  var reportedViewport = ""; var keptViewport = null;',
       // A pointer drag or resize reports once on release, not on every move.
@@ -168,6 +170,25 @@ function applyHostHookPatches(source: string): string {
       '    if (key === reportedViewport) return;',
       '    reportedViewport = key;',
       '    host.onViewportChange({ x: view.x, y: view.y, scale: view.scale });',
+      '  }',
+      '  function queueHostCardState() {',
+      '    if ((!host.onSelectionChange && !host.onBusyNodesChange) || !documentState || hostCardStateQueued) return;',
+      '    hostCardStateQueued = true;',
+      '    Promise.resolve().then(function () { hostCardStateQueued = false; reportHostCardState(); });',
+      '  }',
+      '  function reportHostCardState() {',
+      '    const current = documentState;',
+      '    if (!current) return;',
+      '    if (host.onSelectionChange) {',
+      '      const ids = selected.size ? current.nodes.filter(function (node) { return selected.has(node.id); }).map(function (node) { return node.id; }).sort() : [];',
+      '      const key = JSON.stringify([current.id, ids]);',
+      '      if (key !== reportedSelection) { reportedSelection = key; host.onSelectionChange(ids); }',
+      '    }',
+      '    if (host.onBusyNodesChange) {',
+      '      const ids = current.nodes.filter(function (node) { return nodeBlocked(node.id); }).map(function (node) { return node.id; }).sort();',
+      '      const key = JSON.stringify([current.id, ids]);',
+      '      if (key !== reportedBusy) { reportedBusy = key; host.onBusyNodesChange(ids); }',
+      '    }',
       '  }',
       // Same display steps as undoEdit/redoEdit; the host's document keeps this page's revision and view.
       '  function showHostHistory(next) {',

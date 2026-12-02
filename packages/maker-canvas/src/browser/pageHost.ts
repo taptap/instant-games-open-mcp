@@ -178,6 +178,10 @@ export interface CanvasPageHost {
   nodeIdFor?(attemptId: string): string;
   /** Optional: the visible viewport changed (pan, zoom, canvas switch); world = screen inverse. */
   onViewportChange?(viewport: Viewport): void;
+  /** Optional: the current selection on document open and when the set of IDs changes. */
+  onSelectionChange?(ids: string[]): void;
+  /** Optional: cards blocked by the editor's local task or draft state, including async changes. */
+  onBusyNodesChange?(ids: string[]): void;
   /**
    * false: the local view is not persisted. Saves keep the viewport the file was opened with,
    * and panning or zooming never marks the canvas unsaved. Absent or true: unchanged.
