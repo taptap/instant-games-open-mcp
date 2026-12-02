@@ -110,10 +110,21 @@ export function getConsoleHtml(): string {
 <div id="fortune-panel" hidden>
   <iframe id="fortune-frame" title="gDEV日签 · 独立游戏开发者老黄历" sandbox="allow-scripts allow-same-origin" loading="eager" referrerpolicy="no-referrer"></iframe>
 </div>
-<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-message">
-  <form method="dialog">
-    <h2 id="confirm-title"></h2><p id="confirm-message"></p>
-    <div class="actions"><button value="cancel" autofocus>取消</button><button id="confirm-accept" class="primary" value="accept">确认</button></div>
+<dialog id="confirm" class="console-modal" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <form method="dialog" class="console-modal-form">
+    <header class="dialog-title-row console-modal-head">
+      <h2 id="confirm-title"></h2>
+      <button type="submit" value="cancel" class="dialog-close-icon" aria-label="关闭" formnovalidate>×</button>
+    </header>
+    <p id="confirm-message"></p>
+    <div id="confirm-extra" class="console-modal-extra" hidden></div>
+    <footer class="console-modal-footer">
+      <label id="confirm-dont-ask-wrap" class="console-modal-dont-ask" hidden>
+        <input id="confirm-dont-ask" type="checkbox">
+        <span id="confirm-dont-ask-label">不再提示</span>
+      </label>
+      <div class="actions"><button id="confirm-cancel" value="cancel" formnovalidate autofocus>取消</button><button id="confirm-accept" class="primary" value="accept">确认</button></div>
+    </footer>
   </form>
 </dialog>
 <dialog id="selection-dialog" aria-labelledby="selection-title" aria-describedby="selection-message">

@@ -36,7 +36,7 @@ async function renderVisionSettings() {
       dialog.addEventListener('close',()=>{ key.value = ''; dialog.remove(); });
       actions.append(cancel,submit);
       if(profile) actions.prepend(button('删除',async()=>{
-        if(!window.confirm('删除 API 配置「'+profile.name+'」？')) return;
+        if(!await consoleConfirm({title:'删除 API 配置？',message:'确定删除 API 配置「'+profile.name+'」？删除后无法恢复。',confirmText:'确认删除',tone:'danger',allowNested:true})) return;
         busy = true; Array.from(form.elements).forEach(item=>item.disabled=true);
         try { await save({action:'delete-profile',id:profile.id}); dialog.close(); renderChoices(); }
         catch(failure) { error.textContent = failure.message; }

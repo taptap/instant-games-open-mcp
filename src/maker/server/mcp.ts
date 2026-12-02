@@ -345,7 +345,7 @@ export const tools = [
         message: {
           type: 'string',
           description:
-            'Optional commit message used when local changes or the empty wake-up commit need to be committed before build.',
+            'Optional Git commit message for local changes or an empty wake-up commit before build. Preserve user-supplied wording. When drafting a message for local changes, prefer Simplified Chinese: a short type(scope): subject naming the concrete change (scope optional), then a blank line and a body explaining relevant details, impact and any actual verification. Base it on the changes being submitted.',
         },
         files: {
           type: 'array',

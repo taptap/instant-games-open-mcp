@@ -46,6 +46,25 @@ The root `.gitignore` is a required Maker project file. If it changes after bind
 updates, include it with the game changes and mention it in the submit summary. Do not omit it from
 selected files.
 
+## 游戏项目提交说明
+
+为用户撰写提交说明时，优先用简体中文。用户指定了原文或语言时，沿用用户的要求。
+依据本次实际提交的改动填写工具的多行 `message` 字段。第一行是提交树中显示的标题，空一行后写正文。
+
+- 标题用 `type(scope): 中文摘要`，scope 可省略。新增玩法用 `feat`，修复问题用 `fix`。
+  写清改动对象和具体结果，例如“修复领取首通奖励后体力重复扣除”。避免只写“更新”“优化”或文件名。
+- 正文补充标题里放不下的细节，如触发条件、改动原因、受影响的玩法。多项内容可分条列出。
+  验证只写实际执行的检查和观察到的结果。
+
+示例：
+
+```text
+fix: 修复领取首通奖励后体力重复扣除
+
+领奖后返回关卡时，复用本次挑战的结算记录，避免再次扣除入场体力。
+已在本地完成一次首通并返回关卡，确认体力只扣除一次。
+```
+
 ## One-Time Submission Review (Advisory Only)
 
 Before a user-requested submit/push, review the intended files and all unpushed commits once,

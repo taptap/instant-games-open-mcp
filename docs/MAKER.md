@@ -1201,7 +1201,7 @@ push
 - 不走本地通用 Git skill 的任务号规则。
 - 不因为当前分支是 `main` 就新建功能分支。
 - 不要求用户提供 TAP/Jira/飞书任务号。
-- commit message 可以由 MCP 根据变更文件自动生成，也可以由用户通过 `message` 显式提供。
+- AI 代写提交说明时，建议在 `message` 中传入中文标题和正文：标题写清具体改动，空一行后补充原因、影响和实际验证。用户指定的文案或语言优先。详见[游戏项目提交说明](../skills/taptap-maker-local/references/git.md#游戏项目提交说明)。省略该字段时，MCP 仍可根据变更文件自动生成摘要。
 - push 被远端拒绝或出现冲突时，不自动建分支；结合原始错误及云端状态诊断，远端提交需要合并时使用 `taptap-maker git sync`，不要把所有 `remote_rejected` 都当成需要同步。
 - 如果失败是 `branch_not_allowed`，说明 Maker 远端只接受 main 分支。不要 pull/rebase、不要新建分支、不要手动 git push；保留本地 commit，切回 main（必要时从 origin/main 创建），把本地 commit cherry-pick 到 main 后重试 `maker_build_current_directory`。
 - 如果失败是 `forbidden_path`，说明本地 commit 包含 Maker 远端 pre-receive hook 禁止提交的路径或目录。不要刷新 PAT；读取 `stderr` 里的 forbidden pattern，保留工作区文件，把这些路径从未推送 commit 中移除，确认 `git status` 不再包含这些路径后重试。
