@@ -1582,6 +1582,12 @@ export class MakerCanvasFiles {
         !['video', 'video-source'].includes(String(node.type)))
     )
       fail('首尾帧约束只能用于视频卡。', 400, 'INVALID_DOCUMENT');
+    if (
+      node.videoFrameBackground !== undefined &&
+      (node.videoFrameBackground !== 'black' ||
+        !['video', 'video-source'].includes(String(node.type)))
+    )
+      fail('视频首帧工作底无效。', 400, 'INVALID_DOCUMENT');
     let mergeIcons: CanvasNode['mergeIcons'];
     if (node.uiBaselineGrid !== undefined) {
       try {
@@ -2077,6 +2083,7 @@ export class MakerCanvasFiles {
       ...(assetVersion ? { assetVersion } : {}),
       ...(referenceInput ? { referenceInput } : {}),
       ...(videoInfo ? { videoInfo } : {}),
+      ...(node.videoFrameBackground === 'black' ? { videoFrameBackground: 'black' as const } : {}),
       ...(node.videoInputMode === 'first_last_frame'
         ? { videoInputMode: 'first_last_frame' as const }
         : {}),

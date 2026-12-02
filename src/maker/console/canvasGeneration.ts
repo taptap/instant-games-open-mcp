@@ -7,6 +7,8 @@ export type {
   CanvasGenerationAttempt,
 } from '../../../packages/maker-canvas/src/contracts.js';
 import fs from 'node:fs';
+// @ts-expect-error pngjs does not ship declarations.
+import pngjs from 'pngjs';
 import { assertUiAtlasSources, prepareUiAtlasReference } from './uiAtlasPrelayout.js';
 import { generationProvider } from './visionSettings.js';
 import { generateCustomImage, ImageApiResponseError, readImageResponse } from './customImageApi.js';
@@ -50,6 +52,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function stringField(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function blackPortraitFrame(files: MakerCanvasFiles, source: string): string {
+  const media = files.readMedia(source);
+  const size = files.imageInfo(source);
+  if (
+    media.type !== 'image/png' ||
+    !size ||
+    size.width * size.height > 4096 * 4096 ||
+    fs.statSync(media.file).size > 30 * 1024 * 1024
+  )
+    throw new Error('立绘视频首帧需要透明 PNG（最多 4096 × 4096 的像素总量、30 MiB）。');
+  const image = pngjs.PNG.sync.read(fs.readFileSync(media.file));
+  // A pinhole in an opaque sheet (or a few specks on a blank sheet) isn't a portrait matte.
+  const minimumPixels = Math.ceil(image.width * image.height * 0.01);
+  let clearPixels = 0;
+  let subjectPixels = 0;
+  for (let offset = 3; offset < image.data.length; offset += 4) {
+    const alpha = image.data[offset];
+    if (alpha === 0) clearPixels++;
+    if (alpha >= 128) subjectPixels++;
+    if (clearPixels >= minimumPixels && subjectPixels >= minimumPixels) break;
+  }
+  if (clearPixels < minimumPixels || subjectPixels < minimumPixels)
+    throw new Error('首图缺少透明背景或可见主体，请更换带真实 Alpha 的角色立绘后再生成视频。');
+  const bytes = pngjs.PNG.sync.write(image, {
+    colorType: 2,
+    bgColor: { red: 0, green: 0, blue: 0 },
+  });
+  if (bytes.length > 30 * 1024 * 1024) throw new Error('黑底视频首帧超过 30 MiB，请缩小首图。');
+  return 'data:image/png;base64,' + bytes.toString('base64');
 }
 
 function returnedCredits(value: unknown): number | undefined {
@@ -659,12 +692,15 @@ export class CanvasGenerationService {
       if (!(await files.loadMedia(referencePath)).type.startsWith('image/'))
         throw new Error('视频参考素材必须是图片。');
     }
+    let portraitFrame: string | undefined;
     if (options.targetNodeId) {
       const target = document.nodes.find((node) => node.id === options.targetNodeId);
       if (!target || (target.type !== 'video' && target.type !== 'video-source')) {
         throw new Error('视频生成目标卡不存在或不是视频输入卡。');
       }
       validateFramePairVideo(document, target.id, mode, sourceImageIds, referenceImagePaths);
+      if (mode === 'first_frame' && target.videoFrameBackground === 'black')
+        portraitFrame = blackPortraitFrame(files, sourceImagePaths[0]);
     }
     const attempt = this.createAttempt({
       canvasId: options.canvasId,
@@ -726,7 +762,7 @@ export class CanvasGenerationService {
           mode,
           prompt: options.prompt,
           images: imagePaths.map((url, index) => ({
-            url: files.remoteImageReference(url, 30 * 1024 * 1024),
+            url: portraitFrame ?? files.remoteImageReference(url, 30 * 1024 * 1024),
             role:
               mode === 'first_frame'
                 ? 'first_frame'

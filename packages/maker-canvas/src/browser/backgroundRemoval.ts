@@ -232,15 +232,16 @@ export function createBackgroundRemoval() {
     return color;
   }
 
-  async function read(blob: Blob) {
+  async function read(blob: Blob, maxSide = Infinity) {
     const bitmap = await createImageBitmap(blob);
     try {
       const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
       const context = canvas.getContext('2d', { willReadFrequently: true });
       if (!context) throw new Error('无法读取帧像素。');
-      context.drawImage(bitmap, 0, 0);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       return { canvas, context, image: context.getImageData(0, 0, canvas.width, canvas.height) };
     } finally {
       bitmap.close();
@@ -252,10 +253,99 @@ export function createBackgroundRemoval() {
     return detect(image.data, image.width, image.height);
   }
 
-  async function apply(blob: Blob, settings: BackgroundOptions, signal?: AbortSignal) {
+  // A black video pixel alone cannot distinguish a dark costume from translucent light hair.
+  // Match its color on black to nearby samples of the actual first-frame RGBA portrait.
+  async function portraitMatte(reference: Blob) {
+    const { image } = await read(reference, 384);
+    return createPortraitMatte(image);
+  }
+
+  function createPortraitMatte(image: Pick<ImageData, 'width' | 'height' | 'data'>) {
+    const { width, height } = image;
+    const data = image.data.slice();
+    const paletteAlpha = new Float64Array(32768);
+    const paletteCount = new Uint32Array(32768);
+    const bin = (r: number, g: number, b: number) => ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    for (let i = 0; i < data.length; i += 4) {
+      const alpha = data[i + 3] / 255;
+      for (let channel = 0; channel < 3; channel++) data[i + channel] *= alpha;
+      const bucket = bin(data[i], data[i + 1], data[i + 2]);
+      paletteAlpha[bucket] += data[i + 3];
+      paletteCount[bucket]++;
+    }
+    return (frame: Pick<ImageData, 'width' | 'height' | 'data'>, tolerance: number) => {
+      if (Math.abs(frame.width / frame.height / (width / height) - 1) > 0.02)
+        throw new Error('视频与透明首图比例不一致，无法对齐立绘。');
+      const cache = new Map<number, number>();
+      const pixels = frame.data;
+      for (let row = 0; row < frame.height; row++) {
+        const y = Math.min(height - 1, Math.round((row * height) / frame.height / 2) * 2);
+        for (let col = 0; col < frame.width; col++) {
+          const i = (row * frame.width + col) * 4;
+          const red = pixels[i],
+            green = pixels[i + 1],
+            blue = pixels[i + 2];
+          const peak = Math.max(red, green, blue);
+          if (peak <= tolerance) {
+            pixels[i + 3] = 0;
+            continue;
+          }
+          const x = Math.min(width - 1, Math.round((col * width) / frame.width / 2) * 2);
+          const key =
+            (y * width + x) * 262144 + ((red >> 2) << 12) + ((green >> 2) << 6) + (blue >> 2);
+          let alpha = cache.get(key);
+          if (alpha === undefined) {
+            let bestCost = Infinity;
+            let weightedAlpha = 0,
+              weights = 0;
+            // Fixed-camera idle motion stays local. Average plausible matches to absorb H.264 noise.
+            for (let sy = Math.max(0, y - 10); sy <= Math.min(height - 1, y + 10); sy += 2) {
+              for (let sx = Math.max(0, x - 10); sx <= Math.min(width - 1, x + 10); sx += 2) {
+                const ref = (sy * width + sx) * 4;
+                const cost =
+                  12 +
+                  (red - data[ref]) ** 2 +
+                  (green - data[ref + 1]) ** 2 +
+                  (blue - data[ref + 2]) ** 2 +
+                  4 * ((x - sx) ** 2 + (y - sy) ** 2);
+                bestCost = Math.min(bestCost, cost);
+                const weight = 1 / (cost * cost * cost);
+                weightedAlpha += weight * data[ref + 3];
+                weights += weight;
+              }
+            }
+            alpha = weightedAlpha / weights;
+            // Loose fabric can move beyond the local window. Use the portrait's palette
+            // when no nearby reference sample explains that color.
+            const bucket = bin(red, green, blue);
+            if (paletteCount[bucket] && bestCost > 100) {
+              const blend = Math.min(1, (bestCost - 100) / 400);
+              alpha += blend * (paletteAlpha[bucket] / paletteCount[bucket] - alpha);
+            }
+            alpha = Math.round(alpha);
+            cache.set(key, alpha);
+          }
+          alpha = Math.max(peak, alpha);
+          for (let channel = 0; channel < 3; channel++) pixels[i + channel] *= 255 / alpha;
+          pixels[i + 3] = alpha;
+        }
+      }
+    };
+  }
+
+  async function apply(
+    blob: Blob,
+    settings: BackgroundOptions,
+    signal?: AbortSignal,
+    matte?: (image: ImageData, tolerance: number) => void
+  ) {
     if (signal?.aborted) throw new DOMException('处理已取消。', 'AbortError');
     const { canvas, context, image } = await read(blob);
-    const color = process(image.data, image.width, image.height, settings);
+    const color =
+      matte && settings.color
+        ? settings.color
+        : process(image.data, image.width, image.height, settings);
+    if (matte) matte(image, settings.tolerance);
     context.putImageData(image, 0, 0);
     const result = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(
@@ -266,5 +356,5 @@ export function createBackgroundRemoval() {
     if (signal?.aborted) throw new DOMException('处理已取消。', 'AbortError');
     return { blob: result, color };
   }
-  return { detect, process, identify, apply };
+  return { detect, process, identify, apply, portraitMatte, createPortraitMatte };
 }

@@ -337,6 +337,34 @@ test.each(['005', '006', '008', '009'])(
   }
 );
 
+test('portrait templates pass their declared transparent output mode to image generation', async () => {
+  const { document, options } = fixture();
+  delete document.templateFlow;
+  const preset = canvasPresets().find((item) => item.id.endsWith('014'))!;
+  const target = structuredClone(preset.nodes[0]);
+  document.nodes = [target];
+  document.edges = [];
+  options.store.listGeneration.mockResolvedValue([]);
+  options.store.generateImage.mockImplementation(async (canvasId, input) => ({
+    ...input,
+    id: 'result',
+    canvasId,
+    kind: 'image',
+    status: 'succeeded',
+    resultAssetPath: 'transparent-portrait.png',
+  }));
+  const ui = createCanvasGenerationUi(options);
+  expect(await ui.runTemplateImage(target.id)).toBe(true);
+  expect(options.store.generateImage).toHaveBeenCalledWith(
+    document.id,
+    expect.objectContaining({
+      cutoutColor: 'transparent',
+      prompt: expect.stringContaining('透明背景 PNG'),
+    }),
+    expect.any(AbortSignal)
+  );
+});
+
 test('UI style variants follow a portrait reference without applying atlas cutout', async () => {
   const { document, options } = fixture();
   delete document.templateFlow;

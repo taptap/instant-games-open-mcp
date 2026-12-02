@@ -85,3 +85,26 @@ test('stable background ignores a leading flash and small frame-to-frame shifts'
     ])
   ).toEqual([200, 10, 40]);
 });
+
+describe('black video with a transparent first frame', () => {
+  test('recovers translucent hair and preserves dark fabric even after it moves', () => {
+    const width = 80;
+    const reference = new Uint8ClampedArray(width * 4);
+    for (let x = 0; x < 20; x++) reference.set([255, 255, 255, 64], x * 4);
+    for (let x = 30; x < 50; x++) reference.set([64, 64, 64, 255], x * 4);
+    reference.set([24, 32, 64, 255], 40 * 4);
+    const matte = removal.createPortraitMatte({ width, height: 1, data: reference });
+    const frame = new Uint8ClampedArray(width * 4).fill(255);
+    frame.set([64, 64, 64, 255], 10 * 4);
+    frame.set([64, 64, 64, 255], 44 * 4);
+    frame.set([24, 32, 64, 255], 76 * 4);
+    frame.set([4, 4, 4, 255], 79 * 4);
+    matte({ width, height: 1, data: frame }, 8);
+    const pixel = (x: number) => Array.from(frame.slice(x * 4, x * 4 + 4));
+    expect(pixel(10)).toEqual([255, 255, 255, 64]);
+    expect(pixel(44)).toEqual([64, 64, 64, 255]);
+    expect(pixel(76)).toEqual([24, 32, 64, 255]);
+    expect(pixel(79)[3]).toBe(0);
+    expect(() => matte({ width: 40, height: 2, data: frame }, 8)).toThrow('比例不一致');
+  });
+});

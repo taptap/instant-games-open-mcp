@@ -133,6 +133,37 @@ describe('durable console video recovery', () => {
     else process.env.TAPTAP_MAKER_HOME = oldHome;
   });
 
+  test('portrait matte is applied to the submitted first frame only, before billing', async () => {
+    const { PNG } = require('pngjs');
+    const image = new PNG({ width: 3, height: 1 });
+    image.data.set([255, 0, 255, 0, 200, 100, 50, 128, 12, 24, 48, 255]);
+    const original = PNG.sync.write(image);
+    const source = await files.importImage(original);
+    const [target] = await addVideoTargets();
+    const doc = await files.load(options.canvasId);
+    doc.nodes.find((node) => node.id === target.id)!.videoFrameBackground = 'black';
+    doc.nodes.find((node) => node.id === options.sourceImageId)!.assetPath = source.relativePath;
+    await files.save(doc.id, doc, doc.revision);
+    const input = { ...options, sourceImagePath: source.relativePath, targetNodeId: target.id };
+    remote.mockResolvedValueOnce(response({ status: 'failed' }));
+    await service.createVideo(input);
+    const args = remote.mock.calls[0][0].args as { images: Array<{ url: string }> };
+    const encoded = args.images[0].url.split(',')[1];
+    expect([...PNG.sync.read(Buffer.from(encoded, 'base64')).data]).toEqual([
+      0, 0, 0, 255, 100, 50, 25, 255, 12, 24, 48, 255,
+    ]);
+    expect(fs.readFileSync(files.readMedia(source.relativePath).file)).toEqual(original);
+    image.data.fill(255);
+    const opaque = await files.importImage(PNG.sync.write(image));
+    const latest = await files.load(doc.id);
+    latest.nodes.find((node) => node.id === options.sourceImageId)!.assetPath = opaque.relativePath;
+    await files.save(latest.id, latest, latest.revision);
+    await expect(
+      service.createVideo({ ...input, sourceImagePath: opaque.relativePath })
+    ).rejects.toThrow('真实 Alpha');
+    expect(remote).toHaveBeenCalledTimes(1);
+  });
+
   test.each(['create', 'retry'])(
     'abort while preparing %s prevents dispatch before a new attempt exists',
     async (method) => {
