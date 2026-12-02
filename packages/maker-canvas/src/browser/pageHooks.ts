@@ -142,6 +142,7 @@ function applyHostHookPatches(source: string): string {
     [
       '  var hostSyncQueued = false; var hostSyncDeferred = false; var hostSyncedLayout = null;',
       '  var hostSyncedMetadata = 0;',
+      '  var hostDocumentCommand = false;',
       '  var hostCardStateQueued = false;',
       '  var reportedSelection = null; var reportedBusy = null;',
       // persistViewport: false — the file's viewport, used for saves and unsaved checks.
@@ -154,7 +155,7 @@ function applyHostHookPatches(source: string): string {
       '    Promise.resolve().then(function () { hostSyncQueued = false; flushHostSync(); });',
       '  }',
       '  function flushHostSync() {',
-      '    if (!documentState) return;',
+      '    if (!documentState || hostDocumentCommand) return;',
       '    if (hostGesture()) { hostSyncDeferred = true; return; }',
       '    hostSyncDeferred = false;',
       // With injected history, `past` only stages the before-state between two notifications.
@@ -165,6 +166,30 @@ function applyHostHookPatches(source: string): string {
       '    if (key === hostSyncedLayout && metadataSaveSeq === hostSyncedMetadata) return;',
       '    hostSyncedLayout = key; hostSyncedMetadata = metadataSaveSeq;',
       '    host.onDocumentChange(structuredClone(documentState));',
+      '  }',
+      '  function beginDocumentCommand(commit) {',
+      '    flushHostSync();',
+      '    const before = structuredClone(documentState);',
+      '    const history = past.slice(), redo = future.slice(), selection = Array.from(selected);',
+      '    const metadata = metadataSaveSeq;',
+      '    hostDocumentCommand = true;',
+      '    return function () {',
+      '      try {',
+      '        if (!documentState || documentState.id !== before.id) throw new Error("画布已切换，操作状态待确认。");',
+      '        commit(before, structuredClone(documentState));',
+      '        hostSyncedLayout = layout(documentState); hostSyncedMetadata = metadataSaveSeq;',
+      '      } catch (error) {',
+      '        if (documentState && documentState.id === before.id) {',
+      '          documentState = before; past = history; future = redo; metadataSaveSeq = metadata;',
+      '          selected.clear(); selection.forEach(function (id) { selected.add(id); });',
+      '          render();',
+      '        }',
+      '        throw error;',
+      '      } finally {',
+      '        hostDocumentCommand = false;',
+      '        flushHostSync();',
+      '      }',
+      '    };',
       '  }',
       '  function reportViewport() {',
       '    if (!host.onViewportChange || !documentState) return;',
@@ -208,7 +233,7 @@ function applyHostHookPatches(source: string): string {
       '    return { x: (point.x - rect.left - view.x) / view.scale, y: (point.y - rect.top - view.y) / view.scale };',
       '  }',
       '  function applyExternalDocument(next, options) {',
-      '    if (!documentState || !next || next.id !== documentState.id || !Array.isArray(next.nodes) || !Array.isArray(next.edges)) return false;',
+      '    if (hostDocumentCommand || !documentState || !next || next.id !== documentState.id || !Array.isArray(next.nodes) || !Array.isArray(next.edges)) return false;',
       '    flushHostSync();',
       '    const local = documentState; const wasClean = !dirty();',
       '    const incoming = structuredClone(next);',
@@ -326,8 +351,13 @@ function applyHostHookPatches(source: string): string {
   );
   page = replaceOnce(
     page,
+    '  async function flush() {\n    canvasSaveSchedule.cancel();\n',
+    '  async function flush() {\n    if (hostDocumentCommand) return false;\n    canvasSaveSchedule.cancel();\n'
+  );
+  page = replaceOnce(
+    page,
     '  const editorHandle = {\n',
-    '  const editorHandle = {\n    applyExternalDocument: applyExternalDocument, worldToScreen: worldToScreen, screenToWorld: screenToWorld,\n'
+    '  const editorHandle = {\n    applyExternalDocument: applyExternalDocument, worldToScreen: worldToScreen, screenToWorld: screenToWorld, executeWithDocumentCommit: automation.execute,\n'
   );
   return page;
 }

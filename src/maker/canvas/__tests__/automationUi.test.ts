@@ -66,6 +66,38 @@ test('live snapshots do not change before acknowledgement when a person edits la
   expect(result.nodes[0].generation.prompt).toBe('old prompt');
 });
 
+test('an async document command commits once after rendering and before saving', async () => {
+  const { current, options, ui, command } = fixture();
+  const steps: string[] = [];
+  Object.assign(options, {
+    beginDocumentCommand(commit: (before: typeof current, after: typeof current) => void) {
+      const before = structuredClone(current);
+      return () => commit(before, structuredClone(current));
+    },
+    async replaceImage() {
+      await Promise.resolve();
+      current.nodes[0].assetPath = 'replacement.png';
+      steps.push('replace');
+    },
+  });
+  options.render.mockImplementation(() => {
+    steps.push('render');
+  });
+  options.save.mockImplementation(async () => {
+    steps.push('save');
+    return true;
+  });
+  await ui.execute(
+    { ...command, action: 'replace-image', input: { id: 'image', assetPath: 'replacement.png' } },
+    (before, after) => {
+      expect(before.nodes[0].assetPath).toBe('image.png');
+      expect(after.nodes[0].assetPath).toBe('replacement.png');
+      steps.push('commit');
+    }
+  );
+  expect(steps).toEqual(['replace', 'render', 'commit', 'save']);
+});
+
 test('explicit import target is forwarded in place; blocked task and mixed prompt never import', async () => {
   const { current, options, ui, command } = fixture();
   const target = { ...current.nodes[0], type: 'video-source' as const };

@@ -7,7 +7,7 @@ import type { createCanvasGenerationUiWithHost } from './generationUi.js';
 import type { createUiRecognitionUiWithHost } from './uiRecognitionUi.js';
 import type { createCanvasModelUiWithHost } from './model3dUi.js';
 import type { createImageAssetsUiWithHost } from './imageAssetsUi.js';
-import type { createCanvasAutomationUiWithHost } from './automationUi.js';
+import type { CanvasDocumentCommit, createCanvasAutomationUiWithHost } from './automationUi.js';
 import type { createSequenceUiControllerWithMedia } from './sequenceUi.js';
 import type { createCanvasResourceExportWithHost } from './resourceExport.js';
 import type { validateUiAtlasPlanStructure } from '../features/uiAssetBindings.js';
@@ -74,6 +74,11 @@ export interface CanvasEditorHandle {
    * Always present on handles from this page version; optional so hosts can detect older pages.
    */
   applyExternalDocument?(document: CanvasDocument, options?: { saved?: boolean }): boolean;
+  /** Executes a document command and hands its change to the host before the normal save. */
+  executeWithDocumentCommit?(
+    command: CanvasCommand,
+    commit: CanvasDocumentCommit
+  ): Promise<unknown>;
   /** Canvas (world) point to page client coordinates inside the canvas frame. */
   worldToScreen?(point: { x: number; y: number }): { x: number; y: number };
   /** Page client coordinates inside the canvas frame to a canvas (world) point. */
