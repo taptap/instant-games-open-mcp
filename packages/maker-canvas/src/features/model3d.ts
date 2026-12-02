@@ -50,3 +50,34 @@ export function canvasModelGroup(document: CanvasDocument, sectionId?: string): 
       )
   );
 }
+
+/** Multi-view card after a character image, or a model card after a multi-view card. */
+export function canvasAppendModelNode(
+  document: CanvasDocument,
+  type: 'model' | 'model-views',
+  sourceId: string,
+  createId: () => string
+) {
+  const source = document.nodes.find((node) => node.id === sourceId);
+  if (!source || source.type !== (type === 'model' ? 'model-views' : 'image'))
+    throw new Error('多视图需要角色图片，模型需要多视图卡片。');
+  const node: CanvasNode = {
+    id: createId(),
+    type,
+    title: type === 'model' ? '3D 模型' : '多视图确认',
+    x: source.x + source.width + 80,
+    y: source.y + (source.height - 360) / 2,
+    width: type === 'model' ? 300 : 480,
+    height: 360,
+    ...(source.sectionId ? { sectionId: source.sectionId } : {}),
+    ...(type === 'model-views' ? { modelQuality: 'balanced' as const } : {}),
+  };
+  document.nodes.push(node);
+  document.edges.push({
+    id: createId(),
+    from: source.id,
+    to: node.id,
+    kind: type === 'model' ? 'views-model' : 'character-views',
+  });
+  return node;
+}

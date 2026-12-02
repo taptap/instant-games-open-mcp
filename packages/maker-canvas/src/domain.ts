@@ -254,3 +254,26 @@ export type {
 
 export * from './features/serverRecognition.js';
 export * from './features/recognitionRequest.js';
+
+export {
+  executeDocumentCommand,
+  canvasDocumentCommandActions,
+  canvasCommandInputFields,
+  canvasDocumentSnapshot,
+  canvasDocumentLayout,
+} from './features/documentCommands.js';
+export type {
+  CanvasDocumentCommandAction,
+  CanvasDocumentCommandDeps,
+  CanvasDocumentCommandOutcome,
+  CanvasDocumentCommandPageHooks,
+  CanvasDocumentMediaInput,
+  CanvasDerivedTargetDecision,
+} from './features/documentCommands.js';
+
+export {
+  canvasThumbHashEncode,
+  canvasThumbHashDecode,
+  canvasThumbHashAspectRatio,
+  isCanvasThumbHash,
+} from './features/thumbhash.js';

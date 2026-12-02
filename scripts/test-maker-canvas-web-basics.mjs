@@ -326,6 +326,10 @@ function testHostScript() {
         return copy(files[target]);
       };
       store.prepareMedia = async (target) => {
+        if (target === config.heldMedia)
+          await new Promise((resolve) => {
+            window.__canvasReleaseMedia = resolve;
+          });
         if (!media.has(target)) throw Object.assign(new Error('素材不存在'), { status: 404 });
       };
     }
@@ -475,6 +479,16 @@ function testHostScript() {
       onReady(editor) {
         window.__canvasEditor = editor;
       },
+      onSelectionChange: config.cardState
+        ? (ids) => {
+            window.__canvasSelection = ids;
+          }
+        : undefined,
+      onBusyNodesChange: config.cardState
+        ? (ids) => {
+            window.__canvasBusyNodes = ids;
+          }
+        : undefined,
       publishUnsaved(value) {
         window.__canvasUnsaved = value;
       },
@@ -618,6 +632,59 @@ const webFeatures = {
   connectors: true,
 };
 try {
+  await check('Web: loading another image keeps the hovered size label mounted', async () => {
+    const heldMedia = 'assets/image/late.png';
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      projectJson: {},
+      heldMedia,
+      seedMedia: { 'assets/image/ready.png': '#a63', [heldMedia]: '#396' },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: 'Hover',
+          revision: 1,
+          viewport: { x: 50, y: 80, scale: 1 },
+          edges: [],
+          nodes: ['ready', 'late'].map((id, index) => ({
+            id,
+            title: id,
+            type: 'image',
+            x: index * 320,
+            y: 40,
+            width: 260,
+            height: 300,
+            assetPath: 'assets/image/' + id + '.png',
+            imageInfo: { width: 120, height: 120 },
+          })),
+        },
+      ],
+    });
+    try {
+      const ready = page.locator('.card[data-id="ready"] img:not([data-media-placeholder])');
+      await ready.hover();
+      await ready.evaluate((img) => {
+        window.__hoveredImage = img.closest('.card');
+        window.__hoveredLabel = window.__hoveredImage.querySelector('.image-size-info');
+        window.__canvasReleaseMedia();
+      });
+      await page.locator('.card[data-id="late"] img:not([data-media-placeholder])').waitFor();
+      const retained = await ready.evaluate((img) => {
+        const card = img.closest('.card');
+        const label = card.querySelector('.image-size-info');
+        return (
+          card === window.__hoveredImage &&
+          label === window.__hoveredLabel &&
+          getComputedStyle(label).opacity === '1' &&
+          !label.hidden
+        );
+      });
+      assert.equal(retained, true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
   await check('默认宿主：功能入口保持原样且不显示连接点', async () => {
     const { page, errors } = await openCanvas({});
     for (const id of [
@@ -664,7 +731,35 @@ try {
     await page.close();
   });
 
-  const { page, errors } = await openCanvas({ features: webFeatures }, true);
+  await check('本地视频播放器：选中卡片时通知宿主并保留播放器', async () => {
+    const { page, errors } = await openCanvas({ cardState: true });
+    try {
+      const id = await page.evaluate(async () => {
+        const assetPath = await window.__canvasAddVideo();
+        const editor = window.__canvasEditor;
+        await editor.importProjectAsset({ assetPath, kind: 'video', title: '播放器' });
+        return editor.current().nodes.find((node) => node.assetPath === assetPath).id;
+      });
+      const player = page.locator('.card[data-id="' + id + '"] video');
+      await page.waitForFunction(
+        (id) => document.querySelector('.card[data-id="' + id + '"] video')?.readyState >= 1,
+        id
+      );
+      await page.locator('#board').click({ position: { x: 16, y: 110 } });
+      assert.deepEqual(await page.evaluate(() => window.__canvasSelection), []);
+      const result = await player.evaluate(async (element) => {
+        element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+        await Promise.resolve();
+        return { ids: window.__canvasSelection, samePlayer: element.isConnected };
+      });
+      assert.deepEqual(result, { ids: [id], samePlayer: true });
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+
+  const { page, errors } = await openCanvas({ features: webFeatures, cardState: true }, true);
   const run = async (action, input = {}, overrides = {}) => {
     // Most cases start from a settled document; the dirty-flush cases call send directly.
     await page.waitForFunction(() => window.__canvasUnsaved === false);
@@ -811,11 +906,26 @@ try {
     const panel = page.locator('#selection-toolbar .generation-panel');
     await panel.locator('textarea.generation-prompt').fill('一只像素风史莱姆');
     await panel.locator('select').first().selectOption('host-second');
-    await panel.getByRole('button', { name: '生成' }).click();
+    assert.deepEqual(await page.evaluate(() => window.__canvasSelection), [slotId]);
+    await page.evaluate(() => {
+      window.__canvasHold = new Promise((resolve) => {
+        window.__canvasReleaseGeneration = resolve;
+      });
+    });
+    try {
+      await panel.getByRole('button', { name: '生成' }).click();
+      await page.waitForFunction((id) => window.__canvasBusyNodes.includes(id), slotId);
+    } finally {
+      await page.evaluate(() => {
+        window.__canvasReleaseGeneration();
+        delete window.__canvasHold;
+      });
+    }
     await page.waitForFunction((id) => {
       const node = window.__canvasEditor.current().nodes.find((item) => item.id === id);
       return node && node.assetPath;
     }, slotId);
+    await page.waitForFunction(() => window.__canvasBusyNodes.length === 0);
     const call = await page.evaluate(() => window.__canvasCalls.generate.at(-1));
     assert.equal(call.targetNodeId, slotId);
     assert.deepEqual(call.sourceImageIds, [sourceId]);
@@ -3989,7 +4099,10 @@ try {
   await check('Web 外观：画布页签为圆角胶囊，关闭/重命名按悬停与激活显示（明暗）', async () => {
     const { page, errors, shoot } = await webPage();
     await page.locator('#workspace-new').click();
-    await page.getByRole('dialog', { name: '新建画布' }).getByRole('button', { name: '创建' }).click();
+    await page
+      .getByRole('dialog', { name: '新建画布' })
+      .getByRole('button', { name: '创建' })
+      .click();
     await page.waitForFunction(() => document.querySelectorAll('.workspace-tab').length === 2);
     const tabs = page.locator('.workspace-tab');
     const active = page.locator('.workspace-tab[data-active="true"]');
@@ -4441,7 +4554,9 @@ try {
 
       await blank();
       // Marks pass clicks through their empty interiors; select the frame or arrowhead.
-      const hit = card(id).locator(shape === 'mark-ellipse' ? '.mark-edge' : 'polygon.mark-hit').first();
+      const hit = card(id)
+        .locator(shape === 'mark-ellipse' ? '.mark-edge' : 'polygon.mark-hit')
+        .first();
       await hit.click({ button: 'right' });
       const context = page.locator('#canvas-context-menu');
       await context.waitFor();

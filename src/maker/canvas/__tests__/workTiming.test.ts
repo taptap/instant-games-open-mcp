@@ -41,6 +41,7 @@ function saveRuntime(document: CanvasDocument, request: (...args: unknown[]) => 
       'const layout = runtime.layout; const dirty = () => layout(documentState) !== savedKey;' +
       'const request = runtime.request; const setStatus = () => {}; const setError = () => {};' +
       'const peerBlock = () => ""; const canvasSaveSchedule = { cancel() {} };' +
+      'const hostDocumentCommand = false;' +
       script +
       'return { flush, saveOnce, failed: () => saveFailed };'
   )(runtime, saveAcknowledgement) as {

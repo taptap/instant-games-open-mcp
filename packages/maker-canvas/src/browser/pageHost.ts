@@ -1,13 +1,13 @@
 import type { CanvasExportDelivery } from './exportDelivery.js';
 import type { CanvasPageFeatures } from './capabilities.js';
 import type { createCanvasTemplateUiWithHost } from './templateUi.js';
-import type { CanvasCommand, CanvasDocument, CanvasNode } from '../contracts.js';
+import type { CanvasCommand, CanvasDocument, CanvasNode, Viewport } from '../contracts.js';
 import type { CanvasDocumentStore } from './store.js';
 import type { createCanvasGenerationUiWithHost } from './generationUi.js';
 import type { createUiRecognitionUiWithHost } from './uiRecognitionUi.js';
 import type { createCanvasModelUiWithHost } from './model3dUi.js';
 import type { createImageAssetsUiWithHost } from './imageAssetsUi.js';
-import type { createCanvasAutomationUiWithHost } from './automationUi.js';
+import type { CanvasDocumentCommit, createCanvasAutomationUiWithHost } from './automationUi.js';
 import type { createSequenceUiControllerWithMedia } from './sequenceUi.js';
 import type { createCanvasResourceExportWithHost } from './resourceExport.js';
 import type { validateUiAtlasPlanStructure } from '../features/uiAssetBindings.js';
@@ -63,6 +63,50 @@ export interface CanvasEditorHandle {
    * shows the right pressed state when the panel is closed from the host side.
    */
   setAssetPanelOpen?(open: boolean): void;
+  /**
+   * Replaces the open canvas with a document from the host (e.g. merged collaborator edits).
+   * Returns false, changing nothing, when no canvas is open or `document.id` is another canvas.
+   * Keeps this page's viewport, the selection of cards that still exist, the box of a card
+   * being dragged or resized, and unsaved generation input (held per card id). It does not call
+   * onDocumentChange for this document and adds no undo step. By default a page without unsaved
+   * edits stays clean and one with unsaved edits stays dirty; `saved: true` declares the
+   * document equal to the stored file (it becomes the save baseline).
+   * Always present on handles from this page version; optional so hosts can detect older pages.
+   */
+  applyExternalDocument?(document: CanvasDocument, options?: { saved?: boolean }): boolean;
+  /**
+   * Hands a document command's changes to the host before the normal save.
+   * Supports the shared document actions and page-owned undo / redo.
+   */
+  executeWithDocumentCommit?(
+    command: CanvasCommand,
+    commit: CanvasDocumentCommit
+  ): Promise<unknown>;
+  /** Canvas (world) point to page client coordinates inside the canvas frame. */
+  worldToScreen?(point: { x: number; y: number }): { x: number; y: number };
+  /** Page client coordinates inside the canvas frame to a canvas (world) point. */
+  screenToWorld?(point: { x: number; y: number }): { x: number; y: number };
+}
+
+/**
+ * Undo / redo owned by the host (e.g. per-client operation batches). When injected, the page
+ * keeps no undo stacks of its own; absent, the page's whole-document snapshots are used.
+ */
+export interface CanvasHistoryHost {
+  /**
+   * One undo step: the documents before and after an edit by this page (a person or a command
+   * run here). Called after the edit settles, at most once per change notification; a drag or
+   * resize is one step on release. Both are copies.
+   */
+  record(before: CanvasDocument, after: CanvasDocument): void;
+  /**
+   * Returns the document to show after undoing, or null when there is nothing to undo.
+   * `current` is a copy. The page keeps its own revision and viewport on the result.
+   */
+  undo(current: CanvasDocument): CanvasDocument | null | undefined;
+  redo(current: CanvasDocument): CanvasDocument | null | undefined;
+  /** The page opened or reloaded a canvas (or a template flow restarted history). */
+  reset?(canvasId: string): void;
 }
 /** Payload of CanvasPageHost.startSpriteGen. */
 export interface CanvasSpriteGenStart {
@@ -125,6 +169,32 @@ export interface CanvasPageHost {
   /** Optional: 「打开生成对话」 in a sprite group header switches to that chat. */
   openSpriteChat?(chatId: string): Promise<void> | void;
   onReady?(editor: CanvasEditorHandle): void;
+  /**
+   * Optional: called after every change of the open canvas (the page's markDirty), with a copy.
+   * Several changes in one task are reported once; a card drag or resize is reported on release;
+   * a change that leaves the persisted content equal to the last report is not reported again.
+   * Not called for documents passed to applyExternalDocument.
+   */
+  onDocumentChange?(document: CanvasDocument): void;
+  /** Optional: host-owned undo / redo (see CanvasHistoryHost). */
+  history?: CanvasHistoryHost;
+  /**
+   * Optional: node id for a new generation result card, e.g. derived from the attempt id so
+   * pages that fill the same result concurrently create the same card. An id already used on the
+   * canvas is ignored. Absent: crypto.randomUUID().
+   */
+  nodeIdFor?(attemptId: string): string;
+  /** Optional: the visible viewport changed (pan, zoom, canvas switch); world = screen inverse. */
+  onViewportChange?(viewport: Viewport): void;
+  /** Optional: the current selection on document open and when the set of IDs changes. */
+  onSelectionChange?(ids: string[]): void;
+  /** Optional: cards blocked by the editor's local task or draft state, including async changes. */
+  onBusyNodesChange?(ids: string[]): void;
+  /**
+   * false: the local view is not persisted. Saves keep the viewport the file was opened with,
+   * and panning or zooming never marks the canvas unsaved. Absent or true: unchanged.
+   */
+  persistViewport?: boolean;
   /** Called only after the normal authorized load. Scope drafts by user, project and canvas. */
   recoverDraft?(loaded: CanvasDocument): Promise<CanvasEditorDraft | null | undefined>;
   deliverExport: CanvasExportDelivery;

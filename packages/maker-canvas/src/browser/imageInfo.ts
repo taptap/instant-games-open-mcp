@@ -9,33 +9,42 @@ export function renderImageInfo(
   onSize?: () => void
 ): void {
   const image = card.querySelector('img');
-  if (!image) return;
+  if (!image || image.dataset?.mediaFailed) return;
   const label = document.createElement('small');
   label.className = 'image-size-info';
   const assetPath = node?.assetPath;
-  const update = () => {
-    label.textContent = imageSizeLabel(image.naturalWidth, image.naturalHeight, target);
-    if (image.naturalWidth && image.naturalHeight) {
-      const info = { width: image.naturalWidth, height: image.naturalHeight };
-      const ratio = imageRatioInfo(info);
-      if (node && node.assetPath === assetPath) {
-        node.imageInfo = info;
-        onSize?.();
-      }
+  const showSize = (width: number, height: number) => {
+    label.textContent = imageSizeLabel(width, height, target);
+    if (width && height) {
+      const ratio = imageRatioInfo({ width, height });
       label.textContent +=
         ' · ' +
         (ratio.common || ratio.ratio) +
         (ratio.warning ? ' · 非常见比例，可能影响结果' : '');
     }
     label.title = label.textContent + (target ? '；请求：' + target : '');
-    if (node && (node.width < 180 || node.height < 160)) {
-      image.title = label.title;
-      label.hidden = true;
-      return;
-    }
-    label.hidden = !label.textContent;
+    const tooSmall = node && (node.width < 180 || node.height < 160);
+    if (tooSmall) image.title = label.title;
+    label.hidden = !label.textContent || Boolean(tooSmall);
   };
-  image.addEventListener('load', update, { once: true });
-  update();
+
+  // The media queue redraws cards while other images arrive. Keep the known size visible
+  // while the replacement element loads, without treating placeholder pixels as image metadata.
+  showSize(node?.imageInfo?.width ?? 0, node?.imageInfo?.height ?? 0);
+  if (!image.dataset?.mediaPlaceholder) {
+    const update = () => {
+      if (image.dataset?.mediaFailed || image.complete === false) return;
+      const { naturalWidth: width, naturalHeight: height } = image;
+      if (width && height && node && node.assetPath === assetPath) {
+        if (node.imageInfo?.width !== width || node.imageInfo?.height !== height)
+          node.imageInfo = { width, height };
+        onSize?.();
+      }
+      showSize(width, height);
+    };
+    image.addEventListener('load', update, { once: true });
+    image.addEventListener('error', () => showSize(0, 0), { once: true });
+    update();
+  }
   card.append(label);
 }

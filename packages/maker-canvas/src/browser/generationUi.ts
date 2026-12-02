@@ -122,6 +122,11 @@ export interface CanvasGenerationUiOptions {
   setError(message: string, level?: 'info' | 'warning' | 'error'): void;
   log?(message: string, level: 'info' | 'warning' | 'error', canvasId?: string): void;
   createId(): string;
+  /**
+   * Optional: id for a new result card of this attempt (e.g. derived from the attempt id, so two
+   * pages filling the same result create the same card). Ignored when that id is already used.
+   */
+  resultNodeId?(attemptId: string): string;
   resolveTarget?(
     sourceId: string,
     type: 'image' | 'video',
@@ -204,6 +209,14 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     },
     true
   );
+
+  /** Host-chosen id for a new result card; falls back to a fresh id when absent or taken. */
+  function newResultNodeId(attemptId: string): string {
+    const chosen = options.resultNodeId?.(attemptId);
+    if (chosen && !options.getDocument()?.nodes.some((node: any) => node.id === chosen))
+      return chosen;
+    return options.createId();
+  }
 
   /** The canvas-level edited text wins; blank or absent falls back to the built-in block. */
   function constraintText(): string {
@@ -432,7 +445,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
           ? userPrompt(prompt)
           : videoPrompts.prepare(prompt),
       assetConstraints: image ? settings.assetConstraints : undefined,
-      model: settings.model || (image ? 'auto' : '2.0'),
+      model: image && node.generationDraft ? undefined : settings.model || (image ? 'auto' : '2.0'),
       resolution: settings.resolution || (image ? '1K' : '720p'),
       ratio: image ? settings.aspectRatio || '1:1' : settings.ratio || 'adaptive',
       duration: image ? undefined : settings.duration || 4,
@@ -472,8 +485,9 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         imageSettings.get(referenceKey(node)) ||
         node.generationDraft?.parameters ||
         node.generation?.parameters;
+      const selectedModel = node.generationDraft?.parameters?.model ?? settings?.model;
       const model =
-        !settings?.model || settings.model === 'auto' ? available?.defaultModel : settings.model;
+        !selectedModel || selectedModel === 'auto' ? available?.defaultModel : selectedModel;
       return available?.models.find((item) => item.id === model)?.maxReferenceImages ?? 14;
     }
     const mode = currentVideoMode(node);
@@ -1214,7 +1228,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       if (targetNode && targetNode.assetPath && !replace) return false;
       if (persist) options.remember();
       const point = options.nextPlacement('image');
-      const resultNodeId = targetNode?.id || options.createId();
+      const resultNodeId = targetNode?.id || newResultNodeId(attempt.id);
       const sourceImageIds = (
         attempt.sourceImageIds?.length
           ? attempt.sourceImageIds
@@ -1350,7 +1364,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
               (node.type === 'video' || node.type === 'video-source')
           )
         : undefined;
-      const videoId = resultNode?.id || options.createId();
+      const videoId = resultNode?.id || newResultNodeId(attempt.id);
       if (persist) options.remember();
       if (resultNode) {
         if (resultNode.type === 'video') {
@@ -2813,9 +2827,18 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         ['source', ...IMAGE_OUTPUT_RATIOS],
         saved?.aspectRatio || '1:1'
       );
-      fields.addEventListener('change', () => {
-        rememberInput(node);
+      fields.addEventListener('change', (event: Event) => {
         const provider = displayedImageModels.get(settingsKey)?.provider;
+        if (event.target === modelSelect && provider?.source === 'maker' && node.generationDraft) {
+          options.remember();
+          node.generationDraft.parameters = {
+            ...node.generationDraft.parameters,
+            model: modelSelect.value,
+          };
+          options.markDirty();
+          return;
+        }
+        rememberInput(node);
         const latest =
           imageSettings.get(settingsKey) ||
           node.generationDraft?.parameters ||
@@ -2911,8 +2934,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
               imageSettings.get(settingsKey) ||
               node.generationDraft?.parameters ||
               node.generation?.parameters;
-            const selected =
-              !latest?.model || latest.model === available.defaultModel ? 'auto' : latest.model;
+            const model = node.generationDraft?.parameters?.model ?? latest?.model;
+            const selected = !model || model === available.defaultModel ? 'auto' : model;
             if (![...modelSelect.options].some((option) => option.value === selected))
               add(selected, selected + '（当前操作已不支持，请重新选择）');
             modelSelect.value = selected;
@@ -3536,6 +3559,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         ...node.generationDraft?.parameters,
         ...imageSettings.get(referenceKey(node)),
       };
+      const draftModel = node.generationDraft?.parameters?.model;
+      if (draftModel !== undefined) merged.model = draftModel;
       const operation = node.generationDraft?.operation || node.generation?.operation || 'generate';
       merged.assetConstraints = assetConstraintsEnabled(node, operation);
       return Object.fromEntries(
