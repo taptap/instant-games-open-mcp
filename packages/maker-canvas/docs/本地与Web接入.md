@@ -67,6 +67,9 @@ Web 应直接消费同一份 `browser.getCanvasPageHtml({ hostScript, themeScrip
 
 - `onDocumentChange(doc)`：每次修改后收到文档副本；同一轮多次修改合并为一次，
   拖动或缩放卡片在松手后一次，持久化内容未变不重复通知。
+- `editor.executeWithDocumentCommit(command, commit)`：协作宿主执行文档命令时，在页面保存前
+  同步接收命令前后的文档副本。命令修改由此回调交付，执行期间暂停普通文档通知和远端文档安装。
+  回调同步抛错时恢复命令前的编辑状态。宿主可在命令交付后重放远端文档。
 - `editor.applyExternalDocument(doc, { saved? })`：替换当前画布，保留本页视角、仍存在的选中、
   正在拖动的卡片和按卡片保存的生成输入；不回调 `onDocumentChange`，不进撤销历史。
 - `history`：宿主接管撤销与重做（`record(before, after)`、`undo`、`redo`、可选 `reset`）。
