@@ -71,12 +71,19 @@ interface Runtime {
   render: jest.Mock;
 }
 
-function runtime(host: Record<string, unknown>, document = doc()): Runtime {
+function runtime(
+  host: Record<string, unknown>,
+  document = doc(),
+  nodeBlocked = jest.fn((_: string) => false)
+): Runtime {
   const names = [
     'hostGesture',
     'queueHostSync',
     'flushHostSync',
     'reportViewport',
+    'publishDirty',
+    'queueHostCardState',
+    'reportHostCardState',
     'showHostHistory',
     'worldToScreen',
     'screenToWorld',
@@ -92,6 +99,11 @@ function runtime(host: Record<string, unknown>, document = doc()): Runtime {
     'let metadataSaveSeq = 0;',
     'const host = env.host; const board = env.board; const render = env.render;',
     'const groupQueue = null; const imageAssetsUi = null; const modelUi = null;',
+    'const imageEditing = null; const videoHistory = null; const sequenceUi = null;',
+    'const templateWorkflow = null; const generationUi = null; const pendingAssetImports = 0;',
+    'const uiRecognitionUi = null; const wireUi = null; const resourceExport = null;',
+    'const pendingExports = 0; const canvasAutomationBusy = false;',
+    'const nodeBlocked = env.nodeBlocked;',
     'function setError() {} function syncAllSprites() {} function loadMedia() {}',
     'function markDirty() { queueHostSync(); }',
     'function dirty() { return layout(documentState) !== savedKey; }',
@@ -118,6 +130,7 @@ function runtime(host: Record<string, unknown>, document = doc()): Runtime {
     document,
     host,
     render,
+    nodeBlocked,
     board: { getBoundingClientRect: () => ({ left: 5, top: 7 }) },
   });
   return {
@@ -148,11 +161,16 @@ test('the page wires every hook into the shared edit path', () => {
 });
 
 test('without hooks the page keeps its own history and reports nothing', async () => {
-  const page = runtime({});
+  const publishUnsaved = jest.fn();
+  const nodeBlocked = jest.fn(() => false);
+  const page = runtime({ publishUnsaved, publishActivity: jest.fn() }, doc(), nodeBlocked);
   page.state.past.push(doc({ title: 'before' }));
   page.state.documentState.title = 'after';
   page.call('queueHostSync');
+  page.call('publishDirty');
   await page.tick();
+  expect(publishUnsaved).toHaveBeenCalledWith(true);
+  expect(nodeBlocked).not.toHaveBeenCalled();
   expect(page.state.past).toHaveLength(1);
   expect(page.call('undoEdit')).toBe(true);
   expect(page.state.documentState.title).toBe('before');
@@ -161,6 +179,81 @@ test('without hooks the page keeps its own history and reports nothing', async (
   expect(page.state.documentState.title).toBe('after');
   expect(page.call('undoEdit')).toBe(true);
   expect(page.call('undoEdit')).toBeUndefined();
+});
+
+test('selection reports once per set, drops removed cards and resets on a canvas switch', async () => {
+  const onSelectionChange = jest.fn();
+  const nodeBlocked = jest.fn(() => false);
+  const page = runtime(
+    { onSelectionChange, publishUnsaved: jest.fn(), publishActivity: jest.fn() },
+    doc(),
+    nodeBlocked
+  );
+  page.call('publishDirty');
+  await page.tick();
+  expect(onSelectionChange.mock.calls).toEqual([[[]]]);
+
+  page.state.selected.add('b');
+  page.call('publishDirty');
+  page.state.selected.add('a');
+  page.call('publishDirty');
+  await page.tick();
+  expect(onSelectionChange).toHaveBeenLastCalledWith(['a', 'b']);
+
+  page.state.selected.delete('b');
+  page.state.selected.add('b');
+  onSelectionChange.mock.calls[1][0].pop();
+  page.call('publishDirty');
+  await page.tick();
+  expect(onSelectionChange).toHaveBeenCalledTimes(2);
+
+  page.state.documentState.nodes.pop();
+  page.call('publishDirty');
+  await page.tick();
+  expect(onSelectionChange).toHaveBeenLastCalledWith(['a']);
+  page.state.documentState = doc({ id: 'next', nodes: page.state.documentState.nodes });
+  page.call('publishDirty');
+  await page.tick();
+  expect(onSelectionChange).toHaveBeenCalledTimes(4);
+  expect(onSelectionChange).toHaveBeenLastCalledWith(['a']);
+
+  page.state.selected.clear();
+  page.call('publishDirty');
+  await page.tick();
+  expect(onSelectionChange).toHaveBeenLastCalledWith([]);
+  expect(nodeBlocked).not.toHaveBeenCalled();
+});
+
+test('busy snapshots track async controller changes without editing the document', async () => {
+  const onBusyNodesChange = jest.fn();
+  const blocked = new Set<string>(['b']);
+  const nodeBlocked = jest.fn((id: string) => blocked.has(id));
+  const page = runtime(
+    { onBusyNodesChange, publishUnsaved: jest.fn(), publishActivity: jest.fn() },
+    doc(),
+    nodeBlocked
+  );
+  const document = page.state.documentState;
+  page.call('publishDirty');
+  await page.tick();
+  expect(onBusyNodesChange).toHaveBeenLastCalledWith(['b']);
+  expect(nodeBlocked.mock.calls).toEqual([['a'], ['b']]);
+
+  blocked.add('a');
+  blocked.delete('b');
+  page.call('publishDirty');
+  await page.tick();
+  expect(onBusyNodesChange).toHaveBeenLastCalledWith(['a']);
+  blocked.delete('a');
+  page.call('publishDirty');
+  await page.tick();
+  expect(onBusyNodesChange.mock.calls).toEqual([[['b']], [['a']], [[]]]);
+  expect(page.state.documentState).toBe(document);
+  expect(document).toEqual(doc());
+
+  page.call('publishDirty');
+  await page.tick();
+  expect(onBusyNodesChange).toHaveBeenCalledTimes(3);
 });
 
 test('onDocumentChange reports one copy per task, skips repeats and waits for a drag release', async () => {
