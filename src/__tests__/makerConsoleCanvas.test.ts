@@ -209,6 +209,7 @@ describe('Maker console canvas', () => {
       const node = { id: 'image-slot', type: 'image', assetPath };
       const generationUi = {
         render: jest.fn(),
+        composerViewKey: () => 0,
         isNodeBusy: jest.fn(() => blocked === 'generation'),
         nodeState: jest.fn(() =>
           blocked === 'remote-unknown' ? { status: 'unknown' } : undefined

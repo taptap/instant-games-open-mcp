@@ -14,7 +14,6 @@ import {
   initSigner,
   getClientIdSync,
   computeTapSignSync,
-  computeTapSignWithBuffer,
   isSignerAvailable,
   isUsingNativeSigner,
 } from './nativeSigner.js';
@@ -479,7 +478,7 @@ export class HttpClient {
       filename?: string;
       contentType?: string;
     }>
-  ): { boundary: string; buffer: Buffer } {
+  ) {
     const boundary = '----TapTapMCP' + this.generateRandomString(16);
     const bodyParts: Buffer[] = [];
 
@@ -587,7 +586,7 @@ export class HttpClient {
 
     // Calculate signature with Buffer body (for correct binary handling)
     const headersPart = this.getHeadersPart(headers);
-    const signature = computeTapSignWithBuffer(method, signUrl, headersPart, bodyBuffer);
+    const signature = computeTapSignSync(method, signUrl, headersPart, bodyBuffer);
     headers['X-Tap-Sign'] = signature;
 
     // Log request

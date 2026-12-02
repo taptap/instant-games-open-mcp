@@ -33,26 +33,10 @@ jobs:
       matrix:
         settings:
           # macOS Intel (x64)
-          # 注意：macos-14 预装的 Rust 配置已损坏（符号链接指向 ARM64 路径）
-          # 需要清理损坏的配置并重新安装 Rust
-          - host: macos-14
+          - host: macos-15-intel
             target: x86_64-apple-darwin
             artifact: taptap-signer.darwin-x64.node
             build: |
-              # 检查 cargo 是否真正可用（不只是符号链接存在）
-              if ! cargo --version &> /dev/null; then
-                echo "cargo not working, cleaning up and reinstalling Rust..."
-                # 删除损坏的 cargo bin 目录（保留缓存）
-                rm -rf "$HOME/.cargo/bin"
-                # 删除损坏的 rustup 设置
-                rm -f "$HOME/.rustup/settings.toml"
-                # 重新安装 Rust
-                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --target x86_64-apple-darwin
-                source "$HOME/.cargo/env"
-              fi
-              # 确保 PATH 正确
-              export PATH="$HOME/.cargo/bin:$PATH"
-              echo "cargo version: $(cargo --version)"
               cd native
               npm run build -- --target x86_64-apple-darwin
               strip -x *.node
@@ -138,7 +122,6 @@ jobs:
           targets: ${{ matrix.settings.target }}
 
       # 修复：dtolnay/rust-toolchain 在 rustup 已存在时不会添加 PATH
-      # macos-14 预装了 Rust，但 PATH 可能没有正确设置
       - name: Ensure Cargo in PATH
         if: ${{ !matrix.settings.docker }}
         shell: bash
@@ -155,7 +138,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             native/target/
-          key: ${{ runner.os }}-cargo-${{ matrix.settings.target }}-${{ hashFiles('native/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ matrix.settings.target }}-${{ hashFiles('native/Cargo.lock') }}
 
       - name: Install native dependencies
         run: |

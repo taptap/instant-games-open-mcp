@@ -82,7 +82,7 @@ fn get_client_id_internal() -> Vec<u8> {
 /// * `method` - HTTP method (GET, POST, etc.)
 /// * `url` - Request URL path with query string (e.g., "/api/v1/apps?client_id=xxx")
 /// * `headers_part` - Sorted X-Tap-* headers in format "key:value\nkey:value"
-/// * `body` - Request body (empty string for GET requests)
+/// * `body` - UTF-8 text or the raw request Buffer (empty string for GET requests)
 ///
 /// ## Returns
 ///
@@ -103,7 +103,7 @@ pub fn compute_tap_sign(
     method: String,
     url: String,
     headers_part: String,
-    body: String,
+    body: Either<String, Buffer>,
 ) -> Result<String> {
     // Anti-debugging check (optional, uncomment for production)
     // #[cfg(not(debug_assertions))]
@@ -119,14 +119,15 @@ pub fn compute_tap_sign(
         ));
     }
 
-    // Build signature string (matches TypeScript implementation)
-    let sign_parts = format!("{}\n{}\n{}\n{}\n", method, url, headers_part, body);
-
-    // Compute HMAC-SHA256
     let mut mac = Hmac::<Sha256>::new_from_slice(&secret)
         .map_err(|e| Error::from_reason(format!("HMAC initialization failed: {}", e)))?;
 
-    mac.update(sign_parts.as_bytes());
+    mac.update(format!("{}\n{}\n{}\n", method, url, headers_part).as_bytes());
+    mac.update(match &body {
+        Either::A(text) => text.as_bytes(),
+        Either::B(buffer) => buffer.as_ref(),
+    });
+    mac.update(b"\n");
 
     // Return base64-encoded signature
     let result = mac.finalize();
@@ -189,7 +190,9 @@ pub fn verify_integrity() -> Result<bool> {
     let secret = get_client_secret();
 
     if id.is_empty() || secret.is_empty() {
-        return Err(Error::from_reason("Integrity check failed: missing secrets"));
+        return Err(Error::from_reason(
+            "Integrity check failed: missing secrets",
+        ));
     }
 
     // Verify HMAC functionality
@@ -197,7 +200,7 @@ pub fn verify_integrity() -> Result<bool> {
         "GET".to_string(),
         "/test".to_string(),
         "".to_string(),
-        "".to_string(),
+        Either::A(String::new()),
     );
 
     if test_result.is_err() {

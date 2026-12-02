@@ -12,6 +12,8 @@ import {
 } from '../projectSettings.js';
 import { MAKER_QR_CATEGORIES, inspectMakerQrcodePreparation } from '../qrcodePreflight.js';
 import { isDeveloperId } from '../qrcodeInteraction.js';
+import { readConsoleBranches, changeConsoleBranch } from './gitBranches.js';
+import { isOwnGitRoot } from '../git/workspace.js';
 import { runGit } from '../git/exec.js';
 import { parseStatusZ } from '../git/status.js';
 import { pullConsoleGit, type ConsoleGitPullResult } from './gitPull.js';
@@ -232,26 +234,36 @@ export class ConsoleProjects {
     };
   }
 
-  private async changes(root: string, signal?: AbortSignal) {
+  private async changes(
+    root: string,
+    signal?: AbortSignal,
+    untracked: 'normal' | 'all' = 'normal'
+  ) {
     return parseStatusZ(
-      await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=normal'], signal)
+      await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=' + untracked], signal)
     ).map((entry) => ({ status: entry.status, path: entry.path }));
   }
 
-  /**
-   * 拉取当前登记项目的远端 main（快进或合并，冲突时取消合并）。
-   * 浏览器不能指定远端、分支或 Git 参数。并发写入由 Git 自己的 index.lock 拒绝。
-   */
-  async pullGit(key: string, signal?: AbortSignal): Promise<ConsoleGitPullResult> {
+  private gitProject(key: string) {
     const project = this.resolve(key);
+    if (!isOwnGitRoot(project.path)) throw new ConsoleError('当前项目需要独立的 Git 仓库。', 409);
+    return project;
+  }
+
+  async pullGit(key: string, signal?: AbortSignal): Promise<ConsoleGitPullResult> {
+    const project = this.gitProject(key);
     return pullConsoleGit({
       projectPath: project.path,
       signal,
       ensureProject: () => {
-        if (this.resolve(key).path !== project.path) {
-          throw new ConsoleError('项目目录已变化，已停止拉取。', 409);
-        }
+        this.gitProject(key);
       },
+    });
+  }
+
+  async changeBranch(key: string, body: Record<string, unknown>) {
+    return changeConsoleBranch(this.gitProject(key), body, () => {
+      this.gitProject(key);
     });
   }
 
@@ -259,11 +271,12 @@ export class ConsoleProjects {
     signal?.throwIfAborted();
     if (!Number.isSafeInteger(skip) || skip < 0 || skip > 100000)
       throw new ConsoleError('Invalid history offset.');
-    const project = this.resolve(key);
-    const [branch, changes, shallow] = await Promise.all([
+    const project = this.gitProject(key);
+    const [branch, changes, shallow, branches] = await Promise.all([
       git(project.path, ['branch', '--show-current'], signal),
-      this.changes(project.path, signal),
+      this.changes(project.path, signal, 'all'),
       git(project.path, ['rev-parse', '--is-shallow-repository'], signal),
+      readConsoleBranches((args, timeout) => git(project.path, args, signal, timeout)),
     ]);
     signal?.throwIfAborted();
     const head = await git(project.path, ['rev-parse', '--verify', 'HEAD'], signal).then(
@@ -301,6 +314,7 @@ export class ConsoleProjects {
     return {
       commits: commits.slice(0, 50),
       branch: branch.trim(),
+      branches,
       head,
       changes,
       hasMore: commits.length > 50,

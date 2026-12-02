@@ -1,3 +1,5 @@
+import { consoleDialogScript } from './dialogUi.js';
+import { gitBranchesScript } from './gitBranchesUi.js';
 import { consoleIcons } from './webIcons.js';
 import { consoleThemeScript } from '../webTheme.js';
 import { modelSettingsScript } from './modelSettingsUi.js';
@@ -328,17 +330,14 @@ async function selectMakerVersion(event) {
   if (version === 'check') return loadVersions();
   if (!version || updateSubmitting || state.update?.status === 'running') return;
   const downgrade = versionCatalog?.downgrades?.includes(version);
-  const dialog = $('confirm');
-  if (dialog.open) return;
-  $('confirm-title').textContent = downgrade ? '降级 Maker MCP？' : '更新 Maker MCP？';
-  $('confirm-message').textContent = state.version + ' → ' + version +
-    (version.includes('-') ? '\n这是测试版本。' : '') +
-    '\n将更新本机已支持的 AI 客户端 MCP 配置。完成后需重新连接 MCP；当前会话不会自动中断。';
-  $('confirm-accept').textContent = downgrade ? '确认降级' : '确认更新';
-  dialog.returnValue = 'cancel';
-  const accepted = new Promise(resolve => dialog.addEventListener('close',() => resolve(dialog.returnValue === 'accept'),{once:true}));
-  dialog.showModal();
-  if (!await accepted) return;
+  const accepted = await consoleConfirm({
+    title: downgrade ? '降级 Maker MCP？' : '更新 Maker MCP？',
+    message: state.version + ' → ' + version +
+      (version.includes('-') ? '\n这是测试版本。' : '') +
+      '\n将更新本机已支持的 AI 客户端 MCP 配置。完成后需重新连接 MCP；当前会话不会自动中断。',
+    confirmText: downgrade ? '确认降级' : '确认更新',
+  });
+  if (!accepted) return;
   updateSubmitting = true; renderVersionPicker();
   try { state.update = await api('/api/update',{method:'POST',body:{version}}); }
   catch (error) { notify(error.message); }
@@ -932,6 +931,12 @@ let gitPulling = false;
 let gitPullRequest = 0;
 let commitRequest = 0;
 let selectedCommitHash = '';
+let gitDetailOpen = false;
+let gitDetailExpanded = false;
+let currentGitGraph = null;
+const expandedGitGroups = new Set();
+let gitDisplayHashes = new Map();
+const gitCommitCache = new Map();
 let pollTimer;
 let activityTimer;
 let polling = false;
@@ -962,25 +967,24 @@ function showPendingIssueReport() {
   pendingReports.delete(task.id);
   if (offeredReports.has(task.reportOffer.fingerprint)) return;
   offeredReports.add(task.reportOffer.fingerprint);
-  const dialog = $('confirm');
-  $('confirm-title').textContent = '提交问题反馈？';
-  $('confirm-message').textContent = (task.action.startsWith('preview.') ? '本地预览遇到异常。' : '操作遇到异常。') +
-    '是否提交问题反馈，帮助我们定位修复？将附带脱敏后的错误、日志和环境信息。';
-  $('confirm-accept').textContent = '确认提交';
-  dialog.returnValue = 'cancel';
-  dialog.addEventListener('close',async () => {
-    if (dialog.returnValue !== 'accept') return;
-    try {
-      const updated = await api('/api/tasks/' + encodeURIComponent(task.id) + '/report',{
-        method:'POST',body:{consent:true}
-      });
-      rememberTask(updated);
-      const index = state.tasks.findIndex(item => item.id === updated.id);
-      if (index >= 0) state.tasks[index] = updated;
-      if (updated.projectKey === selected) { updateChrome(); updateBuild(); notify('正在提交问题反馈…','info'); }
-    } catch (error) { notify('问题反馈未提交：' + error.message); }
-  },{once:true});
-  dialog.showModal();
+  void openConsoleDialog({
+    mode: 'confirm',
+    title: '提交问题反馈？',
+    message: (task.action.startsWith('preview.') ? '本地预览遇到异常。' : '操作遇到异常。') +
+      '是否提交问题反馈，帮助我们定位修复？将附带脱敏后的错误、日志和环境信息。',
+    confirmText: '确认提交',
+    onAccept: async () => {
+      try {
+        const updated = await api('/api/tasks/' + encodeURIComponent(task.id) + '/report',{
+          method:'POST',body:{consent:true}
+        });
+        rememberTask(updated);
+        const index = state.tasks.findIndex(item => item.id === updated.id);
+        if (index >= 0) state.tasks[index] = updated;
+        if (updated.projectKey === selected) { updateChrome(); updateBuild(); notify('正在提交问题反馈…','info'); }
+      } catch (error) { notify('问题反馈未提交：' + error.message); }
+    },
+  });
 }
 const windowDrafts = new Map();
 function rememberTask(task) {
@@ -1199,6 +1203,11 @@ function clearGitPullState() {
   gitPulling = false;
   gitPullRequest++;
   selectedCommitHash = '';
+  gitDetailOpen = false;
+  gitDetailExpanded = false;
+  currentGitGraph = null;
+  expandedGitGroups.clear();
+  gitCommitCache.clear();
   const dialog = $('git-pull-conflict');
   if (dialog?.open) dialog.close();
 }
@@ -1216,9 +1225,17 @@ function setStageBreadcrumb(group, label) {
   }
 }
 function chooseProject(key, updateUrl = true) {
-  if (key !== selected && !leaveUiEditor()) {
-    $('project-picker').value = selected;
-    return;
+  if (key !== selected) {
+    const left = leaveUiEditor();
+    if (left === false) {
+      $('project-picker').value = selected;
+      return;
+    }
+    if (left && typeof left.then === 'function') {
+      $('project-picker').value = selected;
+      void left.then(ok => { if (ok) chooseProject(key, updateUrl); });
+      return;
+    }
   }
   const project = state.projects.find(p => p.key === key);
   selected = key;
@@ -1247,7 +1264,7 @@ function updateChrome() {
   }
   picker.value = currentProject() ? selected : '';
   picker.disabled = !loaded || offline;
-  $('context').textContent = currentProject() ? text(detail?.git?.branch, '分支未提供') : '本地项目';
+  $('context').textContent = currentProject() ? text(page === 'git' && git ? git.branch : detail?.git?.branch, '分支未提供') : '本地项目';
   $('context').title = currentProject()?.name || '本地项目';
   const shutdownButton = $('console-shutdown');
   if (shutdownButton) shutdownButton.disabled = !loaded || offline || shutdownPending;
@@ -1261,7 +1278,7 @@ function updateChrome() {
   const stageBreadcrumbs = {
     overview: ['工作区', '项目概览'],
     build: ['工作区', '构建与测试'],
-    git: ['工作区', 'Git 历史'],
+    git: ['工作区', 'Git 版本管理'],
     documents: ['资料与工具', '文档 / Skill'],
     canvas: ['创作台', '自由画布'],
     'ui-editor': ['创作台', 'UI 编辑器'],
@@ -1369,9 +1386,13 @@ function updatePluginTabs() {
 function pluginStatus(session, message, retry = false) {
   session.status.hidden = !message;
   session.status.replaceChildren(node('p',message,'muted'));
-  if (retry) session.status.append(button('重新连接',() => {
+  if (retry) session.status.append(button('重新连接',async () => {
     if (offline || disposed || session.loading) return;
-    if (session.iframe && !window.confirm('重新连接将清空此插件尚未保存的页面编辑，不会取消已提交的远端任务。确认继续？')) return;
+    if (session.iframe && !await consoleConfirm({
+      title: '重新连接插件？',
+      message: '重新连接将清空此插件尚未保存的页面编辑，不会取消已提交的远端任务。确认继续？',
+      confirmText: '确认重新连接',
+    })) return;
     if (offline || disposed || session.loading) return;
     clearTimeout(session.timer);
     session.iframe?.remove();
@@ -1837,15 +1858,9 @@ function qrcodeImageSource(task) {
   }
   return null;
 }
-function consoleDialogOpen() {
-  return ['confirm','qrcode-confirm','selection-dialog','qrcode-result','git-pull-conflict'].some(id => $(id)?.open);
-}
+${consoleDialogScript}
 function explainQrcode(title, message) {
-  if (consoleDialogOpen()) return;
-  $('confirm-title').textContent = title;
-  $('confirm-message').textContent = message;
-  $('confirm-accept').textContent = '知道了';
-  $('confirm').showModal();
+  void consoleAlert(title, message, '知道了');
 }
 function showQrcode(task) {
   const source = qrcodeImageSource(task);
@@ -2168,7 +2183,12 @@ function previewCachePanel() {
   const actions = node('div',undefined,'actions');
   const format = bytes => (bytes / 1024 ** 3).toFixed(2) + ' GiB';
   const query = async (clear,all = false) => {
-    if (clear && !window.confirm('清理' + (all ? '全部可确认归属项目' : '当前项目') + '已结束的测试记录、截图、日志及新旧预览副本？运行中、状态不明或归属不明的内容会保留。Runtime 下载资源、安装文件和存档不在此次清理范围。')) return;
+    if (clear && !await consoleConfirm({
+      title: all ? '清理全部项目预览缓存？' : '清理当前项目预览缓存？',
+      message: '清理' + (all ? '全部可确认归属项目' : '当前项目') + '已结束的测试记录、截图、日志及新旧预览副本？运行中、状态不明或归属不明的内容会保留。Runtime 下载资源、安装文件和存档不在此次清理范围。',
+      confirmText: '确认清理',
+      tone: 'danger',
+    })) return;
     refresh.disabled = clean.disabled = cleanAll.disabled = true;
     label.textContent = clear ? '正在清理缓存…' : '正在统计缓存…';
     try {
@@ -2323,31 +2343,28 @@ async function loadLogs() {
   }
 }
 function confirmAction(action, name, startAfterInstall = false) {
-  return new Promise(resolve => {
-    const dialog = $('confirm');
-    $('confirm-title').textContent = action === 'preview.install' ? '安装本地 Runtime？' : '刷新预览？';
-    $('confirm-message').textContent = action === 'preview.install' ?
-      '项目：' + name + '\n将下载并安装 Runtime。' + (startAfterInstall ? '完成后继续启动此项目预览。' : '完成后不会自动启动预览。') :
-      '项目：' + name + '\n刷新会重启预览并丢失当前内存状态。';
-    $('confirm-accept').textContent = actionLabels[action];
-    if (action === 'preview.update') {
-      $('confirm-title').textContent = '更新本地 Runtime？';
-      $('confirm-message').textContent = '将下载最新发布的 Runtime。更新后，本机新启动的预览会使用新版本。';
-    }
-    if (action === 'preview.configuration') {
-      $('confirm-title').textContent = '缺少发布配置';
-      $('confirm-message').textContent = '建议先生成一次测试二维码，补齐发布配置。直接预览需要复制项目到临时目录并补齐配置，等待时间可能较长。';
-      $('confirm-accept').textContent = '继续预览';
-    }
-    if (action === 'console.shutdown') {
-      $('confirm-title').textContent = '关闭Maker控制台？';
-      $('confirm-message').textContent = '将关闭本机 Maker 控制台服务，所有已打开的控制台页面都会断开连接。不会删除项目文件；有正在运行的预览时，请先停止预览再关闭控制台。';
-      $('confirm-accept').textContent = '确认关闭';
-    }
-    dialog.returnValue = 'cancel';
-    dialog.addEventListener('close',() => resolve(dialog.returnValue === 'accept'),{once:true});
-    dialog.showModal();
-  });
+  let title = action === 'preview.install' ? '安装本地 Runtime？' : '刷新预览？';
+  let message = action === 'preview.install' ?
+    '项目：' + name + '\n将下载并安装 Runtime。' + (startAfterInstall ? '完成后继续启动此项目预览。' : '完成后不会自动启动预览。') :
+    '项目：' + name + '\n刷新会重启预览并丢失当前内存状态。';
+  let confirmText = actionLabels[action];
+  let tone = 'primary';
+  if (action === 'preview.update') {
+    title = '更新本地 Runtime？';
+    message = '将下载最新发布的 Runtime。更新后，本机新启动的预览会使用新版本。';
+  }
+  if (action === 'preview.configuration') {
+    title = '缺少发布配置';
+    message = '建议先生成一次测试二维码，补齐发布配置。直接预览需要复制项目到临时目录并补齐配置，等待时间可能较长。';
+    confirmText = '继续预览';
+  }
+  if (action === 'console.shutdown') {
+    title = '关闭Maker控制台？';
+    message = '将关闭本机 Maker 控制台服务，所有已打开的控制台页面都会断开连接。不会删除项目文件；有正在运行的预览时，请先停止预览再关闭控制台。';
+    confirmText = '确认关闭';
+    tone = 'danger';
+  }
+  return consoleConfirm({ title, message, confirmText, tone });
 }
 function selectDialog(title, message, options) {
   return new Promise(resolve => {
@@ -2625,27 +2642,165 @@ async function waitForTask(id,key,epoch) {
     await new Promise(resolve => setTimeout(resolve,1000));
   }
 }
+function isMakerAutoCommit(commit) {
+  const author = text(commit.author).trim();
+  const subject = text(commit.subject).trim();
+  return /^(Maker|TapCode Rollback|taptap-maker)$/i.test(author) && (
+    /^\[\d{9,16}\]\s*sync(?:\s+at)?\s+\d{4}([/-])\d{1,2}\1\d{1,2}[ T]\d{1,2}:\d{2}/i.test(subject) ||
+    /^(?:[^\p{L}\p{N}\s]+\s*)*chore(?:\(\s*build\s*\))?:\s*wake\s+maker\s+build\s+server$/iu.test(subject)
+  );
+}
+function gitHistoryRows(commits, head, expanded, branchTips = new Map()) {
+  const children = new Map();
+  for (const commit of commits) {
+    for (const parent of commit.parents) children.set(parent, (children.get(parent) || 0) + 1);
+  }
+  const groups = [];
+  const automatic = commits.map(isMakerAutoCommit);
+  commits.forEach((commit, index) => {
+    const previous = commits[index - 1];
+    if (automatic[index] && automatic[index - 1] && previous.parents.length === 1 &&
+      previous.parents[0] === commit.hash && children.get(commit.hash) === 1 &&
+      commit.parents.length < 2 && commit.hash !== head && !branchTips.has(commit.hash)) {
+      groups[groups.length - 1].push(commit);
+    } else {
+      groups.push([commit]);
+    }
+  });
+  const rows = [];
+  const groupsByHead = new Map();
+  const displayHashes = new Map();
+  for (const members of groups) {
+    const [first] = members;
+    if (members.length === 1) {
+      rows.push(first);
+      continue;
+    }
+    groupsByHead.set(first.hash, members);
+    if (expanded.has(first.hash)) {
+      rows.push(...members);
+    } else {
+      rows.push({...first, parents: members[members.length - 1].parents});
+      for (const member of members) displayHashes.set(member.hash, first.hash);
+    }
+  }
+  return {rows, groupsByHead, displayHashes};
+}
 function graphLayout(commits) {
-  const lanes = [];
+  const indexByHash = new Map(commits.map((c, index) => [c.hash, index]));
+  const active = [];
   const nodes = [];
   const edges = [];
-  commits.forEach((commit,index) => {
-    let lane = lanes.indexOf(commit.hash);
-    if (lane < 0) { lane = lanes.indexOf(null); if (lane < 0) lane = lanes.length; }
-    lanes[lane] = null;
-    nodes.push({hash:commit.hash,lane,index,date:commit.date});
+  const freeLane = () => {
+    const empty = active.indexOf(null);
+    return empty < 0 ? active.length : empty;
+  };
+  commits.forEach((commit, row) => {
+    const waiting = [];
+    active.forEach((hash, i) => { if (hash === commit.hash) waiting.push(i); });
+    const lane = waiting.length ? waiting[0] : freeLane();
+    waiting.forEach(i => { active[i] = null; });
+    active[lane] = null;
     const parents = Array.isArray(commit.parents) ? commit.parents : [];
-    parents.forEach((parent,parentIndex) => {
-      let nextLane = lanes.indexOf(parent);
-      if (nextLane < 0) {
-        nextLane = parentIndex === 0 && lanes[lane] === null ? lane : lanes.indexOf(null);
-        if (nextLane < 0) nextLane = lanes.length;
-        lanes[nextLane] = parent;
+    nodes.push({
+      hash: commit.hash,
+      lane,
+      index: row,
+      color: lane % GIT_LANE_COLORS.length,
+      merge: parents.length > 1,
+      date: commit.date,
+    });
+    parents.forEach((parent, parentIndex) => {
+      const boundary = !indexByHash.has(parent);
+      let travel;
+      if (parentIndex === 0) {
+        travel = lane;
+      } else {
+        const existing = active.indexOf(parent);
+        travel = existing >= 0 ? existing : freeLane();
       }
-      edges.push({from:commit.hash,to:parent,fromLane:lane,toLane:nextLane,fromIndex:index});
+      active[travel] = boundary ? null : parent;
+      edges.push({
+        from: commit.hash,
+        to: parent,
+        fromRow: row,
+        fromLane: lane,
+        lane: travel,
+        first: parentIndex === 0,
+        boundary,
+      });
     });
   });
-  return {nodes,edges};
+  const byHash = new Map(nodes.map(n => [n.hash, n]));
+  edges.forEach((edge, idx) => {
+    const target = byHash.get(edge.to);
+    edge.index = idx;
+    edge.toRow = target ? target.index : edge.fromRow + 1;
+    edge.toLane = target ? target.lane : edge.lane;
+    edge.color = edge.lane % GIT_LANE_COLORS.length;
+  });
+  const reach = nodes.map(n => n.lane);
+  const bump = (row, lane) => {
+    if (row >= 0 && row < reach.length && lane > reach[row]) reach[row] = lane;
+  };
+  edges.forEach(edge => {
+    bump(edge.fromRow, Math.max(edge.fromLane, edge.lane));
+    const end = edge.boundary ? edge.fromRow + 1 : edge.toRow;
+    for (let r = edge.fromRow + 1; r < end; r++) bump(r, edge.lane);
+    if (!edge.boundary) bump(edge.toRow, Math.max(edge.lane, edge.toLane));
+  });
+  const lanes = nodes.reduce((max, _, i) => Math.max(max, reach[i] + 1), 1);
+  return {nodes, edges, reach, lanes};
+}
+function gitGraphTrunk(graph, focusHash) {
+  if (!graph || !focusHash) return new Set();
+  const byHash = new Map(graph.nodes.map(n => [n.hash, n]));
+  const firstEdge = new Map(graph.edges.filter(e => e.first).map(e => [e.from, e]));
+  const indices = new Set();
+  const seen = new Set();
+  let cursor = focusHash;
+  while (cursor && byHash.has(cursor) && !seen.has(cursor)) {
+    seen.add(cursor);
+    const edge = firstEdge.get(cursor);
+    if (!edge) break;
+    indices.add(edge.index);
+    cursor = edge.boundary ? '' : edge.to;
+  }
+  return indices;
+}
+function gitPolyline(points, radius = 7) {
+  const clean = points.filter((pt, i) => i === 0 || pt[0] !== points[i - 1][0] || pt[1] !== points[i - 1][1]);
+  if (clean.length < 2) return '';
+  let d = 'M ' + clean[0][0] + ' ' + clean[0][1];
+  for (let i = 1; i < clean.length - 1; i++) {
+    const [ax, ay] = clean[i - 1];
+    const [bx, by] = clean[i];
+    const [cx, cy] = clean[i + 1];
+    const l1 = Math.hypot(bx - ax, by - ay);
+    const l2 = Math.hypot(cx - bx, cy - by);
+    const r = Math.min(radius, l1 / 2, l2 / 2);
+    d += ' L ' + (bx - ((bx - ax) / l1) * r).toFixed(1) + ' ' + (by - ((by - ay) / l1) * r).toFixed(1) +
+      ' Q ' + bx + ' ' + by + ' ' + (bx + ((cx - bx) / l2) * r).toFixed(1) + ' ' + (by + ((cy - by) / l2) * r).toFixed(1);
+  }
+  const last = clean[clean.length - 1];
+  return d + ' L ' + last[0] + ' ' + last[1];
+}
+function gitEdgePoints(link, yCenters, xOf) {
+  const x1 = xOf(link.fromLane);
+  const y1 = yCenters[link.fromRow];
+  const xl = xOf(link.lane);
+  if (link.boundary) {
+    return xl === x1 ? [[x1, y1], [x1, y1 + 21]] : [[x1, y1], [xl, y1 + 12], [xl, y1 + 21]];
+  }
+  const x2 = xOf(link.toLane);
+  const y2 = yCenters[link.toRow];
+  const gap = y2 - y1;
+  const turn = Math.min(gap * 0.45, 21);
+  const points = [[x1, y1]];
+  if (xl !== x1) points.push([xl, y1 + turn]);
+  if (x2 !== xl) points.push([xl, y2 - turn]);
+  points.push([x2, y2]);
+  return points;
 }
 function renderGitPullNote() {
   if (!gitPull?.message) return null;
@@ -2684,14 +2839,35 @@ function showGitPullDialog(result) {
   $('git-pull-conflict-prompt').value = result.prompt;
   dialog.showModal();
 }
-const GIT_ROW_HEIGHT = 60;
-const GIT_LANE_COLORS = ['var(--primary)', 'var(--ai)', 'var(--warning)', 'var(--green)'];
+// 与 webStyles 中 .git-row / .git-row.is-folded 的 height 保持一致，否则流线会错位。
+const GIT_ROW_HEIGHT = 58;
+const GIT_FOLDED_ROW_HEIGHT = 44;
+const GIT_LANE_START = 18;
+const GIT_LANE_SPACING = 15;
+const GIT_LANE_COLORS = [
+  'var(--git-lane-0)',
+  'var(--git-lane-1)',
+  'var(--git-lane-2)',
+  'var(--git-lane-3)',
+  'var(--git-lane-4)',
+  'var(--git-lane-5)',
+  'var(--git-lane-6)',
+  'var(--git-lane-7)',
+];
 function formatGitDate(value) {
   if (!value) return '未提供';
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return text(value);
   const pad = n => String(n).padStart(2, '0');
   return d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function formatGitCompactRange(olderValue, newerValue) {
+  const start = formatGitDate(olderValue);
+  const end = formatGitDate(newerValue);
+  const currentYearPrefix = new Date().getFullYear() + '/';
+  const shortDate = val => (val.startsWith(currentYearPrefix) ? val.slice(5) : val);
+  if (start.slice(0, 10) === end.slice(0, 10)) return shortDate(start) + '–' + end.slice(11);
+  return shortDate(start) + ' – ' + shortDate(end);
 }
 function normalizeGitStatus(raw) {
   const code = String(raw || '').trim();
@@ -2972,121 +3148,381 @@ function renderUnifiedDiff(patchText) {
   section.append(container);
   return section;
 }
+function syncGitSheetState() {
+  const open = gitDetailOpen && Boolean(selectedCommitHash);
+  const expanded = open && gitDetailExpanded;
+  const view = $('view');
+  if (view) {
+    view.classList.toggle('has-sheet-open', open && page === 'git');
+    view.classList.toggle('is-sheet-expanded', expanded && page === 'git');
+  }
+  const layout = view?.querySelector('.git-layout');
+  if (layout) {
+    layout.classList.toggle('has-sheet-open', open);
+    layout.classList.toggle('is-sheet-expanded', expanded);
+  }
+  const detail = $('commit-detail');
+  if (detail) detail.hidden = !open;
+  const expandBtn = detail?.querySelector('.git-sheet-expand');
+  if (expandBtn) {
+    expandBtn.textContent = expanded ? '收起' : '展开';
+    expandBtn.setAttribute('aria-expanded', String(expanded));
+  }
+}
+function revealSelectedGitRow(hash) {
+  if (!gitDetailOpen || !hash) return;
+  const rowHash = gitDisplayHashes.get(hash) || hash;
+  const row = $('view')?.querySelector('[data-commit-hash="' + CSS.escape(rowHash) + '"]');
+  if (!row) return;
+  requestAnimationFrame(() => {
+    if (gitDetailExpanded) return;
+    row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  });
+}
+function openGitCommit(hash) {
+  gitDetailOpen = true;
+  void loadCommit(hash, {openSheet: true});
+  revealSelectedGitRow(hash);
+}
+function closeGitDetailSheet() {
+  if (!gitDetailOpen) return;
+  const priorHash = gitDisplayHashes.get(selectedCommitHash) || selectedCommitHash;
+  gitDetailOpen = false;
+  gitDetailExpanded = false;
+  syncGitSheetState();
+  syncSelectedGitRow();
+  const focusBtn = priorHash
+    ? $('view')?.querySelector('.git-row[data-commit-hash="' + CSS.escape(priorHash) + '"] .subject')
+    : null;
+  focusBtn?.focus?.({preventScroll: true});
+}
+function toggleGitDetailExpanded() {
+  if (!gitDetailOpen) return;
+  gitDetailExpanded = !gitDetailExpanded;
+  syncGitSheetState();
+  if (!gitDetailExpanded && selectedCommitHash) revealSelectedGitRow(selectedCommitHash);
+}
 function syncSelectedGitRow() {
-  document.querySelectorAll('.git-row[data-commit-hash]').forEach(row => {
-    const active = row.dataset.commitHash === selectedCommitHash;
+  const activeRowHash = gitDetailOpen ? (gitDisplayHashes.get(selectedCommitHash) || selectedCommitHash) : '';
+  document.querySelectorAll('.git-balloon-card[data-commit-hash], .git-row[data-commit-hash]').forEach(row => {
+    const active = Boolean(activeRowHash) && row.dataset.commitHash === activeRowHash;
     row.classList.toggle('is-selected', active);
     if (active) row.setAttribute('aria-current', 'true');
     else row.removeAttribute('aria-current');
   });
-  document.querySelectorAll('.git-graph circle[data-commit-hash]').forEach(circle => {
-    const active = circle.dataset.commitHash === selectedCommitHash;
-    const laneColor = circle.dataset.laneColor || 'var(--primary)';
-    circle.setAttribute('stroke', active ? 'var(--primary)' : laneColor);
-    circle.setAttribute('fill', active ? 'var(--primary)' : 'var(--bg)');
-    circle.setAttribute('r', active ? '4.5' : '3.5');
-  });
 }
-function renderGit() {
-  const title = heading('Git 历史',currentProject().path);
-  const actions = node('div',undefined,'actions');
-  actions.append(
-    button('刷新本地历史',() => void loadGit(false),{icon:'refresh',disabled:gitLoading || gitPulling}),
-    button(gitPulling ? '正在拉取' : '拉取远端代码',() => void pullGit(),{disabled:gitLoading || gitPulling})
-  );
-  title.append(actions);
-  const elements = [title];
-  if (gitError) elements.push(node('p',gitError,'bad'));
-  const pullNote = renderGitPullNote();
-  if (pullNote) elements.push(pullNote);
+${gitBranchesScript}
+function renderGit(keepScroll = false) {
+  const scrollEl = $('view')?.querySelector('.git-single-scroll');
+  const scrollTop = keepScroll && scrollEl ? scrollEl.scrollTop : undefined;
+  const pageScrollY = keepScroll ? window.scrollY : undefined;
+
   if (!git) {
-    elements.push(node('p',gitLoading ? '正在读取 Git 历史' : '暂无历史数据','empty'));
-    replace($('view'),elements); return;
+    currentGitGraph = null;
+    $('view')?.classList.remove('has-sheet-open', 'is-sheet-expanded');
+    const title = heading('Git 分支管理', currentProject().path);
+    const loadingCard = node('p', gitLoading ? '正在读取 Git 历史…' : '暂无历史数据', 'empty');
+    replace($('view'), [title, ...(gitError ? [node('p', gitError, 'bad')] : []), loadingCard]);
+    return;
   }
-  const meta = node('div',undefined,'git-meta');
-  meta.append(node('span','分支：' + text(git.branch)),node('span',git.shallow ? '浅克隆 · 历史不完整' : '本地提交历史','muted'));
-  elements.push(meta);
+
+  const rawCommits = git.commits || [];
+  const branchData = buildBranchCommitMap(rawCommits, git.branches || [], git.branch || '');
   const wtEntries = parseWorkingChanges(git.changes);
-  const changes = node('details'); changes.dataset.key = 'git-changes';
-  const wtSummary = node('summary');
-  wtSummary.append(node('span', '工作区变更'), node('span', wtEntries.length ? String(wtEntries.length) + ' 项' : '干净', 'git-count-badge'));
-  changes.append(wtSummary);
-  const wtBody = node('div', undefined, 'git-wt-body');
-  if (wtEntries.length) wtBody.append(renderFileTreeList(wtEntries, null));
-  else wtBody.append(node('p', '当前工作区无未提交变更', 'muted'));
-  changes.append(wtBody);
-  elements.push(changes);
-  const commits = git.commits || [];
+
+  const tipsByHash = new Map();
+  const addTipRef = (hash, info) => {
+    if (!hash) return;
+    if (!tipsByHash.has(hash)) tipsByHash.set(hash, []);
+    const list = tipsByHash.get(hash);
+    if (!list.some(x => x.name === info.name)) list.push(info);
+  };
+  for (const b of branchData.ordered) {
+    const color = branchColorOf(b.name, branchData.ordered);
+    if (b.local) addTipRef(b.local, { name: b.name, isMain: b.name === 'main', isCurrent: b.name === git.branch, color, remoteOnly: false });
+    else if (b.remote) addTipRef(b.remote, { name: b.name, isMain: b.name === 'main', isCurrent: false, color, remoteOnly: true });
+  }
+
+  // Filter commits according to selected filter chip
+  const filteredCommits = rawCommits.filter(c => {
+    if (gitTreeFilter === 'current') return branchData.ownerByHash.get(c.hash) === git.branch;
+    if (gitTreeFilter === 'main') return branchData.ownerByHash.get(c.hash) === 'main';
+    return true;
+  });
+
+  const timeline = gitHistoryRows(filteredCommits, git.head, expandedGitGroups, tipsByHash);
+  const commits = timeline.rows;
+  gitDisplayHashes = timeline.displayHashes;
   const graph = graphLayout(commits);
-  const width = Math.max(30,...graph.nodes.map(n => n.lane * 16 + 30),...graph.edges.map(e => e.toLane * 16 + 30));
-  const scroll = node('div',undefined,'git-scroll');
-  const history = node('div',undefined,'git-history');
-  const midY = GIT_ROW_HEIGHT / 2;
-  const svg = svgNode('svg',{width,height:commits.length * GIT_ROW_HEIGHT,class:'git-graph','aria-label':'Git 父提交关系图',role:'img'});
-  const byHash = new Map(graph.nodes.map(n => [n.hash,n]));
-  graph.edges.forEach(edge => {
-    const target = byHash.get(edge.to);
-    const x1 = 14 + edge.fromLane * 16, y1 = edge.fromIndex * GIT_ROW_HEIGHT + midY;
-    const x2 = 14 + (target?.lane ?? edge.toLane) * 16;
-    const y2 = target ? target.index * GIT_ROW_HEIGHT + midY : commits.length * GIT_ROW_HEIGHT;
-    const strokeColor = GIT_LANE_COLORS[(edge.toLane ?? edge.fromLane) % GIT_LANE_COLORS.length];
-    const line = svgNode('path',{d:'M ' + x1 + ' ' + y1 + ' C ' + x2 + ' ' + (y1 + midY) + ', ' +
-      x2 + ' ' + (y2 - midY) + ', ' + x2 + ' ' + y2,fill:'none',stroke:strokeColor,'stroke-width':1.6,'stroke-opacity':0.65});
-    if (!target) line.setAttribute('stroke-dasharray','3 4');
-    svg.append(line);
-  });
-  graph.nodes.forEach(n => {
-    const active = n.hash === selectedCommitHash;
-    const laneColor = GIT_LANE_COLORS[n.lane % GIT_LANE_COLORS.length];
-    const dot = svgNode('circle',{cx:14 + n.lane * 16,cy:n.index * GIT_ROW_HEIGHT + midY,r:active ? 4.5 : 3.5,
-      fill:active ? 'var(--primary)' : 'var(--bg)',stroke:active ? 'var(--primary)' : laneColor,'stroke-width':1.8});
-    dot.dataset.commitHash = n.hash;
-    dot.dataset.laneColor = laneColor;
-    svg.append(dot);
-  });
-  const rows = node('div',undefined,'git-rows'); rows.style.paddingLeft = width + 'px';
-  commits.forEach(commit => {
-    const active = commit.hash === selectedCommitHash;
-    const r = node('div',undefined,'git-row' + (active ? ' is-selected' : ''));
-    r.dataset.commitHash = commit.hash;
-    if (active) r.setAttribute('aria-current', 'true');
-    const topRow = node('div', undefined, 'git-row-top');
-    const subject = button(text(commit.subject),() => void loadCommit(commit.hash),{className:'link subject'});
-    subject.title = text(commit.subject);
-    topRow.append(subject);
-    if (commit.hash === git.head && git.branch) topRow.append(node('span', text(git.branch), 'git-head-pill'));
-    const metaRow = node('div',undefined,'git-row-meta');
-    const metaStart = node('div',undefined,'git-row-meta-start');
-    const hash = button(text(commit.hash).slice(0,8),() => void loadCommit(commit.hash),{className:'link git-row-hash'});
-    hash.replaceChildren(node('code',text(commit.hash).slice(0,8)));
-    hash.title = text(commit.hash);
-    metaStart.append(hash);
-    if (commit.author) metaStart.append(node('span',text(commit.author),'git-row-author'));
-    const time = node('time',formatGitDate(commit.date));
-    metaRow.append(metaStart,time);
-    r.append(topRow,metaRow);
-    r.addEventListener('click', event => {
-      if (event.target?.closest?.('button')) return;
-      void loadCommit(commit.hash);
+  currentGitGraph = { graph, headHash: git.head || '' };
+
+  const singleScroll = node('div', undefined, 'git-single-scroll');
+  const stack = node('div', undefined, 'git-single-stack');
+
+  stack.append(renderGitHeaderCard());
+  if (gitError) stack.append(node('p', gitError, 'bad'));
+  const guardCard = renderGitDirtyGuardCard();
+  if (guardCard) stack.append(guardCard);
+  const pullNote = renderGitPullNote();
+  if (pullNote) stack.append(pullNote);
+
+  // Section 1: Collapsible "看图懂分支" (default collapsed)
+  stack.append(renderCollapsibleBranchMap(branchData));
+
+  // Section 2: Ungit-style Balloon Commit Tree
+  const treeCard = node('section', undefined, 'git-tree-card');
+  treeCard.setAttribute('aria-label', '节点气球提交树');
+
+  const treeHead = node('div', undefined, 'git-section-head');
+  const treeTitleGroup = node('div', undefined, 'git-section-title-group');
+  const treeTitle = node('h2', undefined, 'git-section-title');
+  treeTitle.append(icon('gitBranch'), node('span', git.shallow ? '节点气球提交树 · 浅克隆' : '节点气球提交树'));
+  treeTitleGroup.append(
+    treeTitle,
+    node('span', '只读中文提交记录 · 点击卡片查看正文与代码差异', 'git-section-sub')
+  );
+
+  const filterGroup = node('div', undefined, 'git-seg-group');
+  [
+    ['all', '全部分支'],
+    ['current', '仅看当前分支'],
+    ['main', '仅看 main 线上'],
+  ].forEach(([val, label]) => {
+    const btn = node('button', label, 'git-seg-btn' + (gitTreeFilter === val ? ' is-active' : ''));
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      gitTreeFilter = val;
+      renderGit(true);
     });
-    rows.append(r);
+    filterGroup.append(btn);
   });
-  history.append(svg,rows); scroll.append(history);
-  const gitLayout = node('div',undefined,'git-layout');
-  const gitListPane = node('div',undefined,'git-list-pane');
-  const listHead = node('div', undefined, 'git-pane-head');
-  listHead.append(node('span', '提交历史'), node('span', String(commits.length), 'git-count-badge'));
-  gitListPane.append(listHead, scroll);
-  if (!commits.length) gitListPane.append(node('p','暂无提交记录','empty'));
-  if (git.hasMore) gitListPane.append(button(gitLoading ? '正在读取' : '加载更多提交',() => void loadGit(true),{disabled:gitLoading,className:'git-more'}));
-  const commitDetail = node('section',undefined,'git-detail'); commitDetail.id = 'commit-detail';
-  commitDetail.append(node('p', commits.length ? '正在加载提交详情…' : '暂无提交可查看','empty'));
-  gitLayout.append(gitListPane,commitDetail);
-  elements.push(gitLayout); replace($('view'),elements);
-  const autoHash = (selectedCommitHash && commits.some(c => c.hash === selectedCommitHash))
-    ? selectedCommitHash
-    : (commits[0]?.hash || '');
-  if (autoHash) void loadCommit(autoHash);
+  treeHead.append(treeTitleGroup, filterGroup);
+  treeCard.append(treeHead);
+
+  const treeBody = node('div', undefined, 'git-tree-body');
+  const wtCard = renderWorkingTreeCard(wtEntries);
+  if (wtCard) treeBody.append(wtCard);
+
+  if (!commits.length) {
+    treeBody.append(node('p', '当前筛选下暂无提交记录', 'empty'));
+  } else {
+    const graphWrap = node('div', undefined, 'git-balloon-wrap');
+    const laneCount = Math.max(1, Math.min(graph.lanes, 6));
+    const railWidth = Math.max(48, 22 + laneCount * 16);
+    const balloonSvg = svgNode('svg', { class: 'git-balloon-svg', 'aria-hidden': 'true' });
+    balloonSvg.style.width = railWidth + 'px';
+
+    const cardList = node('div', undefined, 'git-balloon-list');
+    commits.forEach((commit, rowIndex) => {
+      const group = timeline.groupsByHead.get(commit.hash);
+      const expanded = expandedGitGroups.has(commit.hash);
+      const isFolded = Boolean(group) && !expanded;
+      const ownerBranch = branchData.ownerByHash.get(commit.hash) || git.branch || 'main';
+      const ownerColor = branchColorOf(ownerBranch, branchData.ordered);
+      const tipRefs = tipsByHash.get(commit.hash) || [];
+      const isHeadCommit = commit.hash === git.head;
+      const laneIdx = graph.nodes[rowIndex]?.lane ?? 0;
+
+      const rowWrap = node('div', undefined, 'git-balloon-row');
+      rowWrap.style.gridTemplateColumns = railWidth + 'px minmax(0, 1fr)';
+      rowWrap.dataset.commitHash = commit.hash;
+      rowWrap.dataset.lane = String(laneIdx);
+
+      const railSpacer = node('div', undefined, 'git-balloon-rail-slot');
+      const card = node(
+        'div',
+        undefined,
+        'git-balloon-card' +
+          (isHeadCommit ? ' is-head-card' : '') +
+          (ownerBranch === 'main' ? ' is-main-branch' : '') +
+          (isFolded ? ' is-folded' : '') +
+          (gitHoveredBranch && ownerBranch !== gitHoveredBranch ? ' is-dimmed' : '')
+      );
+      card.dataset.commitHash = commit.hash;
+      card.dataset.branch = ownerBranch;
+      card.style.setProperty('--branch-tone', ownerColor);
+
+      const toggleGroup = () => {
+        if (expanded) expandedGitGroups.delete(commit.hash);
+        else expandedGitGroups.add(commit.hash);
+        renderGit(true);
+      };
+
+      if (tipRefs.length || isHeadCommit) {
+        const balloons = node('div', undefined, 'git-balloons');
+        tipRefs.forEach(ref => {
+          const pill = node('span', ref.name + (ref.isMain ? ' · 线上' : ref.remoteOnly ? ' · 远端' : ''), 'git-balloon-pill mono' + (ref.isMain ? ' is-live' : ''));
+          pill.style.setProperty('--pill-tone', ref.color);
+          balloons.append(pill);
+        });
+        if (isHeadCommit && git.branch) {
+          balloons.append(node('span', '★ 当前工作区', 'git-balloon-head'));
+        }
+        card.append(balloons);
+      }
+
+      if (isFolded) {
+        const foldRow = node('div', undefined, 'git-balloon-title-row');
+        const toggle = button('', toggleGroup, { className: 'link subject', focus: 'git-group-' + commit.hash });
+        toggle.append(node('span', '▸ 自动同步 × ' + group.length));
+        foldRow.append(toggle, node('time', formatGitCompactRange(group[group.length - 1].date, commit.date), 'git-balloon-time'));
+        card.append(foldRow);
+        card.addEventListener('click', e => { if (!e.target?.closest?.('button')) toggleGroup(); });
+      } else {
+        const titleRow = node('div', undefined, 'git-balloon-title-row');
+        const subjectBtn = button(text(commit.subject), () => openGitCommit(commit.hash), { className: 'link subject git-balloon-subject' });
+        subjectBtn.title = text(commit.subject);
+        titleRow.append(subjectBtn);
+        if (group && expanded) {
+          titleRow.append(button('▾ 收起 ' + group.length + ' 条', toggleGroup, { className: 'link git-group-toggle', focus: 'git-group-' + commit.hash }));
+        }
+        titleRow.append(node('time', formatGitDate(commit.date), 'git-balloon-time'));
+
+        const meta = node('div', undefined, 'git-balloon-meta');
+        meta.append(
+          node('code', text(commit.hash).slice(0, 7), 'git-node-code'),
+          node('span', text(commit.author || '未知作者')),
+          node('span', '·'),
+          node('span', ownerBranch, 'mono git-balloon-branch-tag')
+        );
+        card.append(titleRow, meta);
+        card.addEventListener('click', e => {
+          if (e.target?.closest?.('button')) return;
+          openGitCommit(commit.hash);
+        });
+      }
+
+      rowWrap.append(railSpacer, card);
+      cardList.append(rowWrap);
+    });
+
+    graphWrap.append(balloonSvg, cardList);
+    treeBody.append(graphWrap);
+
+    requestAnimationFrame(() => drawBalloonGraphSvg(graphWrap, balloonSvg, commits, graph, railWidth, branchData));
+  }
+
+  if (git.hasMore) {
+    treeBody.append(button(gitLoading ? '正在读取…' : '加载更多提交', () => void loadGit(true), { disabled: gitLoading, className: 'git-more' }));
+  }
+
+  treeCard.append(treeBody);
+  stack.append(treeCard);
+  singleScroll.append(stack);
+
+  // Commit detail bottom sheet (single-column slide-up on click)
+  const commitDetail = node('section', undefined, 'git-detail git-detail-sheet');
+  commitDetail.id = 'commit-detail';
+  commitDetail.setAttribute('aria-label', '提交详情');
+  commitDetail.hidden = !(gitDetailOpen && selectedCommitHash);
+  const sheetBar = node('div', undefined, 'git-sheet-bar');
+  const sheetGrip = button('', () => toggleGitDetailExpanded(), { className: 'git-sheet-grip' });
+  sheetGrip.title = '切换详情面板高度';
+  sheetGrip.setAttribute('aria-label', '切换提交详情面板高度');
+  const sheetTitle = node('span', '提交详情', 'git-sheet-title');
+  const sheetActions = node('div', undefined, 'git-sheet-actions');
+  const expandBtn = button(gitDetailExpanded ? '收起' : '展开', () => toggleGitDetailExpanded(), { className: 'git-sheet-expand' });
+  expandBtn.setAttribute('aria-expanded', String(gitDetailExpanded));
+  const closeBtn = button('×', () => closeGitDetailSheet(), { className: 'git-sheet-close' });
+  closeBtn.title = '关闭提交详情';
+  closeBtn.setAttribute('aria-label', '关闭提交详情');
+  sheetActions.append(expandBtn, closeBtn);
+  sheetBar.append(sheetGrip, sheetTitle, sheetActions);
+  const commitDetailBody = node('div', undefined, 'git-detail-body');
+  commitDetailBody.id = 'commit-detail-body';
+  commitDetailBody.append(node('p', '点击任意提交卡片查看中文正文、文件清单与代码差异', 'empty'));
+  commitDetail.append(sheetBar, commitDetailBody);
+
+  const gitLayout = node('div', undefined, 'git-layout is-single-column');
+  const gitListPane = node('div', undefined, 'git-list-pane is-single-column');
+  gitListPane.append(singleScroll);
+  gitLayout.append(gitListPane, commitDetail);
+
+  replace($('view'), [gitLayout]);
+  if (scrollTop !== undefined) singleScroll.scrollTop = scrollTop;
+  if (pageScrollY !== undefined) window.scrollTo(0, pageScrollY);
+
+  const validSelected = selectedCommitHash && rawCommits.some(c => c.hash === selectedCommitHash) ? selectedCommitHash : '';
+  if (!validSelected && selectedCommitHash) {
+    selectedCommitHash = '';
+    gitDetailOpen = false;
+  }
+  syncGitSheetState();
+  syncSelectedGitRow();
+  if (gitDetailOpen && validSelected) {
+    void loadCommit(validSelected, { openSheet: true });
+  }
+}
+
+function drawBalloonGraphSvg(wrap, svg, commits, graph, railWidth, branchData) {
+  if (!wrap.isConnected) return;
+  const rows = Array.from(wrap.querySelectorAll('.git-balloon-row'));
+  const wrapRect = wrap.getBoundingClientRect();
+  if (!wrapRect.height || !rows.length) return;
+
+  const posByIndex = [];
+  rows.forEach((row, idx) => {
+    const r = row.getBoundingClientRect();
+    const lane = Math.min(Number(row.dataset.lane) || 0, 5);
+    posByIndex[idx] = {
+      x: 14 + lane * 14,
+      y: r.top - wrapRect.top + Math.min(28, r.height / 2),
+    };
+  });
+
+  svg.setAttribute('viewBox', '0 0 ' + railWidth + ' ' + Math.ceil(wrapRect.height));
+  svg.setAttribute('height', String(Math.ceil(wrapRect.height)));
+  svg.replaceChildren();
+
+  const edgesG = svgNode('g', {});
+  const nodesG = svgNode('g', {});
+
+  graph.edges.forEach(edge => {
+    const p1 = posByIndex[edge.fromRow];
+    if (!p1) return;
+    const owner = branchData.ownerByHash.get(commits[edge.fromRow]?.hash) || 'main';
+    const stroke = branchColorOf(owner, branchData.ordered);
+    if (edge.boundary || !posByIndex[edge.toRow]) {
+      edgesG.append(svgNode('line', {
+        x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y + 26,
+        stroke, 'stroke-width': 2, 'stroke-opacity': 0.45, 'stroke-dasharray': '3 3',
+      }));
+      return;
+    }
+    const p2 = posByIndex[edge.toRow];
+    if (p1.x === p2.x) {
+      edgesG.append(svgNode('line', {
+        x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y,
+        stroke, 'stroke-width': 2.2, 'stroke-opacity': 0.72,
+      }));
+    } else {
+      const my = (p1.y + p2.y) / 2;
+      edgesG.append(svgNode('path', {
+        d: 'M ' + p1.x + ' ' + p1.y + ' C ' + p1.x + ' ' + my + ', ' + p2.x + ' ' + my + ', ' + p2.x + ' ' + p2.y,
+        fill: 'none', stroke, 'stroke-width': 2.2, 'stroke-opacity': 0.72,
+      }));
+    }
+  });
+
+  graph.nodes.forEach(n => {
+    const p = posByIndex[n.index];
+    if (!p) return;
+    const c = commits[n.index];
+    const owner = branchData.ownerByHash.get(c.hash) || 'main';
+    const color = branchColorOf(owner, branchData.ordered);
+    const isHead = c.hash === git.head;
+    if (isHead) {
+      nodesG.append(svgNode('circle', { cx: p.x, cy: p.y, r: 9, fill: color, 'fill-opacity': 0.22 }));
+    }
+    nodesG.append(svgNode('circle', {
+      cx: p.x, cy: p.y, r: isHead ? 5.2 : 4.2,
+      fill: n.merge ? 'var(--git-node-bg)' : color,
+      stroke: n.merge ? color : 'var(--git-node-bg)',
+      'stroke-width': 2,
+    }));
+  });
+
+  svg.append(edgesG, nodesG);
 }
 async function pullGit() {
   if (gitPulling || gitLoading || !currentProject()?.valid) return;
@@ -3098,9 +3534,8 @@ async function pullGit() {
     if (!selectionMatches(key,epoch) || request !== gitPullRequest) return;
     gitPull = result;
     if (result.dialog && result.prompt) showGitPullDialog(result);
+    void loadGit(false);
     if (result.outcome === 'updated') {
-      git = null;
-      void loadGit(false);
       void loadProject({preview:false});
     }
   } catch (error) {
@@ -3122,6 +3557,7 @@ async function loadGit(more) {
     if (!selectionMatches(key,epoch) || view !== viewEpoch) return;
     const commits = more ? [...(git?.commits || []),...(result.commits || [])] : result.commits || [];
     git = {...result,commits:Array.from(new Map(commits.map(c => [c.hash,c])).values())};
+    updateChrome();
   } catch (error) {
     if (selectionMatches(key,epoch) && view === viewEpoch) gitError = error.message;
   } finally {
@@ -3131,43 +3567,63 @@ async function loadGit(more) {
     }
   }
 }
-async function loadCommit(hash) {
+function renderCommitDetailBody(commit) {
+  const header = node('div', undefined, 'git-commit-header');
+  const headingEl = node('h2', text(commit.subject));
+  headingEl.dataset.commitHash = text(commit.hash);
+  header.append(headingEl);
+  const meta = node('div', undefined, 'git-commit-meta');
+  const fullHash = text(commit.hash);
+  const shortHashBtn = button(fullHash.slice(0, 8), async () => {
+    try {
+      await navigator.clipboard.writeText(fullHash);
+      announce('提交哈希已复制');
+    } catch (_) {
+      notify('无法复制提交哈希');
+    }
+  }, {className: 'git-hash-chip', icon: 'copy'});
+  shortHashBtn.title = '点击复制完整哈希：' + fullHash;
+  meta.append(shortHashBtn);
+  if (commit.author) meta.append(node('span', text(commit.author), 'git-commit-author'));
+  meta.append(node('time', formatGitDate(commit.date), 'git-commit-time'));
+  header.append(meta);
+  if (commit.body && commit.body.trim()) header.append(node('pre', commit.body.trim(), 'git-commit-body'));
+  const diffSection = renderUnifiedDiff(commit.patch);
+  const fileTree = renderCommitFileList(commit.files, file => {
+    const targetBlock = Array.from(diffSection.querySelectorAll('.git-diff-file'))
+      .find(el => el.dataset.diffFile === file.diffKey || el.dataset.diffFile === file.path);
+    targetBlock?.scrollIntoView?.({behavior: 'smooth', block: 'start'});
+  });
+  const target = $('commit-detail-body');
+  if (!target) return;
+  replace(target, [header, fileTree, diffSection]);
+  target.scrollTop = 0;
+  target.tabIndex = -1;
+}
+async function loadCommit(hash, options = {}) {
   const key = selected, epoch = selectionEpoch, view = viewEpoch, request = ++commitRequest;
   selectedCommitHash = hash;
+  if (options.openSheet) gitDetailOpen = true;
+  syncGitSheetState();
   syncSelectedGitRow();
-  replace($('commit-detail'),[node('p','正在读取提交详情','muted')]);
+  const cacheKey = key + ':' + hash;
+  const cached = gitCommitCache.get(cacheKey);
+  if (cached) {
+    renderCommitDetailBody(cached);
+    return;
+  }
+  const detailBody = $('commit-detail-body');
+  if (detailBody) replace(detailBody,[node('p','正在读取提交详情','muted')]);
   try {
     const commit = await api(projectPath(key,'/git/' + encodeURIComponent(hash)));
+    if (gitCommitCache.size >= 40) gitCommitCache.delete(gitCommitCache.keys().next().value);
+    gitCommitCache.set(cacheKey, commit);
     if (!selectionMatches(key,epoch) || view !== viewEpoch || request !== commitRequest) return;
-    const header = node('div', undefined, 'git-commit-header');
-    header.append(node('h2', text(commit.subject)));
-    const meta = node('div', undefined, 'git-commit-meta');
-    const fullHash = text(commit.hash);
-    const shortHashBtn = button(fullHash.slice(0, 8), async () => {
-      try {
-        await navigator.clipboard.writeText(fullHash);
-        announce('提交哈希已复制');
-      } catch (_) {
-        notify('无法复制提交哈希');
-      }
-    }, {className: 'git-hash-chip', icon: 'copy'});
-    shortHashBtn.title = '点击复制完整哈希：' + fullHash;
-    meta.append(shortHashBtn);
-    if (commit.author) meta.append(node('span', text(commit.author), 'git-commit-author'));
-    meta.append(node('time', formatGitDate(commit.date), 'git-commit-time'));
-    header.append(meta);
-    if (commit.body && commit.body.trim()) header.append(node('pre', commit.body.trim(), 'git-commit-body'));
-    const diffSection = renderUnifiedDiff(commit.patch);
-    const fileTree = renderCommitFileList(commit.files, file => {
-      const targetBlock = Array.from(diffSection.querySelectorAll('.git-diff-file'))
-        .find(el => el.dataset.diffFile === file.diffKey || el.dataset.diffFile === file.path);
-      targetBlock?.scrollIntoView?.({behavior: 'smooth', block: 'start'});
-    });
-    const children = [header, fileTree, diffSection];
-    const target = $('commit-detail'); replace(target,children);
-    target.tabIndex = -1;
+    renderCommitDetailBody(commit);
   } catch (error) {
-    if (selectionMatches(key,epoch) && view === viewEpoch && request === commitRequest) replace($('commit-detail'),[node('p',error.message,'bad')]);
+    if (selectionMatches(key,epoch) && view === viewEpoch && request === commitRequest && $('commit-detail-body')) {
+      replace($('commit-detail-body'),[node('p',error.message,'bad')]);
+    }
   }
 }
 const canvasFrames = new Map();
@@ -3184,7 +3640,20 @@ function leaveUiEditor() {
     notify('UI 编辑器正在打开或保存文档，请稍后切换项目。', 'warning');
     return false;
   }
-  if (editor?.isDirty?.() && !window.confirm('UI 有未保存修改。切换项目会丢弃这些修改，确定继续？')) return false;
+  if (editor?.isDirty?.()) {
+    return consoleConfirm({
+      title: '放弃未保存的 UI 修改？',
+      message: 'UI 有未保存修改。切换项目会丢弃这些修改，确定继续？',
+      confirmText: '放弃并切换',
+      tone: 'danger',
+    }).then(confirmed => {
+      if (!confirmed) return false;
+      uiEditorFrame?.remove();
+      uiEditorFrame = undefined;
+      uiEditorProject = '';
+      return true;
+    });
+  }
   uiEditorFrame?.remove();
   uiEditorFrame = undefined;
   uiEditorProject = '';
@@ -3193,7 +3662,14 @@ function leaveUiEditor() {
 function renderUiEditor() {
   const host = $('ui-editor-view');
   if (!currentProject()?.valid) return;
-  if (uiEditorFrame && uiEditorProject !== selected && !leaveUiEditor()) return;
+  if (uiEditorFrame && uiEditorProject !== selected) {
+    const left = leaveUiEditor();
+    if (left === false) return;
+    if (left && typeof left.then === 'function') {
+      void left.then(ok => { if (ok && page === 'ui-editor') renderUiEditor(); });
+      return;
+    }
+  }
   if (!uiEditorFrame) {
     uiEditorFrame = node('iframe', undefined, 'canvas-frame');
     uiEditorFrame.title = 'UI 编辑器';
@@ -3222,7 +3698,7 @@ function canvasPending(frame) {
   try { return frame.contentWindow && frame.contentWindow.makerCanvasPendingImport === true; }
   catch { return true; }
 }
-function closeCurrentCanvas() {
+async function closeCurrentCanvas() {
   const key = selected;
   const frame = canvasFrames.get(key);
   if (!frame) return;
@@ -3230,7 +3706,13 @@ function closeCurrentCanvas() {
     notify('图片导入尚未完成，请等待导入结束后再关闭画布。', 'warning');
     return;
   }
-  if (canvasUnsaved(frame) && !window.confirm('此项目画布有未保存编辑。关闭后这些编辑会丢失，已保存内容仍在项目里。确定关闭？')) return;
+  if (canvasUnsaved(frame) && !await consoleConfirm({
+    title: '关闭画布并放弃未保存编辑？',
+    message: '此项目画布有未保存编辑。关闭后这些编辑会丢失，已保存内容仍在项目里。确定关闭？',
+    confirmText: '确认关闭',
+    tone: 'danger',
+  })) return;
+  if (canvasFrames.get(key) !== frame) return;
   frame.remove();
   canvasFrames.delete(key);
   closedCanvasFrames.add(key);
@@ -3311,7 +3793,7 @@ function navigate(next) {
   viewEpoch++; commitRequest++; gitLoading = false; page = next;
   render();
   if (next === 'overview' && !detail) void loadProject();
-  if (next === 'git' && !git) void loadGit(false);
+  if (next === 'git') void loadGit(false);
   if (next === 'build') void refreshPreview();
 }
 function render() {
@@ -3336,6 +3818,7 @@ function render() {
     ? page
     : (page === 'projects' || !currentProject()?.valid ? 'projects' : page);
   if ($('view')?.dataset) $('view').dataset.view = activeView;
+  if (activeView !== 'git') $('view')?.classList.remove('has-sheet-open', 'is-sheet-expanded');
   if (page === 'documents') { void renderDocuments(); return; }
   if (page === 'settings') { void renderVisionSettings(); return; }
   if (page === 'other') { renderOther(); return; }
@@ -3399,6 +3882,7 @@ async function pollState() {
     page = 'ui-editor';
     initialUiProject = selected;
   }
+  if (first && currentProject()?.valid && initialQuery.get('page') === 'git') { page = 'git'; void loadGit(false); }
   if (first && initialQuery.get('page') === 'documents') page = 'documents';
   if (first && initialQuery.get('page') === 'settings') page = 'settings';
   if (first && initialQuery.get('page') === 'other') page = 'other';
@@ -3424,7 +3908,7 @@ async function pollState() {
   let projectChanged = false;
   if (first && projectNotice === '') projectNotice = currentProjectNotice();
   else projectChanged = publishProjectChange();
-  if (projectChanged || (first && ['ui-editor', 'documents', 'settings', 'other'].includes(page))) render();
+  if (projectChanged || (first && ['git', 'ui-editor', 'documents', 'settings', 'other'].includes(page))) render();
   else {
     updateChrome();
     if (page === 'projects' && (first || priorProjects !== JSON.stringify(state.projects))) renderProjects();
@@ -3589,8 +4073,24 @@ document.addEventListener('DOMContentLoaded',async () => {
     event.stopPropagation();
     openFortune();
   });
-  window.addEventListener('resize',() => { if (!$('fortune-panel').hidden) positionFortune(); });
-  document.addEventListener('keydown',event => { if (event.key === 'Escape') closeFortune(); });
+  window.addEventListener('resize',() => {
+    if (!$('fortune-panel').hidden) positionFortune();
+    if (page === 'git' && git) renderGit(true);
+  });
+  document.addEventListener('click', () => closeGitPickerIfOpen());
+  document.addEventListener('keydown',event => {
+    if (event.key !== 'Escape') return;
+    closeFortune();
+    if (gitPickerOpen) {
+      event.preventDefault();
+      closeGitPickerIfOpen();
+      return;
+    }
+    if (!consoleDialogOpen() && page === 'git' && gitDetailOpen) {
+      event.preventDefault();
+      closeGitDetailSheet();
+    }
+  });
   $('projects-button').addEventListener('click',() => navigate('projects'));
   $('settings-button').addEventListener('click',() => navigate('settings'));
   $('console-shutdown').addEventListener('click',() => void shutdownConsole());
@@ -3621,7 +4121,13 @@ document.addEventListener('DOMContentLoaded',async () => {
     clearTimeout(pollTimer);
     syncValidationPolling();
     setMotionVisible(page === 'other' && otherTab === 'motion');
-    if (!document.hidden) { void sendActivity(); void poll(); }
+    if (!document.hidden) {
+      void sendActivity();
+      void poll();
+      if (page === 'git' && !gitLoading && !gitPulling && !consoleDialogOpen() && currentProject()?.valid) {
+        void loadGit(false);
+      }
+    }
   });
   render();
   startActivityLease();
