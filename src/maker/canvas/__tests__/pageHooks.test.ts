@@ -64,6 +64,7 @@ interface Runtime {
     fileBaseline: string;
     keptViewport: any;
     selected: Set<string>;
+    metadataSaveSeq: number;
   };
   call(name: string, ...args: unknown[]): any;
   tick(): Promise<void>;
@@ -95,6 +96,7 @@ function runtime(
   const body = [
     'let documentState = env.document; let past = []; let future = []; let drag = null;',
     'let savedKey = ""; let fileBaseline = ""; const selected = new Set(); const media = {};',
+    'let metadataSaveSeq = 0;',
     'const host = env.host; const board = env.board; const render = env.render;',
     'const groupQueue = null; const imageAssetsUi = null; const modelUi = null;',
     'const imageEditing = null; const videoHistory = null; const sequenceUi = null;',
@@ -111,7 +113,7 @@ function runtime(
     ...['documentState', 'past', 'future', 'drag', 'savedKey', 'fileBaseline', 'keptViewport'].map(
       (key) => `  get ${key}() { return ${key}; }, set ${key}(value) { ${key} = value; },`
     ),
-    '  selected,',
+    '  selected, get metadataSaveSeq() { return metadataSaveSeq; }, set metadataSaveSeq(value) { metadataSaveSeq = value; },',
     '};',
     'return { state, call: function (name) { return ({' +
       names.map((name) => name + ': ' + name).join(', ') +
@@ -281,6 +283,19 @@ test('onDocumentChange reports one copy per task, skips repeats and waits for a 
   await page.tick();
   expect(onDocumentChange).toHaveBeenCalledTimes(2);
   expect(onDocumentChange.mock.calls[1][0].nodes[0].x).toBe(40);
+});
+
+test('onDocumentChange reports thumbnail metadata even when the layout is unchanged', async () => {
+  const onDocumentChange = jest.fn();
+  const page = runtime({ onDocumentChange });
+  page.call('queueHostSync');
+  await page.tick();
+  page.state.documentState.nodes[0].imageInfo = { width: 100, height: 100, thumbhash: 'hash' };
+  page.state.metadataSaveSeq++;
+  page.call('queueHostSync');
+  await page.tick();
+  expect(onDocumentChange).toHaveBeenCalledTimes(2);
+  expect(onDocumentChange.mock.calls[1][0].nodes[0].imageInfo.thumbhash).toBe('hash');
 });
 
 test('an injected history records before/after pairs and serves undo and redo', async () => {

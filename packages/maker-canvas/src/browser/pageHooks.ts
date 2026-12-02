@@ -141,6 +141,7 @@ function applyHostHookPatches(source: string): string {
     "  function markDirty(options) {\n    setStatus('未保存');\n",
     [
       '  var hostSyncQueued = false; var hostSyncDeferred = false; var hostSyncedLayout = null;',
+      '  var hostSyncedMetadata = 0;',
       '  var hostCardStateQueued = false;',
       '  var reportedSelection = null; var reportedBusy = null;',
       // persistViewport: false — the file's viewport, used for saves and unsaved checks.
@@ -160,8 +161,9 @@ function applyHostHookPatches(source: string): string {
       '    if (host.history && past.length) { const before = past[0]; past = []; future = []; host.history.record(before, structuredClone(documentState)); }',
       '    if (!host.onDocumentChange) return;',
       '    const key = layout(documentState);',
-      '    if (key === hostSyncedLayout) return;',
-      '    hostSyncedLayout = key;',
+      // Layout omits decoded image metadata; report its debounced save independently.
+      '    if (key === hostSyncedLayout && metadataSaveSeq === hostSyncedMetadata) return;',
+      '    hostSyncedLayout = key; hostSyncedMetadata = metadataSaveSeq;',
       '    host.onDocumentChange(structuredClone(documentState));',
       '  }',
       '  function reportViewport() {',
