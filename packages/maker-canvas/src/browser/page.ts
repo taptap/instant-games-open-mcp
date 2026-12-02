@@ -4502,6 +4502,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    nodeStatus: function (id) { const run = sequenceUi.view(id).run; const saved = documentState.nodes.find(function (node) { return node.id === id; })?.frameSetInfo; return { imageSizing: generationUi.imageSizing(id), imageAssets: imageAssetsUi.reviewState(id), model: modelUi.state(id), workflow: templateWorkflow.status(id), generation: generationUi.nodeState(id), sequence: run && { status: run.status, stage: run.stage, error: run.error, frameCount: run.status === "complete" && saved ? saved.frameCount : run.frames.length }, canStop: generationUi.canStopWaiting(id) || modelUi.canStop(id) }; },',
       '    nodeBlocked: nodeBlocked,',
       '    remember: remember, changed: markDirty, render: render, save: flush,',
+      '    beginDocumentCommand: beginDocumentCommand,',
       '    select: function (ids) { selected.clear(); ids.forEach(function (id) { selected.add(id); }); }, selected: function () { return Array.from(selected); },',
       '    open: openDocument,',
       '    create: async function (title) { const created = await store.create(title, "empty"); const option = document.createElement("option"); option.value = created.id; option.textContent = created.title; select.append(option); await openDocument(created.id); },',

@@ -29,6 +29,9 @@ import {
 } from '../features/documentCommands.js';
 import { canvasEditorLayout } from './editorLifecycle.js';
 
+/** Synchronously hands a document edit to a collaborative host before the page saves. */
+export type CanvasDocumentCommit = (before: CanvasDocument, after: CanvasDocument) => void;
+
 export function createCanvasAutomationUiWithHost(options: {
   capabilities?: CanvasHostCapabilities;
   platform?: CanvasPlatform;
@@ -44,6 +47,7 @@ export function createCanvasAutomationUiWithHost(options: {
   changed(): void;
   render(): void;
   save(): Promise<boolean>;
+  beginDocumentCommand?(commit: CanvasDocumentCommit, action: CanvasCommand['action']): () => void;
   select(ids: string[]): void;
   selected(): string[];
   open(id: string): Promise<void>;
@@ -159,7 +163,7 @@ export function createCanvasAutomationUiWithHost(options: {
     if (!result) throw coded('NOT_FOUND', '卡片或分组不存在。');
     return result;
   }
-  async function execute(value: CanvasCommand): Promise<unknown> {
+  async function execute(value: CanvasCommand, commit?: CanvasDocumentCommit): Promise<unknown> {
     const command = validated(() => validateCanvasCommandStructure(value));
     const current = options.current();
     if (!current || command.canvasId !== current.id)
@@ -167,6 +171,13 @@ export function createCanvasAutomationUiWithHost(options: {
     const input = command.input;
     const fields = canvasCommandInputFields();
     const documentActions = canvasDocumentCommandActions();
+    if (
+      commit &&
+      command.action !== 'undo' &&
+      command.action !== 'redo' &&
+      !documentActions.includes(command.action as CanvasDocumentCommandAction)
+    )
+      throw invalid('当前命令不支持批次提交。');
     for (const key of Object.keys(input))
       if (!fields[command.action].includes(key)) throw invalid('不支持的 input 字段：' + key);
     if (
@@ -493,7 +504,10 @@ export function createCanvasAutomationUiWithHost(options: {
     options.busyChanged(true);
     const wasInert = document.body.inert;
     document.body.inert = true;
+    let finish: (() => void) | undefined;
     try {
+      if (commit && options.beginDocumentCommand)
+        finish = options.beginDocumentCommand(commit, command.action);
       if (documentActions.includes(command.action as CanvasDocumentCommandAction)) {
         await executeDocumentCommand(current, command, {
           nodeBlocked: options.nodeBlocked,
@@ -601,13 +615,20 @@ export function createCanvasAutomationUiWithHost(options: {
           throw invalid(command.action === 'undo' ? '没有可撤销的修改。' : '没有可重做的修改。');
       }
       options.render();
+      const complete = finish;
+      finish = undefined;
+      complete?.();
       if (!(await options.save()))
         throw new Error('修改已留在页面但保存失败，请手动保存；不要重新提交此命令。');
       return { ...snapshot(), selectedIds: options.selected() };
     } finally {
-      document.body.inert = wasInert;
-      editing = false;
-      options.busyChanged(false);
+      try {
+        finish?.();
+      } finally {
+        document.body.inert = wasInert;
+        editing = false;
+        options.busyChanged(false);
+      }
     }
   }
   return {

@@ -80,6 +80,7 @@ function runtime(
     'hostGesture',
     'queueHostSync',
     'flushHostSync',
+    'beginDocumentCommand',
     'reportViewport',
     'publishDirty',
     'queueHostCardState',
@@ -159,6 +160,63 @@ test('the page wires every hook into the shared edit path', () => {
   ])
     expect(script).toContain(call);
 });
+
+test('a command commits one document change and defers external documents across awaits', async () => {
+  const onDocumentChange = jest.fn();
+  const page = runtime({ onDocumentChange });
+  page.state.documentState.title = 'human';
+  page.call('queueHostSync');
+  const commit = jest.fn();
+  const finish = page.call('beginDocumentCommand', commit);
+  page.state.documentState.title = 'command';
+  page.call('queueHostSync');
+  await page.tick();
+  expect(onDocumentChange.mock.calls).toEqual([[expect.objectContaining({ title: 'human' })]]);
+  expect(page.call('applyExternalDocument', doc({ title: 'remote' }))).toBe(false);
+  page.state.documentState.nodes.pop();
+  finish();
+  expect(commit).toHaveBeenCalledTimes(1);
+  expect(commit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: 'human',
+      nodes: expect.arrayContaining([expect.objectContaining({ id: 'b' })]),
+    }),
+    expect.objectContaining({ title: 'command', nodes: [expect.objectContaining({ id: 'a' })] })
+  );
+  await page.tick();
+  expect(onDocumentChange).toHaveBeenCalledTimes(1);
+  expect(page.call('applyExternalDocument', doc({ title: 'remote' }))).toBe(true);
+});
+
+test('a synchronous commit refusal restores the document without a normal change report', async () => {
+  const onDocumentChange = jest.fn();
+  const page = runtime({ onDocumentChange });
+  page.state.selected.add('a');
+  const finish = page.call('beginDocumentCommand', () => {
+    throw new Error('cannot queue command');
+  });
+  page.state.documentState.nodes.length = 0;
+  page.state.selected.clear();
+  page.call('queueHostSync');
+  expect(finish).toThrow('cannot queue command');
+  await page.tick();
+  expect(page.state.documentState).toEqual(doc());
+  expect(Array.from(page.state.selected)).toEqual(['a']);
+  expect(onDocumentChange).toHaveBeenCalledTimes(1);
+});
+
+test.each(['undo', 'redo'])(
+  'the command hook rejects host-owned %s before changing history',
+  (action) => {
+    const history = { undo: jest.fn(), redo: jest.fn() };
+    const page = runtime({ history });
+    const commit = jest.fn();
+    expect(() => page.call('beginDocumentCommand', commit, action)).toThrow('宿主管理撤销历史');
+    expect(history.undo).not.toHaveBeenCalled();
+    expect(history.redo).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  }
+);
 
 test('without hooks the page keeps its own history and reports nothing', async () => {
   const publishUnsaved = jest.fn();
