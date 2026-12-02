@@ -512,11 +512,11 @@ export function canvasComposerKey(doc: CanvasDocument, node: CanvasNode, extra: 
   const sources = doc.nodes
     .filter((item) => linked.has(item.id))
     .map((item) => [item.id, item.assetPath, item.title]);
-  // The composer itself commits prompt/parameters into the draft (e.g. on blur at drag start).
+  // Keep inline prompt edits focused. Rebuild the selector when a committed model changes.
   const draft = node.generationDraft && {
     ...node.generationDraft,
     prompt: undefined,
-    parameters: undefined,
+    parameters: node.generationDraft.parameters?.model,
   };
   const content = { ...node, x: 0, y: 0, width: 0, height: 0, generationDraft: draft };
   return JSON.stringify([doc.id, content, edges, sources, extra]);
