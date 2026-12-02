@@ -205,6 +205,19 @@ test('a synchronous commit refusal restores the document without a normal change
   expect(onDocumentChange).toHaveBeenCalledTimes(1);
 });
 
+test.each(['undo', 'redo'])(
+  'the command hook rejects host-owned %s before changing history',
+  (action) => {
+    const history = { undo: jest.fn(), redo: jest.fn() };
+    const page = runtime({ history });
+    const commit = jest.fn();
+    expect(() => page.call('beginDocumentCommand', commit, action)).toThrow('宿主管理撤销历史');
+    expect(history.undo).not.toHaveBeenCalled();
+    expect(history.redo).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  }
+);
+
 test('without hooks the page keeps its own history and reports nothing', async () => {
   const publishUnsaved = jest.fn();
   const nodeBlocked = jest.fn(() => false);

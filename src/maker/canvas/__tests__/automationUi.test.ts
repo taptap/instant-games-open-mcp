@@ -98,6 +98,16 @@ test('an async document command commits once after rendering and before saving',
   expect(steps).toEqual(['replace', 'render', 'commit', 'save']);
 });
 
+test('commands with intermediate saves reject the commit hook before editing', async () => {
+  const { options, ui, command } = fixture();
+  const commit = jest.fn();
+  await expect(
+    ui.execute({ ...command, action: 'add-template', input: { id: 'template' } }, commit)
+  ).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+  expect(options.addTemplate).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+});
+
 test('explicit import target is forwarded in place; blocked task and mixed prompt never import', async () => {
   const { current, options, ui, command } = fixture();
   const target = { ...current.nodes[0], type: 'video-source' as const };

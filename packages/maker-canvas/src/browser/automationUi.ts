@@ -47,7 +47,7 @@ export function createCanvasAutomationUiWithHost(options: {
   changed(): void;
   render(): void;
   save(): Promise<boolean>;
-  beginDocumentCommand?(commit: CanvasDocumentCommit): () => void;
+  beginDocumentCommand?(commit: CanvasDocumentCommit, action: CanvasCommand['action']): () => void;
   select(ids: string[]): void;
   selected(): string[];
   open(id: string): Promise<void>;
@@ -171,6 +171,13 @@ export function createCanvasAutomationUiWithHost(options: {
     const input = command.input;
     const fields = canvasCommandInputFields();
     const documentActions = canvasDocumentCommandActions();
+    if (
+      commit &&
+      command.action !== 'undo' &&
+      command.action !== 'redo' &&
+      !documentActions.includes(command.action as CanvasDocumentCommandAction)
+    )
+      throw invalid('当前命令不支持批次提交。');
     for (const key of Object.keys(input))
       if (!fields[command.action].includes(key)) throw invalid('不支持的 input 字段：' + key);
     if (
@@ -499,7 +506,8 @@ export function createCanvasAutomationUiWithHost(options: {
     document.body.inert = true;
     let finish: (() => void) | undefined;
     try {
-      if (commit && options.beginDocumentCommand) finish = options.beginDocumentCommand(commit);
+      if (commit && options.beginDocumentCommand)
+        finish = options.beginDocumentCommand(commit, command.action);
       if (documentActions.includes(command.action as CanvasDocumentCommandAction)) {
         await executeDocumentCommand(current, command, {
           nodeBlocked: options.nodeBlocked,

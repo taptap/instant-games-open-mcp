@@ -74,7 +74,10 @@ export interface CanvasEditorHandle {
    * Always present on handles from this page version; optional so hosts can detect older pages.
    */
   applyExternalDocument?(document: CanvasDocument, options?: { saved?: boolean }): boolean;
-  /** Executes a document command and hands its change to the host before the normal save. */
+  /**
+   * Hands a document command's changes to the host before the normal save.
+   * Supports the shared document actions and page-owned undo / redo.
+   */
   executeWithDocumentCommit?(
     command: CanvasCommand,
     commit: CanvasDocumentCommit
