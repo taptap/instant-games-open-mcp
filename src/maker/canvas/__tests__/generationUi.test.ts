@@ -2266,3 +2266,26 @@ test('a succeeded original-pixel UI result with the wrong size blocks recovery w
   expect(options.store.generateImage).not.toHaveBeenCalled();
   expect(options.setError).toHaveBeenCalledWith(expect.stringContaining('像素尺寸与原稿不一致'));
 });
+
+test.each([
+  ['host id', (id: string) => 'result-' + id, 'result-attempt'],
+  ['no hook', undefined, 'new-id'],
+  ['taken id', () => 'head', 'new-id'],
+])(
+  'a new image result card takes the host node id (%s)',
+  async (_label, resultNodeId, expected) => {
+    const { document, attempt, options } = fixture();
+    delete document.templateFlow;
+    Object.assign(attempt, {
+      kind: 'image',
+      targetNodeId: undefined,
+      targetAssetPath: undefined,
+      resultAssetPath: 'assets/image/result.png',
+      prompt: 'result',
+    });
+    const ui = createCanvasGenerationUi({ ...options, resultNodeId });
+    await ui.restore();
+    const created = document.nodes.find((node: any) => node.generation?.attemptId === 'attempt');
+    expect(created?.id).toBe(expected);
+  }
+);

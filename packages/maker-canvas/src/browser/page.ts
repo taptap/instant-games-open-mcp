@@ -115,6 +115,42 @@ import { canvasModelInput } from '../features/model3d.js';
 import { canvasModelIsCurrent } from '../features/model3d.js';
 import { canvasModelGroup } from '../features/model3d.js';
 import { appendCanvasModelNode } from './model3d.js';
+import { applyDocumentHookPatches } from './pageHooks.js';
+import {
+  canvasThumbHashEncode,
+  canvasThumbHashDecode,
+  canvasThumbHashAspectRatio,
+  isCanvasThumbHash,
+} from '../features/thumbhash.js';
+import {
+  canvasThumbHashFromImage,
+  canvasThumbHashDataUrl,
+  canvasMediaPriority,
+} from './mediaLoading.js';
+import {
+  executeDocumentCommand,
+  canvasCommandInputFields,
+  canvasDocumentCommandActions,
+  canvasNewNode,
+  canvasFallbackPlacement,
+  canvasDeleteNodes,
+  canvasDuplicateRefusal,
+  canvasDuplicateNodes,
+  canvasGroupNodes,
+  canvasConnectImages,
+  canvasConnectNodes,
+  canvasUnwireEdge,
+  canvasImageSlotTitle,
+  canvasPlaceImage,
+  canvasEnsureRecognitionNote,
+  canvasRecordAgentGeneration,
+  canvasDocumentSnapshot,
+  canvasReplaceDocument,
+  canvasMarkPlacement,
+  canvasAppendSequence,
+  canvasDocumentLayout,
+} from '../features/documentCommands.js';
+import { canvasAppendModelNode } from '../features/model3d.js';
 import { applyCanvasReferences } from '../features/automationReferences.js';
 import { prepareCanvasReferences } from '../features/automationReferences.js';
 import { canvasGenerationParameterChoices } from '../features/automationInfo.js';
@@ -2188,7 +2224,7 @@ function applySpriteGenPatches(source: string): string {
       '    current.nodes.forEach(function (node) { if (node.mirror && node.sectionId === sectionId && node.assetPath) media[node.assetPath] = store.mediaUrl(node.assetPath); });',
       "    spriteStatus.set(sectionId, plan.stage); spriteFiles.set(sectionId, signature); if (missing.length || sheetsMissing) spriteSeen.delete(sectionId); else spriteSeen.set(sectionId, signature + '\\n' + spriteDocKey(current, sectionId));",
       '    if (edited) markDirty();',
-      '    render();',
+      '    render(true, edited ? sectionId : undefined);',
       '  }',
       // Single flight per group; a request during a run queues one more pass.
       '  function syncSpriteSection(sectionId, force) {',
@@ -2405,6 +2441,35 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     prepareCanvasNodeUpdatesWithValidation.toString(),
     canvasNodeGeometryValue.toString(),
     createCanvasAutomationUiWithHost.toString(),
+    executeDocumentCommand.toString(),
+    canvasCommandInputFields.toString(),
+    canvasDocumentCommandActions.toString(),
+    canvasNewNode.toString(),
+    canvasFallbackPlacement.toString(),
+    canvasDeleteNodes.toString(),
+    canvasDuplicateRefusal.toString(),
+    canvasDuplicateNodes.toString(),
+    canvasGroupNodes.toString(),
+    canvasConnectImages.toString(),
+    canvasConnectNodes.toString(),
+    canvasUnwireEdge.toString(),
+    canvasImageSlotTitle.toString(),
+    canvasPlaceImage.toString(),
+    canvasEnsureRecognitionNote.toString(),
+    canvasRecordAgentGeneration.toString(),
+    canvasDocumentSnapshot.toString(),
+    canvasReplaceDocument.toString(),
+    canvasMarkPlacement.toString(),
+    canvasAppendSequence.toString(),
+    canvasDocumentLayout.toString(),
+    canvasAppendModelNode.toString(),
+    canvasThumbHashEncode.toString(),
+    canvasThumbHashDecode.toString(),
+    canvasThumbHashAspectRatio.toString(),
+    isCanvasThumbHash.toString(),
+    canvasThumbHashFromImage.toString(),
+    canvasThumbHashDataUrl.toString(),
+    canvasMediaPriority.toString(),
     validateResourceBundleStructure.toString(),
     encodeCanvasImage.toString(),
     deliverCanvasImage.toString(),
@@ -4092,8 +4157,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  document.getElementById("add-template").addEventListener("click", function () { void templateUi.library(); });',
       '  videoHistory = createVideoHistoryUi({ store: store, deliver: deliverExport, readSource: function (path) { return host.readSource(path, AbortSignal.timeout(60000), "视频读取失败。"); }, onBusyChange: publishDirty, recover: function (attempt) { return generationUi.recoverVideo(attempt); } });',
       '  document.getElementById("video-history").addEventListener("click", function () { void videoHistory.open(); });',
-      '  let videoTimingState = "";',
-      '  setInterval(function () { if (!documentState || !generationUi) return; const next = documentState.id + documentState.nodes.filter(function (node) { return node.type === "video" || node.type === "video-source"; }).map(function (node) { const state = generationUi.nodeState(node.id); return node.id + (state ? state.status + state.canQuery : ""); }).join("|"); if (videoTimingState !== next) render(); videoTimingState = next; }, 1000);',
+      '  let videoTimingState;',
+      '  setInterval(function () { if (!documentState || !generationUi) return; const next = documentState.id + documentState.nodes.filter(function (node) { return node.type === "video" || node.type === "video-source"; }).map(function (node) { const state = generationUi.nodeState(node.id); return node.id + (state ? state.status + state.canQuery : ""); }).join("|"); const changed = videoTimingState && videoTimingState.doc === documentState && videoTimingState.signature !== next; videoTimingState = { doc: documentState, signature: next }; if (changed) render(); }, 1000);',
       '  async function openLocalImage(node, action) {',
       '    if (imageEditing && imageEditing.isBusy) return;',
       '    if (node.mergeIcons && (node.templatePending || mergeIconNeedsGeneration(node))) { setError("阶段设置或参考已变更，请先生成新图集，不能处理旧图。"); return; }',
@@ -5114,6 +5179,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     '    const restored = restoreCanvasEditorDraft(loaded, recovered);\n    sequenceUi.clear();',
     '    if (preloaded && (dirty() || saveConflict || peerReason || hostEditBlocked())) return;\n    const restored = restoreCanvasEditorDraft(loaded, recovered);\n    sequenceUi.clear();'
   );
+  // Must stay last: it patches the final text of the functions above.
+  page = applyDocumentHookPatches(page);
   page = page.replace('/*__HELPERS__*/', () => helperSource);
   return page.replace(
     '<title data-maker-canvas="maker-canvas-page">创作画布</title>',

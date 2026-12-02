@@ -60,6 +60,26 @@ Web 应直接消费同一份 `browser.getCanvasPageHtml({ hostScript, themeScrip
   文档上添加图片/视频，再调用原保存流程。宿主仍需授权、准备媒体并验证路径；
   保存失败保留原编辑及新卡片。`editor.execute(command)` 继续使用 CLI 的脏状态保护。
 
+### 多人协作钩子与无页面文档命令
+
+协作逻辑（差异、批次、合并、在线状态）由宿主实现；页面只提供以下可选钩子，
+宿主不提供时行为不变。签名与语义以 [pageHost.ts](../src/browser/pageHost.ts) 为准。
+
+- `onDocumentChange(doc)`：每次修改后收到文档副本；同一轮多次修改合并为一次，
+  拖动或缩放卡片在松手后一次，持久化内容未变不重复通知。
+- `editor.applyExternalDocument(doc, { saved? })`：替换当前画布，保留本页视角、仍存在的选中、
+  正在拖动的卡片和按卡片保存的生成输入；不回调 `onDocumentChange`，不进撤销历史。
+- `history`：宿主接管撤销与重做（`record(before, after)`、`undo`、`redo`、可选 `reset`）。
+- `nodeIdFor(attemptId)`：新建生成结果卡时由宿主给出节点 ID，已占用时回退随机 ID。
+- `onViewportChange(viewport)` 与 `editor.worldToScreen` / `screenToWorld`：叠加他人光标和选中框。
+- `persistViewport: false`：保存时保留打开文件时的视角，平移缩放不标记未保存。
+
+`executeDocumentCommand(doc, command, deps)` 从 [domain](../src/domain.ts) 导出，在没有页面时
+执行 add-node、update-nodes、delete-nodes、duplicate、group、connect、disconnect、import、
+fill-slot、replace-image 和 inspect，返回新文档，不使用 DOM 或浏览器存储。素材准备、
+识图校验、占用判断和放置位置由 `deps` 提供，缺省时拒绝或取保守值。页面执行同名命令时
+也经过此函数，按钮与命令共用同一组文档规则。
+
 ## 平台与能力开关
 
 三者职责不同，组合使用，不互相替代：
@@ -159,6 +179,28 @@ referenceEntryName 返回包内相对路径；映射后同步 Bbox 路径和 bin
 `editor.reload()` 用于外部文件变化：保留视口和仍存在的选中，有未保存编辑、导入、草稿或任务时
 返回 false，不覆盖本页工作；重读后重新建立撤销历史。
 宿主只隐藏面板而不卸载时用 `setPanelVisible` 通知，暂停不可见面板的轮询、动画和视频。
+
+### 打开画布与图片加载
+
+文档就绪即绘制，图片随后补上，不再逐卡等待素材和版本。
+
+- 提供 `store.prepareMedia` 的宿主：页面负责非模型卡的主 `assetPath`，以及
+  `image-assets.imageAssetsInfo.items[].assetPath` 缩略图。两者共享队列，最多 4 个路径并行，
+  每次取下一项时按当前视角优先处理可见卡片。嵌套缩略图等待时显示透明占位，
+  URL 就绪后刷新，读取或解码失败时在原格显示缺失。
+- 宿主可以从 `load()` 的预取中跳过上述路径，但不要按扩展名过滤。没有独立入队的引用
+  （例如额外的序列帧 / 动画图集页、资源包预览）仍需要宿主保证 URL 可用，除非同一路径
+  已在队列覆盖范围内。模型预览走宿主的模型接口，不走图片队列。
+- 未提供的宿主：页面立即设置媒体地址，由浏览器加载；只有 `<img>` 加载失败才显示缺失。
+- 加载中的图片卡保持原有位置与尺寸，显示浅色底与轻微闪烁；图片解码后淡入。
+  该状态与缺失遮罩分开。
+- 打开后的内容版本只调用一次 `store.mediaVersions(paths)`，在图片之后进行。
+  批量失败时按路径重试，单个文件失败不影响其余版本。
+- `imageInfo.thumbhash` 是约 25～35 字节的 base64 ThumbHash，加载中用作模糊占位。
+  页面在图片首次解码后计算并补写缺少的值，经正常保存流程写回，补写会触发一次保存。
+  读取失败、解码失败或加载占位不写入 `imageInfo`，也不补算 ThumbHash。
+  `imageInfo` 不参与内容比较，因此不会被当作用户修改引起冲突，也不通知 `onDocumentChange`。
+  本地存储在图片尺寸不变时保留该值。
 
 ## 保存、来源版本与任务恢复
 

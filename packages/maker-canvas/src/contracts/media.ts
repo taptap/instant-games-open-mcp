@@ -58,6 +58,12 @@ export interface FrameSetInfo {
 export interface CanvasImageInfo {
   width: number;
   height: number;
+  /**
+   * Optional base64 ThumbHash (about 25-35 bytes) of the image, shown blurred while the image
+   * loads. Computed in the page from the decoded image; absent on older cards until the first
+   * full load fills it in.
+   */
+  thumbhash?: string;
 }
 
 export interface ImageAtlasGrid {

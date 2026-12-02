@@ -326,6 +326,10 @@ function testHostScript() {
         return copy(files[target]);
       };
       store.prepareMedia = async (target) => {
+        if (target === config.heldMedia)
+          await new Promise((resolve) => {
+            window.__canvasReleaseMedia = resolve;
+          });
         if (!media.has(target)) throw Object.assign(new Error('素材不存在'), { status: 404 });
       };
     }
@@ -618,6 +622,59 @@ const webFeatures = {
   connectors: true,
 };
 try {
+  await check('Web: loading another image keeps the hovered size label mounted', async () => {
+    const heldMedia = 'assets/image/late.png';
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      projectJson: {},
+      heldMedia,
+      seedMedia: { 'assets/image/ready.png': '#a63', [heldMedia]: '#396' },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: 'Hover',
+          revision: 1,
+          viewport: { x: 50, y: 80, scale: 1 },
+          edges: [],
+          nodes: ['ready', 'late'].map((id, index) => ({
+            id,
+            title: id,
+            type: 'image',
+            x: index * 320,
+            y: 40,
+            width: 260,
+            height: 300,
+            assetPath: 'assets/image/' + id + '.png',
+            imageInfo: { width: 120, height: 120 },
+          })),
+        },
+      ],
+    });
+    try {
+      const ready = page.locator('.card[data-id="ready"] img:not([data-media-placeholder])');
+      await ready.hover();
+      await ready.evaluate((img) => {
+        window.__hoveredImage = img.closest('.card');
+        window.__hoveredLabel = window.__hoveredImage.querySelector('.image-size-info');
+        window.__canvasReleaseMedia();
+      });
+      await page.locator('.card[data-id="late"] img:not([data-media-placeholder])').waitFor();
+      const retained = await ready.evaluate((img) => {
+        const card = img.closest('.card');
+        const label = card.querySelector('.image-size-info');
+        return (
+          card === window.__hoveredImage &&
+          label === window.__hoveredLabel &&
+          getComputedStyle(label).opacity === '1' &&
+          !label.hidden
+        );
+      });
+      assert.equal(retained, true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
   await check('默认宿主：功能入口保持原样且不显示连接点', async () => {
     const { page, errors } = await openCanvas({});
     for (const id of [
@@ -3989,7 +4046,10 @@ try {
   await check('Web 外观：画布页签为圆角胶囊，关闭/重命名按悬停与激活显示（明暗）', async () => {
     const { page, errors, shoot } = await webPage();
     await page.locator('#workspace-new').click();
-    await page.getByRole('dialog', { name: '新建画布' }).getByRole('button', { name: '创建' }).click();
+    await page
+      .getByRole('dialog', { name: '新建画布' })
+      .getByRole('button', { name: '创建' })
+      .click();
     await page.waitForFunction(() => document.querySelectorAll('.workspace-tab').length === 2);
     const tabs = page.locator('.workspace-tab');
     const active = page.locator('.workspace-tab[data-active="true"]');
@@ -4441,7 +4501,9 @@ try {
 
       await blank();
       // Marks pass clicks through their empty interiors; select the frame or arrowhead.
-      const hit = card(id).locator(shape === 'mark-ellipse' ? '.mark-edge' : 'polygon.mark-hit').first();
+      const hit = card(id)
+        .locator(shape === 'mark-ellipse' ? '.mark-edge' : 'polygon.mark-hit')
+        .first();
       await hit.click({ button: 'right' });
       const context = page.locator('#canvas-context-menu');
       await context.waitFor();
