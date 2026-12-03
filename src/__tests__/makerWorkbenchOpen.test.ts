@@ -446,13 +446,21 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
   });
 
   test('openBrowser awaits spawn/error reliably when launcher binary is missing', async () => {
+    // An empty or unset PATH is not portable evidence: execvp then falls back to its default
+    // search path, so xdg-open can still spawn on Linux CI. A real directory without the
+    // launcher makes the spawn fail with ENOENT on every platform.
+    const emptyBin = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-empty-bin-'));
     const originalPath = process.env.PATH;
-    process.env.PATH = '';
+    const stderrWrite = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    process.env.PATH = emptyBin;
     try {
       const result = await openBrowser('http://127.0.0.1:1/', 'linux');
       expect(result.ok).toBe(false);
+      expect(result).toMatchObject({ code: 'ENOENT' });
     } finally {
       process.env.PATH = originalPath;
+      stderrWrite.mockRestore();
+      fs.rmSync(emptyBin, { recursive: true, force: true });
     }
   });
 
