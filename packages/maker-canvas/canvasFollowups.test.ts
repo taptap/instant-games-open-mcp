@@ -304,7 +304,7 @@ test('ui split header follows the sprite cluster and keeps the editor out of it'
 test('Web canvas syncs existing UI splits even when starting new runs is disabled', async () => {
   const { getCanvasPageHtml } = await import('./src/browser/page.ts');
   const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
-  const sync = html.match(/function uiSplitSync\(\) \{[^\n]+/u)?.[0];
+  const sync = html.match(/function uiSplitSync\(force\) \{[^\n]+/u)?.[0];
   assert.ok(sync);
   assert.match(html, /host\.startUiSplit && !host\.readOnly && !node\.mirror/u);
 
@@ -314,6 +314,7 @@ test('Web canvas syncs existing UI splits even when starting new runs is disable
     host: { readOnly: false },
     store: { readUiSplitProgress() {} },
     uiSplitController: undefined,
+    scheduleUiSplitPoll() {},
     flush() {},
     markDirty() {},
     renderUiSplit() {},

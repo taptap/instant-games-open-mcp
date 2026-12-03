@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm';
+import { getCanvasPageHtml } from '../../../../packages/maker-canvas/src/browser/page.js';
 import {
   applySpriteMirror,
   canvasSpriteFrameSet,
@@ -655,4 +657,96 @@ test('combines atlas pages in animation order and reports missing pages', () => 
     canvasSpriteFrameSet(first, { 'spritesheet-1.json': undefined })!.info.missingPages
   ).toContain('spritesheet-1.json');
   expect(() => sequenceExportManifest(parsed.info, 64, 32)).toThrow();
+});
+
+function spritePollFixture(state: string | undefined, chatId?: string) {
+  const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
+  const start = html.indexOf('function createCanvasPollReads(');
+  const end = html.indexOf('  function refreshSpriteHeaders()', start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const section = { id: 'section', type: 'section', spriteGen: { name: 'hero', chatId } };
+  const notFound = Object.assign(new Error('File does not exist'), { status: 404 });
+  const readProjectJson = jest.fn(async (path: string) => {
+    if (path.endsWith('_progress.json') && state) return progress(state);
+    if (path.endsWith('/sprite.json')) return {};
+    throw notFound;
+  });
+  const prepareMedia = jest.fn(async (_path: string, _refresh: boolean): Promise<void> => {
+    throw notFound;
+  });
+  const document = { hidden: false, addEventListener: jest.fn() };
+  const page = runInNewContext(html.slice(start, end) + '\n({ syncAllSprites, spriteNeedsPoll })', {
+    document,
+    window: { addEventListener: jest.fn() },
+    documentState: { id: 'canvas', nodes: [section] },
+    canvasWeb: true,
+    canvasFeatureEnabled: () => true,
+    host: {},
+    store: { readProjectJson, prepareMedia, mediaUrl: () => '' },
+    canvasSpriteSheetIds,
+    isCanvasSpriteName,
+    reconcileSpriteMirror,
+    applySpriteMirror: () => false,
+    setError: (message: string) => {
+      throw new Error(message);
+    },
+    render() {},
+    media: {},
+    missingMedia: new Set(),
+    drag: false,
+    canvasOpening: false,
+    Date,
+    setTimeout,
+    clearTimeout,
+  });
+  return { page, section, prepareMedia, readProjectJson, document };
+}
+
+test.each(['done', undefined])(
+  'sprite poll stops when a completed or absent task has missing files (%s)',
+  async (state) => {
+    jest.useFakeTimers();
+    try {
+      const { page, section, prepareMedia, readProjectJson } = spritePollFixture(state);
+      await page.syncAllSprites(false);
+      expect(prepareMedia).toHaveBeenCalledTimes(state === 'done' ? 3 : 0);
+      expect(page.spriteNeedsPoll(section)).toBe(false);
+      await jest.advanceTimersByTimeAsync(120000);
+      expect(prepareMedia).toHaveBeenCalledTimes(state === 'done' ? 3 : 0);
+      expect(readProjectJson).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+);
+
+test('a slow sprite file stays single-flight after 45 s and new reads pause when hidden', async () => {
+  jest.useFakeTimers();
+  try {
+    const { page, prepareMedia, document } = spritePollFixture('preprocess', 'chat');
+    let reject!: (error: Error) => void;
+    prepareMedia.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail;
+      })
+    );
+    const running = page.syncAllSprites(false);
+    await jest.advanceTimersByTimeAsync(67000);
+    expect(prepareMedia.mock.calls).toEqual([[base + '_gen_images/cutout_ref.png', false]]);
+    document.hidden = true;
+    reject(Object.assign(new Error('not found'), { status: 404 }));
+    await running;
+    await page.syncAllSprites(true);
+    expect(prepareMedia).toHaveBeenCalledTimes(1);
+    document.hidden = false;
+    await page.syncAllSprites(false);
+    expect(prepareMedia.mock.calls.map(([path]) => path)).toEqual([
+      base + '_gen_images/cutout_ref.png',
+      base + '_gen_images/cutout.png',
+      base + '_gen_images/ready.png',
+    ]);
+  } finally {
+    jest.useRealTimers();
+  }
 });
