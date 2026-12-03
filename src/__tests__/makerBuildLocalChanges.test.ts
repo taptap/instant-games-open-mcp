@@ -1598,6 +1598,7 @@ describe('maker build local-change guard', () => {
       'maker_status_lite',
       'maker_build_current_directory',
       'generate_resource_meta',
+      'maker_open_workbench',
     ]);
     expect(resources.map((item) => item.uri)).toEqual([
       'maker://status',
@@ -1802,6 +1803,7 @@ describe('maker build local-change guard', () => {
       'maker_status_lite',
       'maker_build_current_directory',
       'generate_resource_meta',
+      'maker_open_workbench',
       ...proxySnapshot.toolOrder,
     ]);
     expect(MAKER_REMOTE_PROXY_EXPOSED_TOOL_NAMES).toEqual(proxySnapshot.toolOrder);
@@ -2023,6 +2025,7 @@ describe('maker build local-change guard', () => {
       'maker_status_lite',
       'maker_build_current_directory',
       'generate_resource_meta',
+      'maker_open_workbench',
       ...proxySnapshot.toolOrder,
     ]);
     for (const toolName of MAKER_REMOTE_PROXY_EXPOSED_TOOL_NAMES) {
@@ -2065,6 +2068,7 @@ describe('maker build local-change guard', () => {
       'maker_status_lite',
       'maker_build_current_directory',
       'generate_resource_meta',
+      'maker_open_workbench',
       ...proxySnapshot.toolOrder,
     ]);
     expect(result.tools.find((tool) => tool.name === 'generate_image')!.description).toContain(

@@ -130,7 +130,6 @@ import {
   MAKER_OPEN_WORKBENCH_PUBLIC_DESCRIPTION,
   MAKER_STATUS_LITE_PUBLIC_DESCRIPTION,
 } from './toolDescriptions.js';
-import { inspectWorkbenchStatus, openWorkbench } from '../console/cli.js';
 import { isWorkbenchPage, WORKBENCH_PAGES, type WorkbenchPage } from '../console/workbenchState.js';
 import proxyToolSnapshot from './remoteProxyToolSnapshot.json';
 import { MAKER_TOOL_CALL_TIMEOUT_MS } from '../proxyPolicy.js';
@@ -976,6 +975,7 @@ export async function startMakerMcpServer(): Promise<void> {
           typeof args.session_id === 'string' && args.session_id.trim()
             ? args.session_id.trim()
             : mcpSessionId;
+        const { openWorkbench } = await import('../console/cli.js');
         const result = await openWorkbench({
           targetDir: resolvedTargetDir,
           page: args.page as WorkbenchPage | undefined,
@@ -1386,6 +1386,7 @@ export async function formatStatus(
     ? formatMakerProjectInitializationStatus(projectInitialization)
     : '';
   const projectHealthText = projectHealth ? formatMakerProjectHealthStatus(projectHealth) : '';
+  const { inspectWorkbenchStatus } = await import('../console/cli.js');
   const workbenchStatus = await inspectWorkbenchStatus(identify.projectRoot || undefined);
   const workbenchSummaryLine = workbenchStatus.serviceRunning
     ? `- workbench: running (project_tab_active=${workbenchStatus.projectTabActive === true}, canvas_ready=${workbenchStatus.canvasPageReady === true}, auto_open=${workbenchStatus.autoOpenWorkbench ? 'on' : 'off'}${workbenchStatus.versionConflict ? ', version_conflict=true' : ''}${workbenchStatus.url ? `, url=${workbenchStatus.url}` : ''})`

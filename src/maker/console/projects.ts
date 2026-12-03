@@ -13,7 +13,7 @@ import {
 import { MAKER_QR_CATEGORIES, inspectMakerQrcodePreparation } from '../qrcodePreflight.js';
 import { isDeveloperId } from '../qrcodeInteraction.js';
 import { readConsoleBranches, changeConsoleBranch } from './gitBranches.js';
-import { isOwnGitRoot } from '../git/workspace.js';
+import { isOwnGitRoot, samePath } from '../git/workspace.js';
 import { runGit } from '../git/exec.js';
 import { parseStatusZ } from '../git/status.js';
 import { pullConsoleGit, type ConsoleGitPullResult } from './gitPull.js';
@@ -250,6 +250,21 @@ export class ConsoleProjects {
     return project;
   }
 
+  private async gitProjectAsync(key: string, signal?: AbortSignal) {
+    const project = this.resolve(key);
+    let toplevel = '';
+    try {
+      toplevel = (await git(project.path, ['rev-parse', '--show-toplevel'], signal)).trim();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new ConsoleError('当前项目需要独立的 Git 仓库。', 409);
+    }
+    if (!toplevel || !samePath(toplevel, project.path)) {
+      throw new ConsoleError('当前项目需要独立的 Git 仓库。', 409);
+    }
+    return project;
+  }
+
   async pullGit(key: string, signal?: AbortSignal): Promise<ConsoleGitPullResult> {
     const project = this.gitProject(key);
     return pullConsoleGit({
@@ -271,7 +286,7 @@ export class ConsoleProjects {
     signal?.throwIfAborted();
     if (!Number.isSafeInteger(skip) || skip < 0 || skip > 100000)
       throw new ConsoleError('Invalid history offset.');
-    const project = this.gitProject(key);
+    const project = await this.gitProjectAsync(key, signal);
     const [branch, changes, shallow, branches] = await Promise.all([
       git(project.path, ['branch', '--show-current'], signal),
       this.changes(project.path, signal, 'all'),

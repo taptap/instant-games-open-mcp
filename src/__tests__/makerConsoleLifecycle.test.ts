@@ -380,6 +380,7 @@ describe('Maker console lifecycle', () => {
           `#!${process.execPath}`,
           `const fs=require('fs');`,
           `const path=require('path');`,
+          `if (process.argv.includes('--show-toplevel')) { process.stdout.write(process.cwd()+'\\n'); process.exit(0); }`,
           `fs.appendFileSync(path.join(__dirname,'git-calls'),JSON.stringify(process.argv.slice(2))+'\\n');`,
           `const timer=setInterval(()=>{ if(!fs.existsSync(path.join(__dirname,'release-git')))return; clearInterval(timer); const args=process.argv; process.stdout.write(args.includes('--show-current')?'main':args.includes('--verify')?'abc':args.includes('--is-shallow-repository')?'false':''); },20);`,
         ].join('\n'),
@@ -395,13 +396,13 @@ describe('Maker console lifecycle', () => {
         for (let i = 0; i < 500; i++) {
           if (
             fs.existsSync(calls) &&
-            fs.readFileSync(calls, 'utf8').trim().split('\n').length === 3
+            fs.readFileSync(calls, 'utf8').trim().split('\n').length === 4
           )
             break;
           await delay(10);
         }
         expect(fs.existsSync(calls)).toBe(true);
-        expect(fs.readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(3);
+        expect(fs.readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(4);
         const started = Date.now();
         await server.close();
         await query;
