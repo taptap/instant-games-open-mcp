@@ -672,9 +672,11 @@ function spritePollFixture(state: string | undefined, chatId?: string) {
     if (path.endsWith('/sprite.json')) return {};
     throw notFound;
   });
-  const prepareMedia = jest.fn(async (_path: string, _refresh: boolean): Promise<void> => {
-    throw notFound;
-  });
+  const prepareMedia = jest.fn(
+    async (_path: string, _refresh: boolean, _timeoutMs: number): Promise<void> => {
+      throw notFound;
+    }
+  );
   const document = { hidden: false, addEventListener: jest.fn() };
   const store = { readProjectJson, prepareMedia, mediaUrl: jest.fn((_path: string) => '') };
   const applyMirror = jest.fn(() => false);
@@ -735,7 +737,7 @@ test('a slow sprite file stays single-flight after 45 s and new reads pause when
     );
     const running = page.syncAllSprites(false);
     await jest.advanceTimersByTimeAsync(67000);
-    expect(prepareMedia.mock.calls).toEqual([[base + '_gen_images/cutout_ref.png', false]]);
+    expect(prepareMedia.mock.calls).toEqual([[base + '_gen_images/cutout_ref.png', false, 75000]]);
     document.hidden = true;
     reject(Object.assign(new Error('not found'), { status: 404 }));
     await running;
@@ -780,6 +782,29 @@ test('host sprite sync recovers previously missing JSON and media after polling 
       expect.anything()
     );
     expect(page.spriteNeedsPoll(section)).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('sprite media timeout allows a later poll to retry without overlapping', async () => {
+  jest.useFakeTimers();
+  try {
+    const { page, prepareMedia } = spritePollFixture('preprocess', 'chat');
+    prepareMedia.mockImplementationOnce(
+      (_path, _refresh, timeoutMs) =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), timeoutMs))
+    );
+    const first = page.syncAllSprites(false);
+    await jest.advanceTimersByTimeAsync(74999);
+    expect(prepareMedia).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    await first;
+    const attempts = () =>
+      prepareMedia.mock.calls.filter(([path]) => path.endsWith('cutout_ref.png'));
+    expect(attempts()).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(15000);
+    expect(attempts()).toHaveLength(2);
   } finally {
     jest.useRealTimers();
   }

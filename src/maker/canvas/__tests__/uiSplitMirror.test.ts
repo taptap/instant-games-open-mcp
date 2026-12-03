@@ -348,3 +348,35 @@ test('host UI sync recovers a finished manifest and its late asset after polling
   expect(doc.nodes.some((node: any) => node.mirror?.key === 'cut')).toBe(true);
   expect(controller.needsPoll()).toBe(false);
 });
+
+test('host refresh during a force sync rereads the latest manifest after it settles', async () => {
+  let release!: () => void;
+  const firstMedia = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const prepareMedia = jest
+    .fn<Promise<void>, [string]>()
+    .mockReturnValueOnce(firstMedia)
+    .mockResolvedValue(undefined);
+  const { controller, doc, progress, readUiSplitProgress } = fixture(prepareMedia);
+  progress.phase = 'done';
+  const initial = controller.refresh();
+  while (prepareMedia.mock.calls.length === 0) await Promise.resolve();
+
+  readUiSplitProgress.mockResolvedValueOnce({
+    ...progress,
+    revision: 2,
+    artifacts: [
+      ...progress.artifacts,
+      { key: 'late', path: 'assets/image/ui-split/inventory/late.png' },
+    ],
+  });
+  const queued = controller.refresh();
+  expect(controller.refresh()).toBe(queued);
+  expect(readUiSplitProgress).toHaveBeenCalledTimes(1);
+  release();
+  await Promise.all([initial, queued]);
+  expect(readUiSplitProgress).toHaveBeenCalledTimes(2);
+  expect(doc.nodes.some((node: any) => node.mirror?.key === 'late')).toBe(true);
+  expect(controller.needsPoll()).toBe(false);
+});

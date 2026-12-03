@@ -16,7 +16,6 @@ export function createCanvasUiSplitController(options: {
 }) {
   let running: Promise<void> | undefined;
   let queuedRefresh: Promise<void> | undefined;
-  let refreshing = false;
   let retryDocument: unknown;
   const reads = createCanvasPollReads();
   const stopped = new WeakSet<object>();
@@ -107,7 +106,7 @@ export function createCanvasUiSplitController(options: {
     if (options.paused?.()) return Promise.resolve();
     if (running) {
       if (tidyId) return running.catch(() => undefined).then(() => sync(tidyId));
-      if (!retryMissing || refreshing) return running;
+      if (!retryMissing) return running;
       return (queuedRefresh ??= running
         .catch(() => undefined)
         .then(() => {
@@ -122,10 +121,8 @@ export function createCanvasUiSplitController(options: {
       return Promise.resolve();
     }
     if (!tidyId) retryDocument = undefined;
-    refreshing = retryMissing && !tidyId;
     running = apply(doc, tidyId, polling, retryMissing, Date.now() + 45000).finally(() => {
       running = undefined;
-      refreshing = false;
     });
     return running;
   }
