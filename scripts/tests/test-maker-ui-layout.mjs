@@ -11,7 +11,7 @@ import {
   layoutFromBbox,
   readAsset,
   run,
-} from './assemble-maker-ui.mjs';
+} from '../assemble-maker-ui.mjs';
 
 function fixture() {
   const layout = {
