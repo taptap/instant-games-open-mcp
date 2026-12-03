@@ -48,7 +48,7 @@ if (!existsSync(distDir)) {
 try {
   checkDemoResources(projectRoot, { requireCdn: true });
   const preview = await esbuild.build({
-    entryPoints: [join(projectRoot, 'src/maker/canvas/modelPreviewClient.ts')],
+    entryPoints: [join(projectRoot, 'packages/maker-canvas/src/modelPreview/modelPreviewClient.ts')],
     bundle: true,
     platform: 'browser',
     target: 'es2020',
@@ -70,7 +70,7 @@ try {
         setup(build) {
           build.onLoad(
             {
-              filter: /[\\/]canvas[\\/](?:presetData|assetPresetData|modelPresetData|templateModelData)\.json$/,
+              filter: /(?:presetData|assetPresetData|modelPresetData|templateModelData)\.json$/,
             },
             ({ path }) => {
               // Keep template JSON compact even when the surrounding bundle is not minified.

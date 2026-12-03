@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { checkDemoResources } from './maker-demo-resource-check.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const manifestPath = path.join(root, 'src/maker/demoResources.json');
+const manifestPath = path.join(root, 'packages/maker-canvas/src/presets/demoResources.json');
 const directory = path.join(root, 'resources/maker-demo');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -181,7 +181,7 @@ export function referencedDemoResourceIds(resources, templates) {
 
 function currentTemplateResources() {
   const templates = TEMPLATE_DATA.map((name) =>
-    JSON.parse(fs.readFileSync(path.join(root, 'src/maker/canvas', name), 'utf8'))
+    JSON.parse(fs.readFileSync(path.join(root, 'packages/maker-canvas/src/presets', name), 'utf8'))
   );
   templates.push(
     JSON.parse(

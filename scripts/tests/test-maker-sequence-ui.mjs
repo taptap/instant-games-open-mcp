@@ -422,14 +422,14 @@ try {
   });
   await check('仓库真实角色动作视频抽帧、自动去背景与图集落盘', async () => {
     const preset = JSON.parse(
-      fs.readFileSync(path.join(repo, 'src/maker/canvas/presetData.json'), 'utf8')
+      fs.readFileSync(path.join(repo, 'packages/maker-canvas/src/presets/presetData.json'), 'utf8')
     )[0];
     const videoAsset = Object.values(preset.assets).find((asset) => asset.type === 'video/mp4');
     assert.ok(videoAsset, '验收需要仓库自带的真实角色动作视频');
     const actual = await files.create('真实角色动作验收');
     const moviePath = path.join(temporary, 'character.mp4');
     const resources = JSON.parse(
-      fs.readFileSync(path.join(repo, 'src/maker/demoResources.json'), 'utf8')
+      fs.readFileSync(path.join(repo, 'packages/maker-canvas/src/presets/demoResources.json'), 'utf8')
     );
     const bytes = fs.readFileSync(
       path.join(repo, 'resources/maker-demo', resources.resources[videoAsset.resourceId].file)

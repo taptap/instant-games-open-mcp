@@ -20,7 +20,7 @@ function fixture(run) {
   };
   const manifest = { resources: { [id]: entry } };
   fs.mkdirSync(path.join(root, 'resources/maker-demo'), { recursive: true });
-  fs.mkdirSync(path.join(root, 'src/maker/canvas'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'packages/maker-canvas/src/presets'), { recursive: true });
   fs.mkdirSync(path.join(root, 'src/maker/console/uiMotion/runtime'), { recursive: true });
   fs.writeFileSync(
     path.join(root, 'src/maker/console/uiMotion/runtime/resourceMap.json'),
@@ -30,11 +30,11 @@ function fixture(run) {
   fs.writeFileSync(image, bytes);
   for (const name of ['presetData', 'assetPresetData', 'modelPresetData', 'templateModelData'])
     fs.writeFileSync(
-      path.join(root, 'src/maker/canvas', name + '.json'),
+      path.join(root, 'packages/maker-canvas/src/presets', name + '.json'),
       JSON.stringify({ resourceId: id })
     );
   function save() {
-    fs.writeFileSync(path.join(root, 'src/maker/demoResources.json'), JSON.stringify(manifest));
+    fs.writeFileSync(path.join(root, 'packages/maker-canvas/src/presets/demoResources.json'), JSON.stringify(manifest));
   }
   save();
   try {
@@ -73,7 +73,7 @@ test('missing thumbnail references block release', () =>
   }));
 test('official template inline images and unknown resources are rejected', () =>
   fixture(({ root }) => {
-    const filename = path.join(root, 'src/maker/canvas/presetData.json');
+    const filename = path.join(root, 'packages/maker-canvas/src/presets/presetData.json');
     for (const data of [
       { resourceId: 'missing' },
       { image: 'data:image/png;base64,AAAA' },

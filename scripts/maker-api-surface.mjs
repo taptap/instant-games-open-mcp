@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+/**
+ * 生成共享包公开导出快照。
+ *
+ * 快照文件用于审核 diff：任何导出增删都会体现在 `api-surface.*.txt` 里。
+ * 只读取 `.d.ts`，不执行包代码。
+ */
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+/** 每个快照列出参与比对的声明文件。 */
+export const SNAPSHOTS = [
+  {
+    output: 'packages/maker-canvas/api-surface.canvas.txt',
+    packageRoot: 'packages/maker-canvas',
+    declarations: [
+      'dist/types/browser.d.ts',
+      'dist/types/domain.d.ts',
+      'dist/types/contracts.d.ts',
+      'dist/types/contracts-platform.d.ts',
+      'dist/types/presets.d.ts',
+      'dist/types/modelPreview.d.ts',
+      'dist/types/templateCover.d.ts',
+    ],
+  },
+];
+
+const EXPORT_PATTERN =
+  /^(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?(?:interface|type|class|function|const|let|var|enum|namespace)\s+([A-Za-z_$][\w$]*)/;
+
+/**
+ * 从声明文件里提取公开导出符号。
+ *
+ * esbuild 打包入口用 `export { a, b }` 重导出，tsc 生成的 `.d.ts` 同样保留这种形式，
+ * 因此同时解析声明与导出列表。
+ */
+export function collectExports(source) {
+  const names = new Set();
+  for (const match of source.matchAll(/^export\s*\{([^}]*)\}/gm)) {
+    for (const raw of match[1].split(',')) {
+      const name = raw.trim().split(/\s+as\s+/).pop()?.trim();
+      if (name) names.add(name);
+    }
+  }
+  for (const line of source.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('export')) continue;
+    const match = EXPORT_PATTERN.exec(trimmed);
+    if (match) names.add(match[1]);
+    const star = /^export\s+\*/.test(trimmed);
+    if (star) names.add(trimmed.replace(/\s+/g, ' '));
+  }
+  return [...names].sort();
+}
+
+export function renderSnapshot({ packageRoot, declarations }) {
+  const lines = [];
+  for (const declaration of declarations) {
+    const source = readFileSync(path.join(root, packageRoot, declaration), 'utf8');
+    lines.push(`# ${declaration}`);
+    for (const name of collectExports(source)) lines.push(name);
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
+export function writeSnapshots() {
+  for (const snapshot of SNAPSHOTS) {
+    writeFileSync(path.join(root, snapshot.output), renderSnapshot(snapshot) + '\n', 'utf8');
+    console.log('已写入 ' + snapshot.output);
+  }
+}
+
+const invokedDirectly =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) writeSnapshots();

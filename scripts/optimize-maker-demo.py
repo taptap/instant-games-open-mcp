@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-MANIFEST = ROOT / 'src/maker/demoResources.json'
+MANIFEST = ROOT / 'packages/maker-canvas/src/presets/demoResources.json'
 FILES = ROOT / 'resources/maker-demo'
 
 def digest(data):
@@ -79,7 +79,7 @@ def main():
             return [replace(item) for item in value]
         return value
     for name in ('presetData', 'assetPresetData', 'modelPresetData', 'templateModelData'):
-        filename = ROOT / 'src/maker/canvas' / (name + '.json')
+        filename = ROOT / 'packages/maker-canvas/src/presets' / (name + '.json')
         filename.write_text(json.dumps(replace(json.loads(filename.read_text())), ensure_ascii=False, separators=(',', ':')) + '\n')
     if 'editor' in manifest:
         manifest['editor'] = replace(manifest['editor'])
