@@ -9,10 +9,9 @@
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { renderSnapshot, SNAPSHOTS } from './maker-api-surface.mjs';
+import { verifySnapshots } from './maker-api-surface.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -114,21 +113,12 @@ export async function smokeNodeEntrypoints() {
   if (!checker) throw new Error('ui-json-check 无法加载。');
 }
 
-/** 导出快照必须与当前 .d.ts 完全一致。 */
-export async function assertApiSnapshot() {
-  for (const snapshot of SNAPSHOTS) {
-    const expected = renderSnapshot(snapshot) + '\n';
-    const target = path.join(root, snapshot.output);
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, expected, 'utf8');
-    const actual = await import('node:fs/promises').then(({ readFile }) =>
-      readFile(target, 'utf8')
-    );
-    if (actual !== expected) throw new Error('导出快照不一致：' + snapshot.output);
-  }
+/** 导出快照必须与当前 .d.ts 完全一致；这里只读比对，绝不回写。 */
+export function assertApiSnapshot() {
+  verifySnapshots();
 }
 
 assertDistFiles();
 await smokeNodeEntrypoints();
-await assertApiSnapshot();
+assertApiSnapshot();
 console.log('\n✅ 共享包构建与校验通过');

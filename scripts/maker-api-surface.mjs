@@ -79,6 +79,39 @@ export function writeSnapshots() {
   }
 }
 
+/**
+ * Read-only snapshot verification.
+ *
+ * Never writes: a gate that rewrites the file it compares against can never fail.
+ * Throws when a snapshot is missing or out of date.
+ */
+export function verifySnapshots({ snapshots = SNAPSHOTS, rootDir = root } = {}) {
+  const failures = [];
+  for (const snapshot of snapshots) {
+    const expected = renderSnapshot(snapshot) + '\n';
+    const target = path.resolve(rootDir, snapshot.output);
+    let actual;
+    try {
+      actual = readFileSync(target, 'utf8');
+    } catch {
+      failures.push(snapshot.output + '：快照文件不存在');
+      continue;
+    }
+    if (actual !== expected) failures.push(snapshot.output + '：与当前 .d.ts 不一致');
+  }
+  if (failures.length)
+    throw new Error(
+      '导出快照校验失败，请运行 npm run maker:api-surface:update 后提交快照：\n' +
+        failures.join('\n')
+    );
+}
+
 const invokedDirectly =
   process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (invokedDirectly) writeSnapshots();
+if (invokedDirectly) {
+  if (process.argv.includes('--write')) writeSnapshots();
+  else {
+    verifySnapshots();
+    console.log('导出快照与 .d.ts 一致');
+  }
+}

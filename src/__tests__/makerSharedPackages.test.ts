@@ -149,6 +149,50 @@ describe('maker-ui-editor package contract', () => {
     expect(script).toContain('smokeNodeEntrypoints');
     expect(script).toContain('assertApiSnapshot');
   });
+
+  test('never rewrites the snapshot it verifies', () => {
+    const gate = readFileSync(path.join(root, 'scripts/build-maker-shared.mjs'), 'utf8');
+    expect(gate).not.toMatch(/writeFile/);
+    expect(gate).not.toMatch(/writeSnapshots/);
+
+    const surface = readFileSync(path.join(root, 'scripts/maker-api-surface.mjs'), 'utf8');
+    const verify = surface.slice(
+      surface.indexOf('export function verifySnapshots'),
+      surface.indexOf('const invokedDirectly')
+    );
+    expect(verify).not.toMatch(/writeFileSync|writeSnapshots/);
+  });
+
+  test('fails a stale snapshot instead of silently accepting it', () => {
+    const output = runNode(
+      `
+      import { mkdtempSync, writeFileSync } from 'node:fs';
+      import { tmpdir } from 'node:os';
+      import path from 'node:path';
+      const { verifySnapshots } = await import('./scripts/maker-api-surface.mjs');
+      const rootDir = mkdtempSync(path.join(tmpdir(), 'stale-snapshot-'));
+      // A stale snapshot the gate must reject.
+      const snapshots = [{ output: 'stale.txt', packageRoot: 'packages/maker-canvas',
+        declarations: ['dist/types/domain.d.ts'] }];
+      const results = {};
+      try {
+        verifySnapshots({ snapshots, rootDir });
+        results.missing = 'accepted';
+      } catch (error) {
+        results.missing = /快照文件不存在/.test(error.message) ? 'rejected' : 'wrong-error';
+      }
+      writeFileSync(path.join(rootDir, 'stale.txt'), 'out-of-date' + String.fromCharCode(10));
+      try {
+        verifySnapshots({ snapshots, rootDir });
+        results.stale = 'accepted';
+      } catch (error) {
+        results.stale = /不一致/.test(error.message) ? 'rejected' : 'wrong-error';
+      }
+      console.log(JSON.stringify(results));
+    `.replace(/\n\s+/g, '\n')
+    );
+    expect(JSON.parse(output)).toEqual({ missing: 'rejected', stale: 'rejected' });
+  });
 });
 
 describe('shared package build artifacts', () => {

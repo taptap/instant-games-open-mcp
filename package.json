@@ -47,7 +47,8 @@
     "prepublishOnly": "npm run build",
     "maker:canvas:build": "node scripts/build-maker-canvas.mjs",
     "maker:ui-editor:build": "node scripts/build-maker-ui-editor.mjs",
-    "maker:shared:build": "node scripts/build-maker-shared.mjs"
+    "maker:shared:build": "node scripts/build-maker-shared.mjs",
+    "maker:api-surface:update": "node scripts/maker-api-surface.mjs --write"
   },
   "keywords": [
     "mcp",

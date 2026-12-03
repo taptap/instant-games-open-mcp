@@ -93,6 +93,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build shared packages
+        run: npm run maker:shared:build
+
       - name: Run tests
         run: npm test
 
