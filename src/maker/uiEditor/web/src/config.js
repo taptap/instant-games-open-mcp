@@ -85,7 +85,7 @@
     var query = new URLSearchParams(location.search);
     var project = query.get('project') || '';
     if (!/^[a-f0-9]{64}$/.test(project))
-      throw new Error('请从 Maker 控制台选择项目后打开 UI 编辑器。');
+      throw new Error('请从制造工作台选择项目后打开 UI 编辑器。');
     var apiRoot = '/api/projects/' + project + '/ui-editor/';
     config.MAKER_PROJECT = project;
     return {

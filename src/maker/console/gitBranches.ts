@@ -57,7 +57,7 @@ export async function changeConsoleBranch(
 ) {
   const { action, branch, head, target, targetHead } = body;
   if (action !== 'switch') {
-    stop('控制台仅支持切换分支；提交、新建分支、推送与合并请交给本地 AI 处理。');
+    stop('制造工作台仅支持切换分支；提交、新建分支、推送与合并请交给本地 AI 处理。');
   }
   const root = project.path;
   const run = createGitRunner(root);

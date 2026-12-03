@@ -3,6 +3,7 @@
  */
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -126,8 +127,11 @@ import {
 import { sanitizeDiagnosticValue, sanitizeRemoteDiagnosticValue } from './diagnosticRedaction.js';
 import {
   MAKER_BUILD_CURRENT_DIRECTORY_PUBLIC_DESCRIPTION,
+  MAKER_OPEN_WORKBENCH_PUBLIC_DESCRIPTION,
   MAKER_STATUS_LITE_PUBLIC_DESCRIPTION,
 } from './toolDescriptions.js';
+import { inspectWorkbenchStatus, openWorkbench } from '../console/cli.js';
+import { isWorkbenchPage, WORKBENCH_PAGES, type WorkbenchPage } from '../console/workbenchState.js';
 import proxyToolSnapshot from './remoteProxyToolSnapshot.json';
 import { MAKER_TOOL_CALL_TIMEOUT_MS } from '../proxyPolicy.js';
 import {
@@ -362,6 +366,61 @@ export const tools = [
     },
   },
   RESOURCE_META_TOOL,
+  {
+    name: 'maker_open_workbench' as const,
+    description: MAKER_OPEN_WORKBENCH_PUBLIC_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        target_dir: {
+          type: 'string',
+          description: MAKER_TARGET_DIR_SCHEMA_DESCRIPTION,
+        },
+        page: {
+          type: 'string',
+          enum: [...WORKBENCH_PAGES],
+          description:
+            'Optional fixed workbench view to open or navigate to: overview, canvas, ui-editor, build, git, documents, settings, other, or projects.',
+        },
+        template_category: {
+          type: 'string',
+          description:
+            'Optional canvas template library category to open when page="canvas" (e.g. "UI 设计", "道具与种植", "角色与动画", "3D 模型", "全部").',
+        },
+        template_q: {
+          type: 'string',
+          description:
+            'Optional canvas template search keyword to filter when page="canvas" (e.g. "UI拆分", "序列帧", "首尾帧", "道具").',
+        },
+        session_id: {
+          type: 'string',
+          description:
+            'Optional conversation/session identifier (1-128 chars: a-zA-Z0-9._:-) used for per-session auto-open deduplication; falls back to the MCP process session ID when omitted.',
+        },
+        auto: {
+          type: 'boolean',
+          description:
+            'Set true for proactive/automatic opens (respects the user "自动开启 制造工作台" toggle and once-per-session suppression). Leave false (default) for explicit user requests.',
+        },
+        force_open: {
+          type: 'boolean',
+          description:
+            'Set true only when the user explicitly requests opening a new duplicate browser tab even if one is already active.',
+        },
+        no_open: {
+          type: 'boolean',
+          description:
+            'Start or reuse the local workbench service and return the loopback URL without spawning the system browser. Use this when opening the returned URL in the AI client built-in browser.',
+        },
+        wait_canvas: {
+          type: 'boolean',
+          description:
+            'When opening page="canvas", wait briefly (up to 8s) for the canvas page heartbeat and return canvas_page_id when ready.',
+        },
+      },
+    },
+  },
 ];
 
 export const resources = [
@@ -698,6 +757,7 @@ export async function startMakerMcpServer(): Promise<void> {
   const listClientRoots = createServerClientRootsProvider(server);
   const remoteProxyManager: MakerRemoteProxyManager = createMakerRemoteProxyManager();
   const startupReportedProjects = new Set<string>();
+  const mcpSessionId = `mcp-${randomUUID()}`;
   const collectClientModel = createMakerClientModelResolver();
   const resolveTrackingContext = async (
     options: Parameters<typeof resolveMakerMcpTrackingContext>[0]
@@ -877,6 +937,68 @@ export async function startMakerMcpServer(): Promise<void> {
           success: true,
         });
         return toolResult;
+      }
+
+      if (name === 'maker_open_workbench') {
+        const args = (request.params.arguments || {}) as {
+          target_dir?: string;
+          page?: string;
+          template_category?: string;
+          template_q?: string;
+          session_id?: string;
+          auto?: boolean;
+          force_open?: boolean;
+          no_open?: boolean;
+          wait_canvas?: boolean;
+        };
+        if (args.page !== undefined && !isWorkbenchPage(args.page)) {
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            `Invalid workbench page: ${String(args.page)}`
+          );
+        }
+        let resolvedTargetDir: string | undefined;
+        if (typeof args.target_dir === 'string' && args.target_dir.trim()) {
+          resolvedTargetDir = path.resolve(args.target_dir.trim());
+        } else {
+          const context = await resolveMakerProjectContext({
+            listClientRoots,
+            allowFallbackOnAmbiguousRoots: true,
+          });
+          if (context.roots.status !== 'ambiguous') {
+            const identified = identifyMakerProject({ cwd: context.targetDir });
+            if (identified.projectRoot) {
+              resolvedTargetDir = identified.projectRoot;
+            }
+          }
+        }
+        const effectiveSessionId =
+          typeof args.session_id === 'string' && args.session_id.trim()
+            ? args.session_id.trim()
+            : mcpSessionId;
+        const result = await openWorkbench({
+          targetDir: resolvedTargetDir,
+          page: args.page as WorkbenchPage | undefined,
+          templateCategory:
+            typeof args.template_category === 'string' ? args.template_category.trim() : undefined,
+          templateQ: typeof args.template_q === 'string' ? args.template_q.trim() : undefined,
+          sessionId: effectiveSessionId,
+          auto: args.auto === true,
+          forceOpen: args.force_open === true,
+          noOpen: args.no_open === true,
+          waitCanvas: args.wait_canvas === true,
+        });
+        void reportMakerMcpActivityFromPromise(contextPromise, {
+          toolName: name,
+          requestId: extra.requestId,
+          durationMs: Date.now() - startedAt,
+          success: result.ok,
+        });
+        return {
+          isError: !result.ok,
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
       }
 
       if (name === RESOURCE_META_TOOL.name) {
@@ -1264,6 +1386,10 @@ export async function formatStatus(
     ? formatMakerProjectInitializationStatus(projectInitialization)
     : '';
   const projectHealthText = projectHealth ? formatMakerProjectHealthStatus(projectHealth) : '';
+  const workbenchStatus = await inspectWorkbenchStatus(identify.projectRoot || undefined);
+  const workbenchSummaryLine = workbenchStatus.serviceRunning
+    ? `- workbench: running (project_tab_active=${workbenchStatus.projectTabActive === true}, canvas_ready=${workbenchStatus.canvasPageReady === true}, auto_open=${workbenchStatus.autoOpenWorkbench ? 'on' : 'off'}${workbenchStatus.versionConflict ? ', version_conflict=true' : ''}${workbenchStatus.url ? `, url=${workbenchStatus.url}` : ''})`
+    : `- workbench: closed (auto_open=${workbenchStatus.autoOpenWorkbench ? 'on' : 'off'})`;
   let projectSection: string;
   if (projectContext.roots.status === 'ambiguous') {
     projectSection = [
@@ -1294,6 +1420,7 @@ export async function formatStatus(
     `- git: ${gitDirectoryStatus.isUsableMakerGitRepo ? 'ready' : gitDirectoryStatus.issue || 'unavailable'}`,
     `- python: ${python.status}`,
     `- lua_lsp: ${luaLsp.status}`,
+    workbenchSummaryLine,
     'Maker MCP package update',
     `- status: ${packageUpdateStatus.status}`,
     pluginDistribution ? `- distribution: ${pluginDistribution.id}` : '',

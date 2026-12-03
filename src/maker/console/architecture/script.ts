@@ -15,7 +15,7 @@ syncTheme(window.MakerConsole.getTheme());
 window.MakerConsole.onThemeChange(syncTheme);
 async function loadArchitecture() {
   const key = new URLSearchParams(location.search).get('project');
-  if (!key || !/^[a-f0-9]{64}$/.test(key)) throw new Error('请从控制台选择项目后打开架构图。');
+  if (!key || !/^[a-f0-9]{64}$/.test(key)) throw new Error('请从制造工作台选择项目后打开架构图。');
   const response = await fetch('/api/projects/' + key + '/architecture', {credentials:'omit',cache:'no-store',redirect:'error'});
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || '架构读取失败，请重新打开项目检查页面。');

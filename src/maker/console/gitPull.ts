@@ -56,7 +56,7 @@ export async function pullConsoleGit(
     if (!(error instanceof GitCommandError)) throw error;
     return {
       outcome: 'unavailable',
-      message: '暂时无法完成拉取。控制台没有修改游戏文件，也没有改用其它合并方式。',
+      message: '暂时无法完成拉取。制造工作台没有修改游戏文件，也没有改用其它合并方式。',
       detail: gitDetail(error),
       dialog: false,
       aheadCount: 0,
@@ -90,7 +90,7 @@ async function pullConsoleGitUnsafe(options: PullConsoleGitOptions): Promise<Con
     return blocked('当前未检出分支，请先回到本地分支。');
   }
   if (await gitOperationInProgress(root, run)) {
-    return blocked('已有未完成的 Git 操作。控制台没有继续拉取，请让 AI 检查。');
+    return blocked('已有未完成的 Git 操作。制造工作台没有继续拉取，请让 AI 检查。');
   }
   const previewBlocks = options.previewBlocks ?? consolePreviewBlocksGit;
   if (await previewBlocks(root)) {
@@ -157,7 +157,7 @@ async function pullConsoleGitUnsafe(options: PullConsoleGitOptions): Promise<Con
   }
   return {
     outcome: 'blocked',
-    message: '本地有未推送提交，远端也有新提交。控制台不会改写历史，请让 AI 处理。',
+    message: '本地有未推送提交，远端也有新提交。制造工作台不会改写历史，请让 AI 处理。',
     ...base,
   };
 }
@@ -175,7 +175,7 @@ export function buildConflictPrompt(input: {
   const hidden = input.conflictFiles.length - shown.length;
   const files = shown.join('\n') + (hidden > 0 ? `\n其余 ${hidden} 个文件未列出。` : '');
   return [
-    'Maker 控制台无法安全拉取，因为下面的文件在本地和远端都有改动。控制台没有修改这些文件，没有合并，也没有 stash。',
+    '制造工作台无法安全拉取，因为下面的文件在本地和远端都有改动。制造工作台没有修改这些文件，没有合并，也没有 stash。',
     '',
     `项目：${input.projectPath}`,
     '分支：' + (input.branch || 'main'),
@@ -251,7 +251,7 @@ async function updateByFastForward(
     if (files.length > 0) return conflictResult(root, branch, counts, localChangeCount, files);
     return {
       outcome: 'blocked',
-      message: '这次不能安全更新代码。请让 AI 检查当前 Git 状态。控制台没有改用其它合并方式。',
+      message: '这次不能安全更新代码。请让 AI 检查当前 Git 状态。制造工作台没有改用其它合并方式。',
       detail: gitDetail(error),
       dialog: false,
       aheadCount: counts.aheadCount,
@@ -282,7 +282,7 @@ function conflictResult(
   const files = uniquePaths(conflictFiles);
   return {
     outcome: 'conflict',
-    message: '这些文件两边都改过，控制台没有更新代码。请把提示词复制给 AI。',
+    message: '这些文件两边都改过，制造工作台没有更新代码。请把提示词复制给 AI。',
     prompt: String(
       sanitizeDiagnosticValue(
         buildConflictPrompt({

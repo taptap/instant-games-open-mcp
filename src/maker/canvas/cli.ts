@@ -289,7 +289,17 @@ export async function runCanvasCli(
     return;
   }
   if (action === 'pages') {
-    print({ url: connection.url, pages: await connection.request('/automation/pages') });
+    const pages = await connection.request('/automation/pages');
+    print({
+      url: connection.url,
+      pages,
+      ...(Array.isArray(pages) && pages.length === 0
+        ? {
+            next_action:
+              '当前项目没有已连接的自由画布页。请调用 maker_open_workbench(target_dir, page="canvas", wait_canvas=true) 或运行 `console open --target-dir <项目绝对路径> --page canvas --wait-canvas --json` 打开制造工作台自由画布（客户端有内置浏览器时可传 no_open=true 后在内置浏览器打开返回的 url）。',
+          }
+        : {}),
+    });
     return;
   }
   if (action === 'inspect' && options.saved === true) {

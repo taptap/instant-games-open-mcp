@@ -17,6 +17,19 @@ const initialQuery = new URLSearchParams(location.search);
 let projectid = initialQuery.get('projectid') || '';
 let selected = initialQuery.get('project') || '';
 const hasExplicitProject = initialQuery.has('projectid') || initialQuery.has('project');
+let pendingCanvasTemplateHint =
+  initialQuery.get('category') || initialQuery.get('template_q')
+    ? {
+        category: initialQuery.get('category') || '',
+        q: initialQuery.get('template_q') || '',
+      }
+    : null;
+let pendingUiFile = initialQuery.get('ui') || '';
+const workbenchTabId =
+  'tab-' +
+  (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : Math.random().toString(36).slice(2) + '-' + Date.now().toString(36));
 let page = selected ? 'overview' : 'projects';
 let otherTab = 'motion';
 let motionFrame;
@@ -945,7 +958,7 @@ let shutdownPending = false;
 let disposed = false;
 let lastActivitySent = -Infinity;
 const requests = new Set();
-const offlineMessage = '控制台已关闭，请通过 Maker 重新打开控制台。未确认的任务结果需要核对，不要重复提交。';
+const offlineMessage = '制造工作台已关闭，请通过 Maker 重新打开制造工作台。未确认的任务结果需要核对，不要重复提交。';
 let lastStateError = '';
 let buildChecksLua = true;
 try { buildChecksLua = localStorage.getItem('maker-console-build-lua-check') !== 'off'; } catch (_) {}
@@ -1075,7 +1088,7 @@ async function api(path, options = {}) {
   try {
     const response = await fetch(path, {
       method: options.method || 'GET',
-      headers: {'Content-Type':'application/json'},
+      headers: {'Content-Type':'application/json', ...(options.headers || {})},
       ...(options.body === undefined ? {} : {body:JSON.stringify(options.body)}),
       credentials:'omit', cache:'no-store', redirect:'error', signal:controller.signal
     });
@@ -1088,16 +1101,94 @@ async function api(path, options = {}) {
       if (offline) throw new Error(offlineMessage);
       throw new Error(options.method === 'POST'
         ? '操作结果尚未确认，请查看任务状态后再决定是否重试。'
-        : '请求失败，请重试；控制台会继续检查连接。');
+        : '请求失败，请重试；制造工作台会继续检查连接。');
     }
     throw error;
   } finally { clearTimeout(timeout); requests.delete(controller); }
 }
-async function sendActivity(allowHidden = false) {
-  if (offline || disposed || (!allowHidden && document.hidden) || Date.now() - lastActivitySent < 30000) return;
+function handleWorkbenchCommand(command) {
+  if (!command || command.type !== 'navigate' || !command.page) return;
+  const targetPage = command.page;
+  const labels = {
+    overview: '项目概览',
+    canvas: '自由画布',
+    'ui-editor': 'UI 编辑器',
+    build: '构建与测试',
+    git: 'Git 版本管理',
+    documents: '文档 / Skill',
+    settings: '设置',
+    other: '其他',
+    projects: '本地项目',
+  };
+  const label = labels[targetPage] || targetPage;
+  const applyNavigation = () => {
+    if (targetPage === 'canvas' && (command.templateCategory || command.templateQ)) {
+      pendingCanvasTemplateHint = {
+        category: command.templateCategory || '',
+        q: command.templateQ || '',
+      };
+    }
+    if (targetPage === 'ui-editor' && command.uiFile) {
+      pendingUiFile = command.uiFile;
+      initialUiProject = selected;
+    }
+    if (page !== targetPage) {
+      navigate(targetPage);
+    } else if (targetPage === 'canvas') {
+      renderCanvas();
+    } else if (targetPage === 'ui-editor') {
+      renderUiEditor();
+    }
+  };
+  const uiEditor = typeof uiEditorState === 'function' ? uiEditorState() : null;
+  const activeCanvas = canvasFrames.get(selected);
+  const switchingUiFile = targetPage === 'ui-editor' && Boolean(command.uiFile);
+  const dirtyBlocked =
+    (page === 'ui-editor' && (targetPage !== 'ui-editor' || switchingUiFile) && Boolean(uiEditor?.isDirty?.() || uiEditor?.isBusy?.())) ||
+    (page === 'canvas' && targetPage !== 'canvas' && Boolean(activeCanvas && (canvasUnsaved(activeCanvas) || canvasPending(activeCanvas))));
+  if (dirtyBlocked) {
+    notify('AI 已准备「' + label + '」，当前页面有未保存编辑，请确认后切换。', 'warning', {
+      label: '前往' + label,
+      onClick: applyNavigation,
+    });
+    return;
+  }
+  applyNavigation();
+  notify('AI 已为你切换到「' + label + '」。', 'good');
+}
+async function sendActivity(allowHidden = false, force = false) {
+  if (offline || disposed || (!allowHidden && document.hidden)) return;
+  if (!force && Date.now() - lastActivitySent < 30000) return;
   lastActivitySent = Date.now();
-  try { await api('/api/activity', {method:'POST', body:{}}); }
-  catch (error) { if (!disposed) notify(error.message); }
+  try {
+    const res = await api('/api/activity', {
+      method: 'POST',
+      body: {
+        tabId: workbenchTabId,
+        projectKey: selected || null,
+        page,
+        visible: !document.hidden,
+      },
+    });
+    if (res?.command) handleWorkbenchCommand(res.command);
+  } catch (error) {
+    if (!disposed) notify(error.message);
+  }
+}
+function sendTabLeave() {
+  try {
+    const payload = JSON.stringify({ tabId: workbenchTabId });
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && typeof Blob !== 'undefined') {
+      if (navigator.sendBeacon('/api/activity/leave', new Blob([payload], { type: 'application/json' }))) return;
+    }
+    void fetch('/api/activity/leave', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      keepalive: true,
+      credentials: 'omit',
+    }).catch(() => {});
+  } catch (_) {}
 }
 function startActivityLease() {
   if (activityTimer || offline || disposed) return;
@@ -1169,9 +1260,24 @@ function publishProjectChange() {
   }
   return true;
 }
-function notify(message, tone = 'error') {
+function notify(message, tone = 'error', action = null) {
   $('feedback-text').textContent = text(message);
   $('feedback').dataset.tone = tone;
+  const actionButton = $('feedback-action');
+  if (actionButton) {
+    if (action && action.label && typeof action.onClick === 'function') {
+      actionButton.textContent = action.label;
+      actionButton.hidden = false;
+      actionButton.onclick = () => {
+        $('feedback').hidden = true;
+        actionButton.hidden = true;
+        action.onClick();
+      };
+    } else {
+      actionButton.hidden = true;
+      actionButton.onclick = null;
+    }
+  }
   $('feedback').hidden = false;
 }
 function announce(message) {
@@ -1247,6 +1353,7 @@ function chooseProject(key, updateUrl = true) {
   publishProjectChange();
   if (key && !project) notify('所选项目未登记，请从本地项目列表选择。');
   render();
+  void sendActivity(true, true);
 }
 function updateChrome() {
   updatePluginTabs();
@@ -1289,7 +1396,7 @@ function updateChrome() {
   const activePlugin = page.startsWith('plugin:') ? pluginDescriptors().find(item => 'plugin:' + item.id === page) : null;
   if (activePlugin) setStageBreadcrumb('创作台', activePlugin.title);
   else {
-    const [crumbGroup, crumbLabel] = stageBreadcrumbs[page] || ['工作区', 'Maker 控制台'];
+    const [crumbGroup, crumbLabel] = stageBreadcrumbs[page] || ['工作区', '制造工作台'];
     setStageBreadcrumb(crumbGroup, crumbLabel);
   }
   if ($('heading-actions')) replace($('heading-actions'),headingActionButtons());
@@ -1446,7 +1553,7 @@ function renderPlugin(plugin) {
       $('view').hidden = false;
       $('plugin-views').hidden = true;
       replace($('view'),[heading('已达到插件工作区上限'),
-        node('p','最多保留 8 个工作区。请保存已有编辑并重新打开控制台。','muted')]);
+        node('p','最多保留 8 个工作区。请保存已有编辑并重新打开制造工作台。','muted')]);
       return;
     }
     const project = currentProject();
@@ -1659,7 +1766,7 @@ function overviewTasks() {
   const tasks = tasksFor(selected);
   const title = node('div',undefined,'section-heading');
   title.append(node('h2','最近任务'),node('span','保留最近 10 次','muted'));
-  return [title,...(tasks.length ? tasks.map(task => taskBlock(task)) : [node('p','暂无控制台任务','muted')])];
+  return [title,...(tasks.length ? tasks.map(task => taskBlock(task)) : [node('p','暂无制造工作台任务','muted')])];
 }
 ${contextCheckScript}
 function renderOverview() {
@@ -1767,7 +1874,7 @@ function shutdownBlocked() {
     return true;
   }
   if (pending.size || state.tasks.some(task => task.status === 'running')) {
-    notify('仍有任务正在执行，请等待完成后再关闭控制台。','warning');
+    notify('仍有任务正在执行，请等待完成后再关闭制造工作台。','warning');
     return true;
   }
   return false;
@@ -1790,12 +1897,12 @@ async function shutdownConsole() {
     view.hidden = false;
     view.dataset.view = '';
     view.replaceChildren(
-      node('h1','Maker 控制台正在关闭'),
-      node('p','可以关闭此页面。再次使用时，请通过 Maker 重新打开控制台。','muted')
+      node('h1','制造工作台正在关闭'),
+      node('p','可以关闭此页面。再次使用时，请通过 Maker 重新打开制造工作台。','muted')
     );
   } catch (error) {
     notify(error.message === 'Wait for active tasks before stopping the console.'
-      ? '仍有任务、更新或文件夹选择正在进行，请完成后再关闭控制台。'
+      ? '仍有任务、更新或文件夹选择正在进行，请完成后再关闭制造工作台。'
       : error.message);
   } finally {
     shutdownPending = false;
@@ -1804,7 +1911,7 @@ async function shutdownConsole() {
 }
 function luaLspPresentation(status) {
   if (status?.status === 'checking') return {label:'检测中',status:'检测中',detail:'正在检查本机 Lua 诊断环境',tone:'muted'};
-  if (!status) return {label:'待检测',status:'未提供',detail:'打开控制台后读取本机安装状态',tone:'muted'};
+  if (!status) return {label:'待检测',status:'未提供',detail:'打开制造工作台后读取本机安装状态',tone:'muted'};
   if (status.ready) return {
     label: '已安装',
     status: '已安装',
@@ -2289,7 +2396,7 @@ function updateBuild() {
   replace($('preview-panel'),localChildren);
   renderConsoleLogs();
   const history = [node('h2','任务历史')];
-  if (!tasks.length) history.push(node('p','暂无控制台任务','muted'));
+  if (!tasks.length) history.push(node('p','暂无制造工作台任务','muted'));
   tasks.forEach(task => history.push(taskBlock(task)));
   replace($('task-history'),history);
 }
@@ -2359,8 +2466,8 @@ function confirmAction(action, name, startAfterInstall = false) {
     confirmText = '继续预览';
   }
   if (action === 'console.shutdown') {
-    title = '关闭Maker控制台？';
-    message = '将关闭本机 Maker 控制台服务，所有已打开的控制台页面都会断开连接。不会删除项目文件；有正在运行的预览时，请先停止预览再关闭控制台。';
+    title = '关闭制造工作台？';
+    message = '将关闭本机制造工作台服务，所有已打开的工作台页面都会断开连接。不会删除项目文件；有正在运行的预览时，请先停止预览再关闭制造工作台。';
     confirmText = '确认关闭';
     tone = 'danger';
   }
@@ -3675,11 +3782,22 @@ function renderUiEditor() {
     uiEditorFrame.title = 'UI 编辑器';
     uiEditorFrame.referrerPolicy = 'origin';
     const query = new URLSearchParams({project:selected});
-    const requested = initialQuery.get('ui');
+    const requested = pendingUiFile;
+    pendingUiFile = '';
     if (requested && selected === initialUiProject) query.set('ui', requested);
     uiEditorFrame.src = '/ui-editor/?' + query.toString();
     uiEditorProject = selected;
     host.replaceChildren(uiEditorFrame);
+  } else if (pendingUiFile && selected === initialUiProject) {
+    const requested = pendingUiFile;
+    pendingUiFile = '';
+    const editor = uiEditorState();
+    if (editor && typeof editor.openUiPath === 'function') {
+      void editor.openUiPath(requested);
+    } else {
+      const query = new URLSearchParams({project:selected, ui:requested});
+      uiEditorFrame.src = '/ui-editor/?' + query.toString();
+    }
   }
 }
 function protectUiEditorUnload(event) {
@@ -3748,13 +3866,25 @@ function renderCanvas() {
     return;
   }
   let frame = canvasFrames.get(key);
+  const templateHint = pendingCanvasTemplateHint;
+  pendingCanvasTemplateHint = null;
   if (!frame) {
     frame = node('iframe', undefined, 'canvas-frame');
     frame.title = '自由画布';
     frame.referrerPolicy = 'origin';
-    frame.src = '/canvas?project=' + encodeURIComponent(key);
+    const canvasQuery = new URLSearchParams({ project: key });
+    if (templateHint?.category) canvasQuery.set('category', templateHint.category);
+    if (templateHint?.q) canvasQuery.set('template_q', templateHint.q);
+    frame.src = '/canvas?' + canvasQuery;
     canvasFrames.set(key, frame);
     host.append(frame);
+  } else if (templateHint && (templateHint.category || templateHint.q)) {
+    try {
+      frame.contentWindow?.postMessage(
+        { type: 'maker:open-templates', category: templateHint.category || '', q: templateHint.q || '' },
+        location.origin
+      );
+    } catch (_) {}
   }
   $('close-canvas').hidden = false;
   canvasFrames.forEach((item, itemKey) => { item.hidden = itemKey !== key; });
@@ -3792,6 +3922,7 @@ function navigate(next) {
   if (!currentProject()?.valid && !['projects','documents','settings','other'].includes(next)) return;
   viewEpoch++; commitRequest++; gitLoading = false; page = next;
   render();
+  void sendActivity(true, true);
   if (next === 'overview' && !detail) void loadProject();
   if (next === 'git') void loadGit(false);
   if (next === 'build') void refreshPreview();
@@ -3820,7 +3951,7 @@ function render() {
   if ($('view')?.dataset) $('view').dataset.view = activeView;
   if (activeView !== 'git') $('view')?.classList.remove('has-sheet-open', 'is-sheet-expanded');
   if (page === 'documents') { void renderDocuments(); return; }
-  if (page === 'settings') { void renderVisionSettings(); return; }
+  if (page === 'settings') { void renderSettingsPage(); return; }
   if (page === 'other') { renderOther(); return; }
   if (page === 'projects' || !currentProject()?.valid) renderProjects();
   else if (page === 'build') renderBuild();
@@ -3847,7 +3978,7 @@ async function loadProject(options = {}) {
   if (options.preview !== false && selectionMatches(key,epoch)) await refreshPreview();
 }
 async function pollState() {
-  const result = await api('/api/state');
+  const result = await api('/api/state', { headers: { 'X-Maker-Tab-Id': workbenchTabId } });
   if (offline || disposed) return;
   if (!Array.isArray(result.projects) || !Array.isArray(result.tasks)) throw new Error('本地服务返回了无效状态');
   const first = !loaded;
@@ -3878,14 +4009,21 @@ async function pollState() {
       page = 'projects';
     }
   }
+  if (first && currentProject()?.valid && initialQuery.get('page') === 'canvas') {
+    page = 'canvas';
+  }
   if (first && currentProject()?.valid && initialQuery.get('page') === 'ui-editor') {
     page = 'ui-editor';
     initialUiProject = selected;
   }
+  if (first && currentProject()?.valid && initialQuery.get('page') === 'build') { page = 'build'; void refreshPreview(); }
   if (first && currentProject()?.valid && initialQuery.get('page') === 'git') { page = 'git'; void loadGit(false); }
   if (first && initialQuery.get('page') === 'documents') page = 'documents';
   if (first && initialQuery.get('page') === 'settings') page = 'settings';
   if (first && initialQuery.get('page') === 'other') page = 'other';
+  if (first && initialQuery.get('page') === 'projects') page = 'projects';
+  if (first) void sendActivity(true, true);
+  if (result.pendingCommand) handleWorkbenchCommand(result.pendingCommand);
   const settled = [];
   state.tasks.forEach(task => {
     const prior = acceptedTasks.get(task.id);
@@ -3908,7 +4046,7 @@ async function pollState() {
   let projectChanged = false;
   if (first && projectNotice === '') projectNotice = currentProjectNotice();
   else projectChanged = publishProjectChange();
-  if (projectChanged || (first && ['git', 'ui-editor', 'documents', 'settings', 'other'].includes(page))) render();
+  if (projectChanged || (first && ['canvas', 'build', 'git', 'ui-editor', 'documents', 'settings', 'other'].includes(page))) render();
   else {
     updateChrome();
     if (page === 'projects' && (first || priorProjects !== JSON.stringify(state.projects))) renderProjects();
@@ -3984,7 +4122,7 @@ document.addEventListener('DOMContentLoaded',async () => {
     clearTimeout(makerMarkTimer);
     if (makerMarkClicks >= 3) {
       $('maker-mark').classList.add('maker-easter-egg');
-      $('maker-mark').setAttribute('aria-label','Maker 控制台彩蛋已触发');
+      $('maker-mark').setAttribute('aria-label','制造工作台彩蛋已触发');
       makerMarkClicks = 0;
       return;
     }
@@ -4004,8 +4142,17 @@ document.addEventListener('DOMContentLoaded',async () => {
   document.addEventListener('pointerdown',activity,{passive:true});
   document.addEventListener('keydown',activity,{passive:true});
   document.addEventListener('wheel',activity,{passive:true});
-  window.addEventListener('focus',() => { void sendActivity(); void poll(); });
-  window.addEventListener('pagehide',dispose,{once:true});
+  window.addEventListener('focus',() => { void sendActivity(false, true); void poll(); });
+  window.addEventListener('pagehide',() => { if (!disposed) sendTabLeave(); dispose(); });
+  window.addEventListener('pageshow',event => {
+    if (!event.persisted && !disposed) return;
+    offline = false;
+    disposed = false;
+    lastActivitySent = -Infinity;
+    startActivityLease();
+    void sendActivity(true, true);
+    void poll();
+  });
   const theme = $('theme');
   const syncThemeButtons = current => {
     document.querySelectorAll('.theme-option[data-theme-value]').forEach(btn => {

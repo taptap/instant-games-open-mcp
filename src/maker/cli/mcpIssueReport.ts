@@ -30,7 +30,7 @@ const GITHUB_NEW_ISSUE_URL = `https://github.com/${GITHUB_REPOSITORY}/issues/new
 
 export const MAKER_ISSUE_CATEGORIES = {
   mcp: 'Maker MCP',
-  console: '控制台',
+  console: '制造工作台',
   runtime: 'UrhoX Runtime',
   build: '构建',
 } as const;
@@ -288,14 +288,14 @@ export function buildMakerMcpIssue(options: {
   const body = [
     '<!-- maker-mcp-auto-report -->',
     context.source === 'console'
-      ? '> 由 TapTap Maker 控制台故障上报流程自动生成；凭证和用户主目录已经脱敏。'
+      ? '> 由 TapTap 制造工作台故障上报流程自动生成；凭证和用户主目录已经脱敏。'
       : '> 由 TapTap Maker AI 故障上报流程自动生成；凭证和用户主目录已经脱敏。',
     '',
     '## 问题摘要',
     '',
     summary,
     '',
-    context.source === 'console' ? '## 控制台操作与错误上下文' : '## AI 会话与错误上下文',
+    context.source === 'console' ? '## 制造工作台操作与错误上下文' : '## AI 会话与错误上下文',
     '',
     fencedJson(context, 24_000),
     '',

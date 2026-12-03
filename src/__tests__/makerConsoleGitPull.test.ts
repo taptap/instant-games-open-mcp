@@ -106,7 +106,7 @@ describe('Maker console git pull', () => {
       dialog: true,
       conflictFiles: ['a.txt'],
     });
-    expect(result.prompt).toContain('控制台没有修改这些文件');
+    expect(result.prompt).toContain('制造工作台没有修改这些文件');
     expect(result.prompt).toContain('不要执行 pull、rebase、stash、reset 或 checkout');
     expect(result.prompt).toContain(local);
     expect(result.prompt).not.toContain('git pull');

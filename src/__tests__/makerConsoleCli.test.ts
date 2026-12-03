@@ -311,7 +311,7 @@ describe('Maker console CLI adapters', () => {
       'Another Maker version'
     );
     expect(() => ensureCompatibleConsoleLauncher('old-version', 'new-version')).toThrow(
-      '未记录（旧控制台）'
+      '未记录（旧制造工作台）'
     );
     try {
       ensureCompatibleConsoleLauncher('old-build', 'new-build', {
@@ -329,7 +329,7 @@ describe('Maker console CLI adapters', () => {
       expect((error as Error).message).toContain('/new/maker.js');
       expect((error as Error).message).toContain('old-build');
       expect((error as Error).message).toContain('new-build');
-      expect((error as Error).message).toContain('先在原控制台保存画布');
+      expect((error as Error).message).toContain('先在原制造工作台保存画布');
       expect((error as Error).message).toContain('console stop');
       expect((error as { status: number }).status).toBe(409);
     }

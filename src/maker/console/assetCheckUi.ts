@@ -92,7 +92,7 @@ function projectCheckPrompt(hasResult) {
     '区分运行资源、创作原稿、历史文件和活动画布，说明动态引用与未核实项。' +
     '按 capabilities 的 organization 契约补充用途分组、逐项用途与保留/核实/迁移建议；看图和实际使用位置后分类，不确定的保留待分类。' +
     '核对生成注册表与画布来源/使用关系，画布缓存不随原图搬迁。' +
-    '使用 project-check publish 保存结果到该项目的控制台「其他 → 项目检查」。不要自动删除、移动或压缩素材。';
+    '使用 project-check publish 保存结果到该项目的制造工作台「其他 → 项目检查」。不要自动删除、移动或压缩素材。';
   const box = node('textarea',undefined,'report-text'); box.readOnly = true; box.rows = 6; box.value = prompt;
   box.setAttribute('aria-label','给 AI 的项目检查指令');
   const status = node('p','','muted'); status.setAttribute('role','status');

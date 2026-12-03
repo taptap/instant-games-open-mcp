@@ -1,10 +1,25 @@
-# Maker 本地控制台
+# TapTap 制造工作台（原 Maker 本地控制台）
 
-控制台的项目、版本、设置和弹窗下拉均使用浏览器原生控件，保留系统键盘与辅助技术行为。
+制造工作台的项目、版本、设置和弹窗下拉均使用浏览器原生控件，保留系统键盘与辅助技术行为。
 明暗主题的共享颜色和圆角定义在 `src/maker/webThemeTokens.json`；打包时同样写入独立
-动效播放器和 Showcase，无需依赖控制台样式路由。
+动效播放器和 Showcase，无需依赖工作台样式路由。
 
-侧边栏的齿轮「设置」提供识图方式（Server API、自定义 API）与生图方式
+侧边栏的齿轮「设置」顶部提供「自动开启 制造工作台」复选框（默认勾选，独立保存在本机
+`~/.taptap-maker/console/workbench-settings.json`，不与项目切换 `preferences.json` 混存）。
+取消勾选后，初始化和 AI 自动唤醒（`auto=true`）不会再主动弹出制造工作台或自由画布，
+仅在用户主动对话要求打开（`auto=false`）时开启。
+
+打开入口同时支持 MCP 工具 `maker_open_workbench` 与 CLI `console open`（与 `ui open`
+共用 `openWorkbench` 实现）：
+
+- 通过 `/api/presence`（90s TTL + `pagehide` `keepalive` 立即注销 + `pageshow` bfcache 恢复）
+  与独立 `open-guard.json`（8s 并发防抖 + 按 `(projectKey, sessionId)` 12h 自动弹窗记账）
+  保证同项目共享 1 个活跃标签页，绝不重复弹窗；不同项目各自独立标签页互不劫持。
+- 客户端具备内置浏览器时，优先传 `no_open=true` 获取本机 URL 并在内置浏览器打开。
+- 支持 `?page=canvas`（含可选 `category` / `template_q` 自动打开画布模板库）直达自由画布。
+- 识别 `--no-open`、`TAPTAP_MAKER_NO_BROWSER=1`、`CI`、`SSH` 与 Linux 无桌面环境，无头时仅启服务返回 URL。
+
+侧边栏的齿轮「设置」同时提供识图方式（Server API、自定义 API）与生图方式
 （Maker MCP、本地模型、自定义 API）。两者复用已保存的命名 API 配置；新增、编辑弹窗填写
 名称、Base URL、API Key、模型名称。密钥仅保存在本机，不回显、不写入项目；编辑时留空保留，
 修改地址必须重填密钥。正在使用的配置须先切换后删除；旧识图配置自动映射为「识图 API」。

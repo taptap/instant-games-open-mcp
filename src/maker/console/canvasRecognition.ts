@@ -478,7 +478,7 @@ export class CanvasRecognitionService {
                 : response.status === 401 || response.status === 403
                   ? '请检查模型服务密钥和访问权限。'
                   : response.status === 404
-                    ? '请在控制台设置中检查接口地址及模型名称。'
+                    ? '请在制造工作台设置中检查接口地址及模型名称。'
                     : response.status === 429
                       ? '请检查模型服务额度或限流，稍后再试。'
                       : '请先核对模型服务中的原请求状态，结果可能未知，不会自动重试。');

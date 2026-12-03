@@ -4931,7 +4931,24 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     'void boot().catch(function (caught) { setError(caught.message); });',
-    'void boot().then(function () { if (host.onReady && documentState) host.onReady(editorHandle); }).catch(function (caught) { const message = caught.message || "画布初始化失败"; setError(message); if (host.loadFailed) host.loadFailed(message); });'
+    [
+      '  function openRequestedTemplates(rawCategory, rawQuery) {',
+      '    if (!canvasFeatureEnabled(host, "templates")) return;',
+      '    const q = typeof rawQuery === "string" ? rawQuery.trim() : "";',
+      '    const cat = typeof rawCategory === "string" && templateCategories.indexOf(rawCategory.trim()) >= 0 ? rawCategory.trim() : "";',
+      '    if (!q && !cat) return;',
+      '    void templateUi.library(1, q, cat || "全部");',
+      '  }',
+      '  window.addEventListener("message", function (event) {',
+      '    if (event.origin !== location.origin || !event.data || event.data.type !== "maker:open-templates") return;',
+      '    openRequestedTemplates(event.data.category, event.data.q);',
+      '  });',
+      '  void boot().then(function () {',
+      '    if (host.onReady && documentState) host.onReady(editorHandle);',
+      '    const initialParams = new URLSearchParams(location.search);',
+      '    openRequestedTemplates(initialParams.get("category"), initialParams.get("template_q"));',
+      '  }).catch(function (caught) { const message = caught.message || "画布初始化失败"; setError(message); if (host.loadFailed) host.loadFailed(message); });',
+    ].join('\n')
   );
   page = applyWebInteractionPatches(page);
   page = applyWebMediaPatches(page);
