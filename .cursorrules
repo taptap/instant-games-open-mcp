@@ -65,7 +65,8 @@
 - 为所有函数和接口添加 JSDoc 注释
 
 ### MCP 工具开发
-- 新增工具需要在 `src/server.ts` 中注册工具定义和处理函数
+- 新增工具需要在 `src/maker/` 对应模块注册；旧版 Open API MCP 的工具注册入口是
+  `legacy/open-api-mcp/server.ts`，不要在根 `src/` 新建 `src/server.ts`
 - 工具定义需要包含完整的 JSON Schema 输入验证
 - 工具描述使用英文，包含使用场景说明
 - 使用统一格式：`ToolRegistration[]` 数组，每个工具包含 `definition` + `handler`
@@ -94,19 +95,24 @@
 ./scripts/create-feature.sh
 ```
 
-在 `src/server.ts` 注册新模块：
+旧版 Open API MCP 的新模块在 `legacy/open-api-mcp/server.ts` 注册：
 ```typescript
 import { yourFeatureModule } from './features/yourFeature/index.js';
 const allModules = [..., yourFeatureModule];
 ```
 
+Maker 主线的新能力放在 `src/maker/`；共用逻辑下沉到 `src/shared/`，
+双端共享包逻辑放 `packages/maker-canvas/` 或 `packages/maker-ui-editor/`。
+
 ## 项目信息
 
-- **项目类型**：基于 Model Context Protocol (MCP) 的 TapTap Open API MCP 服务器
+- **项目类型**：以 TapTap Maker 为主的本地开发工具链（CLI / MCP / 控制台 / 画布 / UI 编辑器 / 多平台插件），
+  旧版小游戏 & H5 Open API MCP 已移至 `legacy/open-api-mcp/` 仅作维护
+- **开发规范**：以 [AGENTS.md](AGENTS.md) 为准，本文件只是速览
 - **NPM 包**：`@taptap/instant-games-open-mcp`
 - **官方 API 文档**：https://developer.taptap.cn/minigameapidoc/
-- **架构文档**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- **部署指南**：[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- **架构文档**：[legacy/docs/ARCHITECTURE.md](legacy/docs/ARCHITECTURE.md)
+- **部署指南**：[legacy/docs/DEPLOYMENT.md](legacy/docs/DEPLOYMENT.md)
 - **CI/CD 流程**：[docs/CI_CD.md](docs/CI_CD.md)
 
 ---

@@ -281,8 +281,7 @@ describe('shared package build artifacts', () => {
       import { readFileSync } from 'node:fs';
       const { renderSnapshot, SNAPSHOTS } = await import('./scripts/maker-api-surface.mjs');
       const stale = SNAPSHOTS.filter((snapshot) => {
-        const expected = renderSnapshot(snapshot) + String.fromCharCode(10);
-        return readFileSync(snapshot.output, 'utf8') !== expected;
+        return readFileSync(snapshot.output, 'utf8') !== renderSnapshot(snapshot);
       }).map((snapshot) => snapshot.output);
       console.log(JSON.stringify(stale));
     `.replace(/\n\s+/g, '\n')

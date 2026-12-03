@@ -141,7 +141,8 @@ PASCAL_CASE=$(echo "$CAMEL_CASE" | perl -pe 's/^([a-z])/\U$1/')
 UPPER_SNAKE_CASE=$(echo "$FEATURE_KEY" | tr '[:lower:]' '[:upper:]' | tr '-' '_')
 
 # 创建目标目录（使用小驼峰命名）
-FEATURE_DIR="src/features/$CAMEL_CASE"
+# 旧版 Open API MCP 模块目录（Maker 主线请直接在 src/maker/ 下新增）
+FEATURE_DIR="legacy/open-api-mcp/features/$CAMEL_CASE"
 
 echo -e "${BLUE}🚀 创建新功能模块: $FEATURE_NAME${NC}"
 echo "   Key: $FEATURE_KEY"
@@ -844,13 +845,13 @@ echo "   - $FEATURE_DIR/api.ts"
 echo ""
 echo -e "${YELLOW}📋 下一步：${NC}"
 echo "1. 实现各个文件中的 TODO 标记内容"
-echo "2. 在 src/server.ts 中注册模块："
+echo "2. 在 legacy/open-api-mcp/server.ts 中注册模块："
 echo -e "   ${BLUE}import { ${CAMEL_CASE}Module } from './features/$CAMEL_CASE/index.js';${NC}"
 echo -e "   ${BLUE}const allModules = [leaderboardModule, ${CAMEL_CASE}Module];${NC}"
 echo "3. 编译测试: npm run build"
 echo "4. 启动测试: node dist/server.js"
 echo ""
-echo -e "${BLUE}📖 参考: src/features/leaderboard/ 模块${NC}"
+echo -e "${BLUE}📖 参考: legacy/open-api-mcp/features/leaderboard/ 模块${NC}"
 echo -e "${BLUE}📚 详细文档: CONTRIBUTING.md${NC}"
 echo ""
 echo -e "${GREEN}🎉 祝开发顺利！${NC}"

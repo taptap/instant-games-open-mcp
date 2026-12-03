@@ -69,12 +69,13 @@ export function renderSnapshot({ packageRoot, declarations }) {
     for (const name of collectExports(source)) lines.push(name);
     lines.push('');
   }
-  return lines.join('\n');
+  // One trailing newline, produced identically by write and verify.
+  return lines.join('\n').trimEnd() + '\n';
 }
 
 export function writeSnapshots() {
   for (const snapshot of SNAPSHOTS) {
-    writeFileSync(path.join(root, snapshot.output), renderSnapshot(snapshot) + '\n', 'utf8');
+    writeFileSync(path.join(root, snapshot.output), renderSnapshot(snapshot), 'utf8');
     console.log('已写入 ' + snapshot.output);
   }
 }
@@ -88,7 +89,7 @@ export function writeSnapshots() {
 export function verifySnapshots({ snapshots = SNAPSHOTS, rootDir = root } = {}) {
   const failures = [];
   for (const snapshot of snapshots) {
-    const expected = renderSnapshot(snapshot) + '\n';
+    const expected = renderSnapshot(snapshot);
     const target = path.resolve(rootDir, snapshot.output);
     let actual;
     try {
