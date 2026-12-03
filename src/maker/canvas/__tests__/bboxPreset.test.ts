@@ -8,7 +8,7 @@ import { createCanvasTemplateModel, templateCoverSource } from '../templates.js'
 import { createId } from '../model.js';
 import { templatePresentation } from '../templatePresentation.js';
 import { resourceBundleOwner } from '../resourceBundle.js';
-import presetData from '../assetPresetData.json';
+import presetData from '../../../../packages/maker-canvas/src/presets/assetPresetData.json';
 import { demoResourceInfo } from '../../demoResources.js';
 import { formatMakerSkillStatus, resolveMakerSkillSourceDir } from '../../cli/skill.js';
 

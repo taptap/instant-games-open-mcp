@@ -12,10 +12,10 @@ package-lock.json
 CHANGELOG.md
 *.min.js
 *.min.css
-src/maker/canvas/assetPresetData.json
-src/maker/canvas/presetData.json
-src/maker/canvas/modelPresetData.json
-src/maker/canvas/templateModelData.json
+packages/maker-canvas/src/presets/assetPresetData.json
+packages/maker-canvas/src/presets/presetData.json
+packages/maker-canvas/src/presets/modelPresetData.json
+packages/maker-canvas/src/presets/templateModelData.json
 
 # Binary files
 bin/

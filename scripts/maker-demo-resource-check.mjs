@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 
 export function checkDemoResources(root, { requireCdn = false } = {}) {
   const manifest = JSON.parse(
-    fs.readFileSync(path.join(root, 'src/maker/demoResources.json'), 'utf8')
+    fs.readFileSync(path.join(root, 'packages/maker-canvas/src/presets/demoResources.json'), 'utf8')
   );
   const directory = path.join(root, 'resources/maker-demo');
   const resources = manifest.resources;
@@ -57,7 +57,7 @@ export function checkDemoResources(root, { requireCdn = false } = {}) {
     }
   }
   for (const name of ['presetData', 'assetPresetData', 'modelPresetData', 'templateModelData'])
-    walk(JSON.parse(fs.readFileSync(path.join(root, 'src/maker/canvas', name + '.json'), 'utf8')));
+    walk(JSON.parse(fs.readFileSync(path.join(root, 'packages/maker-canvas/src/presets', name + '.json'), 'utf8')));
   walk(
     JSON.parse(
       fs.readFileSync(

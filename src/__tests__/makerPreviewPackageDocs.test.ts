@@ -39,7 +39,7 @@ test('shared intent table is contiguous and WorkBuddy describes the same local e
   expect(table.split('\n').every((line) => line.startsWith('|'))).toBe(true);
   expect(table).toContain('generic code validation');
   const workbuddy = fs.readFileSync(
-    path.join(source, 'plugin-sources/taptap-maker/workbuddy/SKILL.md'),
+    path.join(source, 'plugins/sources/workbuddy/SKILL.md'),
     'utf8'
   );
   expect(workbuddy).toContain('game_url');
@@ -77,6 +77,13 @@ test('npm package includes both local workflow guides in an isolated package', (
     for (const entry of ['node_modules', 'resources', 'src']) {
       fs.symlinkSync(path.join(source, entry), path.join(root, entry), 'junction');
     }
+    // The demo resource registry and template JSON live in the shared canvas package.
+    fs.mkdirSync(path.join(root, 'packages/maker-canvas/src'), { recursive: true });
+    fs.symlinkSync(
+      path.join(source, 'packages/maker-canvas/src/presets'),
+      path.join(root, 'packages/maker-canvas/src/presets'),
+      'junction'
+    );
     fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(root, 'dist/maker.js'), '// test bundle');
     const result = spawnSync(

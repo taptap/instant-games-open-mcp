@@ -4,7 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { EnvConfig } from '../core/utils/env.js';
+import { EnvConfig } from '../shared/env.js';
 
 export type MakerEnvironment = 'production' | 'rnd';
 

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import manifest from './demoResources.json';
+import manifest from '../../packages/maker-canvas/src/presets/demoResources.json';
 import { getMakerHome } from './storage.js';
 
 declare const __MAKER_DEMO_BUNDLED__: boolean | undefined;

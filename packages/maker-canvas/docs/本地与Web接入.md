@@ -305,7 +305,7 @@ Blob.arrayBuffer/text、AbortSignal.timeout。`body.inert` 在旧内核上不生
 两者都是 strict / noEmit，不引入 Node 类型；纯规则层不允许 DOM 类型。
 构建由现有脚本生成产物，类型检查不输出运行代码。
 
-需要浏览器兼容验证时，构建后可运行源码仓库的 `node scripts/test-maker-canvas-web-basics.mjs`。
+需要浏览器兼容验证时，构建后可运行源码仓库的 `node scripts/tests/test-maker-canvas-web-basics.mjs`。
 它检查降级语法，并在移除相关原生 API 的 Chromium 中跑 Web 形态宿主链路，
 不等于真实 Chrome 74 设备验收，也不能替代 Web 项目自身的适配验证。
 

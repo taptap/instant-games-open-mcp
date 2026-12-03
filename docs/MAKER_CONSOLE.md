@@ -558,7 +558,7 @@ NanoVG 绘制指令默认折叠为条数摘要，坐标范围和指令失焦时�
 保存状态元素通过 data-state 提供 empty / dirty / saving / clean / error，保存按钮通过 aria-busy 表示请求中；失败保留未保存内容并允许重试。
 
 验证：npx jest --runInBand src/**tests**/makerUiEditor.test.ts；
-node scripts/test-maker-ui-editor.mjs 与 npm run test:maker:ui-editor-page（Playwright 可用时）。
+node scripts/tests/test-maker-ui-editor.mjs 与 npm run test:maker:ui-editor-page（Playwright 可用时）。
 
 所有页签的控制台标题和导航默认采用紧凑布局，切页不改变顶部尺寸；画布名称在顶部页签展示，当前页签的
 铅笔按钮用于改名。添加节点、模板、保存和更多操作位于画布左侧悬浮图标条，不占画布宽度，

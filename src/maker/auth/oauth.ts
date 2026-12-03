@@ -3,9 +3,14 @@
  */
 
 import QRCode from 'qrcode';
-import type { MacToken } from '../../core/types/index.js';
-import { generateAuthUrl, pollForToken, requestDeviceCode } from '../../core/auth/oauth.js';
-import { EnvConfig } from '../../core/utils/env.js';
+import type { MacToken } from '../../shared/types.js';
+import { EnvConfig } from '../../shared/env.js';
+import {
+  generateAuthUrl as generateAuthUrlShared,
+  pollForToken as pollForTokenShared,
+  requestDeviceCode as requestDeviceCodeShared,
+  type OAuthDeps,
+} from '../../shared/oauth.js';
 import { exchangeTapTokenForMakerJwt } from './jwt.js';
 import type { MakerTapAuth, MakerTapDeviceSession } from '../types.js';
 import { loadTapDeviceSession, saveTapAuth, saveTapDeviceSession } from '../storage.js';
@@ -17,10 +22,34 @@ const MAKER_CLIENT_ID_ENV = 'TAPTAP_MAKER_CLIENT_ID';
 const TAPTAP_CLIENT_ID_ENV = 'TAPTAP_MCP_CLIENT_ID';
 const MAKER_VERSION = typeof __MAKER_VERSION__ !== 'undefined' ? __MAKER_VERSION__ : 'dev';
 
+/**
+ * 每次请求都重新解析 Client ID：环境变量可能在本进程内被 ensureMakerClientId 写入，
+ * 因此不能缓存成常量。
+ */
+export async function resolveMakerOAuthClientId(): Promise<string> {
+  ensureMakerClientId();
+  const clientId = process.env[TAPTAP_CLIENT_ID_ENV];
+  if (!clientId) {
+    throw new Error(
+      'CLIENT_ID not available. Set TAPTAP_MCP_CLIENT_ID or TAPTAP_MAKER_CLIENT_ID environment variable.'
+    );
+  }
+  return clientId;
+}
+
+const makerOAuthDeps: OAuthDeps = {
+  getClientId: () => resolveMakerOAuthClientId(),
+  getEndpoints: (environment) => EnvConfig.getEndpoints(environment),
+};
+
+export function generateAuthUrl(qrcodeUrl: string, environment: string): string {
+  return generateAuthUrlShared(qrcodeUrl, environment, makerOAuthDeps);
+}
+
 export async function startTapDeviceLogin(): Promise<MakerTapDeviceSession> {
   ensureMakerClientId();
   const environment = EnvConfig.environment;
-  const deviceCode = await requestDeviceCode(environment);
+  const deviceCode = await requestDeviceCodeShared(environment, makerOAuthDeps);
   const authUrl = generateAuthUrl(deviceCode.qrcode_url, environment);
   const now = Date.now();
   const expiresIn = Number(deviceCode.expires_in || 120);
@@ -51,7 +80,7 @@ export async function completeTapDeviceLogin(options?: {
   const environment = session?.environment || EnvConfig.environment;
   const intervalMs = (session?.interval_seconds || 3) * 1000;
   ensureMakerClientId();
-  const tapToken = await pollForToken(deviceCode, environment, {
+  const tapToken = await pollForTokenShared(deviceCode, environment, makerOAuthDeps, {
     intervalMs,
     maxAttempts: options?.maxAttempts || 20,
   });

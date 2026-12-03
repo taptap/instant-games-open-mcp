@@ -2,10 +2,10 @@
  * MCP Proxy 类型定义
  */
 
-import type { LogLevel } from '../core/types/log.js';
+import type { LogLevel } from '../shared/log.js';
 
 // 重新导出 LogLevel 供外部使用
-export type { LogLevel } from '../core/types/log.js';
+export type { LogLevel } from '../shared/log.js';
 
 /**
  * MAC Token 结构
