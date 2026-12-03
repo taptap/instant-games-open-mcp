@@ -6,16 +6,16 @@ export function createCanvasPollReads(now = Date.now) {
   function read<T>(
     path: string,
     load: () => Promise<T>,
-    { stopOnMissing = false, backoff = true } = {}
+    { stopOnMissing = false, retryMissing = false } = {}
   ): Promise<T> {
     const running = pending.get(path);
     if (running) return running as Promise<T>;
     const failure = failures.get(path);
+    const missing = (failure?.error as { status?: number } | undefined)?.status === 404;
     if (
-      backoff &&
       failure &&
-      ((stopOnMissing && (failure.error as { status?: number })?.status === 404) ||
-        now() < failure.retryAt)
+      !(missing && retryMissing) &&
+      ((missing && stopOnMissing) || now() < failure.retryAt)
     )
       return Promise.reject(failure.error);
 
@@ -27,10 +27,8 @@ export function createCanvasPollReads(now = Date.now) {
           return value;
         },
         (error: unknown) => {
-          if (backoff) {
-            const delay = Math.min(60000, failure ? failure.delay * 2 : 10000);
-            failures.set(path, { error, delay, retryAt: now() + delay });
-          }
+          const delay = Math.min(60000, failure ? failure.delay * 2 : 10000);
+          failures.set(path, { error, delay, retryAt: now() + delay });
           throw error;
         }
       )

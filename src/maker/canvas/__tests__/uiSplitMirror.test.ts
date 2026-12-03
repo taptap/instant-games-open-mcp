@@ -324,3 +324,27 @@ test('a timed-out UI manifest read stays single-flight until the underlying requ
     jest.useRealTimers();
   }
 });
+
+test('host UI sync recovers a finished manifest and its late asset after polling stops', async () => {
+  const notFound = Object.assign(new Error('not found'), { status: 404 });
+  const prepareMedia = jest.fn(async (_path: string): Promise<void> => undefined);
+  const { group, progress, doc, controller, readUiSplitProgress } = fixture(prepareMedia);
+  Object.assign(group.uiSplit, { phase: '已完成' });
+  progress.phase = 'done';
+  readUiSplitProgress.mockRejectedValueOnce(notFound);
+  await controller.sync(undefined, true);
+  expect(controller.needsPoll()).toBe(false);
+
+  prepareMedia.mockImplementation(async (path) => {
+    if (path.endsWith('/cut.png')) throw notFound;
+  });
+  await controller.refresh();
+  expect(readUiSplitProgress).toHaveBeenCalledTimes(2);
+  expect(controller.needsPoll()).toBe(false);
+  expect(doc.nodes.some((node: any) => node.mirror?.key === 'cut')).toBe(false);
+
+  prepareMedia.mockResolvedValue(undefined);
+  await controller.refresh();
+  expect(doc.nodes.some((node: any) => node.mirror?.key === 'cut')).toBe(true);
+  expect(controller.needsPoll()).toBe(false);
+});

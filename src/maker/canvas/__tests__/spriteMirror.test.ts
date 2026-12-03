@@ -676,6 +676,8 @@ function spritePollFixture(state: string | undefined, chatId?: string) {
     throw notFound;
   });
   const document = { hidden: false, addEventListener: jest.fn() };
+  const store = { readProjectJson, prepareMedia, mediaUrl: jest.fn((_path: string) => '') };
+  const applyMirror = jest.fn(() => false);
   const page = runInNewContext(html.slice(start, end) + '\n({ syncAllSprites, spriteNeedsPoll })', {
     document,
     window: { addEventListener: jest.fn() },
@@ -683,11 +685,11 @@ function spritePollFixture(state: string | undefined, chatId?: string) {
     canvasWeb: true,
     canvasFeatureEnabled: () => true,
     host: {},
-    store: { readProjectJson, prepareMedia, mediaUrl: () => '' },
+    store,
     canvasSpriteSheetIds,
     isCanvasSpriteName,
     reconcileSpriteMirror,
-    applySpriteMirror: () => false,
+    applySpriteMirror: applyMirror,
     setError: (message: string) => {
       throw new Error(message);
     },
@@ -700,7 +702,7 @@ function spritePollFixture(state: string | undefined, chatId?: string) {
     setTimeout,
     clearTimeout,
   });
-  return { page, section, prepareMedia, readProjectJson, document };
+  return { page, section, prepareMedia, readProjectJson, document, store, applyMirror };
 }
 
 test.each(['done', undefined])(
@@ -746,6 +748,38 @@ test('a slow sprite file stays single-flight after 45 s and new reads pause when
       base + '_gen_images/cutout.png',
       base + '_gen_images/ready.png',
     ]);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('host sprite sync recovers previously missing JSON and media after polling stops', async () => {
+  jest.useFakeTimers();
+  try {
+    const { page, section, store, applyMirror } = spritePollFixture('done');
+    const missing = Object.assign(new Error('missing'), { status: 404 });
+    store.readProjectJson.mockRejectedValueOnce(missing).mockRejectedValueOnce(missing);
+    await page.syncAllSprites(false);
+    expect(page.spriteNeedsPoll(section)).toBe(false);
+    await page.syncAllSprites(true);
+    expect(store.readProjectJson).toHaveBeenCalledTimes(4);
+    expect(store.prepareMedia).toHaveBeenCalledTimes(3);
+    expect(page.spriteNeedsPoll(section)).toBe(false);
+
+    store.prepareMedia.mockResolvedValue(undefined);
+    store.mediaUrl.mockImplementation((path) => 'blob:' + path);
+    await page.syncAllSprites(true);
+    expect(store.prepareMedia).toHaveBeenCalledTimes(6);
+    expect(applyMirror).toHaveBeenLastCalledWith(
+      expect.anything(),
+      section.id,
+      expect.objectContaining({
+        cards: expect.arrayContaining([expect.objectContaining({ key: 'cutout' })]),
+      }),
+      expect.anything(),
+      expect.anything()
+    );
+    expect(page.spriteNeedsPoll(section)).toBe(false);
   } finally {
     jest.useRealTimers();
   }

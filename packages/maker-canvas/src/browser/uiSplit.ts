@@ -15,6 +15,8 @@ export function createCanvasUiSplitController(options: {
   error(message: string): void;
 }) {
   let running: Promise<void> | undefined;
+  let queuedRefresh: Promise<void> | undefined;
+  let refreshing = false;
   let retryDocument: unknown;
   const reads = createCanvasPollReads();
   const stopped = new WeakSet<object>();
@@ -101,9 +103,18 @@ export function createCanvasUiSplitController(options: {
     if (!(await options.save())) throw new Error('请先保存画布再开始。');
     if (options.current() === doc) await startChat(doc, group, node.id);
   }
-  function sync(tidyId?: string, polling = false): Promise<void> {
+  function sync(tidyId?: string, polling = false, retryMissing = Boolean(tidyId)): Promise<void> {
     if (options.paused?.()) return Promise.resolve();
-    if (running) return tidyId ? running.catch(() => undefined).then(() => sync(tidyId)) : running;
+    if (running) {
+      if (tidyId) return running.catch(() => undefined).then(() => sync(tidyId));
+      if (!retryMissing || refreshing) return running;
+      return (queuedRefresh ??= running
+        .catch(() => undefined)
+        .then(() => {
+          queuedRefresh = undefined;
+          return refresh();
+        }));
+    }
     const doc = options.current();
     if (!doc || !options.store.readUiSplitProgress) return Promise.resolve();
     if (options.blocked?.()) {
@@ -111,12 +122,21 @@ export function createCanvasUiSplitController(options: {
       return Promise.resolve();
     }
     if (!tidyId) retryDocument = undefined;
-    running = apply(doc, tidyId, polling, Date.now() + 45000).finally(() => {
+    refreshing = retryMissing && !tidyId;
+    running = apply(doc, tidyId, polling, retryMissing, Date.now() + 45000).finally(() => {
       running = undefined;
+      refreshing = false;
     });
     return running;
   }
-  async function apply(doc: any, tidyId: string | undefined, polling: boolean, deadline: number) {
+  const refresh = () => sync(undefined, false, true);
+  async function apply(
+    doc: any,
+    tidyId: string | undefined,
+    polling: boolean,
+    retryMissing: boolean,
+    deadline: number
+  ) {
     let edited = false;
     let layoutSaveFailed = false;
     try {
@@ -144,8 +164,10 @@ export function createCanvasUiSplitController(options: {
         let progress: any;
         try {
           progress = await waitFor(
-            reads.read('.ui-split/' + run.name + '.json', () =>
-              options.store.readUiSplitProgress(run.name)
+            reads.read(
+              '.ui-split/' + run.name + '.json',
+              () => options.store.readUiSplitProgress(run.name),
+              { retryMissing }
             ),
             Math.min(20000, remaining)
           );
@@ -275,7 +297,7 @@ export function createCanvasUiSplitController(options: {
                     reads.read(
                       path,
                       () => options.store.prepareMedia(path, refresh, Math.max(1, budget - 100)),
-                      { stopOnMissing: terminal && !tidyId, backoff: !tidyId }
+                      { stopOnMissing: terminal, retryMissing }
                     ),
                     budget
                   );
@@ -695,5 +717,16 @@ export function createCanvasUiSplitController(options: {
         group.uiSplit.dismissed.push(node.mirror.key);
     }
   }
-  return { start, sync, needsSync, needsPoll, decorate, dismiss, actions, tidy, openEditor };
+  return {
+    start,
+    sync,
+    refresh,
+    needsSync,
+    needsPoll,
+    decorate,
+    dismiss,
+    actions,
+    tidy,
+    openEditor,
+  };
 }
