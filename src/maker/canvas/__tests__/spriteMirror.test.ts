@@ -680,6 +680,7 @@ function spritePollFixture(state: string | undefined, chatId?: string) {
   const document = { hidden: false, addEventListener: jest.fn() };
   const store = { readProjectJson, prepareMedia, mediaUrl: jest.fn((_path: string) => '') };
   const applyMirror = jest.fn(() => false);
+  const fetchMedia = jest.fn<Promise<Response>, [string, { signal: AbortSignal }]>();
   const page = runInNewContext(html.slice(start, end) + '\n({ syncAllSprites, spriteNeedsPoll })', {
     document,
     window: { addEventListener: jest.fn() },
@@ -700,11 +701,13 @@ function spritePollFixture(state: string | undefined, chatId?: string) {
     missingMedia: new Set(),
     drag: false,
     canvasOpening: false,
+    fetch: fetchMedia,
+    AbortController,
     Date,
     setTimeout,
     clearTimeout,
   });
-  return { page, section, prepareMedia, readProjectJson, document, store, applyMirror };
+  return { page, section, prepareMedia, readProjectJson, document, store, applyMirror, fetchMedia };
 }
 
 test.each(['done', undefined])(
@@ -805,6 +808,56 @@ test('sprite media timeout allows a later poll to retry without overlapping', as
     expect(attempts()).toHaveLength(1);
     await jest.advanceTimersByTimeAsync(15000);
     expect(attempts()).toHaveLength(2);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('a completed sprite retries a timed-out comparison until the selected viewpoint is matched', async () => {
+  jest.useFakeTimers();
+  try {
+    const { page, section, store, fetchMedia, applyMirror } = spritePollFixture('done');
+    const candidate = 'assets/image/view.png';
+    store.readProjectJson.mockImplementation(async (path) =>
+      path.endsWith('_progress.json')
+        ? progress('done', { flags: { viewpoint_candidates: [candidate] } })
+        : {}
+    );
+    store.prepareMedia.mockResolvedValue(undefined);
+    store.mediaUrl.mockImplementation((path) => 'blob:' + path);
+    fetchMedia.mockImplementationOnce(
+      (_url, { signal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('comparison timed out')), {
+            once: true,
+          });
+        })
+    );
+    fetchMedia.mockImplementation(async () => new Response('same bytes'));
+    const first = page.syncAllSprites(false);
+    await jest.advanceTimersByTimeAsync(75000);
+    await first;
+    expect(page.spriteNeedsPoll(section)).toBe(true);
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(15000);
+    expect(page.spriteNeedsPoll(section)).toBe(false);
+    expect(fetchMedia).toHaveBeenCalledTimes(3);
+    expect(applyMirror).toHaveBeenLastCalledWith(
+      expect.anything(),
+      section.id,
+      expect.objectContaining({
+        cards: expect.arrayContaining([
+          expect.objectContaining({
+            key: 'viewpoint:' + candidate,
+            assetPath: candidate,
+            title: expect.stringContaining('主参考图'),
+          }),
+        ]),
+      }),
+      expect.anything(),
+      expect.anything()
+    );
   } finally {
     jest.useRealTimers();
   }
