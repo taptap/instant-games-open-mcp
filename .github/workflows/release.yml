@@ -602,7 +602,7 @@ jobs:
         run: |
           set -euo pipefail
           # 复用 release 分支不能遗漏修复或改变 Native 构建输入。
-          git diff --exit-code "${{ github.sha }}" HEAD -- src/ scripts/ bin/ config/ native/
+          git diff --exit-code "${{ github.sha }}" HEAD -- src/ legacy/ scripts/ bin/ config/ native/
           npm test -- --runInBand \
             src/__tests__/mcpProxyCompatibility.test.ts \
             src/__tests__/mcpProxyLifecycle.test.ts \

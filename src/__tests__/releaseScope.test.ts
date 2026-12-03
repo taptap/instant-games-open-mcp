@@ -43,6 +43,53 @@ describe('release-scope classifier', () => {
     expect(releaseScope.isMakerOwnedPath('package.json')).toBe(false);
   });
 
+  it('classifies flattened Maker directories and skills as Maker-owned', () => {
+    for (const filePath of [
+      'packages/maker-ui-editor/package.json',
+      'plugins/sources/taptap-maker/package.json',
+      'scripts/tests/test-maker-canvas-ui.mjs',
+      'src/assets/loader.ts',
+      'src/auth/oauth.ts',
+      'src/canvas/index.ts',
+      'src/cli/index.ts',
+      'src/clientModel/model.ts',
+      'src/console/console.ts',
+      'src/git/git.ts',
+      'src/image/image.ts',
+      'src/preview/preview.ts',
+      'src/projectCheck/check.ts',
+      'src/server/mcp.ts',
+      'src/system/system.ts',
+      'src/uiEditor/editor.ts',
+      'src/config.ts',
+      'src/lifecycle.ts',
+      'skills/lua-ui-to-json/SKILL.md',
+      'skills/maker-ui-workflow/SKILL.md',
+      'skills/ui-split/SKILL.md',
+      'skills/seedream-ui-workflow/SKILL.md',
+      'skills/taptap-maker-plugin-lifecycle/SKILL.md',
+    ]) {
+      expect(releaseScope.isMakerOwnedPath(filePath)).toBe(true);
+    }
+  });
+
+  it('keeps shared, proxy and legacy paths out of Maker ownership', () => {
+    for (const filePath of [
+      'legacy/README.md',
+      'legacy/open-api-mcp/server.ts',
+      'src/shared/log.ts',
+      'src/shared/oauth.ts',
+      'src/mcp-proxy/proxy.ts',
+      'src/mcp-proxy/types.ts',
+      'src/server.ts',
+      'src/version.ts',
+      'native/index.js',
+      'docs/CI_CD.md',
+    ]) {
+      expect(releaseScope.isMakerOwnedPath(filePath)).toBe(false);
+    }
+  });
+
   it('skips legacy release for Maker-only paths even if squash message lost the marker', () => {
     const result = releaseScope.shouldSkipLegacyRelease({
       files: ['src/maker/index.ts', 'skills/taptap-maker-local/SKILL.md'],
@@ -67,7 +114,6 @@ describe('release-scope classifier', () => {
 
   it('recognizes release infrastructure paths that intentionally span release ownership', () => {
     const classification = releaseScope.classifyFiles([
-      '.github/workflows/claude-review.yml',
       '.github/workflows/codeql.yml',
       '.github/workflows/release.yml',
       '.github/workflows/publish-maker.yml',

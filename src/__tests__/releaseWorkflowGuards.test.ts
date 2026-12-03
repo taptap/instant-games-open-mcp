@@ -29,7 +29,7 @@ describe('release PR required workflow guards', () => {
     const workflow = readWorkflow('release.yml');
     const step = getStepBody(workflow, 'Verify standalone proxy release');
     expect(step).toContain('git diff --exit-code "${{ github.sha }}" HEAD --');
-    expect(step).toContain('src/ scripts/ bin/ config/ native/');
+    expect(step).toContain('src/ legacy/ scripts/ bin/ config/ native/');
     expect(step).toContain('npm test -- --runInBand');
     for (const suite of [
       'mcpProxyCompatibility',
@@ -123,13 +123,6 @@ describe('release PR required workflow guards', () => {
     expect(workflow).toContain('pull_request:');
     expect(workflow).toContain('branches: [main]');
     expect(workflow).not.toContain("startsWith(github.head_ref || '', 'release/')");
-  });
-
-  it('keeps Claude review workflow identical to main to satisfy action validation', () => {
-    const workflow = readWorkflow('claude-review.yml');
-
-    expect(workflow).toContain("contains(github.event.pull_request.title, '(release)')");
-    expect(workflow).toContain("startsWith(github.event.pull_request.title, 'ci(release):')");
   });
 
   it('provides a deterministic review guard for generated release PRs', () => {

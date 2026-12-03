@@ -5,7 +5,7 @@
 
 ```text
 官方模板入库：添加素材 → prepare（无损压缩 + 像素核对）→ 模板引用 resourceId
-上传：本地强制检查 → API 并发上传 → 校验并登记 CDN 地址
+上传：本地强制检查 → 手动上传 → 校验并登记 CDN 地址
 发布：资源文件和索引合入 GitHub → 强制验证两个下载源 → 手动发布 npm
 使用：校验本地缓存 → 未命中请求 CDN → 失败请求 GitHub → 校验后缓存
 ```
@@ -17,7 +17,6 @@
 ```bash
 node scripts/maker-demo-resources.mjs add /绝对路径/素材.png
 npm run maker:resources:prepare
-node scripts/maker-demo-resources.mjs upload
 ```
 
 add 可选第二个文件参数作为列表缩略图。素材按 SHA-256 命名并去重，模板引用 resourceId。
@@ -26,7 +25,7 @@ optimize 更新 ID 及已有模板/编辑器引用，PNG 优化编码，JPEG 优
 缩略图是单独的列表预览，不用于导入素材或游戏贴图；视频、MDL 模型和 TTF 字体保留原字节。
 LuaTween 演示的 resourceMap.json 维护游戏资源路径与 resourceId 的对应，optimize 同步重写其引用；
 字体许可证、Lua 源码和 UI.json 随代码分发，媒体继续使用同一下载校验与缓存流程。
-upload 在本地文件或无损检查不合格时拒绝上传；pending 可只查看待上传列表。
+pending 在本地文件或无损检查不合格时直接报错，可只查看待上传列表。
 
 这是官方模板图片的固定入库流程，包括缩略图；新图片先 add，再 prepare，最后引用
 prepare 后索引中的 resourceId（压缩会改变文件哈希，已存在的模板引用由 optimize 同步更新）。
@@ -39,19 +38,7 @@ Maker bundle 和独立 npm 包准备阶段自动执行同一检查：未压缩�
 这只约束随产品维护的官方模板；用户项目里的图片和自定义模板继续读本机，
 不会被自动压缩、上传或改写。
 
-上传模块 scripts/maker-demo-upload.mjs 使用公司页面的同一接口：
-POST https://tap-android-dev.tapsvc.com/vue-element-admin/uploadCdn，multipart 字段为 file。
-默认 4 个文件并发，每个文件一个 CDN 地址；仅处理索引里没有 CDN 地址的资源。
-接口已在当前环境验证可以直接调用，不需要 Playwright 运行依赖或导出浏览器凭据。
-若接口拒绝授权立即停止派发新请求，保留在途成功结果，检查网络与访问授权后再继续。
-上传与打包分开，不在构建或 CI 中上传，也不新增认证服务。
-
-每个成功响应先记录在被 Git 忽略的 .maker/demo-resource-upload.json，
-再核对 CDN 文件大小和 SHA-256，通过后立即更新正式索引。校验失败时下次复用地址，
-不重复上传；网络中断或进程中断导致结果未知时，先核对，再用 upload --retry-unknown 显式重试。
-同一资源库一次只允许一个上传进程；异常退出遗留 .lock 时，确认旧进程已结束后再移除该锁。
-
-如需手动上传，也可在原页面使用 CDN 上传区，之后按下面的方法导入上传结果。
+上传沿用公司 CDN 页面的手动上传区，仓库内不提供命令行上传脚本，也不在构建或 CI 中上传。
 
 上传结果保存为 JSON 数组，每项为 {"file":"哈希.png","url":"HTTPS CDN 地址"}，
 也接受上传页面成功响应的 files / result 记录。然后执行：
@@ -103,7 +90,6 @@ GitHub 尚未合入或验证失败时，不应发布依赖该批资源的新包�
 
 回归：makerDemoResources.test.ts 覆盖回退、缓存、损坏及并发；模板测试覆盖导入和预览，
 node scripts/test-maker-ui-editor.mjs 覆盖项目编辑器与外部示例入口。
-node --test scripts/test-maker-demo-upload.mjs 覆盖上传协议、并发上限、失败恢复、授权失败及重复运行。
 node --test scripts/test-maker-demo-resource-verify.mjs 覆盖下载超时重试、失败文件定位和内容不匹配不重试。
 node --test scripts/test-maker-demo-resource-check.mjs 覆盖入库/打包拦截，包括缺压缩记录、文件改动、
 未上传、引用缺失和内嵌图片。

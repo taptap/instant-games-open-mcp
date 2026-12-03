@@ -1,7 +1,7 @@
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
-  roots: ['<rootDir>/src'],
+  roots: ['<rootDir>/src', '<rootDir>/legacy'],
   testMatch: ['**/__tests__/**/*.ts', '**/?(*.)+(spec|test).ts'],
   transform: {
     '^.+\\.ts$': ['ts-jest', {
@@ -11,8 +11,10 @@ module.exports = {
   },
   collectCoverageFrom: [
     'src/**/*.ts',
+    'legacy/**/*.ts',
     '!src/**/*.d.ts',
-    '!src/**/__tests__/**'
+    '!src/**/__tests__/**',
+    '!legacy/**/__tests__/**'
   ],
   moduleFileExtensions: ['ts', 'js', 'json'],
   moduleNameMapper: {
