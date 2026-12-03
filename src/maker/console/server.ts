@@ -457,7 +457,7 @@ export async function startConsoleServer(options: {
           canvasReady: canvasPages.length > 0,
           canvasPageId: canvasPages[0]?.id,
         });
-        if (intent.shouldOpen || intent.navigationQueued) {
+        if (intent.shouldOpen || intent.shouldOpenUrl || intent.navigationQueued) {
           touch();
         }
         json(200, intent);

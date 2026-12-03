@@ -25,6 +25,7 @@ let pendingCanvasTemplateHint =
       }
     : null;
 let pendingUiFile = initialQuery.get('ui') || '';
+let uiOpenRequestSeq = 0;
 const workbenchTabId =
   'tab-' +
   (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -3790,10 +3791,22 @@ function renderUiEditor() {
     host.replaceChildren(uiEditorFrame);
   } else if (pendingUiFile && selected === initialUiProject) {
     const requested = pendingUiFile;
+    const targetProject = selected;
     pendingUiFile = '';
     const editor = uiEditorState();
     if (editor && typeof editor.openUiPath === 'function') {
-      void editor.openUiPath(requested);
+      const seq = ++uiOpenRequestSeq;
+      const openNow = async () => {
+        if (typeof editor.refreshFiles === 'function') {
+          try { await editor.refreshFiles(); } catch (_) {}
+        }
+        if (seq !== uiOpenRequestSeq || uiEditorProject !== targetProject || page !== 'ui-editor') return;
+        const opened = editor.openUiPath(requested);
+        if (!opened) {
+          notify('UI 编辑器未找到目标文件：' + requested + '，请确认文件已写入项目。', 'warning');
+        }
+      };
+      void openNow();
     } else {
       const query = new URLSearchParams({project:selected, ui:requested});
       uiEditorFrame.src = '/ui-editor/?' + query.toString();

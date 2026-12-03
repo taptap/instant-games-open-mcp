@@ -344,12 +344,92 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
       "['canvas', 'build', 'git', 'ui-editor', 'documents', 'settings', 'other'].includes(page)"
     );
     expect(html).toContain('openUiPath');
+    expect(html).toContain('editor.refreshFiles');
     expect(html).toContain("window.addEventListener('pageshow'");
     expect(html).toContain("'/api/activity/leave'");
 
     const canvasHtml = getCanvasPageHtml();
     expect(canvasHtml).toContain('openRequestedTemplates');
     expect(canvasHtml).toContain('maker:open-templates');
+    expect(canvasHtml).not.toContain('skipPendingAssets: true');
+  });
+
+  test('noOpen built-in browser path deduplicates active tabs, cooldown, session, and root open navigates to projects', () => {
+    const dir = createTempDir('maker-workbench-noopen-');
+    dirs.push(dir);
+    let clock = 5_000_000;
+    const tracker = new WorkbenchPresenceTracker({
+      settingsFile: path.join(dir, 'workbench-settings.json'),
+      openGuardFile: path.join(dir, 'open-guard.json'),
+      now: () => clock,
+    });
+
+    // First built-in browser auto open reserves cooldown & session and signals shouldOpenUrl=true.
+    const first = tracker.evaluateOpenIntent({
+      projectKey: 'proj-builtin',
+      page: 'canvas',
+      sessionId: 'sess-builtin',
+      auto: true,
+      noOpen: true,
+    });
+    expect(first.action).toBe('url_only');
+    expect(first.shouldOpen).toBe(false);
+    expect(first.shouldOpenUrl).toBe(true);
+
+    // Concurrent noOpen call within cooldown is suppressed so built-in browser does not double-open.
+    clock += 1000;
+    const concurrent = tracker.evaluateOpenIntent({
+      projectKey: 'proj-builtin',
+      page: 'canvas',
+      noOpen: true,
+    });
+    expect(concurrent.action).toBe('cooldown_reused');
+    expect(concurrent.shouldOpenUrl).toBe(false);
+
+    // Once built-in browser tab heartbeats in, auto noOpen reuses tab and queues canvas navigation.
+    tracker.recordHeartbeat({
+      tabId: 'tab-builtin-1',
+      projectKey: 'proj-builtin',
+      page: 'overview',
+      visible: true,
+    });
+    const reused = tracker.evaluateOpenIntent({
+      projectKey: 'proj-builtin',
+      page: 'canvas',
+      templateCategory: 'UI 设计',
+      sessionId: 'sess-builtin',
+      auto: true,
+      noOpen: true,
+    });
+    expect(reused.action).toBe('reused_tab');
+    expect(reused.shouldOpenUrl).toBe(false);
+    expect(reused.navigationQueued).toBe(true);
+    expect(tracker.consumeCommand('tab-builtin-1')).toMatchObject({
+      type: 'navigate',
+      page: 'canvas',
+      templateCategory: 'UI 设计',
+    });
+
+    // Root open without projectKey navigates an existing project tab to the project selector list.
+    const rootOpen = tracker.evaluateOpenIntent({});
+    expect(rootOpen.action).toBe('reused_tab');
+    expect(rootOpen.shouldOpenUrl).toBe(false);
+    expect(rootOpen.navigationQueued).toBe(true);
+    expect(tracker.consumeCommand('tab-builtin-1')).toMatchObject({
+      type: 'navigate',
+      page: 'projects',
+    });
+
+    // After closing the tab, repeating auto=true with noOpen=true in the same session stays suppressed.
+    tracker.recordLeave('tab-builtin-1');
+    const suppressed = tracker.evaluateOpenIntent({
+      projectKey: 'proj-builtin',
+      sessionId: 'sess-builtin',
+      auto: true,
+      noOpen: true,
+    });
+    expect(suppressed.action).toBe('auto_suppressed');
+    expect(suppressed.shouldOpenUrl).toBe(false);
   });
 
   test('CanvasAutomationBridge missing-page error guides opening 制造工作台 canvas instead of legacy 序列帧动画', () => {

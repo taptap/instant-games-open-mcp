@@ -4423,7 +4423,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '      await openDocument(id); return documentState.id === id;',
       '    },',
       '    create: async function (title) {',
-      '      if (!(await leaveCurrent({ skipPendingAssets: true }))) return false;',
+      '      if (!(await leaveCurrent())) return false;',
       '      const name = String(title || "").trim().slice(0, 80);',
       '      if (!name) return false;',
       '      const created = await request("/canvases", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: name, template: "empty" }) });',

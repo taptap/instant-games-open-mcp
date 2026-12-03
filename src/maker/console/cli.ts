@@ -644,6 +644,7 @@ export interface OpenWorkbenchResult {
   status?: 'ready' | 'version_conflict';
   action?: OpenIntentAction | 'opened' | 'browser_launch_failed' | 'version_conflict';
   opened: boolean;
+  should_open_url?: boolean;
   url?: string;
   projectKey?: string;
   file?: string;
@@ -949,6 +950,7 @@ export async function openWorkbench(
       await request(session, '/api/activity', {});
       intent = {
         shouldOpen: !options.noOpen && !headlessReason,
+        shouldOpenUrl: options.noOpen === true && !headlessReason,
         action: headlessReason ? 'headless_url_only' : options.noOpen ? 'url_only' : 'open_browser',
         serviceRunning: true,
         projectTabActive: false,
@@ -1043,6 +1045,7 @@ export async function openWorkbench(
     status: 'ready',
     action,
     opened,
+    should_open_url: intent.shouldOpenUrl === true,
     url,
     projectKey: project?.key,
     ...(options.uiFile ? { file: options.uiFile } : {}),

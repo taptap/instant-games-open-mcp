@@ -91,6 +91,7 @@ export type OpenIntentAction =
 
 export interface OpenIntentResult {
   shouldOpen: boolean;
+  shouldOpenUrl: boolean;
   action: OpenIntentAction;
   serviceRunning: true;
   projectTabActive: boolean;
@@ -415,24 +416,32 @@ export class WorkbenchPresenceTracker {
     const now = this.now();
     const settings = this.getSettings();
     const scopeKey = input.projectKey || '__root__';
+    const effectivePage: WorkbenchPage | undefined =
+      input.page ?? (!input.projectKey && input.auto !== true ? 'projects' : undefined);
     const matchingTabs = [...this.tabs.values()]
       .filter((tab) => (input.projectKey ? tab.projectKey === input.projectKey : true))
-      .sort((a, b) => Number(b.visible) - Number(a.visible) || b.updatedAt - a.updatedAt);
+      .sort(
+        (a, b) =>
+          Number(!input.projectKey && Boolean(effectivePage) && b.page === effectivePage) -
+            Number(!input.projectKey && Boolean(effectivePage) && a.page === effectivePage) ||
+          Number(b.visible) - Number(a.visible) ||
+          b.updatedAt - a.updatedAt
+      );
     const activeTab = matchingTabs[0];
     const projectTabActive = Boolean(activeTab);
     const hasVisibleTab = matchingTabs.some((tab) => tab.visible);
     const canvasPageReady = input.canvasReady === true;
 
     const queueNavigationIfNeeded = (allowQueue: boolean): boolean => {
-      if (!allowQueue || !activeTab || !input.page) return false;
-      const needsPageSwitch = activeTab.page !== input.page;
+      if (!allowQueue || !activeTab || !effectivePage) return false;
+      const needsPageSwitch = activeTab.page !== effectivePage;
       const hasTemplateHint =
-        input.page === 'canvas' && Boolean(input.templateCategory || input.templateQ);
-      const hasUiHint = input.page === 'ui-editor' && Boolean(input.uiFile);
+        effectivePage === 'canvas' && Boolean(input.templateCategory || input.templateQ);
+      const hasUiHint = effectivePage === 'ui-editor' && Boolean(input.uiFile);
       if (!needsPageSwitch && !hasTemplateHint && !hasUiHint) return false;
       this.pendingCommands.set(activeTab.tabId, {
         type: 'navigate',
-        page: input.page,
+        page: effectivePage,
         ...(input.templateCategory ? { templateCategory: input.templateCategory } : {}),
         ...(input.templateQ ? { templateQ: input.templateQ } : {}),
         ...(input.uiFile ? { uiFile: input.uiFile } : {}),
@@ -456,34 +465,25 @@ export class WorkbenchPresenceTracker {
       return {
         ...base,
         shouldOpen: false,
+        shouldOpenUrl: false,
         action: 'auto_open_disabled',
         navigationQueued: false,
       };
     }
 
-    // 2. Headless / explicit --no-open never spawns system browser.
-    if (input.noOpen || input.headlessReason) {
-      const navigationQueued = queueNavigationIfNeeded(input.auto !== true);
-      return {
-        ...base,
-        shouldOpen: false,
-        action: input.headlessReason ? 'headless_url_only' : 'url_only',
-        navigationQueued,
-      };
-    }
-
-    // 3. Priority: active tab presence -> reuse tab, never open a duplicate tab.
+    // 2. Priority: active tab presence -> reuse tab (applies to both system and built-in browser).
     if (projectTabActive && !input.forceOpen) {
       const navigationQueued = queueNavigationIfNeeded(true);
       return {
         ...base,
         shouldOpen: false,
+        shouldOpenUrl: false,
         action: 'reused_tab',
         navigationQueued,
       };
     }
 
-    // 4. Auto-open per-session suppression (non-locking bookkeeping only).
+    // 3. Auto-open per-session suppression (non-locking bookkeeping only).
     if (input.auto === true && !input.forceOpen && isValidWorkbenchSessionId(input.sessionId)) {
       const key = this.sessionCompositeKey(scopeKey, input.sessionId);
       const previous = this.autoOpenedSessions.get(key);
@@ -491,26 +491,39 @@ export class WorkbenchPresenceTracker {
         return {
           ...base,
           shouldOpen: false,
+          shouldOpenUrl: false,
           action: 'auto_suppressed',
           navigationQueued: false,
         };
       }
     }
 
-    // 5. Concurrent open cooldown (blocks same-moment parallel opens before first heartbeat arrives).
+    // 4. Concurrent open cooldown (blocks same-moment parallel opens before first heartbeat arrives).
     if (!input.forceOpen) {
       const lastOpen = this.lastBrowserOpenByProject.get(scopeKey);
       if (lastOpen !== undefined && now - lastOpen < WORKBENCH_OPEN_COOLDOWN_MS) {
         return {
           ...base,
           shouldOpen: false,
+          shouldOpenUrl: false,
           action: 'cooldown_reused',
           navigationQueued: false,
         };
       }
     }
 
-    // 6. Atomically reserve cooldown & session record BEFORE returning shouldOpen: true.
+    // 5. Headless environments never spawn a browser or reserve cooldown state.
+    if (input.headlessReason) {
+      return {
+        ...base,
+        shouldOpen: false,
+        shouldOpenUrl: false,
+        action: 'headless_url_only',
+        navigationQueued: false,
+      };
+    }
+
+    // 6. Atomically reserve cooldown & session record BEFORE returning open signal.
     this.lastBrowserOpenByProject.set(scopeKey, now);
     if (input.auto === true && isValidWorkbenchSessionId(input.sessionId)) {
       const key = this.sessionCompositeKey(scopeKey, input.sessionId);
@@ -522,9 +535,20 @@ export class WorkbenchPresenceTracker {
     }
     this.persistGuard();
 
+    if (input.noOpen) {
+      return {
+        ...base,
+        shouldOpen: false,
+        shouldOpenUrl: true,
+        action: 'url_only',
+        navigationQueued: false,
+      };
+    }
+
     return {
       ...base,
       shouldOpen: true,
+      shouldOpenUrl: false,
       action: 'open_browser',
       navigationQueued: false,
     };
