@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -446,21 +447,27 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
   });
 
   test('openBrowser awaits spawn/error reliably when launcher binary is missing', async () => {
-    // An empty or unset PATH is not portable evidence: execvp then falls back to its default
-    // search path, so xdg-open can still spawn on Linux CI. A real directory without the
-    // launcher makes the spawn fail with ENOENT on every platform.
-    const emptyBin = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-empty-bin-'));
-    const originalPath = process.env.PATH;
+    // Driving this through PATH is not portable evidence: execvp falls back to its own search
+    // path, and a spawn that hangs past the 2s fallback timer resolves as ok:true. Inject the
+    // launcher failure instead so the error path is asserted deterministically.
+    const childProcess = require('node:child_process') as typeof import('node:child_process');
+    const originalSpawn = childProcess.spawn;
+    childProcess.spawn = (() => {
+      const child = new EventEmitter() as EventEmitter & { unref: () => void };
+      child.unref = () => undefined;
+      setImmediate(() => {
+        child.emit('error', Object.assign(new Error('spawn xdg-open ENOENT'), { code: 'ENOENT' }));
+      });
+      return child;
+    }) as typeof originalSpawn;
     const stderrWrite = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    process.env.PATH = emptyBin;
     try {
       const result = await openBrowser('http://127.0.0.1:1/', 'linux');
       expect(result.ok).toBe(false);
       expect(result).toMatchObject({ code: 'ENOENT' });
     } finally {
-      process.env.PATH = originalPath;
+      childProcess.spawn = originalSpawn;
       stderrWrite.mockRestore();
-      fs.rmSync(emptyBin, { recursive: true, force: true });
     }
   });
 
