@@ -3319,9 +3319,10 @@ function printHelp(): void {
   process.stdout.write(
     [
       'Usage:',
-      '  taptap-maker console serve  # launch from outside the AI IDE on Windows',
-      '  taptap-maker console open [--target-dir PROJECT_ABSOLUTE_PATH] [--page overview|canvas|ui-editor|build|git|documents|settings|other] [--category CATEGORY] [--template-q KEYWORD] [--session-id ID] [--auto] [--force-open] [--wait-canvas] [--no-open] [--json]',
-      '  taptap-maker console status|stop [--json]',
+      '  # 制造工作台（TapTap 制造工作台，保留 console 子命令兼容）',
+      '  taptap-maker console serve  # launch 制造工作台 from outside the AI IDE on Windows',
+      '  taptap-maker console open [--target-dir PROJECT_ABSOLUTE_PATH] [--page overview|canvas|ui-editor|build|git|documents|settings|other] [--category CATEGORY] [--template-q KEYWORD] [--session-id ID] [--auto] [--force-open] [--wait-canvas] [--no-open] [--json]  # 打开制造工作台',
+      '  taptap-maker console status|stop [--json]  # 查看或停止制造工作台',
       '  taptap-maker project-check capabilities [--json]',
       '  taptap-maker project-check collect|show --target-dir PATH [--json]',
       '  taptap-maker project-check publish --target-dir PATH --input-file ANALYSIS.json [--json]',
@@ -3368,6 +3369,7 @@ function printHelp(): void {
       '  taptap-maker init [--app-id ID] [--target-dir DIR] [--pat PAT]',
       '                     [--create --name NAME]',
       '                     [--skip-confirm] [--skip-mcp-install]',
+      '                     [--open-workbench] [--no-open]',
       '                     [--launcher self|npx]',
       '                     [--json]',
       '',

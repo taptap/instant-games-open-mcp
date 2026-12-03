@@ -375,4 +375,14 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
       process.env.PATH = originalPath;
     }
   });
+
+  test('CLI top-level and console help document 制造工作台 and console compatibility', () => {
+    const entryHelp = fs.readFileSync(path.resolve('src/maker/index.ts'), 'utf8');
+    const commandsHelp = fs.readFileSync(path.resolve('src/maker/cli/commands.ts'), 'utf8');
+    for (const source of [entryHelp, commandsHelp]) {
+      expect(source).toContain('TapTap 制造工作台，保留 console 子命令兼容');
+      expect(source).toContain('--page overview|canvas|ui-editor|build');
+      expect(source).toContain('[--open-workbench] [--no-open]');
+    }
+  });
 });
