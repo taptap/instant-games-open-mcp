@@ -330,7 +330,7 @@ review 包含 designSha256 与 evidence（实际对照截图路径），adjustme
 移动父节点时未单独纠偏的子节点一起移动；对子节点显式纠偏使用新的全图坐标。
 修改父节点宽高不会隐式缩放子节点。原始布局不被覆写，纠偏只作用于本次输出。
 
-验证命令：node --test scripts/test-maker-ui-layout.mjs。
+验证命令：node --test scripts/tests/test-maker-ui-layout.mjs。
 它检查重复元素复用、冗余保留、父子纠偏、过期记录、图像身份、非法坐标及禁止覆盖。
 
 ## 复用已保存的 UI 拆解模板

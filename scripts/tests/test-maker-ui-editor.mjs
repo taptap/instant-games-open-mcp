@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { PNG } from 'pngjs';
 
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-ui-editor-browser-'));
 const staticRoot = path.join(repo, 'src/maker/uiEditor/web');
 const previousHome = process.env.TAPTAP_MAKER_HOME;

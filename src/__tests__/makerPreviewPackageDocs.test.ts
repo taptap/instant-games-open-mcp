@@ -39,7 +39,7 @@ test('shared intent table is contiguous and WorkBuddy describes the same local e
   expect(table.split('\n').every((line) => line.startsWith('|'))).toBe(true);
   expect(table).toContain('generic code validation');
   const workbuddy = fs.readFileSync(
-    path.join(source, 'plugin-sources/taptap-maker/workbuddy/SKILL.md'),
+    path.join(source, 'plugins/sources/workbuddy/SKILL.md'),
     'utf8'
   );
   expect(workbuddy).toContain('game_url');

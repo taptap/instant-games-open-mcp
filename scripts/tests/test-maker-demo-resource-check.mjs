@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { checkDemoResources } from './maker-demo-resource-check.mjs';
+import { checkDemoResources } from '../maker-demo-resource-check.mjs';
 
 function fixture(run) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-resource-check-'));

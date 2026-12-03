@@ -6,7 +6,7 @@ const referencePath = path.join(projectRoot, 'docs', 'MAKER_ENVIRONMENT_VARIABLE
 const sourceRoots = [
   path.join(projectRoot, 'src', 'maker'),
   path.join(projectRoot, 'scripts'),
-  path.join(projectRoot, 'plugin-sources', 'taptap-maker'),
+  path.join(projectRoot, 'plugins', 'sources'),
   path.join(projectRoot, 'packages', 'dsh-maker'),
 ];
 const scannedExtensions = new Set([

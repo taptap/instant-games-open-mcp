@@ -21,9 +21,7 @@ describe('release-scope classifier', () => {
     expect(releaseScope.isMakerOwnedPath('config/maker-plugin-version.json')).toBe(true);
     expect(releaseScope.isMakerOwnedPath('.agents/plugins/marketplace.json')).toBe(true);
     expect(releaseScope.isMakerOwnedPath('.codebuddy-plugin/marketplace.json')).toBe(true);
-    expect(
-      releaseScope.isMakerOwnedPath('plugin-sources/taptap-maker/workbuddy/bin/run-node')
-    ).toBe(true);
+    expect(releaseScope.isMakerOwnedPath('plugins/sources/workbuddy/bin/run-node')).toBe(true);
     expect(releaseScope.isMakerOwnedPath('plugins/taptap-maker/.mcp.json')).toBe(true);
     expect(releaseScope.isMakerOwnedPath('plugins/workbuddy/taptap-maker/.mcp.json')).toBe(true);
     expect(releaseScope.isMakerOwnedPath('scripts/package-maker-client-plugins.js')).toBe(true);

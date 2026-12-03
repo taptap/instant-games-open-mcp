@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { referencedDemoResourceIds, verifyDemoResourceDownload } from './maker-demo-resources.mjs';
+import { referencedDemoResourceIds, verifyDemoResourceDownload } from '../maker-demo-resources.mjs';
 
 const bytes = Buffer.from('demo-resource-bytes');
 const entry = {

@@ -9,7 +9,7 @@ import { build } from 'esbuild';
 import { PNG } from 'pngjs';
 import yauzl from 'yauzl';
 
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-canvas-export-'));
 let browser;
 const makerExports = [];

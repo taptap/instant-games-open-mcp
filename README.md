@@ -263,7 +263,7 @@ WorkBuddy 旧独立 MCP 的迁移使用 `--client workbuddy`，只把旧注册�
 
 详见：
 
-- [OpenClaw Plugin 说明](docs/OPENCLAW_PLUGIN.md)
+- [OpenClaw Plugin 说明](legacy/docs/OPENCLAW_PLUGIN.md)
 
 ## 🛠️ TapTap Maker 本地开发（CLI-first）
 
@@ -516,9 +516,9 @@ python3 ~/.codex/skills/.system/skill-installer/scripts/install-skill-from-githu
 
 ## 🚀 快速开始
 
-> 🐣 **完全不懂技术？** [快速开始（零基础版）](docs/QUICK_START.md) - 3 分钟搞定 Cursor 配置，复制粘贴就能用。
+> 🐣 **完全不懂技术？** [快速开始（零基础版）](legacy/docs/QUICK_START.md) - 3 分钟搞定 Cursor 配置，复制粘贴就能用。
 >
-> 📖 **想了解更多配置？** [详细配置指南](docs/USER_GUIDE.md) - Cursor、Claude Code、VS Code、Claude Desktop 等多种工具的配置方法。
+> 📖 **想了解更多配置？** [详细配置指南](legacy/docs/USER_GUIDE.md) - Cursor、Claude Code、VS Code、Claude Desktop 等多种工具的配置方法。
 
 ### 安装
 
@@ -825,7 +825,7 @@ npx @modelcontextprotocol/inspector node dist/maker.js
 - `TAPTAP_MCP_LOG_LEVEL` - 日志级别（RFC 5424）：`debug`、`info`、`notice`、`warning`、`error`、`critical`、`alert`、`emergency`（默认 `info`）
 - `TAPTAP_MCP_LOG_MAX_DAYS` - 日志保留天数（默认 7）
 
-详细说明请参考 [docs/LOG_SYSTEM.md](docs/LOG_SYSTEM.md)
+详细说明请参考 [legacy/docs/LOG_SYSTEM.md](legacy/docs/LOG_SYSTEM.md)
 
 ### 环境切换帮助
 
@@ -914,17 +914,17 @@ graph LR
 
 ### 用户文档
 
-- **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** - 🐣 新手配置指南（Cursor/VS Code/Claude Code）
+- **[legacy/docs/USER_GUIDE.md](legacy/docs/USER_GUIDE.md)** - 🐣 新手配置指南（Cursor/VS Code/Claude Code）
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** - 贡献指南
 - **[CHANGELOG.md](CHANGELOG.md)** - 版本变更历史
 
 ### 技术文档
 
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** - 架构文档
-- **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** - 部署指南（本地、Docker、开发者测试）
+- **[legacy/docs/ARCHITECTURE.md](legacy/docs/ARCHITECTURE.md)** - 架构文档
+- **[legacy/docs/DEPLOYMENT.md](legacy/docs/DEPLOYMENT.md)** - 部署指南（本地、Docker、开发者测试）
 - **[docs/PROXY.md](docs/PROXY.md)** - MCP Proxy 开发指南（面向 TapCode 等平台）。
   通用 Proxy 默认不添加 `local` 来源标记；本地 Maker 嵌入入口显式启用，服务端无需修改配置。
-- **[docs/PATH_RESOLUTION.md](docs/PATH_RESOLUTION.md)** - 路径解析系统
+- **[legacy/docs/PATH_RESOLUTION.md](legacy/docs/PATH_RESOLUTION.md)** - 路径解析系统
 
 ## Maker 持久化 Proxy 与多项目
 

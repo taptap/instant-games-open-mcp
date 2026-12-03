@@ -1,5 +1,5 @@
 // Browser check of the single-page UI editor with a stub host (no console server).
-//   node scripts/test-maker-ui-editor-page.mjs   (Playwright as in test-maker-ui-editor.mjs)
+//   node scripts/tests/test-maker-ui-editor-page.mjs   (Playwright as in test-maker-ui-editor.mjs)
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { Script } from 'node:vm';
 import { pathToFileURL } from 'node:url';
-import { buildUiEditorPageHtml } from './build-maker-ui-editor-page.mjs';
+import { buildUiEditorPageHtml } from '../build-maker-ui-editor-page.mjs';
 
 const hostScript = `
 var verifyDocumentLoading = new URLSearchParams(location.search).has("document-loading");
@@ -49,7 +49,7 @@ assert.doesNotMatch(html, /type="module"|<script src=|href="src\//);
 assert.doesNotMatch(html, /console-theme/);
 
 {
-  const buildSource = readFileSync(new URL('./build-maker-ui-editor-page.mjs', import.meta.url), 'utf8');
+  const buildSource = readFileSync(new URL('../build-maker-ui-editor-page.mjs', import.meta.url), 'utf8');
   const match = /prototype\.roundRect = function \(x, y, w, h, r\) \{(.*?)return this;/.exec(buildSource);
   assert.ok(match, 'roundRect polyfill');
   const calls = [];

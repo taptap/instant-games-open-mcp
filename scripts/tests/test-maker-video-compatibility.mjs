@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { PNG } from 'pngjs';
 
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-video-compatibility-'));
 const results = [];
 const errors = [];

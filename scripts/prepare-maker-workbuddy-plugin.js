@@ -25,7 +25,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const projectRoot = join(__dirname, '..');
 const defaultPluginRoot = join(projectRoot, 'plugins', 'workbuddy', 'taptap-maker');
-const workBuddySourceRoot = join(projectRoot, 'plugin-sources', 'taptap-maker', 'workbuddy');
+const workBuddySourceRoot = join(projectRoot, 'plugins', 'sources', 'workbuddy');
 const localMarketplacePath = join(projectRoot, '.codebuddy-plugin', 'marketplace.json');
 const PLUGIN_SOURCE_URL =
   'https://github.com/taptap/instant-games-open-mcp/tree/main/plugins/workbuddy/taptap-maker';

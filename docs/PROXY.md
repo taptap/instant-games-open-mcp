@@ -1852,8 +1852,8 @@ invalid self-contained access token
 ## 8. 相关文档
 
 - [README.md](../README.md) - TapTap MCP Server 完整文档
-- [DEPLOYMENT.md](./DEPLOYMENT.md) - 部署指南
-- [PATH_RESOLUTION.md](./PATH_RESOLUTION.md) - 路径解析说明
+- [DEPLOYMENT.md](../legacy/docs/DEPLOYMENT.md) - 部署指南
+- [PATH_RESOLUTION.md](../legacy/docs/PATH_RESOLUTION.md) - 路径解析说明
 - [GitHub Issues](https://github.com/taptap/taptap-minigame-mcp-server/issues) - 技术支持
 
 ---

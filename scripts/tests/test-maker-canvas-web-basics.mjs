@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const dist = path.join(repo, 'packages/maker-canvas/dist');
 const { getCanvasPageHtml } = await import(pathToFileURL(path.join(dist, 'browser.mjs')).href);
 const acorn = createRequire(path.join(repo, 'package.json'))('acorn');

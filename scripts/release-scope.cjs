@@ -11,7 +11,6 @@ const MAKER_PATH_PREFIXES = [
   'packages/maker-ui-editor/',
   'packages/maker/',
   'packages/dsh-maker/',
-  'plugin-sources/taptap-maker/',
   'plugins/sources/',
   'plugins/taptap-maker/',
   'plugins/workbuddy/taptap-maker/',

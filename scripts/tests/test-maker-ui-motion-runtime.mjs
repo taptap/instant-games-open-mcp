@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import fengari from 'fengari';
-import motionAssets from './maker-ui-motion-assets.cjs';
+import motionAssets from '../maker-ui-motion-assets.cjs';
 
-const assets = motionAssets(fileURLToPath(new URL('..', import.meta.url)));
+const assets = motionAssets(fileURLToPath(new URL('../..', import.meta.url)));
 test('standalone motion pages ship the shared theme without unresolved placeholders', () => {
   const native = assets['native/player.css'];
   const showcase = assets['showcase/template.html'];

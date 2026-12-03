@@ -215,7 +215,7 @@ git commit -m "feat: 添加云存档功能"
 
 - [ ] Commit 消息符合 Conventional Commits 规范
 - [ ] 更新 README.md（如有用户可见的新特性）
-- [ ] 更新相关技术文档（如有架构变更，参考 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)）
+- [ ] 更新相关技术文档（如有架构变更，参考 [legacy/docs/ARCHITECTURE.md](legacy/docs/ARCHITECTURE.md)）
 
 ### PR 流程
 
@@ -405,5 +405,5 @@ TapTap API
 模块化架构让添加新功能变得简单快捷！有问题请参考：
 
 - **代码示例**：`src/features/leaderboard/` 模块
-- **架构文档**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- **部署测试**：[docs/DEPLOYMENT.md#4-开发者测试指南](docs/DEPLOYMENT.md#4-开发者测试指南)
+- **架构文档**：[legacy/docs/ARCHITECTURE.md](legacy/docs/ARCHITECTURE.md)
+- **部署测试**：[legacy/docs/DEPLOYMENT.md#4-开发者测试指南](legacy/docs/DEPLOYMENT.md#4-开发者测试指南)

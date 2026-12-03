@@ -89,7 +89,7 @@ GitHub 尚未合入或验证失败时，不应发布依赖该批资源的新包�
 源码研发和测试优先读取仓库内校验合格的文件，正式 bundle 只使用缓存和远端。
 
 回归：makerDemoResources.test.ts 覆盖回退、缓存、损坏及并发；模板测试覆盖导入和预览，
-node scripts/test-maker-ui-editor.mjs 覆盖项目编辑器与外部示例入口。
-node --test scripts/test-maker-demo-resource-verify.mjs 覆盖下载超时重试、失败文件定位和内容不匹配不重试。
-node --test scripts/test-maker-demo-resource-check.mjs 覆盖入库/打包拦截，包括缺压缩记录、文件改动、
+node scripts/tests/test-maker-ui-editor.mjs 覆盖项目编辑器与外部示例入口。
+node --test scripts/tests/test-maker-demo-resource-verify.mjs 覆盖下载超时重试、失败文件定位和内容不匹配不重试。
+node --test scripts/tests/test-maker-demo-resource-check.mjs 覆盖入库/打包拦截，包括缺压缩记录、文件改动、
 未上传、引用缺失和内嵌图片。

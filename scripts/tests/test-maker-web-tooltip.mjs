@@ -13,7 +13,7 @@ const modulePath =
 const { chromium } = await import(pathToFileURL(modulePath));
 const compiled = await build({
   entryPoints: [
-    fileURLToPath(new URL('../packages/maker-canvas/src/browser/webTooltip.ts', import.meta.url)),
+    fileURLToPath(new URL('../../packages/maker-canvas/src/browser/webTooltip.ts', import.meta.url)),
   ],
   bundle: true,
   format: 'iife',
