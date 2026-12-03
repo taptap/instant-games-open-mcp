@@ -587,7 +587,7 @@ npx @taptap/instant-games-open-mcp
 
 ```bash
 # 快速启动（同时运行 Production 和 RND 环境）
-cd docker/npm
+cd legacy/docker/npm
 docker-compose up -d
 
 # 健康检查
@@ -595,7 +595,7 @@ curl http://localhost:5003/health  # Production
 curl http://localhost:5002/health  # RND
 ```
 
-详见: [Docker 部署文档](docker/README.md)
+详见: [Docker 部署文档](legacy/docker/README.md)
 
 ## 📖 功能列表
 

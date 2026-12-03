@@ -23,7 +23,7 @@ import crypto from 'node:crypto';
 import { logger } from '../utils/logger.js';
 import { EnvConfig } from '../utils/env.js';
 
-type NativeSignerModule = typeof import('../../../native/index.js');
+type NativeSignerModule = typeof import('../../../../native/index.js');
 
 // Native module state
 let nativeModule: NativeSignerModule | null = null;

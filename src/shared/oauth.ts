@@ -1,13 +1,47 @@
 /**
- * OAuth 2.0 Device Code Flow 实现
- * 职责：处理 OAuth 网络请求
+ * OAuth 2.0 Device Code Flow（共享实现）
+ *
+ * Web 端（Maker）与旧版 Open API MCP 共用同一套协议实现，差异通过依赖注入传入：
+ * - `getClientId` 每次请求都会重新调用，调用方可以按当前配置或状态解析。
+ * - `getEndpoints` 决定认证域名与二维码页面。
+ * - `onRequest` / `onResponse` 用于接入各自的日志实现。
+ *
+ * 本文件不得依赖 legacy/ 或 native/ 下的任何模块。
  */
 
-import { EnvConfig } from '../utils/env.js';
-import { getClientId } from '../network/nativeSigner.js';
-import { logger } from '../utils/logger.js';
-import type { MacToken } from '../types/index.js';
 import QRCode from 'qrcode';
+import type { MacToken } from './types.js';
+
+export interface OAuthEndpoints {
+  /** OAuth 认证主机名 */
+  authHost: string;
+  /** 二维码授权页面 URL 前缀 */
+  qrcodeBaseUrl: string;
+}
+
+export interface OAuthDeps {
+  /** 返回当前应使用的 Client ID；每次请求都会调用，禁止在调用方缓存成常量 */
+  getClientId: () => Promise<string>;
+  /** 返回指定环境的端点配置 */
+  getEndpoints: (environment: string) => OAuthEndpoints;
+  /** 请求发出前的回调，可异步 */
+  onRequest?: (
+    method: string,
+    url: string,
+    headers: Record<string, string>,
+    body: string
+  ) => void | Promise<void>;
+  /** 收到响应后的回调，可异步 */
+  onResponse?: (
+    method: string,
+    url: string,
+    status: number,
+    statusText: string,
+    body: unknown,
+    ok: boolean,
+    headers: Record<string, string>
+  ) => void | Promise<void>;
+}
 
 /**
  * Device Code Response
@@ -31,12 +65,13 @@ export interface PollOptions {
  * 请求 device code
  */
 export async function requestDeviceCode(
-  environment: string = 'production'
+  environment: string,
+  deps: OAuthDeps
 ): Promise<DeviceCodeData> {
-  const endpoints = EnvConfig.getEndpoints(environment);
+  const endpoints = deps.getEndpoints(environment);
 
-  // 从 native signer 或环境变量获取 Client ID
-  const clientId = await getClientId();
+  // 每次请求都重新解析 Client ID
+  const clientId = await deps.getClientId();
 
   const url = `https://${endpoints.authHost}/oauth2/v1/device/code`;
 
@@ -50,8 +85,7 @@ export async function requestDeviceCode(
     'Content-Type': 'application/x-www-form-urlencoded',
   };
 
-  // 记录请求日志
-  await logger.logRequest('POST', url, headers, params.toString());
+  await deps.onRequest?.('POST', url, headers, params.toString());
 
   const response = await fetch(url, {
     method: 'POST',
@@ -67,8 +101,7 @@ export async function requestDeviceCode(
     responseHeaders[key] = value;
   });
 
-  // 记录响应日志
-  await logger.logResponse(
+  await deps.onResponse?.(
     'POST',
     url,
     response.status,
@@ -98,8 +131,12 @@ export async function requestDeviceCode(
 /**
  * 生成授权 URL
  */
-export function generateAuthUrl(qrcodeUrl: string, environment: string = 'production'): string {
-  const endpoints = EnvConfig.getEndpoints(environment);
+export function generateAuthUrl(
+  qrcodeUrl: string,
+  environment: string,
+  deps: Pick<OAuthDeps, 'getEndpoints'>
+): string {
+  const endpoints = deps.getEndpoints(environment);
   return endpoints.qrcodeBaseUrl + encodeURIComponent(qrcodeUrl);
 }
 
@@ -157,13 +194,14 @@ export async function generateQRCodeBase64(
  */
 export async function pollForToken(
   deviceCode: string,
-  environment: string = 'production',
+  environment: string,
+  deps: OAuthDeps,
   options?: PollOptions
 ): Promise<MacToken> {
-  const endpoints = EnvConfig.getEndpoints(environment);
+  const endpoints = deps.getEndpoints(environment);
 
-  // 从 native signer 或环境变量获取 Client ID
-  const clientId = await getClientId();
+  // 每次轮询都重新解析 Client ID
+  const clientId = await deps.getClientId();
 
   const url = `https://${endpoints.authHost}/oauth2/v1/token`;
   const maxAttempts = options?.maxAttempts || 60;

@@ -8,7 +8,7 @@ const image = Buffer.from(
   'base64'
 );
 const nativeSign = jest.fn(() => 'native-signature');
-jest.mock('../../native/index.js', () => ({
+jest.mock('../../../native/index.js', () => ({
   computeTapSign: nativeSign,
   getClientId: () => 'native-client',
   getVersion: () => 'test',

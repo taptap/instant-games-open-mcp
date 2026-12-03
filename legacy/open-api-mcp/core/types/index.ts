@@ -4,31 +4,7 @@
 
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
 
-/**
- * MAC Token interface
- * Used for MAC (Message Authentication Code) Token authentication
- */
-export interface MacToken {
-  /** mac_key id, The key identifier */
-  kid: string;
-
-  /** Token type, such as "mac" */
-  token_type: string;
-
-  /** mac key */
-  mac_key: string;
-
-  /** mac algorithm name, such as "hmac-sha-1" */
-  mac_algorithm: string;
-
-  /**
-   * Preserve the full OAuth token payload from TapTap.
-   *
-   * Current MCP logic only requires the MAC fields above, but some agent/DC
-   * capabilities may also rely on extra token fields returned during OAuth.
-   */
-  [key: string]: unknown;
-}
+export type { MacToken } from '../../../../src/shared/types.js';
 
 // ============================================================================
 // Context Types - 已移至 context.ts

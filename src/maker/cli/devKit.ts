@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { EnvConfig } from '../../core/utils/env.js';
+import { EnvConfig } from '../../shared/env.js';
 import {
   getMakerEndpoints,
   getMakerEnvironment,

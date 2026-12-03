@@ -13,10 +13,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { type LogLevel, LOG_LEVEL_PRIORITY } from '../types/log.js';
+import { type LogLevel, LOG_LEVEL_PRIORITY } from './log.js';
 
 // 重新导出 LogLevel 供其他模块使用
-export type { LogLevel } from '../types/log.js';
+export type { LogLevel } from './log.js';
 
 /**
  * 日志配置

@@ -216,19 +216,19 @@ export TAPTAP_MCP_MAC_TOKEN='{"kid":"your_kid","token_type":"mac","mac_key":"you
 
 ## 2. Docker 部署
 
-Docker 部署文件已整理到 `docker/` 目录下，提供两种部署方式：
+Docker 部署文件已整理到 `legacy/docker/` 目录下，提供两种部署方式：
 
-| 方式         | 目录            | 用途                              |
-| ------------ | --------------- | --------------------------------- |
-| **npm 部署** | `docker/npm/`   | 从 npm 安装，测试线上版本（推荐） |
-| **本地构建** | `docker/local/` | 从本地代码构建，开发调试          |
+| 方式         | 目录                   | 用途                              |
+| ------------ | ---------------------- | --------------------------------- |
+| **npm 部署** | `legacy/docker/npm/`   | 从 npm 安装，测试线上版本（推荐） |
+| **本地构建** | `legacy/docker/local/` | 从本地代码构建，开发调试          |
 
 ### 2.1 快速开始
 
 #### 方式 1：使用 docker-compose（推荐）
 
 ```bash
-cd docker/npm
+cd legacy/docker/npm
 
 # RND 环境变量从项目根目录 .env 读取
 # 确保 .env 中配置了 TAPTAP_MCP_CLIENT_ID 和 TAPTAP_MCP_CLIENT_SECRET
@@ -249,7 +249,7 @@ docker-compose down
 #### 方式 2：使用单独运行脚本
 
 ```bash
-cd docker/npm
+cd legacy/docker/npm
 
 # Production 环境（使用 Native Signer，无需配置）
 ./run.sh -p 5003
@@ -266,7 +266,7 @@ export TAPTAP_MCP_CLIENT_SECRET=your_client_secret
 #### 方式 3：从本地代码构建
 
 ```bash
-cd docker/local
+cd legacy/docker/local
 
 # 先构建项目
 npm run build
@@ -310,7 +310,7 @@ npx -y @taptap/instant-games-open-mcp
 
 ```bash
 # docker-compose 方式
-cd docker/npm
+cd legacy/docker/npm
 docker-compose logs -f
 
 # 单独容器方式
@@ -342,7 +342,7 @@ curl http://localhost:5002/health
 
 ```bash
 # docker-compose 方式
-cd docker/npm
+cd legacy/docker/npm
 docker-compose down
 
 # 单独容器方式
@@ -354,7 +354,7 @@ docker stop taptap-mcp-npm-production taptap-mcp-npm-rnd
 当 npm 发布新版本后：
 
 ```bash
-cd docker/npm
+cd legacy/docker/npm
 
 # 方式 1: docker-compose
 docker-compose build --no-cache
@@ -364,7 +364,7 @@ docker-compose up -d
 ./run.sh --no-cache -p 5003
 ```
 
-详细 Docker 文档请参考: [docker/README.md](../docker/README.md)
+详细 Docker 文档请参考: [legacy/docker/README.md](../legacy/docker/README.md)
 
 ---
 
@@ -752,9 +752,9 @@ docker-compose down -v
 - [PATH_RESOLUTION.md](PATH_RESOLUTION.md) - 路径解析系统
 - [ARCHITECTURE.md](ARCHITECTURE.md) - 架构文档
 - [CI_CD.md](CI_CD.md) - CI/CD 流程
-- [docker/README.md](../docker/README.md) - Docker 部署文档
-- [docker/npm/](../docker/npm/) - npm 版本 Docker 部署
-- [docker/local/](../docker/local/) - 本地代码 Docker 部署
+- [legacy/docker/README.md](../legacy/docker/README.md) - Docker 部署文档
+- [legacy/docker/npm/](../legacy/docker/npm/) - npm 版本 Docker 部署
+- [legacy/docker/local/](../legacy/docker/local/) - 本地代码 Docker 部署
 
 ---
 

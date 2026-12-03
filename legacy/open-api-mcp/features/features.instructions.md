@@ -1,5 +1,5 @@
 ---
-applyTo: "src/features/**/*"
+applyTo: 'src/features/**/*'
 ---
 
 # Feature Modules - Specific Instructions
@@ -22,23 +22,27 @@ src/features/[featureName]/
 ## Critical Rules
 
 ### 1. Dependency Rules
+
 - ✅ CAN depend on: `../../core/*`, `../app/*`
 - ❌ CANNOT depend on: other business modules (e.g., leaderboard cannot import from h5Game)
 - Check: does this import violate module isolation?
 
 ### 2. Unified Format
+
 - All tools MUST use `ToolRegistration[]` format
 - Each tool MUST have `definition` + `handler` in same object
 - Handler signature: `async (args: T, context: HandlerContext) => Promise<string>`
 - Check: are tools using the unified format?
 
 ### 3. Context and Authentication
+
 - Use `context.macToken` for authentication (don't access ApiConfig directly)
 - Use `getEffectiveContext()` when handling private parameters
 - Never access `args._*` (private parameters) in business logic
 - Check: is context properly used?
 
 ### 4. App Info Retrieval
+
 - Import `ensureAppInfo` from `../app/api.js`
 - Always pass `context.projectPath` to get proper tenant isolation
 - Cache app info in context when possible
@@ -77,6 +81,7 @@ When reviewing changes in feature modules, check:
 ## Common Patterns in Features
 
 ### Tool Handler Pattern
+
 ```typescript
 handler: async (args: { param: string }, context) => {
   // 1. Validate input (if needed)
@@ -92,15 +97,13 @@ handler: async (args: { param: string }, context) => {
 
   // 4. Return user-friendly message
   return formatSuccessMessage(result);
-}
+};
 ```
 
 ### API Call Pattern
+
 ```typescript
-export async function someAPI(
-  params: SomeParams,
-  context: HandlerContext
-): Promise<ApiResponse> {
+export async function someAPI(params: SomeParams, context: HandlerContext): Promise<ApiResponse> {
   const client = new HttpClient();
   const appInfo = await ensureAppInfo(context.projectPath);
 
@@ -108,8 +111,8 @@ export async function someAPI(
     body: {
       developer_id: appInfo.developer_id,
       app_id: appInfo.app_id,
-      ...params
-    }
+      ...params,
+    },
   });
 }
 ```

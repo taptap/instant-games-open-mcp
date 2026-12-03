@@ -9,7 +9,7 @@
 import { generateCategoryDoc } from '../../core/utils/docHelpers.js';
 
 import { MULTIPLAYER_DOCUMENTATION } from './docs.js';
-import { VERSION } from '../../version.js';
+import { VERSION } from '../../../../src/version.js';
 
 // ============ 已删除的废弃函数 ============
 // 以下函数已删除，功能整合到核心工具中：

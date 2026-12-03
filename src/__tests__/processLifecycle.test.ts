@@ -5,7 +5,7 @@ import {
   installStdioErrorHandlers,
   isDisconnectedStdioError,
   shouldExitForParentDeath,
-} from '../core/utils/processLifecycle';
+} from '../shared/processLifecycle';
 
 describe('shared process lifecycle guards', () => {
   test('treats disconnected stdio stream errors as client shutdown', () => {

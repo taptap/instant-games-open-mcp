@@ -4,7 +4,7 @@ set -eu
 
 MODE="${1:-pack}"
 ROOT_DIR="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
-PLUGIN_DIR="$ROOT_DIR/packages/openclaw-dc-plugin"
+PLUGIN_DIR="$ROOT_DIR/legacy/openclaw-dc-plugin"
 CACHE_DIR="${TAPTAP_OPENCLAW_NPM_CACHE:-${TMPDIR:-/tmp}/taptap-openclaw-npm-cache}"
 
 if [ ! -d "$PLUGIN_DIR" ]; then

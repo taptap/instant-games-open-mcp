@@ -2,7 +2,7 @@
  * Maker JWT exchange and storage.
  */
 
-import type { MacToken } from '../../core/types/index.js';
+import type { MacToken } from '../../shared/types.js';
 import type { MakerJwt, MakerTapAuth } from '../types.js';
 import { loadJwt, loadTapAuth, saveJwt } from '../storage.js';
 import { getMakerWebUrl } from '../config.js';

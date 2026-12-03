@@ -5,7 +5,7 @@ import {
   installStdinExitHandler,
   installStdioErrorHandlers,
   type LifecycleLog,
-} from '../core/utils/processLifecycle.js';
+} from '../shared/processLifecycle.js';
 
 type ProxyWithCleanup = {
   cleanup: () => void;

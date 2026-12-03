@@ -10,7 +10,7 @@
 import * as path from 'node:path';
 import * as os from 'node:os';
 import process from 'node:process';
-import type { LogLevel } from '../types/log.js';
+import type { LogLevel } from './log.js';
 
 // ============================================================================
 // 类型定义

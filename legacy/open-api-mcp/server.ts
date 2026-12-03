@@ -65,7 +65,7 @@ import type {
 } from './core/types/index.js';
 import { ResolvedContext } from './core/types/context.js';
 import { EnvConfig, printDeprecationWarnings, getEnv } from './core/utils/env.js';
-import { VERSION } from './version.js';
+import { VERSION } from '../../src/version.js';
 
 // 导入新的认证错误处理模块
 import { createAuthError, generateOAuthGuidance, isAuthError } from './core/errors/authErrors.js';
