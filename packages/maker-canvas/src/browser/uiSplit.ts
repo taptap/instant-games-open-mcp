@@ -1,7 +1,10 @@
+import { createCanvasPollReads } from './pollReads.js';
+
 /** Conversation-owned UI slicing; the editor only mirrors the published manifest. */
 export function createCanvasUiSplitController(options: {
   current(): any;
   blocked?(): boolean;
+  paused?(): boolean;
   store: any;
   host: any;
   save(): Promise<boolean>;
@@ -12,7 +15,12 @@ export function createCanvasUiSplitController(options: {
   error(message: string): void;
 }) {
   let running: Promise<void> | undefined;
+  let queuedRefresh: Promise<void> | undefined;
+  let refreshing = false;
   let retryDocument: unknown;
+  const reads = createCanvasPollReads();
+  const stopped = new WeakSet<object>();
+  const starting = new WeakSet<object>();
   const readyByGroup = new WeakMap<object, { revision: unknown; paths: Set<string> }>();
   const needsSync = () => Boolean(retryDocument && retryDocument === options.current());
   function waitFor<T>(operation: Promise<T>, ms: number): Promise<T> {
@@ -24,6 +32,14 @@ export function createCanvasUiSplitController(options: {
   }
   const validName = (value: unknown): value is string =>
     typeof value === 'string' && /^[\p{L}\p{N}_-]{1,40}$/u.test(value);
+  const groups = (doc: any) =>
+    doc.nodes.filter(
+      (item: any) => item.type === 'section' && item.uiSplit && validName(item.uiSplit.name)
+    );
+  const needsPoll = () => {
+    const doc = options.current();
+    return Boolean(doc && groups(doc).some((group: any) => !stopped.has(group.uiSplit)));
+  };
   const labels: Record<string, string> = {
     remove_text: '去文字',
     recognize_elements: '识别 UI 元素',
@@ -32,6 +48,28 @@ export function createCanvasUiSplitController(options: {
     review: '待对话确认',
     done: '已完成',
   };
+  async function startChat(doc: any, group: any, nodeId: string) {
+    const run = group.uiSplit;
+    starting.add(run);
+    stopped.delete(run);
+    reads.reset('.ui-split/' + run.name + '.json');
+    try {
+      const result = await options.host.startUiSplit({
+        canvasId: doc.id,
+        nodeId,
+        name: run.name,
+        sourcePath: run.sourcePath,
+      });
+      if (result?.chatId && options.current() === doc) {
+        run.chatId = result.chatId;
+        options.changed();
+        options.render();
+        await options.save();
+      }
+    } finally {
+      starting.delete(run);
+    }
+  }
   async function start(nodeId: string, name: string) {
     if (!validName(name)) throw new Error('UI 切分名称无效。');
     const doc = options.current();
@@ -45,18 +83,7 @@ export function createCanvasUiSplitController(options: {
       return;
     }
     if (previous) {
-      const result = await options.host.startUiSplit({
-        canvasId: doc.id,
-        nodeId: node.id,
-        name,
-        sourcePath: previous.uiSplit.sourcePath,
-      });
-      if (result?.chatId && options.current() === doc) {
-        previous.uiSplit.chatId = result.chatId;
-        options.changed();
-        options.render();
-        await options.save();
-      }
+      await startChat(doc, previous, node.id);
       return;
     }
     options.remember();
@@ -74,22 +101,20 @@ export function createCanvasUiSplitController(options: {
     options.changed();
     options.render();
     if (!(await options.save())) throw new Error('请先保存画布再开始。');
-    const result = await options.host.startUiSplit({
-      canvasId: doc.id,
-      nodeId: node.id,
-      name,
-      sourcePath: node.assetPath,
-    });
-    if (options.current() !== doc) return;
-    if (result?.chatId) {
-      (group.uiSplit as any).chatId = result.chatId;
-      options.changed();
-      options.render();
-      await options.save();
-    }
+    if (options.current() === doc) await startChat(doc, group, node.id);
   }
-  function sync(tidyId?: string): Promise<void> {
-    if (running) return tidyId ? running.catch(() => undefined).then(() => sync(tidyId)) : running;
+  function sync(tidyId?: string, polling = false, retryMissing = Boolean(tidyId)): Promise<void> {
+    if (options.paused?.()) return Promise.resolve();
+    if (running) {
+      if (tidyId) return running.catch(() => undefined).then(() => sync(tidyId));
+      if (!retryMissing || refreshing) return running;
+      return (queuedRefresh ??= running
+        .catch(() => undefined)
+        .then(() => {
+          queuedRefresh = undefined;
+          return refresh();
+        }));
+    }
     const doc = options.current();
     if (!doc || !options.store.readUiSplitProgress) return Promise.resolve();
     if (options.blocked?.()) {
@@ -97,28 +122,33 @@ export function createCanvasUiSplitController(options: {
       return Promise.resolve();
     }
     if (!tidyId) retryDocument = undefined;
-    running = apply(doc, tidyId, Date.now() + 45000).finally(() => {
+    refreshing = retryMissing && !tidyId;
+    running = apply(doc, tidyId, polling, retryMissing, Date.now() + 45000).finally(() => {
       running = undefined;
+      refreshing = false;
     });
     return running;
   }
-  async function apply(doc: any, tidyId: string | undefined, deadline: number) {
+  const refresh = () => sync(undefined, false, true);
+  async function apply(
+    doc: any,
+    tidyId: string | undefined,
+    polling: boolean,
+    retryMissing: boolean,
+    deadline: number
+  ) {
     let edited = false;
     let layoutSaveFailed = false;
     try {
-      for (const group of doc.nodes.filter(
-        (item: any) =>
-          item.type === 'section' &&
-          item.uiSplit &&
-          validName(item.uiSplit.name) &&
-          (!tidyId || item.id === tidyId)
-      )) {
+      for (const group of groups(doc)) {
+        const run = group.uiSplit;
+        if ((tidyId && group.id !== tidyId) || (polling && stopped.has(run))) continue;
+        if (options.paused?.() || options.current() !== doc) break;
         const remaining = deadline - Date.now();
         if (remaining <= 0 || options.blocked?.()) {
           retryDocument = doc;
           break;
         }
-        const run = group.uiSplit;
         const live = () =>
           options.current() === doc && doc.nodes.includes(group) && group.uiSplit === run;
         const layoutKey = () =>
@@ -134,18 +164,27 @@ export function createCanvasUiSplitController(options: {
         let progress: any;
         try {
           progress = await waitFor(
-            options.store.readUiSplitProgress(run.name),
+            reads.read(
+              '.ui-split/' + run.name + '.json',
+              () => options.store.readUiSplitProgress(run.name),
+              { retryMissing }
+            ),
             Math.min(20000, remaining)
           );
         } catch (error: any) {
           if (!tidyId) {
-            if (error?.status !== 404) retryDocument = doc;
+            const inactive = !starting.has(run) && (run.phase === labels.done || !run.chatId);
+            if (error?.status === 404 && inactive) stopped.add(run);
+            else {
+              stopped.delete(run);
+              retryDocument = doc;
+            }
             continue;
           }
           if (error?.status === 404) throw new Error('No UI split results to arrange yet.');
           throw error;
         }
-        if (options.current() !== doc) return;
+        if (options.current() !== doc || options.paused?.()) return;
         if (!live()) continue;
         if (
           !progress ||
@@ -243,28 +282,35 @@ export function createCanvasUiSplitController(options: {
         }
         const queue = [...paths];
         const failed = new Set<string>();
+        const terminal = progress.phase === 'done' && !progress.error;
+        let retryMedia = false;
         let cursor = 0;
         await Promise.all(
           Array.from({ length: Math.min(4, queue.length) }, async () => {
-            while (cursor < queue.length && live() && !options.blocked?.()) {
-              const [path, refresh] = queue[cursor++];
+            while (cursor < queue.length && live() && !options.blocked?.() && !options.paused?.()) {
               const budget = Math.min(12000, deadline - Date.now());
               if (budget <= 0) break;
+              const [path, refresh] = queue[cursor++];
               try {
                 if (typeof options.store.prepareMedia === 'function') {
                   await waitFor(
-                    options.store.prepareMedia(path, refresh, Math.max(1, budget - 100)),
+                    reads.read(
+                      path,
+                      () => options.store.prepareMedia(path, refresh, Math.max(1, budget - 100)),
+                      { stopOnMissing: terminal, retryMissing }
+                    ),
                     budget
                   );
                 }
                 ready.add(path);
-              } catch {
+              } catch (error: any) {
                 failed.add(path);
+                if (!terminal || error?.status !== 404) retryMedia = true;
               }
             }
           })
         );
-        if (options.current() !== doc) return;
+        if (options.current() !== doc || options.paused?.()) return;
         if (!live()) continue;
         if (options.blocked?.() || (tidyId && layoutBefore !== layoutKey())) {
           retryDocument = doc;
@@ -502,8 +548,11 @@ export function createCanvasUiSplitController(options: {
           ? '待对话处理：' +
             (typeof progress.error === 'string' ? progress.error : '原请求尚未完成')
           : labels[progress.phase] || '等待对话开始';
-        if (missing) retryDocument = doc;
-        else run.revision = progress.revision;
+        const retry = retryMedia || cursor < queue.length;
+        if (retry) retryDocument = doc;
+        if (!missing) run.revision = progress.revision;
+        if (terminal && !retry) stopped.add(run);
+        else stopped.delete(run);
         if (JSON.stringify(doc) !== before) edited = true;
       }
     } finally {
@@ -668,5 +717,16 @@ export function createCanvasUiSplitController(options: {
         group.uiSplit.dismissed.push(node.mirror.key);
     }
   }
-  return { start, sync, needsSync, decorate, dismiss, actions, tidy, openEditor };
+  return {
+    start,
+    sync,
+    refresh,
+    needsSync,
+    needsPoll,
+    decorate,
+    dismiss,
+    actions,
+    tidy,
+    openEditor,
+  };
 }

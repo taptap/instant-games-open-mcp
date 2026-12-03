@@ -2,7 +2,8 @@ import { createCanvasUiSplitController } from '../../../../packages/maker-canvas
 
 function fixture(
   prepareMedia: (path: string) => Promise<unknown> = async () => undefined,
-  blocked: () => boolean = () => false
+  blocked: () => boolean = () => false,
+  paused: () => boolean = () => false
 ) {
   const group = {
     id: 'group',
@@ -28,6 +29,7 @@ function fixture(
       { key: 'cut', title: '去文字', path: 'assets/image/ui-split/inventory/cut.png' },
     ],
   };
+  const readUiSplitProgress = jest.fn(async (): Promise<unknown> => progress);
   const save = jest.fn(async () => true);
   const remember = jest.fn();
   const error = jest.fn();
@@ -35,7 +37,8 @@ function fixture(
   const controller = createCanvasUiSplitController({
     current: () => doc,
     blocked,
-    store: { readUiSplitProgress: async () => progress, prepareMedia },
+    paused,
+    store: { readUiSplitProgress, prepareMedia },
     host: {},
     save,
     changed: jest.fn(),
@@ -44,7 +47,7 @@ function fixture(
     createId: () => 'node-' + ++id,
     error,
   });
-  return { doc, group, progress, controller, save, remember, error };
+  return { doc, group, progress, controller, save, remember, error, readUiSplitProgress };
 }
 
 test('UI slicing sync keeps moved and dismissed results and does not write unchanged progress', async () => {
@@ -132,23 +135,29 @@ test('a stalled file cannot hold other results or a queued tidy; late completion
 });
 
 test('a missing replacement keeps the existing card and retries without moving it', async () => {
-  let available = false;
-  const { controller, doc, progress } = fixture(async (path) => {
-    if (path.endsWith('replacement.png') && !available)
-      throw Object.assign(new Error('not found'), { status: 404 });
-  });
-  await controller.sync();
-  const card = doc.nodes.find((node: any) => node.mirror?.key === 'cut');
-  const oldPath = card.assetPath;
-  card.x = 900;
-  progress.artifacts[1].path = 'assets/image/ui-split/inventory/replacement.png';
-  await controller.sync();
-  expect(card.assetPath).toBe(oldPath);
-  expect(controller.needsSync()).toBe(true);
-  available = true;
-  await controller.sync();
-  expect(card).toMatchObject({ x: 900, assetPath: progress.artifacts[1].path });
-  expect(controller.needsSync()).toBe(false);
+  jest.useFakeTimers();
+  try {
+    let available = false;
+    const { controller, doc, progress } = fixture(async (path) => {
+      if (path.endsWith('replacement.png') && !available)
+        throw Object.assign(new Error('not found'), { status: 404 });
+    });
+    await controller.sync();
+    const card = doc.nodes.find((node: any) => node.mirror?.key === 'cut');
+    const oldPath = card.assetPath;
+    card.x = 900;
+    progress.artifacts[1].path = 'assets/image/ui-split/inventory/replacement.png';
+    await controller.sync();
+    expect(card.assetPath).toBe(oldPath);
+    expect(controller.needsSync()).toBe(true);
+    available = true;
+    jest.setSystemTime(Date.now() + 10000);
+    await controller.sync();
+    expect(card).toMatchObject({ x: 900, assetPath: progress.artifacts[1].path });
+    expect(controller.needsSync()).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test.each(['delete', 'drag'])(
@@ -240,4 +249,102 @@ test('UI slicing leaves a full canvas unchanged until a card slot is available',
   expect(doc.nodes).toHaveLength(400);
   expect(original).toHaveProperty('sectionId', group.id);
   expect(save).toHaveBeenCalledTimes(1);
+});
+
+test.each([404, 503, undefined])(
+  'UI progress backs off after %s and resumes only when visible',
+  async (status) => {
+    jest.useFakeTimers();
+    try {
+      let hidden = false;
+      const { group, controller, readUiSplitProgress } = fixture(
+        undefined,
+        undefined,
+        () => hidden
+      );
+      Object.assign(group.uiSplit, { chatId: 'chat' });
+      readUiSplitProgress.mockRejectedValue(Object.assign(new Error('read failed'), { status }));
+      await controller.sync(undefined, true);
+      for (const delay of [10000, 20000, 40000, 60000, 60000]) {
+        const calls = readUiSplitProgress.mock.calls.length;
+        jest.setSystemTime(Date.now() + delay - 1);
+        await controller.sync();
+        expect(readUiSplitProgress).toHaveBeenCalledTimes(calls);
+        hidden = true;
+        jest.setSystemTime(Date.now() + 1);
+        await controller.sync(undefined, true);
+        expect(readUiSplitProgress).toHaveBeenCalledTimes(calls);
+        hidden = false;
+        await controller.sync(undefined, true);
+        expect(readUiSplitProgress).toHaveBeenCalledTimes(calls + 1);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+);
+
+test.each([undefined, '已完成'])(
+  'UI progress stops on a 404 for a missing or finished task (%s)',
+  async (phase) => {
+    const { group, controller, readUiSplitProgress } = fixture();
+    Object.assign(group.uiSplit, { phase, chatId: phase ? 'chat' : undefined });
+    readUiSplitProgress.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
+    await controller.sync(undefined, true);
+    expect(controller.needsPoll()).toBe(false);
+    await controller.sync(undefined, true);
+    expect(readUiSplitProgress).toHaveBeenCalledTimes(1);
+  }
+);
+
+test('a timed-out UI manifest read stays single-flight until the underlying request settles', async () => {
+  jest.useFakeTimers();
+  try {
+    const { group, controller, readUiSplitProgress, progress } = fixture();
+    Object.assign(group.uiSplit, { chatId: 'chat' });
+    let resolve!: (value: unknown) => void;
+    readUiSplitProgress.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      })
+    );
+    const first = controller.sync();
+    expect(controller.sync()).toBe(first);
+    await jest.advanceTimersByTimeAsync(20000);
+    await first;
+    const retry = controller.sync();
+    await jest.advanceTimersByTimeAsync(20000);
+    await retry;
+    expect(readUiSplitProgress).toHaveBeenCalledTimes(1);
+    resolve(progress);
+    await jest.advanceTimersByTimeAsync(0);
+    await controller.sync();
+    expect(readUiSplitProgress).toHaveBeenCalledTimes(2);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('host UI sync recovers a finished manifest and its late asset after polling stops', async () => {
+  const notFound = Object.assign(new Error('not found'), { status: 404 });
+  const prepareMedia = jest.fn(async (_path: string): Promise<void> => undefined);
+  const { group, progress, doc, controller, readUiSplitProgress } = fixture(prepareMedia);
+  Object.assign(group.uiSplit, { phase: '已完成' });
+  progress.phase = 'done';
+  readUiSplitProgress.mockRejectedValueOnce(notFound);
+  await controller.sync(undefined, true);
+  expect(controller.needsPoll()).toBe(false);
+
+  prepareMedia.mockImplementation(async (path) => {
+    if (path.endsWith('/cut.png')) throw notFound;
+  });
+  await controller.refresh();
+  expect(readUiSplitProgress).toHaveBeenCalledTimes(2);
+  expect(controller.needsPoll()).toBe(false);
+  expect(doc.nodes.some((node: any) => node.mirror?.key === 'cut')).toBe(false);
+
+  prepareMedia.mockResolvedValue(undefined);
+  await controller.refresh();
+  expect(doc.nodes.some((node: any) => node.mirror?.key === 'cut')).toBe(true);
+  expect(controller.needsPoll()).toBe(false);
 });

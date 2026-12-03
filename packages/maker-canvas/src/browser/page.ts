@@ -2,6 +2,7 @@ import { installWebToolbarDrag } from './webToolbar.js';
 import { createCanvasReferenceImages } from './referenceImages.js';
 import { canvasMediaSources, refreshCanvasMedia } from './mediaVersions.js';
 import { createCanvasUiSplitController } from './uiSplit.js';
+import { createCanvasPollReads } from './pollReads.js';
 import { canvasCapabilityReason, canvasFeatureEnabled } from './capabilities.js';
 import { canvasSupportsPlatform, validateCanvasPlatforms } from '../contracts/platform.js';
 import { installCanvasPolyfills } from './polyfills.js';
@@ -2149,8 +2150,11 @@ function applySpriteGenPatches(source: string): string {
   patch(
     '  function decorateWebCards() {',
     [
+      createCanvasPollReads.toString(),
       // var: render() and loadCanvasDocument can reach these before a let/const line would run.
-      '  var spriteStatus = new Map(); var spriteFiles = new Map(); var spriteSeen = new Map(); var spriteRuns = new Map(); var spriteTimer = 0; var canvasPanelHidden = false; var spriteTidy = new Set(); var spritePass = new Map();',
+      '  var spriteReads = createCanvasPollReads(); var spriteStopped = new Map(); var spriteStarting = new Set();',
+      '  function canvasPollVisible() { return !canvasPanelHidden && !document.hidden; }',
+      '  var spriteStatus = new Map(); var spriteFiles = new Map(); var spriteSeen = new Map(); var spriteRuns = new Map(); var spriteTimer = 0; var canvasPanelHidden = false; var spriteTidy = new Set();',
       // 重新整理: one undo step, then a forced sync that rebuilds lines and layout (applySpriteMirror tidy).
       '  function tidySpriteSection(id) {',
       "    const section = documentState && documentState.nodes.find(function (node) { return node.id === id && node.type === 'section' && node.spriteGen; });",
@@ -2160,20 +2164,23 @@ function applySpriteGenPatches(source: string): string {
       '  }',
       "  function spriteSyncEnabled() { return canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && typeof store.readProjectJson === 'function'; }",
       "  function spriteSections() { return documentState ? documentState.nodes.filter(function (node) { return node.type === 'section' && node.spriteGen && isCanvasSpriteName(node.spriteGen.name); }) : []; }",
-      '  async function readSpriteJson(path) {',
-      '    try { return { value: await store.readProjectJson(path) }; }',
+      '  async function readSpriteJson(path, readOptions) {',
+      '    try { return { value: await spriteReads.read(path, function () { return store.readProjectJson(path); }, readOptions) }; }',
       '    catch (caught) { return caught && caught.status === 404 ? { missing: true } : { error: caught }; }',
       '  }',
-      '  async function matchSpriteReady(readyPath, candidates) {',
+      '  async function matchSpriteReady(readyPath, candidates, active, readOptions, refresh) {',
       // ready.png has no card of its own once merged, so read it here (fresh: it changes on selection).
-      '    if (!candidates.length) return undefined;',
-      '    if (store.prepareMedia) { try { await store.prepareMedia(readyPath, true); } catch (caught) { return undefined; } }',
+      '    if (!active() || !candidates.length) return undefined;',
+      '    if (store.prepareMedia && (refresh || !store.mediaUrl(readyPath))) { try { await spriteReads.read(readyPath, function () { return store.prepareMedia(readyPath, true); }, readOptions); } catch (caught) { return undefined; } }',
+      '    if (!active()) return undefined;',
       '    const readyUrl = store.mediaUrl(readyPath); if (!readyUrl) return undefined;',
       '    try {',
-      '      const ready = await (await fetch(readyUrl)).blob(); let bytes = null;',
+      '      const readBlob = function (url) { return spriteReads.read(url, async function () { const response = await fetch(url); if (!response.ok) throw Object.assign(new Error("Reading sprite media failed"), { status: response.status }); return response.blob(); }, readOptions); };',
+      '      const ready = await readBlob(readyUrl); let bytes = null;',
       '      for (const path of candidates) {',
+      '        if (!active()) return undefined;',
       '        const url = store.mediaUrl(path); if (!url) continue;',
-      '        const blob = await (await fetch(url)).blob(); if (blob.size !== ready.size) continue;',
+      '        const blob = await readBlob(url); if (blob.size !== ready.size) continue;',
       '        bytes = bytes || new Uint8Array(await ready.arrayBuffer()); const other = new Uint8Array(await blob.arrayBuffer());',
       '        let same = true; for (let index = 0; index < bytes.length; index++) if (bytes[index] !== other[index]) { same = false; break; }',
       '        if (same) return path;',
@@ -2183,37 +2190,64 @@ function applySpriteGenPatches(source: string): string {
       '  }',
       '  function spriteDocKey(doc, sectionId) {',
       '    const section = doc.nodes.find(function (node) { return node.id === sectionId; });',
-      '    return JSON.stringify([section && section.spriteGen && section.spriteGen.dismissed, doc.nodes.filter(function (node) { return node.mirror && node.sectionId === sectionId; }).map(function (node) { return [node.mirror.key, node.assetPath]; })]);',
+      '    return JSON.stringify([section && section.spriteGen && section.spriteGen.chatId, section && section.spriteGen && section.spriteGen.dismissed, doc.nodes.filter(function (node) { return node.mirror && node.sectionId === sectionId; }).map(function (node) { return [node.mirror.key, node.assetPath]; })]);',
       '  }',
-      '  async function syncSpriteOnce(sectionId, force, isCurrent) {',
+      '  async function syncSpriteOnce(sectionId, force) {',
       '    const doc = documentState;',
       "    const section = doc && doc.nodes.find(function (node) { return node.id === sectionId && node.type === 'section' && node.spriteGen; });",
       '    if (!section || !isCanvasSpriteName(section.spriteGen.name)) return;',
-      "    const name = section.spriteGen.name; const output = 'assets/sprites/' + name + '/';",
-      "    const progress = await readSpriteJson('.build/sprite-gen/' + name + '/_progress.json');",
-      "    const sprite = await readSpriteJson(output + 'sprite.json');",
-      '    const sheets = Object.create(null); let sheetsMissing = false;',
-      "    for (const id of canvasSpriteSheetIds(progress.value, sprite.value)) { const sheet = await readSpriteJson(output + id + '/spritesheet.json'); if (sheet.value !== undefined) { sheets[id] = sheet.value; const pages = sheet.value && sheet.value.meta && sheet.value.meta.relatedMultiPacks; if (Array.isArray(pages)) for (const page of pages.slice(0, 31)) { if (typeof page !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,80}\\.json$/.test(page)) { sheetsMissing = true; continue; } const part = await readSpriteJson(output + id + '/' + page); sheets[id + '/' + page] = part.value; if (part.value === undefined) sheetsMissing = true; } } else sheetsMissing = true; }",
-      "    const signature = JSON.stringify([progress.missing ? 404 : progress.error ? 'error' : progress.value, sprite.value === undefined ? null : sprite.value, sheets]);",
+      "    const name = section.spriteGen.name; const output = 'assets/sprites/' + name + '/'; const base = '.build/sprite-gen/' + name + '/';",
+      '    const active = function () { return canvasPollVisible() && documentState && documentState.id === doc.id; };',
+      '    if (!active()) return;',
+      "    const progress = await readSpriteJson(base + '_progress.json', { retryMissing: force });",
+      '    if (!active()) return;',
+      '    const noChat = !section.spriteGen.chatId && !spriteStarting.has(sectionId);',
+      "    const terminal = (progress.missing && noChat) || (progress.value && progress.value.schema_version === 3 && progress.value.context && progress.value.state === 'done');",
+      '    const readOptions = { stopOnMissing: terminal, retryMissing: force };',
+      '    let retry = Boolean(progress.error || (progress.missing && !terminal));',
+      '    async function readOutput(path) {',
+      '      const result = await readSpriteJson(path, readOptions);',
+      '      if (result.error || (result.missing && !terminal)) retry = true;',
+      '      return result.value;',
+      '    }',
+      "    const sprite = await readOutput(output + 'sprite.json');",
+      '    const sheets = Object.create(null);',
+      '    for (const id of canvasSpriteSheetIds(progress.value, sprite)) {',
+      '      if (!active()) return;',
+      "      const sheet = await readOutput(output + id + '/spritesheet.json'); if (sheet === undefined) continue;",
+      '      sheets[id] = sheet;',
+      '      const pages = sheet && sheet.meta && sheet.meta.relatedMultiPacks;',
+      '      if (!Array.isArray(pages)) continue;',
+      '      for (const page of pages.slice(0, 31)) {',
+      '        if (!active()) return;',
+      "        if (typeof page !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,80}\\.json$/.test(page)) continue;",
+      "        sheets[id + '/' + page] = await readOutput(output + id + '/' + page);",
+      '      }',
+      '    }',
+      '    if (!active()) return;',
+      "    const signature = JSON.stringify([progress.missing ? 404 : progress.error ? 'error' : progress.value, sprite, sheets]);",
       '    const filesChanged = signature !== spriteFiles.get(sectionId);',
-      "    if (!force && signature + '\\n' + spriteDocKey(doc, sectionId) === spriteSeen.get(sectionId)) return;",
-      '    const input = { name: name, progress: progress.value, progressError: Boolean(progress.error), sprite: sprite.value, sheets: sheets, dismissed: section.spriteGen.dismissed };',
+      "    if (!retry && !force && signature + '\\n' + spriteDocKey(doc, sectionId) === spriteSeen.get(sectionId)) { if (terminal) spriteStopped.set(sectionId, spriteDocKey(doc, sectionId)); return; }",
+      '    const input = { name: name, progress: progress.value, progressError: Boolean(progress.error), sprite: sprite, sheets: sheets, dismissed: section.spriteGen.dismissed };',
       '    const missing = [];',
       // Cards only appear once the host can serve their file; known files re-read after a change.
-      '    for (const card of reconcileSpriteMirror(input).cards) {',
+      '    const cards = reconcileSpriteMirror(input).cards;',
+      '    for (const card of cards) {',
       '      if (!store.prepareMedia) continue;',
       '      for (const path of (card.frameSetInfo && card.frameSetInfo.atlasPaths || [card.assetPath])) {',
+      '        if (!active()) return;',
       '        if (media[path] && !missingMedia.has(path) && !filesChanged && !force) continue;',
-      '        try { await store.prepareMedia(path, Boolean(media[path])); media[path] = store.mediaUrl(path); if (!media[path]) missing.push(path); else missingMedia.delete(path); }',
-      '        catch (caught) { missing.push(path); }',
+      '        try { await spriteReads.read(path, function () { return store.prepareMedia(path, Boolean(media[path])); }, readOptions); media[path] = store.mediaUrl(path); if (!media[path]) missing.push(path); else missingMedia.delete(path); }',
+      '        catch (caught) { missing.push(path); if (!terminal || !caught || caught.status !== 404) retry = true; }',
       '      }',
       '    }',
       '    missing.forEach(function (path) { missingMedia.add(path); });',
       // sprite-gen copies the chosen viewpoint onto ready.png; find it by bytes to draw 候选 → 主参考图.
-      "    input.readyFrom = await matchSpriteReady('.build/sprite-gen/' + name + '/_gen_images/ready.png', reconcileSpriteMirror(input).cards.filter(function (card) { return card.key.indexOf('viewpoint:') === 0; }).map(function (card) { return card.assetPath; }));",
+      "    const readyPath = base + '_gen_images/ready.png';",
+      "    input.readyFrom = missing.includes(readyPath) ? undefined : await matchSpriteReady(readyPath, cards.filter(function (card) { return card.key.indexOf('viewpoint:') === 0; }).map(function (card) { return card.assetPath; }), active, readOptions, (filesChanged || force) && !cards.some(function (card) { return card.assetPath === readyPath; }));",
       '    const current = documentState;',
       // A drag or canvas switch wins; spriteSeen stays stale so the next sync applies it.
-      '    if (!current || current.id !== doc.id || drag || canvasOpening || (isCurrent && !isCurrent())) return;',
+      '    if (!active() || drag || canvasOpening) return;',
       "    const live = current.nodes.find(function (node) { return node.id === sectionId && node.type === 'section' && node.spriteGen && node.spriteGen.name === name; });",
       '    if (!live) return;',
       // Cards already on the canvas stay when their file goes missing and show 素材丢失.
@@ -2222,41 +2256,40 @@ function applySpriteGenPatches(source: string): string {
       '    const tidy = spriteTidy.delete(sectionId);',
       '    const edited = applySpriteMirror(current, sectionId, plan, function () { return crypto.randomUUID(); }, { tidy: tidy });',
       '    current.nodes.forEach(function (node) { if (node.mirror && node.sectionId === sectionId && node.assetPath) media[node.assetPath] = store.mediaUrl(node.assetPath); });',
-      "    spriteStatus.set(sectionId, plan.stage); spriteFiles.set(sectionId, signature); if (missing.length || sheetsMissing) spriteSeen.delete(sectionId); else spriteSeen.set(sectionId, signature + '\\n' + spriteDocKey(current, sectionId));",
+      "    spriteStatus.set(sectionId, plan.stage); spriteFiles.set(sectionId, signature); if (retry) spriteSeen.delete(sectionId); else spriteSeen.set(sectionId, signature + '\\n' + spriteDocKey(current, sectionId));",
+      '    if (terminal && !retry) spriteStopped.set(sectionId, spriteDocKey(current, sectionId)); else spriteStopped.delete(sectionId);',
       '    if (edited) markDirty();',
       '    render(true, edited ? sectionId : undefined);',
       '  }',
       // Single flight per group; a request during a run queues one more pass.
       '  function syncSpriteSection(sectionId, force) {',
+      '    if (!canvasPollVisible()) return Promise.resolve();',
       '    const running = spriteRuns.get(sectionId);',
-      '    if (running) { running.again = true; running.force = running.force || force; return running.promise; }',
+      '    if (running) { if (force) { running.again = true; running.force = true; } return running.promise; }',
       '    const run = { again: false, force: force, promise: null };',
       '    spriteRuns.set(sectionId, run);',
-      // A read that never settles (e.g. after sleep or a network drop) must not freeze this group:
-      // after 45 s the pass is abandoned (its late result is ignored) and the next poll retries.
       '    run.promise = (async function () {',
-      '      try { do { const pass = run.force; run.again = false; run.force = false; const token = {}; spritePass.set(sectionId, token); let timer = 0;',
-      '        const timedOut = await Promise.race([syncSpriteOnce(sectionId, pass, function () { return spritePass.get(sectionId) === token; }).then(function () { return false; }), new Promise(function (resolve) { timer = setTimeout(function () { resolve(true); }, 45000); })]);',
-      '        clearTimeout(timer); if (timedOut) { spritePass.delete(sectionId); spriteSeen.delete(sectionId); }',
-      '      } while (run.again); }',
+      '      try { do { const pass = run.force; run.again = false; run.force = false;',
+      '        await syncSpriteOnce(sectionId, pass);',
+      '      } while (run.again && canvasPollVisible()); }',
       "      catch (caught) { setError((caught && caught.message) || '同步精灵进度失败。'); }",
       '      finally { spriteRuns.delete(sectionId); }',
       '    })();',
       '    return run.promise;',
       '  }',
+      '  function spriteNeedsPoll(section) { return spriteStopped.get(section.id) !== spriteDocKey(documentState, section.id); }',
       '  function syncAllSprites(force) {',
-      '    clearTimeout(spriteTimer); spriteTimer = 0;',
-      '    if (!spriteSyncEnabled()) return Promise.resolve();',
-      '    return Promise.all(spriteSections().map(function (section) { return syncSpriteSection(section.id, force); })).then(function () { scheduleSpritePoll(); });',
+      '    if (!spriteSyncEnabled() || !canvasPollVisible()) return Promise.resolve();',
+      '    const running = spriteSections().filter(function (section) { return force || spriteNeedsPoll(section); }).map(function (section) { return syncSpriteSection(section.id, force); });',
+      '    scheduleSpritePoll();',
+      '    return Promise.all(running);',
       '  }',
       // Polls only while visible and some sprite group is not done.
       '  function scheduleSpritePoll() {',
-      '    clearTimeout(spriteTimer); spriteTimer = 0;',
-      "    if (!spriteSyncEnabled() || canvasPanelHidden || document.visibilityState !== 'visible') return;",
-      '    if (!spriteSections().some(function (section) { const stage = spriteStatus.get(section.id); return !stage || !stage.done || !spriteSeen.has(section.id); })) return;',
+      '    if (spriteTimer || !spriteSyncEnabled() || !canvasPollVisible() || !spriteSections().some(spriteNeedsPoll)) return;',
       '    spriteTimer = setTimeout(function () { spriteTimer = 0; void syncAllSprites(false); }, 10000);',
       '  }',
-      "  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { if (!canvasPanelHidden) void syncAllSprites(false); } else { clearTimeout(spriteTimer); spriteTimer = 0; } });",
+      "  document.addEventListener('visibilitychange', function () { if (document.hidden) { clearTimeout(spriteTimer); spriteTimer = 0; } });",
       // Waking from sleep or regaining the network: catch up now rather than on the next poll.
       "  window.addEventListener('online', function () { void syncAllSprites(false); });",
       '  function refreshSpriteHeaders() {',
@@ -2295,13 +2328,15 @@ function applySpriteGenPatches(source: string): string {
       "    if (!source) return '精灵分组的来源图片已删除，请重新选择图片。';",
       // The host resolves once the new chat exists (the user may still be picking an agent), so
       // the dialog closes right away and the chat id lands on the group later.
-      '    void Promise.resolve(host.startSpriteGen({ canvasId: canvasId, nodeId: source.id, spriteName: name, spriteType: section.spriteGen.type, sourcePath: source.assetPath })).then(function (started) {',
+      '    spriteStarting.add(section.id); spriteStopped.delete(section.id);',
+      "    spriteReads.reset('.build/sprite-gen/' + name + '/_progress.json');",
+      '    void Promise.resolve().then(function () { return host.startSpriteGen({ canvasId: canvasId, nodeId: source.id, spriteName: name, spriteType: section.spriteGen.type, sourcePath: source.assetPath }); }).then(function (started) {',
       // The chat id is a host handle (no undo entry); keep the latest run's chat on the group.
       "      const chatId = started && typeof started.chatId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(started.chatId) ? started.chatId : '';",
       '      const live = documentState && documentState.id === canvasId && documentState.nodes.find(function (item) { return item.id === section.id && item.spriteGen; });',
       '      if (chatId && live && live.spriteGen.chatId !== chatId) { live.spriteGen.chatId = chatId; markDirty(); render(); }',
-      "    }, function (caught) { setError((caught && caught.message) || '未能打开精灵对话。'); });",
-      '    void syncSpriteSection(section.id, true).then(scheduleSpritePoll);',
+      "    }, function (caught) { setError((caught && caught.message) || '未能打开精灵对话。'); }).finally(function () { spriteStarting.delete(section.id); });",
+      '    void syncSpriteSection(section.id, true); scheduleSpritePoll();',
       '    return undefined;',
       '  }',
       '  function decorateWebCards() {',
@@ -2390,11 +2425,11 @@ function applySpriteGenPatches(source: string): string {
       '    syncSprites: function () { return syncAllSprites(true); },\n' +
       // Host panel closed/opened (the iframe is only hidden with CSS, so document.hidden stays false):
       // pause polling, animation frames and playing videos; catch up on reopen.
-      '    setPanelVisible: function (visible) { const hidden = !visible; if (hidden === canvasPanelHidden) return; canvasPanelHidden = hidden; animationCards.setPaused(hidden); if (hidden) { clearTimeout(spriteTimer); spriteTimer = 0; world.querySelectorAll("video").forEach(function (video) { video.pause(); }); } else void syncAllSprites(false); },\n    execute: automation.execute,\n'
+      '    setPanelVisible: function (visible) { const hidden = !visible; if (hidden === canvasPanelHidden) return; canvasPanelHidden = hidden; animationCards.setPaused(hidden); if (hidden) { clearTimeout(spriteTimer); spriteTimer = 0; stopUiSplitPoll(); world.querySelectorAll("video").forEach(function (video) { video.pause(); }); } else void syncAllSprites(false); },\n    execute: automation.execute,\n'
   );
   patch(
     '    void persistActiveCanvas(id).catch(function (caught) { if (opening === token) setError(caught.message); });\n    render();',
-    '    void persistActiveCanvas(id).catch(function (caught) { if (opening === token) setError(caught.message); });\n    render();\n    spriteStatus.clear(); spriteFiles.clear(); spriteSeen.clear(); void syncAllSprites(true);'
+    '    void persistActiveCanvas(id).catch(function (caught) { if (opening === token) setError(caught.message); });\n    render();\n    spriteStatus.clear(); spriteFiles.clear(); spriteSeen.clear(); spriteStopped.clear(); void syncAllSprites(true);'
   );
   // Undo/redo can restore a document from before a sync; re-check so mirrors come back.
   patch(
@@ -4969,14 +5004,24 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     '    syncSprites: function () { return syncAllSprites(true); },',
-    '    syncSprites: function () { return Promise.all([syncAllSprites(true), uiSplitController ? uiSplitController.sync() : Promise.resolve()]); },'
+    '    syncSprites: function () { return syncCanvasMirrors(); },'
   );
   page = replaceCanvasPageText(
     page,
     '  function decorateWebCards() {',
     [
       createCanvasUiSplitController.toString(),
-      '  var uiSplitController;',
+      '  var uiSplitController; var uiSplitTimer = 0; var canvasMirrorRefreshPending = false;',
+      '  function syncCanvasMirrors() {',
+      '    canvasMirrorRefreshPending = !canvasPollVisible();',
+      '    if (canvasMirrorRefreshPending) return Promise.resolve();',
+      '    return Promise.all([syncAllSprites(true), uiSplitSync(true)]).finally(function () { if (!canvasPollVisible()) canvasMirrorRefreshPending = true; });',
+      '  }',
+      '  function resumeCanvasMirrorPolls() {',
+      '    if (!canvasPollVisible()) return;',
+      '    if (canvasMirrorRefreshPending) { void syncCanvasMirrors(); return; }',
+      '    void syncAllSprites(false); void uiSplitSync();',
+      '  }',
       '  function uiSplitSectionEntries(node) {',
       '    if (!uiSplitController || !node || !node.uiSplit) return [];',
       '    var state = uiSplitController.actions(node);',
@@ -4987,9 +5032,14 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    return entries;',
       '  }',
       '  function renderUiSplit() { if (documentState) documentState.nodes.forEach(function (node) { if (node.mirror && node.mirror.source === "ui-split" && node.assetPath) media[node.assetPath] = store.mediaUrl(node.assetPath); }); render(); }',
-      '  function uiSplitSync() { if (!canvasWeb || host.readOnly || !store.readUiSplitProgress) return Promise.resolve(); if (!uiSplitController) uiSplitController = createCanvasUiSplitController({ current: function () { return documentState; }, blocked: function () { return Boolean(drag || canvasOpening); }, store: store, host: host, save: flush, changed: markDirty, render: renderUiSplit, remember: remember, createId: function () { return crypto.randomUUID(); }, error: setError }); return uiSplitController.sync().catch(function (error) { setError(error.message); }); }',
-      '  setInterval(function () { if (!canvasPanelHidden && document.visibilityState === "visible" && documentState && ((uiSplitController && uiSplitController.needsSync()) || documentState.nodes.some(function (node) { return node.uiSplit; }))) void uiSplitSync(); }, 10000);',
-      '  window.addEventListener("online", function () { if (!canvasPanelHidden && document.visibilityState === "visible") void uiSplitSync(); });',
+      '  function uiSplitSync(force) { if (!canvasWeb || host.readOnly || !store.readUiSplitProgress) return Promise.resolve(); if (!uiSplitController) uiSplitController = createCanvasUiSplitController({ current: function () { return documentState; }, blocked: function () { return Boolean(drag || canvasOpening); }, paused: function () { return !canvasPollVisible(); }, store: store, host: host, save: flush, changed: markDirty, render: renderUiSplit, remember: remember, createId: function () { return crypto.randomUUID(); }, error: setError }); return (force ? uiSplitController.refresh() : uiSplitController.sync(undefined, true)).catch(function (error) { setError(error.message); }).finally(scheduleUiSplitPoll); }',
+      '  function stopUiSplitPoll() { clearTimeout(uiSplitTimer); uiSplitTimer = 0; }',
+      '  function scheduleUiSplitPoll() {',
+      '    stopUiSplitPoll();',
+      '    if (canvasPollVisible() && uiSplitController.needsPoll()) uiSplitTimer = setTimeout(uiSplitSync, 10000);',
+      '  }',
+      '  document.addEventListener("visibilitychange", function () { if (canvasPollVisible()) resumeCanvasMirrorPolls(); else stopUiSplitPoll(); });',
+      '  window.addEventListener("online", function () { if (canvasPollVisible()) void uiSplitSync(); });',
       '  function decorateWebCards() {',
       '    if (uiSplitController) uiSplitController.decorate(world);',
     ].join('\n')
@@ -5002,7 +5052,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       "    openCanvasSpriteGenDialog({ uiSplit: true, defaultName: 'ui_' + Date.now(), start: async function (input) {",
       '      if (!uiSplitController) await uiSplitSync();',
       "      if (!uiSplitController) return '当前无法开始 UI 切分。';",
-      '      await uiSplitController.start(node.id, input.name);',
+      '      try { await uiSplitController.start(node.id, input.name); } finally { void uiSplitSync(); }',
       '    } });',
       '  }',
       '  function openSpriteGen(node) {',
@@ -5020,8 +5070,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   );
   page = replaceCanvasPageText(
     page,
-    '    spriteStatus.clear(); spriteFiles.clear(); spriteSeen.clear(); void syncAllSprites(true);',
-    '    spriteStatus.clear(); spriteFiles.clear(); spriteSeen.clear(); void syncAllSprites(true); setTimeout(uiSplitSync, 0);'
+    '    spriteStatus.clear(); spriteFiles.clear(); spriteSeen.clear(); spriteStopped.clear(); void syncAllSprites(true);',
+    '    spriteStatus.clear(); spriteFiles.clear(); spriteSeen.clear(); spriteStopped.clear(); void syncAllSprites(true); setTimeout(uiSplitSync, 0);'
   );
   page = replaceCanvasPageText(
     page,
@@ -5173,7 +5223,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     'else void syncAllSprites(false);',
-    'else { void syncAllSprites(false); void reconcileCanvasFile(); }'
+    'else { resumeCanvasMirrorPolls(); void reconcileCanvasFile(); }'
   );
   page = replaceCanvasPageText(
     page,

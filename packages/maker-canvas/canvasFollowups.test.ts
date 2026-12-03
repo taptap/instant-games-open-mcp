@@ -304,7 +304,7 @@ test('ui split header follows the sprite cluster and keeps the editor out of it'
 test('Web canvas syncs existing UI splits even when starting new runs is disabled', async () => {
   const { getCanvasPageHtml } = await import('./src/browser/page.ts');
   const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
-  const sync = html.match(/function uiSplitSync\(\) \{[^\n]+/u)?.[0];
+  const sync = html.match(/function uiSplitSync\(force\) \{[^\n]+/u)?.[0];
   assert.ok(sync);
   assert.match(html, /host\.startUiSplit && !host\.readOnly && !node\.mirror/u);
 
@@ -314,6 +314,7 @@ test('Web canvas syncs existing UI splits even when starting new runs is disable
     host: { readOnly: false },
     store: { readUiSplitProgress() {} },
     uiSplitController: undefined,
+    scheduleUiSplitPoll() {},
     flush() {},
     markDirty() {},
     renderUiSplit() {},
@@ -334,4 +335,33 @@ test('Web canvas syncs existing UI splits even when starting new runs is disable
   context.host.readOnly = true;
   await runInNewContext(sync + '\nuiSplitSync();', context);
   assert.equal(syncs, 1);
+});
+
+test('host sync requested while hidden resumes both mirrors on visibility', async () => {
+  const { getCanvasPageHtml } = await import('./src/browser/page.ts');
+  const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
+  const block = html.match(
+    /  var uiSplitController;[^]*?(?=  function uiSplitSectionEntries)/u
+  )?.[0];
+  assert.ok(block);
+
+  let visible = false;
+  const calls: Array<[string, boolean]> = [];
+  const controls = runInNewContext(block + '\n({ syncCanvasMirrors, resumeCanvasMirrorPolls });', {
+    canvasPollVisible: () => visible,
+    async syncAllSprites(force: boolean) {
+      calls.push(['sprite', force]);
+    },
+    async uiSplitSync(force: boolean) {
+      calls.push(['ui', force]);
+    },
+  });
+  await controls.syncCanvasMirrors();
+  assert.deepEqual(calls, []);
+  visible = true;
+  controls.resumeCanvasMirrorPolls();
+  assert.deepEqual(calls, [
+    ['sprite', true],
+    ['ui', true],
+  ]);
 });
