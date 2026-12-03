@@ -47,8 +47,9 @@ function bundle(plugins = []) {
       'packages/maker-canvas/src/contracts.ts',
       'packages/maker-canvas/src/contracts-platform.ts',
       'packages/maker-canvas/src/presets.ts',
-      'packages/maker-canvas/src/modelPreview.ts',
-      'packages/maker-canvas/src/templateCover.ts',
+      // Entry keys pin the public file names; the sources use camelCase.
+      { in: 'packages/maker-canvas/src/modelPreview.ts', out: 'model-preview' },
+      { in: 'packages/maker-canvas/src/templateCover.ts', out: 'template-cover' },
     ],
     outdir: 'packages/maker-canvas/dist',
     outExtension: { '.js': '.mjs' },

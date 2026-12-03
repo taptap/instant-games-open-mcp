@@ -26,6 +26,11 @@ export const SNAPSHOTS = [
       'dist/types/templateCover.d.ts',
     ],
   },
+  {
+    output: 'packages/maker-ui-editor/api-surface.ui-editor.txt',
+    packageRoot: 'packages/maker-ui-editor',
+    declarations: ['dist/types/page.d.ts', 'dist/types/ui-assembly.d.mts'],
+  },
 ];
 
 const EXPORT_PATTERN =

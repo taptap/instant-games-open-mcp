@@ -49,7 +49,10 @@ assert.doesNotMatch(html, /type="module"|<script src=|href="src\//);
 assert.doesNotMatch(html, /console-theme/);
 
 {
-  const buildSource = readFileSync(new URL('../build-maker-ui-editor-page.mjs', import.meta.url), 'utf8');
+  const buildSource = readFileSync(
+    new URL('../maker-ui-editor-page-core.mjs', import.meta.url),
+    'utf8'
+  );
   const match = /prototype\.roundRect = function \(x, y, w, h, r\) \{(.*?)return this;/.exec(buildSource);
   assert.ok(match, 'roundRect polyfill');
   const calls = [];

@@ -1,0 +1,15 @@
+# dist/types/page.d.ts
+MAKER_UI_EDITOR_BROWSER_TARGET
+UiEditorPageInput
+buildUiEditorPageHtml
+
+# dist/types/ui-assembly.d.mts
+UiAssemblyAsset
+UiAssemblyBbox
+UiAssemblyImage
+UiAssemblyInput
+UiAssemblySummary
+assembleUiInput
+digest
+run
+

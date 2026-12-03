@@ -45,7 +45,9 @@
     "format:check": "prettier --check --no-error-on-unmatched-pattern \"src/**/*.ts\" \"legacy/**/*.ts\" \"packages/maker-canvas/src/**/*.ts\" --end-of-line auto",
     "prepare": "husky",
     "prepublishOnly": "npm run build",
-    "maker:canvas:build": "node scripts/build-maker-canvas.mjs"
+    "maker:canvas:build": "node scripts/build-maker-canvas.mjs",
+    "maker:ui-editor:build": "node scripts/build-maker-ui-editor.mjs",
+    "maker:shared:build": "node scripts/build-maker-shared.mjs"
   },
   "keywords": [
     "mcp",

@@ -77,6 +77,13 @@ test('npm package includes both local workflow guides in an isolated package', (
     for (const entry of ['node_modules', 'resources', 'src']) {
       fs.symlinkSync(path.join(source, entry), path.join(root, entry), 'junction');
     }
+    // The demo resource registry and template JSON live in the shared canvas package.
+    fs.mkdirSync(path.join(root, 'packages/maker-canvas/src'), { recursive: true });
+    fs.symlinkSync(
+      path.join(source, 'packages/maker-canvas/src/presets'),
+      path.join(root, 'packages/maker-canvas/src/presets'),
+      'junction'
+    );
     fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(root, 'dist/maker.js'), '// test bundle');
     const result = spawnSync(
