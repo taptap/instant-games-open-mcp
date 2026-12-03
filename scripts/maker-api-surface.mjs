@@ -36,17 +36,45 @@ export const SNAPSHOTS = [
 const EXPORT_PATTERN =
   /^(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?(?:interface|type|class|function|const|let|var|enum|namespace)\s+([A-Za-z_$][\w$]*)/;
 
+function resolveDeclarationTarget(fromFile, specifier) {
+  if (!fromFile || !specifier.startsWith('.')) return null;
+  const base = path.resolve(path.dirname(fromFile), specifier);
+  const candidates = [
+    base.replace(/\.mjs$/, '.d.mts'),
+    base.replace(/\.cjs$/, '.d.cts'),
+    base.replace(/\.js$/, '.d.ts'),
+    `${base}.d.ts`,
+    `${base}.d.mts`,
+    path.join(base, 'index.d.ts'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      readFileSync(candidate, 'utf8');
+      return candidate;
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
 /**
- * 从声明文件里提取公开导出符号。
- *
- * esbuild 打包入口用 `export { a, b }` 重导出，tsc 生成的 `.d.ts` 同样保留这种形式，
- * 因此同时解析声明与导出列表。
+ * 从声明文件里提取公开导出符号（含 `export type { ... }` 与相对 `export *` 重导出）。
  */
-export function collectExports(source) {
+export function collectExports(source, filePath = null, visited = new Set()) {
   const names = new Set();
-  for (const match of source.matchAll(/^export\s*\{([^}]*)\}/gm)) {
+  if (filePath) {
+    const resolved = path.resolve(filePath);
+    if (visited.has(resolved)) return [];
+    visited.add(resolved);
+  }
+  for (const match of source.matchAll(/^export(?:\s+type)?\s*\{([^}]*)\}/gm)) {
     for (const raw of match[1].split(',')) {
-      const name = raw.trim().split(/\s+as\s+/).pop()?.trim();
+      const cleaned = raw.trim().replace(/^type\s+/, '');
+      const name = cleaned
+        .split(/\s+as\s+/)
+        .pop()
+        ?.trim();
       if (name) names.add(name);
     }
   }
@@ -55,8 +83,16 @@ export function collectExports(source) {
     if (!trimmed.startsWith('export')) continue;
     const match = EXPORT_PATTERN.exec(trimmed);
     if (match) names.add(match[1]);
-    const star = /^export\s+\*/.test(trimmed);
-    if (star) names.add(trimmed.replace(/\s+/g, ' '));
+    const starMatch = /^export\s+(?:type\s+)?\*\s+from\s+['"]([^'"]+)['"]/.exec(trimmed);
+    if (starMatch) {
+      const target = resolveDeclarationTarget(filePath, starMatch[1]);
+      if (target) {
+        const targetSource = readFileSync(target, 'utf8');
+        for (const nested of collectExports(targetSource, target, visited)) names.add(nested);
+      } else {
+        names.add(trimmed.replace(/\s+/g, ' '));
+      }
+    }
   }
   return [...names].sort();
 }
@@ -64,9 +100,10 @@ export function collectExports(source) {
 export function renderSnapshot({ packageRoot, declarations }) {
   const lines = [];
   for (const declaration of declarations) {
-    const source = readFileSync(path.join(root, packageRoot, declaration), 'utf8');
+    const declarationPath = path.join(root, packageRoot, declaration);
+    const source = readFileSync(declarationPath, 'utf8');
     lines.push(`# ${declaration}`);
-    for (const name of collectExports(source)) lines.push(name);
+    for (const name of collectExports(source, declarationPath)) lines.push(name);
     lines.push('');
   }
   // One trailing newline, produced identically by write and verify.

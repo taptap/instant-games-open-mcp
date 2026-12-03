@@ -9,6 +9,11 @@ UiAssemblyBbox
 UiAssemblyImage
 UiAssemblyInput
 UiAssemblySummary
+assemble
 assembleUiInput
 digest
+labelFontSize
+layoutDigest
+layoutFromBbox
+readAsset
 run

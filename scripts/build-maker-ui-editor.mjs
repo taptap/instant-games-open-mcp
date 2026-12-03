@@ -9,11 +9,14 @@
  * 两个 target 之间不共享任何运行时状态。
  */
 import { build } from 'esbuild';
-import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { precompilePageParts, MAKER_UI_EDITOR_BROWSER_TARGET } from './maker-ui-editor-page-core.mjs';
+import {
+  precompilePageParts,
+  MAKER_UI_EDITOR_BROWSER_TARGET,
+} from './maker-ui-editor-page-core.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const packageRoot = path.join(root, 'packages/maker-ui-editor');
@@ -80,9 +83,24 @@ await build({
   legalComments: 'none',
   logLevel: 'warning',
 });
-await copyFile(
+const baseUiAssemblyDts = await readFile(
   path.join(root, 'skills/maker-ui-workflow/scripts/assemble-ui-lib.d.mts'),
-  path.join(dist, 'types', 'ui-assembly.d.mts')
+  'utf8'
+);
+const extraUiAssemblyExports = `
+export function layoutDigest(layout: unknown): string;
+export function labelFontSize(text: string, box: [number, number, number, number]): number;
+export function readAsset(project: string, relative: string): Buffer;
+export function assemble(
+  layout: Record<string, unknown>,
+  correction?: unknown
+): Record<string, unknown>;
+export function layoutFromBbox(input: UiAssemblyInput): Record<string, unknown>;
+`;
+await writeFile(
+  path.join(dist, 'types', 'ui-assembly.d.mts'),
+  baseUiAssemblyDts.trimEnd() + '\n' + extraUiAssemblyExports.trimStart(),
+  'utf8'
 );
 await copyFile(
   path.join(root, 'skills/lua-ui-to-json/scripts/ui-json-check.cjs'),
