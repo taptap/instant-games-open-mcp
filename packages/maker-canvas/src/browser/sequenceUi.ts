@@ -551,6 +551,19 @@ export function createSequenceUiControllerWithMedia(options: SequenceUiOptions) 
         const baseline =
           activeRun.backgroundFrames ||
           (activeRun.sourceFrames.length ? activeRun.sourceFrames : activeRun.frames);
+        const source = findSource(node);
+        const settings = node.sequenceSettings!;
+        const portrait =
+          source?.videoFrameBackground === 'black' &&
+          source.generation?.parameters?.mode === 'first_frame' &&
+          settings.cutoutMode === 'chroma' &&
+          settings.backgroundColor.toLowerCase() === '#000000'
+            ? documentState()?.nodes.find((item) => item.id === source.sourceSnapshot?.nodeId)
+            : undefined;
+        const reference =
+          portrait?.assetPath && source && !isCanvasNodeStale(source, portrait)
+            ? await options.readAtlas(portrait.assetPath, signal)
+            : undefined;
         activeRun.frames = await options.processor.cutout(
           baseline,
           node.sequenceSettings!.backgroundColor,
@@ -561,7 +574,8 @@ export function createSequenceUiControllerWithMedia(options: SequenceUiOptions) 
             activeRun.total = total;
             if (current === total || current % 3 === 0) refresh(nodeId);
           },
-          node.sequenceSettings!.cutoutMode || 'connected'
+          node.sequenceSettings!.cutoutMode || 'connected',
+          ...(reference ? [reference] : [])
         );
         activeRun.backgroundFrames = baseline.slice();
         if (activeRun.frames.length < baseline.length)

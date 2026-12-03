@@ -678,7 +678,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
             (unpublished
               ? record.launch_deadline !== undefined
                 ? ' 启动仍在确认中，请稍后重新检测预览状态。'
-                : ' 这是旧版本遗留的启动记录；请重启电脑后重新打开控制台，系统将恢复启动入口，无需删除项目或重装 Runtime。'
+                : ' 这是旧版本遗留的启动记录；请重启电脑后重新打开制造工作台，系统将恢复启动入口，无需删除项目或重装 Runtime。'
               : ''),
     };
   }

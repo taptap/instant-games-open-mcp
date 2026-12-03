@@ -239,7 +239,7 @@ export function getOriginalMotionReference(id: string) {
     },
     assetBase: base,
     boundary:
-      '已审核原创设计经 Maker 画布分离为独立 PNG，并按坐标组装可编辑 UI.json。控制台读取游戏同一套素材和 Lua 时间线；角色姿态与矢量光效实时组合。示例提供交互与动画，后续台词、存档和章节业务由接入项目实现。',
+      '已审核原创设计经 Maker 画布分离为独立 PNG，并按坐标组装可编辑 UI.json。制造工作台读取游戏同一套素材和 Lua 时间线；角色姿态与矢量光效实时组合。示例提供交互与动画，后续台词、存档和章节业务由接入项目实现。',
     manifest: {
       ...context.catalog,
       files: [

@@ -853,7 +853,8 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
     tolerance: number,
     signal: AbortSignal,
     onProgress: (current: number, total: number) => void,
-    mode: 'connected' | 'chroma' = 'connected'
+    mode: 'connected' | 'chroma' = 'connected',
+    portrait?: Blob
   ): Promise<SequenceFrame[]> {
     if (options.backgroundRemoval) {
       const detected: Array<{ color: [number, number, number]; coverage: number } | undefined> = [];
@@ -894,12 +895,15 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
           );
         }
       }
+      const matte = portrait ? await options.backgroundRemoval.portraitMatte(portrait) : undefined;
       const selected = frames.slice(startIndex);
       const output: SequenceFrame[] = [];
       for (let index = 0; index < selected.length; index++) {
         if (signal.aborted) throw new DOMException('处理已取消。', 'AbortError');
         const color = detected[startIndex + index]!.color;
         try {
+          if (matte && Math.max(...color) > 32)
+            throw new Error('立绘视频工作底偏离纯黑，请检查源视频或改用手动取色。');
           const result = await options.backgroundRemoval.apply(
             selected[index].blob,
             {
@@ -910,7 +914,8 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
               despill: 0.5,
               mode: mode === 'connected' ? 'connected' : 'all',
             },
-            signal
+            signal,
+            matte
           );
           output.push({ ...selected[index], blob: result.blob });
           onProgress(index + 1, selected.length);

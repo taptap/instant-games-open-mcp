@@ -12,6 +12,18 @@ export const MAKER_STATUS_LITE_PUBLIC_DESCRIPTION = [
   'Follow the returned next_action and next_step.',
 ].join(' ');
 
+export const MAKER_OPEN_WORKBENCH_PUBLIC_DESCRIPTION = [
+  'Open or reuse the local TapTap Maker Workbench ("制造工作台", formerly Maker MCP console) for the current Maker project or a specific workbench page (such as the free canvas, UI editor, build/preview, Git, documents, or settings).',
+  'Works even before Maker login (opens the local workbench project list/docs when unbound).',
+  'Starts or reuses the shared loopback workbench service on 127.0.0.1 and never opens duplicate browser tabs when an active tab for the same project already exists unless force_open=true.',
+  'Prefer the AI client built-in browser when available: pass no_open=true to start/reuse the local service and evaluate tab deduplication, then open the returned loopback URL in the client built-in browser only when should_open_url is true (do not reopen when action is reused_tab, cooldown_reused, auto_suppressed, or auto_open_disabled); omit no_open (default false) to launch the system default browser.',
+  'Use page="canvas" with optional template_category ("UI 设计", "道具与种植", "角色与动画", "3D 模型") or template_q for multi-step visual creation workflows such as UI splitting/assembly, batch props/icons, character sheets, video/first-last-frame animation, sprite sequences, and 3D assets; set wait_canvas=true to wait briefly for the canvas pageId.',
+  'Set auto=true for automatic or proactive onboarding/workflow opens so the user setting "自动开启 制造工作台" and per-session deduplication are respected; use auto=false (default) when the user explicitly asks to open the workbench or a canvas/editor view.',
+  'Respects TAPTAP_MAKER_NO_BROWSER=1 and headless/CI/SSH environments by starting the service and returning the URL without spawning a browser. Never accepts arbitrary URLs—only fixed workbench pages.',
+  'On status="version_conflict" (HTTP 409 from another running Maker version), do not kill the running service automatically; ask the user to save work in the existing workbench, stop it via console stop, and reopen.',
+  'Opening the workbench or browsing templates has no paid or remote build side effects; paid generation still requires explicit user confirmation.',
+].join(' ');
+
 export const MAKER_BUILD_CURRENT_DIRECTORY_PUBLIC_DESCRIPTION = [
   'Submit and remotely build the current bound Maker project. First read maker://status or maker_status_lite and resolve exactly one bound Maker project.',
   '`Need to call maker_build_current_directory` is a normal project build prerequisite, not an MCP connectivity failure or issue-report trigger.',
@@ -27,7 +39,7 @@ export const MAKER_BUILD_CURRENT_DIRECTORY_PUBLIC_DESCRIPTION = [
   'If the host reports `MCP error -32001: Request timed out`, treat it only as a timeout signal: timeout alone is not evidence of a Maker server failure. Do not claim a Maker server outage without HTTP 5xx, server logs, or service-status evidence.',
   'Do not retry the build blindly. Run Maker doctor for the project through the active client launcher (`taptap-maker doctor --target-dir <PROJECT_DIR>` is the standalone CLI equivalent) for read-only host and project checks, then inspect the actual active client MCP command, args, cwd/Roots, session and tool registration, request timeout, and Node runtime. Doctor cannot inspect the active client configuration itself.',
   'After a successful build, read runtime_logs.local_file for gameplay diagnostics and runtime_logs.state_file for watcher health when those fields are returned.',
-  'Do not combine Maker submission with generic branch, PR/MR, or separate commit/push workflows.',
+  'For a request solely to create or push a named Git branch, use Git without calling this tool. Branch push support depends on the project remote.',
   'Set confirm_remote_build_without_submit=true only after the user explicitly requests building the already committed remote version without submitting local changes.',
 ].join(' ');
 

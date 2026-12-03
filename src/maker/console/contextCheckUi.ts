@@ -45,7 +45,7 @@ async function runContextCheck() {
   contextChecks.set(key,entry);
   renderOverview();
   try { entry.result = await api(projectPath(key,'/context-check')); }
-  catch (_) { entry.error = '检查未完成。请确认控制台仍在线，再点击重新检查。'; }
+  catch (_) { entry.error = '检查未完成。请确认制造工作台仍在线，再点击重新检查。'; }
   finally {
     entry.loading = false;
     if (!disposed && selected === key && page === 'overview') renderOverview();

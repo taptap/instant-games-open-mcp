@@ -1,4 +1,79 @@
 export const modelSettingsScript = String.raw`
+function createWorkbenchSettingsCard(epoch) {
+  const workbenchPanel = node('section',undefined,'card');
+  workbenchPanel.id = 'workbench-settings';
+  workbenchPanel.append(node('h2','制造工作台'));
+  const workbenchRow = node('label',undefined,'checkbox-row');
+  workbenchRow.style.display = 'flex';
+  workbenchRow.style.alignItems = 'center';
+  workbenchRow.style.gap = '8px';
+  workbenchRow.style.cursor = 'pointer';
+  const autoOpenInput = node('input');
+  autoOpenInput.id = 'workbench-auto-open';
+  autoOpenInput.type = 'checkbox';
+  autoOpenInput.checked = true;
+  autoOpenInput.disabled = true;
+  workbenchRow.append(autoOpenInput, node('span','自动开启 制造工作台'));
+  const workbenchHint = node(
+    'p',
+    '默认开启。勾选时，初始化或在 AI 开发需要画布等能力时会自动打开制造工作台（同项目已打开则直接复用，不重复弹新标签页）；取消勾选后，仅在你主动对话要求打开时才会开启。',
+    'muted'
+  );
+  const workbenchStatus = node('p','','muted');
+  workbenchPanel.append(workbenchRow, workbenchHint, workbenchStatus);
+
+  void api('/api/settings/workbench').then(wb => {
+    if (page !== 'settings' || epoch !== viewEpoch) return;
+    autoOpenInput.checked = wb.autoOpenWorkbench !== false;
+    autoOpenInput.disabled = false;
+  }).catch(err => {
+    if (page !== 'settings' || epoch !== viewEpoch) return;
+    autoOpenInput.disabled = false;
+    workbenchStatus.className = 'bad';
+    workbenchStatus.textContent = err.message;
+  });
+  autoOpenInput.onchange = async () => {
+    const nextValue = autoOpenInput.checked;
+    autoOpenInput.disabled = true;
+    workbenchStatus.className = 'muted';
+    workbenchStatus.textContent = '正在保存…';
+    try {
+      const saved = await api('/api/settings/workbench', {
+        method: 'PUT',
+        body: { autoOpenWorkbench: nextValue },
+      });
+      if (page !== 'settings' || epoch !== viewEpoch) return;
+      autoOpenInput.checked = saved.autoOpenWorkbench !== false;
+      workbenchStatus.className = 'muted';
+      workbenchStatus.textContent = autoOpenInput.checked
+        ? '已开启自动打开制造工作台。'
+        : '已关闭自动打开，仅在你主动要求时开启。';
+    } catch (err) {
+      if (page !== 'settings' || epoch !== viewEpoch) return;
+      autoOpenInput.checked = !nextValue;
+      workbenchStatus.className = 'bad';
+      workbenchStatus.textContent = err.message;
+    } finally {
+      if (page === 'settings' && epoch === viewEpoch) autoOpenInput.disabled = false;
+    }
+  };
+  return workbenchPanel;
+}
+async function renderSettingsPage() {
+  if ($('workbench-settings') && $('ui-vision-settings')) return;
+  const epoch = viewEpoch;
+  const workbenchPanel = createWorkbenchSettingsCard(epoch);
+  await renderVisionSettings();
+  if (page !== 'settings' || epoch !== viewEpoch) return;
+  if (!$('workbench-settings') && $('view')) {
+    const vision = $('ui-vision-settings');
+    if (vision && typeof $('view').prepend === 'function') {
+      $('view').prepend(workbenchPanel);
+    } else if (typeof $('view').append === 'function') {
+      $('view').append(workbenchPanel);
+    }
+  }
+}
 async function renderVisionSettings() {
   if ($('ui-vision-settings')) return;
   const epoch = viewEpoch;
@@ -36,7 +111,7 @@ async function renderVisionSettings() {
       dialog.addEventListener('close',()=>{ key.value = ''; dialog.remove(); });
       actions.append(cancel,submit);
       if(profile) actions.prepend(button('删除',async()=>{
-        if(!window.confirm('删除 API 配置「'+profile.name+'」？')) return;
+        if(!await consoleConfirm({title:'删除 API 配置？',message:'确定删除 API 配置「'+profile.name+'」？删除后无法恢复。',confirmText:'确认删除',tone:'danger',allowNested:true})) return;
         busy = true; Array.from(form.elements).forEach(item=>item.disabled=true);
         try { await save({action:'delete-profile',id:profile.id}); dialog.close(); renderChoices(); }
         catch(failure) { error.textContent = failure.message; }

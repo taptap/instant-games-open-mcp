@@ -13,9 +13,10 @@ Use `maker_build_current_directory` for submit, push, build, explicitly remote W
 verification requests in a bound Maker project.
 Do not treat generic code checks like "验证代码", "跑测试", "lint", or "检查实现" as Maker
 remote build unless the user explicitly asks for the remote build workflow. Local preview uses CLI.
-Do not create feature branches, task branches, PR/MR. Do not create task-id based Git flows for
-Maker project submit/build work. Do not run generic Git commit/push helpers as a replacement for
-the Maker MCP tool.
+For an explicit branch-only request, use Git to create or push the requested branch without a Maker build.
+A new RND project has accepted branch pushes. For other projects, use the actual remote response.
+Do not create branches or PRs as part of the default Maker submit/build workflow. Do not run
+generic Git commit/push helpers as a replacement for the Maker MCP tool.
 
 `maker_build_current_directory` owns the Maker safety gate. It checks remote sync before creating a
 commit. When local `main` is only behind Maker remote, it fast-forwards before committing. When
@@ -45,6 +46,25 @@ Maker Git CLI (all commands print JSON; `--target-dir` defaults to the current d
 The root `.gitignore` is a required Maker project file. If it changes after binding or dev-kit
 updates, include it with the game changes and mention it in the submit summary. Do not omit it from
 selected files.
+
+## 游戏项目提交说明
+
+为用户撰写提交说明时，优先用简体中文。用户指定了原文或语言时，沿用用户的要求。
+依据本次实际提交的改动填写工具的多行 `message` 字段。第一行是提交树中显示的标题，空一行后写正文。
+
+- 标题用 `type(scope): 中文摘要`，scope 可省略。新增玩法用 `feat`，修复问题用 `fix`。
+  写清改动对象和具体结果，例如“修复领取首通奖励后体力重复扣除”。避免只写“更新”“优化”或文件名。
+- 正文补充标题里放不下的细节，如触发条件、改动原因、受影响的玩法。多项内容可分条列出。
+  验证只写实际执行的检查和观察到的结果。
+
+示例：
+
+```text
+fix: 修复领取首通奖励后体力重复扣除
+
+领奖后返回关卡时，复用本次挑战的结算记录，避免再次扣除入场体力。
+已在本地完成一次首通并返回关卡，确认体力只扣除一次。
+```
 
 ## One-Time Submission Review (Advisory Only)
 
@@ -127,8 +147,8 @@ before routine work; use `maker_status_lite` with `detail: true` before explicit
 - `diverged`: run `taptap-maker git sync`, or call `maker_build_current_directory` directly for a
   submit/build request; both merge `origin/main`. On conflicts the merge is aborted and the
   conflict files are listed.
-- `branch_not_allowed`: Maker only accepts `main`; switch/migrate local commits to `main` before
-  build or submit.
+- `branch_not_allowed`: the MCP sync/submit preflight requires `main` and has not contacted the remote.
+  Keep the branch. For a Maker build, integrate the intended changes into `main` first.
 - `remote_unavailable`: follow the failure classification and retry later only for temporary
   5xx/network/timeout failures.
 
@@ -155,7 +175,7 @@ Only skip submit/push when the user explicitly asks to build the committed remot
 
 ## Submit And Push
 
-For Maker projects, user words like "提交", "提交代码", "推送", "push", or "提交到 Maker"
+For ordinary Maker submission, user words like "提交", "提交代码", "推送", "push", or "提交到 Maker"
 mean:
 
 ```text
@@ -163,7 +183,7 @@ commit + push + Maker build
 ```
 
 Use `maker_build_current_directory` for this path. Do not use generic Git task-id,
-branch-creation, or PR rules inside Maker project repositories.
+branch-creation, or PR rules for this workflow.
 
 `maker_build_current_directory` owns the safety gate before commit/push. When local `main` is only
 behind Maker remote, it automatically fast-forwards before creating a local commit. When history is
@@ -233,7 +253,7 @@ delete lock files and do not loop `push`/`sync`/`cloud-commit`; the local commit
 `cloud_workspace_blocked` means
 the automatic cloud commit did not finish (follow `next_action`); `merge_conflict` means resolve
 `conflict_files`, commit, and retry; `auth` means refreshing PAT;
-`branch_not_allowed` means Maker remote only accepts `main`; `forbidden_path` means the remote
+`branch_not_allowed` at the push stage means this project remote explicitly rejected the branch; `forbidden_path` means the remote
 pre-receive hook rejected one or more paths/directories and the forbidden pattern from stderr must
 be removed from the unpushed commit before retrying.
 
@@ -246,8 +266,8 @@ When a Maker tool output contains `push_recovery`, follow it exactly:
   a new branch or PR.
 - If the failure is `merge_conflict`, the merge was already aborted. Explain both sides of each
   `conflict_files` entry, ask before editing, commit the resolution, then retry.
-- If the failure is `branch_not_allowed`, do not sync or merge. Tell the user Maker only accepts
-  `main`, switch back to `main`, cherry-pick the preserved local commit there, then retry.
+- For `branch_not_allowed` at the push stage, report the remote error from `failure.stderr`.
+  If a Maker build is requested, integrate the intended changes into `main` and retry there.
 - If the failure is `forbidden_path`, do not refresh PAT. Read the forbidden pattern in stderr,
   remove those paths from the unpushed commit while keeping local files, then retry after
   `git status` is clean for them.

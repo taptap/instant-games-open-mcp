@@ -2,7 +2,7 @@
 name: taptap-maker
 description: >
   TapTap Maker WorkBuddy 本地游戏开发插件。用于创建或同步 Maker 项目、开发 UrhoX 游戏、
-  使用“打开make mcp控制台”、检查项目状态、提交构建、预览运行、生成游戏素材、接入广告、配置测试、
+  使用“打开制造工作台”（兼容“打开make mcp控制台”）、检查项目状态、提交构建、预览运行、生成游戏素材、接入广告、配置测试、
   查询玩家反馈、
   诊断 Maker MCP，以及管理插件更新和旧 MCP 迁移。
 ---
@@ -81,7 +81,7 @@ MCP runtime、workspace Roots 和当前项目上下文。
 - 构建成功后监听本地 runtime 日志
 - 返回 Git、鉴权、编译和构建失败的恢复信息
 
-用户明确提出提交、推送、构建或远端 Web 预览时使用该 Tool。
+常规 Maker 提交、推送、构建或远端 Web 预览使用该 Tool。用户明确只要求创建或推送指定 Git 分支时，按该分支执行 Git 操作。
 
 ### 本地窗口预览
 
@@ -91,12 +91,14 @@ MCP runtime、workspace Roots 和当前项目上下文。
 macOS 使用 Runtime `game_url`，Windows 使用本地 manifest；平台限制和排障见
 `docs/MAKER_LOCAL_PREVIEW.md`。
 
-### 本地 Web 控制台
+### 本地制造工作台（原本地 Web 控制台）
 
-使用本页 launcher 执行 `console open --target-dir <当前游戏绝对路径> --json`；
-未知项目时省略目录展示列表，不默认选择。打开页面不授权构建、安装或预览。
+优先调用 `maker_open_workbench` 工具，或使用本页 launcher 执行 `console open --target-dir <当前游戏绝对路径> --json`；
+若客户端具备内置浏览器，建议传 `no_open=true` 后在内置浏览器打开返回的本地地址。
+未知项目时省略目录展示列表，不默认选择。同项目已打开标签页时自动复用不重复弹页；
+打开页面不授权构建、安装或预览。
 `console status --json` 查询，`console stop --json` 停止；授权规则遵循共享 Skill 的
-Local Web Console，生命周期与恢复见 `docs/MAKER_CONSOLE.md`。
+Local Workbench，生命周期与恢复见 `docs/MAKER_CONSOLE.md`。
 
 ### 多人联机项目
 

@@ -33,7 +33,11 @@ export async function syncMakerProject(cwd: string): Promise<MakerGitSyncResult>
 
   const branch = (await run(['branch', '--show-current'], INSPECT_TIMEOUT_MS)).trim();
   if (branch !== 'main') {
-    return { ...base, outcome: 'blocked', message: '当前不在 main，Maker 只使用 main。' };
+    return {
+      ...base,
+      outcome: 'blocked',
+      message: '当前不在 main，taptap-maker git sync 仅支持在 main 上同步。',
+    };
   }
   if (await gitOperationInProgress(cwd, run)) {
     return {

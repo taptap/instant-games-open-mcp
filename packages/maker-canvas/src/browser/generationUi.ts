@@ -1639,7 +1639,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         preservesUiDesignPixels(documentState, node)
       );
       if (options.getDocument() !== documentState) return;
-      let cutoutColor: UiCutoutColor | undefined;
+      let cutoutColor: UiCutoutColor | undefined =
+        node.generation?.cutoutColor === 'transparent' ? 'transparent' : undefined;
       const correction = (node.generationDraft?.prompt || node.generation?.prompt || '')
         .split(String.fromCharCode(10))
         .find((line: string) => line.startsWith('输出排版校正：'));
@@ -2013,6 +2014,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         height: 240,
         title: '视频生成',
         ...(constrained ? { videoInputMode: 'first_last_frame' } : {}),
+        ...(node.videoFrameBackground ? { videoFrameBackground: node.videoFrameBackground } : {}),
         ...(source.sectionId ? { sectionId: source.sectionId } : {}),
       };
       drafts.set(node.id, prompt);

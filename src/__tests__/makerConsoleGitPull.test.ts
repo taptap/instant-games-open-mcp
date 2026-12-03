@@ -106,7 +106,7 @@ describe('Maker console git pull', () => {
       dialog: true,
       conflictFiles: ['a.txt'],
     });
-    expect(result.prompt).toContain('控制台没有修改这些文件');
+    expect(result.prompt).toContain('制造工作台没有修改这些文件');
     expect(result.prompt).toContain('不要执行 pull、rebase、stash、reset 或 checkout');
     expect(result.prompt).toContain(local);
     expect(result.prompt).not.toContain('git pull');
@@ -162,10 +162,10 @@ describe('Maker console git pull', () => {
 
   test('stops before fetch when the branch, preview, or an unfinished operation blocks pull', async () => {
     const local = repo('local');
-    git(local, ['checkout', '-b', 'topic']);
+    git(local, ['checkout', '--detach']);
     expect(await pull(local)).toMatchObject({
       outcome: 'blocked',
-      message: '当前不在 main，Maker 只使用 main。',
+      message: '当前未检出分支，请先回到本地分支。',
     });
     expect(commands.some((args) => args[0] === 'fetch')).toBe(false);
 
@@ -180,6 +180,60 @@ describe('Maker console git pull', () => {
     commands.length = 0;
     expect((await pull(local)).message).toContain('未完成的 Git 操作');
     expect(commands.some((args) => args[0] === 'fetch')).toBe(false);
+  });
+
+  test('pulls only the checked-out version and preserves main', async () => {
+    const origin = repo('origin');
+    const local = cloneFrom(origin, 'local');
+    const main = git(local, ['rev-parse', 'main']);
+    git(origin, ['switch', '-c', 'version/2']);
+    git(local, ['switch', '-c', 'version/2']);
+    fs.writeFileSync(path.join(origin, 'a.txt'), 'new level');
+    commit(origin, 'new level');
+    expect((await pull(local)).outcome).toBe('updated');
+    expect(git(local, ['rev-parse', 'HEAD'])).toBe(git(origin, ['rev-parse', 'HEAD']));
+    expect(git(local, ['rev-parse', 'main'])).toBe(main);
+  });
+
+  test('lists branches with main first, protects dirty worktrees and stale heads, and rejects non-switch mutations', async () => {
+    const local = bind(repo('release'));
+    commit(local, 'project binding');
+    git(local, ['switch', '-c', 'version/2']);
+    const initial = git(local, ['rev-parse', 'HEAD']).trim();
+    const registry = new ConsoleProjects(path.join(directory, 'registry.json'));
+    const key = registry.add(local).key;
+    const switchBranch = async (target: string, override?: Record<string, unknown>) => {
+      const view = await registry.git(key, 0);
+      const tip = view.branches.find((b) => b.name === target);
+      return registry.changeBranch(key, {
+        action: 'switch',
+        target,
+        head: view.head,
+        branch: view.branch,
+        targetHead: tip?.local ?? tip?.remote,
+        ...override,
+      });
+    };
+
+    const initialView = await registry.git(key, 0);
+    expect(initialView.branches[0].name).toBe('main');
+    expect(initialView.branches[0].lastCommitUnix).toBeGreaterThan(0);
+
+    await expect(switchBranch('main', { action: 'commit', message: 'test' })).rejects.toThrow(
+      '仅支持切换分支'
+    );
+    await expect(switchBranch('main', { action: 'push' })).rejects.toThrow('仅支持切换分支');
+
+    fs.writeFileSync(path.join(local, 'a.txt'), 'feature');
+    await expect(switchBranch('main')).rejects.toThrow('未提交改动');
+
+    commit(local, 'feature');
+    await expect(switchBranch('main', { head: initial })).rejects.toThrow('分支或提交已变化');
+
+    await switchBranch('main');
+    expect(git(local, ['branch', '--show-current']).trim()).toBe('main');
+    await switchBranch('version/2');
+    expect(git(local, ['branch', '--show-current']).trim()).toBe('version/2');
   });
 
   test('redacts credentialed remote errors and caps the conflict prompt', async () => {

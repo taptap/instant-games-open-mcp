@@ -61,7 +61,10 @@ export class CanvasAutomationBridge {
       return this.status(project, command.requestId);
     }
     const page = this.list(project).find((page) => page.id === command.pageId);
-    if (!page) throw new Error('画布页面未连接。请打开序列帧动画并重新查询 pages。');
+    if (!page)
+      throw new Error(
+        '自由画布页面未连接。请先通过 maker_open_workbench(page="canvas", wait_canvas=true) 或 `console open --target-dir <项目绝对路径> --page canvas --wait-canvas --json` 打开制造工作台的自由画布，再重新查询 canvas pages。'
+      );
     if (page.canvasId !== command.canvasId) throw new Error('页面已切换画布，请重新 inspect。');
     const active = [...this.operations.values()].filter(
       ({ operation }) =>

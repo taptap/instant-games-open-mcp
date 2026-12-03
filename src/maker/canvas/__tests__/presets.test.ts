@@ -684,17 +684,30 @@ test('idle portrait imports a transparent full-size reference and preserves the 
   expect([png.width, png.height]).toEqual([1152, 2048]);
   expect(png.data[3]).toBe(0);
   expect(
-    Array.from(png.data as Buffer).filter((value, index) => index % 4 === 3 && value === 255).length
+    Array.from(png.data as Buffer).filter((value, index) => index % 4 === 3 && value >= 240).length
   ).toBeGreaterThan(200000);
   expect(video.generation?.prompt).toContain('very subtle living portrait idle loop');
-  expect(video.generation?.prompt).toContain('uniformly solid magenta');
+  expect(portrait.generation?.prompt).toContain('透明背景 PNG');
+  expect(portrait.generation?.cutoutColor).toBe('transparent');
+  expect(preset.revision).toBe(4);
+  expect(video.sourceSnapshot?.nodeId).toBe(portrait.id);
+  expect(video.videoFrameBackground).toBe('black');
+  expect(video.generation?.prompt).toContain('uniform solid black #000000');
   expect(video.generation?.parameters?.duration).toBe(5);
-  expect(sequence.sequenceSettings).toMatchObject({ fps: 12, end: 5, width: 288, height: 512 });
+  expect(sequence.sequenceSettings).toMatchObject({
+    fps: 12,
+    end: 5,
+    width: 288,
+    height: 512,
+    cutoutMode: 'chroma',
+    backgroundColor: '#000000',
+    tolerance: 8,
+  });
   expect(sequence.frameSetInfo?.frameCount).toBe(60);
   expect(animation.assetPath).toBe(sequence.assetPath);
   expect(animation.frameSetInfo).toEqual(sequence.frameSetInfo);
   expect(preset.assets[preset.nodes[1].assetPath!].resourceId).toBe(
-    'b4c0602b6aa091bfcf810643a3c0376eb03207fcafacf95f94a36749439b7b80'
+    'bfe82c26e6439052ea6d322510c77e746bc678b391a2c93daffd83c5f8309587'
   );
   const instance = model.instantiate(prepared, { x: 0, y: 0 });
   expect(instance.nodes.filter((node) => node.templatePending)).toHaveLength(3);

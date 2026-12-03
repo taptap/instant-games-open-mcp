@@ -19,6 +19,15 @@ import { ConsoleError } from './types.js';
 import { PreviewOwner } from '../preview/owner.js';
 import { fetchRuntimeRelease } from '../preview/runtimeRelease.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
+import {
+  MAKER_WORKBENCH_NAME,
+  isValidWorkbenchSessionId,
+  isWorkbenchPage,
+  readWorkbenchSettings,
+  type OpenIntentAction,
+  type OpenIntentResult,
+  type WorkbenchPage,
+} from './workbenchState.js';
 
 declare const __MAKER_VERSION__: string | undefined;
 const VERSION = typeof __MAKER_VERSION__ === 'undefined' ? 'dev' : __MAKER_VERSION__;
@@ -65,16 +74,16 @@ export function ensureCompatibleConsoleLauncher(
 ): void {
   if (actual !== expected) {
     throw new ConsoleError(
-      'Another Maker version is serving the console. 当前控制台与本次 CLI 的启动身份不一致。' +
-        ' 当前控制台：' +
+      `Another Maker version is serving the console. 当前${MAKER_WORKBENCH_NAME}与本次 CLI 的启动身份不一致。` +
+        ` 当前${MAKER_WORKBENCH_NAME}：` +
         JSON.stringify({
           launcher: actual,
           ...details?.actual,
-          version: details?.actual.version || '未记录（旧控制台）',
+          version: details?.actual.version || `未记录（旧${MAKER_WORKBENCH_NAME}）`,
         }) +
         '；本次 CLI：' +
         JSON.stringify({ launcher: expected, ...details?.expected }) +
-        '。先在原控制台保存画布，确认可关闭后执行 console stop，再用本次入口执行 console open --target-dir <项目绝对路径>。不会自动重启或丢弃未保存修改。',
+        `。先在原${MAKER_WORKBENCH_NAME}保存画布，确认可关闭后执行 console stop，再用本次入口执行 console open --target-dir <项目绝对路径>；如仍看到旧版页面，可手动关闭它。不会自动重启或丢弃未保存修改。`,
       409
     );
   }
@@ -239,6 +248,8 @@ export async function runConsoleSupervisor(): Promise<void> {
       distribution: process.env.TAPTAP_MAKER_DISTRIBUTION,
       historyFile: path.join(home(), 'tasks.json'),
       preferencesFile: path.join(home(), 'preferences.json'),
+      workbenchSettingsFile: path.join(home(), 'workbench-settings.json'),
+      openGuardFile: path.join(home(), 'open-guard.json'),
       instanceId,
       execute: createConsoleExecutor({
         entry: process.argv[1],
@@ -582,23 +593,498 @@ export async function uiEditorConsoleConnection(projectPath: string) {
   };
 }
 
+export function detectHeadlessBrowserReason(options?: {
+  noOpen?: boolean;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+}): string | undefined {
+  if (options?.noOpen) return undefined;
+  const env = options?.env ?? process.env;
+  const platform = options?.platform ?? process.platform;
+  const noBrowser = (env.TAPTAP_MAKER_NO_BROWSER || '').trim().toLowerCase();
+  if (noBrowser === '1' || noBrowser === 'true' || noBrowser === 'yes') {
+    return 'TAPTAP_MAKER_NO_BROWSER';
+  }
+  const ci = (env.CI || '').trim().toLowerCase();
+  if (ci === '1' || ci === 'true') {
+    return 'CI';
+  }
+  if (env.SSH_CONNECTION || env.SSH_TTY) {
+    return 'SSH';
+  }
+  if (platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
+    return 'NO_DISPLAY';
+  }
+  return undefined;
+}
+
+export function isWorkbenchAutoOpenEnvDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = (env.TAPTAP_MAKER_WORKBENCH_AUTO_OPEN || '').trim().toLowerCase();
+  return value === '0' || value === 'false' || value === 'no' || value === 'off';
+}
+
+export interface OpenWorkbenchOptions {
+  targetDir?: string;
+  page?: WorkbenchPage;
+  uiFile?: string;
+  templateCategory?: string;
+  templateQ?: string;
+  sessionId?: string;
+  auto?: boolean;
+  forceOpen?: boolean;
+  noOpen?: boolean;
+  waitCanvas?: boolean;
+  legacyWmi?: boolean;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+}
+
+export interface OpenWorkbenchResult {
+  ok: boolean;
+  status?: 'ready' | 'version_conflict';
+  action?: OpenIntentAction | 'opened' | 'browser_launch_failed' | 'version_conflict';
+  opened: boolean;
+  should_open_url?: boolean;
+  url?: string;
+  projectKey?: string;
+  file?: string;
+  service_running?: boolean;
+  project_tab_active?: boolean;
+  has_visible_tab?: boolean;
+  canvas_page_ready?: boolean;
+  canvas_page_id?: string;
+  canvas_id?: string;
+  auto_open_enabled?: boolean;
+  navigation_queued?: boolean;
+  headless_reason?: string;
+  hint?: string;
+  error?: string;
+  recovery?: string;
+}
+
+export interface WorkbenchStatusSummary {
+  serviceRunning: boolean;
+  autoOpenWorkbench: boolean;
+  url?: string;
+  tabsCount?: number;
+  projectTabActive?: boolean;
+  hasVisibleTab?: boolean;
+  canvasPageReady?: boolean;
+  canvasPageId?: string;
+  versionConflict?: boolean;
+}
+
+export async function inspectWorkbenchStatus(targetDir?: string): Promise<WorkbenchStatusSummary> {
+  let settings = { autoOpenWorkbench: true };
+  let session: Session | undefined;
+  try {
+    settings = readWorkbenchSettings(path.join(home(), 'workbench-settings.json'));
+    session = readSession(true);
+  } catch {
+    return {
+      serviceRunning: false,
+      autoOpenWorkbench: settings.autoOpenWorkbench,
+    };
+  }
+  if (!session) {
+    return {
+      serviceRunning: false,
+      autoOpenWorkbench: settings.autoOpenWorkbench,
+    };
+  }
+  try {
+    let projectKey: string | undefined;
+    let projectid: string | undefined;
+    if (targetDir) {
+      try {
+        const registry = new ConsoleProjects(getMakerProjectRegistryPath(), {
+          legacyFilename: getLegacyMakerProjectRegistryPath(),
+        });
+        const real = fs.realpathSync(targetDir);
+        const matched = registry.list().find((item) => item.valid && item.path === real);
+        if (matched) {
+          projectKey = matched.key;
+          projectid = matched.projectid || undefined;
+        }
+      } catch {
+        // Read-only probe must ignore invalid/unregistered targetDir.
+      }
+    }
+    const route = projectKey
+      ? `/api/presence?project=${encodeURIComponent(projectKey)}`
+      : '/api/presence';
+    const state = await request(session, route, undefined, 150);
+    if (state.instanceId !== session.instanceId) {
+      return {
+        serviceRunning: false,
+        autoOpenWorkbench: settings.autoOpenWorkbench,
+      };
+    }
+    const query = new URLSearchParams();
+    if (projectid) query.set('projectid', projectid);
+    const url = `${session.origin}/${query.size ? '?' + query : ''}`;
+    let versionConflict = false;
+    try {
+      ensureSessionLauncher(session);
+    } catch {
+      versionConflict = true;
+    }
+    return {
+      serviceRunning: true,
+      autoOpenWorkbench:
+        typeof state.autoOpenWorkbench === 'boolean'
+          ? state.autoOpenWorkbench
+          : settings.autoOpenWorkbench,
+      url,
+      tabsCount: typeof state.tabsCount === 'number' ? state.tabsCount : 0,
+      projectTabActive: state.projectTabActive === true,
+      hasVisibleTab: state.hasVisibleTab === true,
+      canvasPageReady: state.canvasPageReady === true,
+      ...(typeof state.canvasPageId === 'string' ? { canvasPageId: state.canvasPageId } : {}),
+      ...(versionConflict ? { versionConflict: true } : {}),
+    };
+  } catch {
+    return {
+      serviceRunning: false,
+      autoOpenWorkbench: settings.autoOpenWorkbench,
+    };
+  }
+}
+
+export async function openBrowser(
+  url: string,
+  platform: NodeJS.Platform = process.platform
+): Promise<{ ok: true } | { ok: false; error: string; code?: string }> {
+  const [command, args] =
+    platform === 'win32'
+      ? (['rundll32.exe', ['url.dll,FileProtocolHandler', url]] as const)
+      : platform === 'darwin'
+        ? (['open', [url]] as const)
+        : (['xdg-open', [url]] as const);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: { ok: true } | { ok: false; error: string; code?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, [...args], {
+        stdio: 'ignore',
+        detached: true,
+        windowsHide: true,
+        shell: false,
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      finish({
+        ok: false,
+        error: String(
+          sanitizeDiagnosticValue(error instanceof Error ? error.message : String(error))
+        ),
+        ...(code ? { code } : {}),
+      });
+      return;
+    }
+    const timer = setTimeout(() => {
+      finish({ ok: true });
+    }, 2000);
+    timer.unref?.();
+    child.once('spawn', () => {
+      child.unref();
+      finish({ ok: true });
+    });
+    child.once('error', (error) => {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      process.stderr.write(
+        'Browser could not be opened automatically. Use the returned workbench URL.\n'
+      );
+      finish({
+        ok: false,
+        error: String(
+          sanitizeDiagnosticValue(error instanceof Error ? error.message : String(error))
+        ),
+        ...(code ? { code } : {}),
+      });
+    });
+  });
+}
+
+function buildWorkbenchUrl(options: {
+  origin: string;
+  project?: { key: string; projectid?: string };
+  duplicateProjectId?: boolean;
+  page?: WorkbenchPage;
+  uiFile?: string;
+  templateCategory?: string;
+  templateQ?: string;
+}): string {
+  const query = new URLSearchParams();
+  if (options.project?.projectid) {
+    query.set('projectid', options.project.projectid);
+    if (options.duplicateProjectId || options.page === 'ui-editor') {
+      query.set('checkout', options.project.key);
+    }
+  } else if (options.project?.key) {
+    query.set('project', options.project.key);
+  }
+  if (options.page && options.page !== 'overview') {
+    query.set('page', options.page);
+  }
+  if (options.page === 'ui-editor' && options.uiFile) {
+    query.set('ui', options.uiFile);
+  }
+  if (options.page === 'canvas') {
+    if (options.templateCategory) query.set('category', options.templateCategory);
+    if (options.templateQ) query.set('template_q', options.templateQ);
+  }
+  return `${options.origin}/${query.size ? '?' + query : ''}`;
+}
+
+export async function openWorkbench(
+  options: OpenWorkbenchOptions = {}
+): Promise<OpenWorkbenchResult> {
+  if (options.page !== undefined && !isWorkbenchPage(options.page)) {
+    throw new ConsoleError('不支持的制造工作台页面参数。', 400);
+  }
+  if (options.sessionId !== undefined && !isValidWorkbenchSessionId(options.sessionId)) {
+    throw new ConsoleError('session_id 格式无效，需为 1～128 位字母、数字或 . _ : -。', 400);
+  }
+  let target = options.targetDir;
+  if (target) {
+    if (!path.isAbsolute(target)) {
+      throw new ConsoleError('--target-dir must be an absolute project path.');
+    }
+    const { previewProject } = await import('../preview/protocol.js');
+    target = previewProject(target);
+  }
+
+  const env = options.env ?? process.env;
+  const localSettings = readWorkbenchSettings(path.join(home(), 'workbench-settings.json'));
+  const autoOpenEnabled = localSettings.autoOpenWorkbench && !isWorkbenchAutoOpenEnvDisabled(env);
+
+  // Fast-path: when auto-opening is disabled by user setting or env, do not spin up a new service.
+  if (options.auto === true && !options.forceOpen && !autoOpenEnabled) {
+    const existing = await activeSession({ allowInvalid: true, timeoutMs: 250 }).catch(
+      () => undefined
+    );
+    return {
+      ok: true,
+      status: 'ready',
+      action: 'auto_open_disabled',
+      opened: false,
+      ...(existing ? { url: `${existing.origin}/` } : {}),
+      service_running: Boolean(existing),
+      auto_open_enabled: false,
+      hint: `用户已关闭「自动开启 ${MAKER_WORKBENCH_NAME}」设置，本次未自动打开；仅在用户主动要求打开时才开启。`,
+    };
+  }
+
+  let session: Session;
+  try {
+    session = await ensureSession(options.legacyWmi === true);
+  } catch (error) {
+    if (error instanceof ConsoleError && error.status === 409) {
+      return {
+        ok: false,
+        status: 'version_conflict',
+        action: 'version_conflict',
+        opened: false,
+        error: String(sanitizeDiagnosticValue(error.message)),
+        recovery: `先在原${MAKER_WORKBENCH_NAME}保存未保存的画布或编辑，执行 console stop 关闭旧服务后重新打开；如仍看到旧版页面，可手动关闭它。`,
+      };
+    }
+    throw error;
+  }
+
+  const project = target
+    ? ((await request(session, '/api/projects', { path: target })) as {
+        key: string;
+        projectid?: string;
+      })
+    : undefined;
+  let duplicateProjectId = false;
+  if (project?.projectid) {
+    const state = await request(session, '/api/state');
+    duplicateProjectId =
+      Array.isArray(state.projects) &&
+      state.projects.filter((item: { projectid?: string }) => item.projectid === project.projectid)
+        .length > 1;
+  }
+
+  const url = buildWorkbenchUrl({
+    origin: session.origin,
+    project,
+    duplicateProjectId,
+    page: options.page,
+    uiFile: options.uiFile,
+    templateCategory: options.templateCategory,
+    templateQ: options.templateQ,
+  });
+
+  const headlessReason = detectHeadlessBrowserReason({
+    noOpen: options.noOpen,
+    env,
+    platform: options.platform,
+  });
+
+  let intent: OpenIntentResult;
+  try {
+    intent = (await request(session, '/api/workbench/open-intent', {
+      projectKey: project?.key,
+      page: options.page,
+      templateCategory: options.templateCategory,
+      templateQ: options.templateQ,
+      uiFile: options.uiFile,
+      sessionId: options.sessionId,
+      auto: options.auto === true,
+      forceOpen: options.forceOpen === true,
+      noOpen: options.noOpen === true,
+      headlessReason,
+    })) as OpenIntentResult;
+  } catch (error) {
+    // Graceful fallback if talking to an older server lacking /api/workbench/open-intent.
+    if (error instanceof ConsoleError && error.status === 404) {
+      await request(session, '/api/activity', {});
+      intent = {
+        shouldOpen: !options.noOpen && !headlessReason,
+        shouldOpenUrl: options.noOpen === true && !headlessReason,
+        action: headlessReason ? 'headless_url_only' : options.noOpen ? 'url_only' : 'open_browser',
+        serviceRunning: true,
+        projectTabActive: false,
+        hasVisibleTab: false,
+        canvasPageReady: false,
+        autoOpenWorkbench: autoOpenEnabled,
+        navigationQueued: false,
+      };
+    } else {
+      throw error;
+    }
+  }
+
+  let opened = false;
+  let action: OpenWorkbenchResult['action'] = intent.action;
+  let launchError: string | undefined;
+  let hint: string;
+
+  if (intent.shouldOpen) {
+    const launch = await openBrowser(url, options.platform);
+    if (launch.ok) {
+      opened = true;
+      action = 'opened';
+      hint = `已在浏览器中打开${MAKER_WORKBENCH_NAME}：${url}`;
+    } else {
+      opened = false;
+      action = 'browser_launch_failed';
+      launchError = launch.error;
+      await request(session, '/api/workbench/open-failed', { projectKey: project?.key }).catch(
+        () => {}
+      );
+      const sandboxTip =
+        launch.code === 'EPERM' || launch.code === 'EACCES'
+          ? '（检测到权限或沙箱限制，请检查客户端权限后重试）'
+          : '';
+      hint = `本地${MAKER_WORKBENCH_NAME}服务已就绪，但无法自动拉起系统浏览器${sandboxTip}，请手动访问：${url}`;
+    }
+  } else if (intent.action === 'reused_tab') {
+    hint = intent.navigationQueued
+      ? `${MAKER_WORKBENCH_NAME}已在浏览器打开，已向当前标签页发送切页提示（未重复弹窗）：${url}`
+      : `${MAKER_WORKBENCH_NAME}已在浏览器打开，已直接复用当前标签页（未重复弹窗）：${url}`;
+  } else if (intent.action === 'cooldown_reused') {
+    hint = `${MAKER_WORKBENCH_NAME}刚刚已发起打开，正在加载中（跳过重复弹窗）：${url}`;
+  } else if (intent.action === 'auto_suppressed') {
+    hint = `当前对话已自动打开过该项目的${MAKER_WORKBENCH_NAME}，本次跳过自动弹窗；如需查看可访问：${url}`;
+  } else if (intent.action === 'auto_open_disabled') {
+    hint = `用户已关闭「自动开启 ${MAKER_WORKBENCH_NAME}」设置，本次未自动弹窗；如需查看可访问：${url}`;
+  } else if (intent.action === 'headless_url_only') {
+    hint = `当前环境（${headlessReason}）不支持自动拉起浏览器，${MAKER_WORKBENCH_NAME}本地服务已启动，请手动访问：${url}`;
+  } else {
+    hint = `${MAKER_WORKBENCH_NAME}本地服务已就绪（no_open），如客户端具备内置浏览器请直接打开：${url}`;
+  }
+
+  let canvasPageReady = intent.canvasPageReady;
+  let canvasPageId = intent.canvasPageId;
+  let canvasId: string | undefined;
+
+  if (
+    options.waitCanvas === true &&
+    project &&
+    !canvasPageReady &&
+    action !== 'headless_url_only' &&
+    action !== 'auto_open_disabled' &&
+    action !== 'auto_suppressed' &&
+    action !== 'browser_launch_failed' &&
+    action !== 'url_only'
+  ) {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      try {
+        const pages = (await request(
+          session,
+          `/api/projects/${encodeURIComponent(project.key)}/canvases/automation/pages`,
+          undefined,
+          2000
+        )) as Array<{ id: string; canvasId: string }>;
+        if (Array.isArray(pages) && pages.length > 0) {
+          canvasPageReady = true;
+          canvasPageId = pages[0].id;
+          canvasId = pages[0].canvasId;
+          break;
+        }
+      } catch {
+        // Keep waiting until deadline.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+
+  return {
+    ok: true,
+    status: 'ready',
+    action,
+    opened,
+    should_open_url: intent.shouldOpenUrl === true,
+    url,
+    projectKey: project?.key,
+    ...(options.uiFile ? { file: options.uiFile } : {}),
+    service_running: true,
+    project_tab_active: intent.projectTabActive || opened,
+    has_visible_tab: intent.hasVisibleTab || opened,
+    canvas_page_ready: canvasPageReady,
+    ...(canvasPageId ? { canvas_page_id: canvasPageId } : {}),
+    ...(canvasId ? { canvas_id: canvasId } : {}),
+    auto_open_enabled: intent.autoOpenWorkbench,
+    navigation_queued: intent.navigationQueued,
+    ...(headlessReason ? { headless_reason: headlessReason } : {}),
+    ...(launchError ? { error: launchError } : {}),
+    hint,
+  };
+}
+
 export async function openUiEditorConsole(projectPath: string, file: string, noOpen = false) {
   const { previewProject } = await import('../preview/protocol.js');
   const { inspectUiDocument } = await import('../uiEditor/documents.js');
   const root = previewProject(projectPath);
   await inspectUiDocument(root, file);
-  const session = await ensureSession();
-  const project = await request(session, '/api/projects', { path: root });
-  await request(session, '/api/activity', {});
-  const query = new URLSearchParams({
-    projectid: project.projectid,
-    checkout: project.key,
+  const result = await openWorkbench({
+    targetDir: root,
     page: 'ui-editor',
-    ui: file,
+    uiFile: file,
+    noOpen,
   });
-  const url = session.origin + '/?' + query;
-  if (!noOpen) openBrowser(url);
-  return { ok: true, url, projectKey: project.key, file };
+  if (!result.ok) {
+    throw new ConsoleError(result.error || '无法打开制造工作台 UI 编辑器。', 409);
+  }
+  return {
+    ok: true,
+    url: result.url!,
+    projectKey: result.projectKey,
+    file,
+    opened: result.opened,
+    action: result.action,
+  };
 }
 
 export async function startConsolePreview(
@@ -636,27 +1122,6 @@ export async function startConsolePreview(
     console_url: session.origin,
     error: 'Preview request was submitted. Inspect the console; do not retry automatically.',
   };
-}
-
-function openBrowser(url: string): void {
-  const [command, args] =
-    process.platform === 'win32'
-      ? (['rundll32.exe', ['url.dll,FileProtocolHandler', url]] as const)
-      : process.platform === 'darwin'
-        ? (['open', [url]] as const)
-        : (['xdg-open', [url]] as const);
-  const child = spawn(command, [...args], {
-    stdio: 'ignore',
-    detached: true,
-    windowsHide: true,
-    shell: false,
-  });
-  child.on('error', () => {
-    process.stderr.write(
-      'Browser could not be opened automatically. Use the returned console URL.\n'
-    );
-  });
-  child.unref();
 }
 
 export async function runConsoleCli(
@@ -699,14 +1164,34 @@ export async function runConsoleCli(
   }
   if (action !== 'open') throw new ConsoleError('Use console open|status|stop.');
   const target = typeof options.target_dir === 'string' ? options.target_dir : undefined;
-  // Validate before starting a background process, without changing the registry.
-  if (target) {
-    if (!path.isAbsolute(target))
-      throw new ConsoleError('--target-dir must be an absolute project path.');
-    const { previewProject } = await import('../preview/protocol.js');
-    previewProject(target);
+  const page = typeof options.page === 'string' ? options.page : undefined;
+  if (page !== undefined && !isWorkbenchPage(page)) {
+    throw new ConsoleError('不支持的 --page 参数。');
   }
-  const session = await ensureSession(options.legacy_wmi === true).catch((error) => {
+  const templateCategory =
+    typeof options.category === 'string'
+      ? options.category
+      : typeof options.template_category === 'string'
+        ? options.template_category
+        : undefined;
+  const templateQ = typeof options.template_q === 'string' ? options.template_q : undefined;
+  const sessionId = typeof options.session_id === 'string' ? options.session_id : undefined;
+
+  let result: OpenWorkbenchResult;
+  try {
+    result = await openWorkbench({
+      targetDir: target,
+      page,
+      templateCategory,
+      templateQ,
+      sessionId,
+      auto: options.auto === true,
+      forceOpen: options.force_open === true,
+      noOpen: options.no_open === true,
+      waitCanvas: options.wait_canvas === true,
+      legacyWmi: options.legacy_wmi === true,
+    });
+  } catch (error) {
     if (options.json === true) {
       process.stdout.write(
         JSON.stringify({
@@ -715,30 +1200,17 @@ export async function runConsoleCli(
         }) + '\n'
       );
       process.exitCode = 1;
-      return undefined;
+      return;
     }
     throw error;
-  });
-  if (!session) return;
-  const project = target ? await request(session, '/api/projects', { path: target }) : undefined;
-  await request(session, '/api/activity', {});
-  const query = new URLSearchParams();
-  if (project) {
-    query.set('projectid', project.projectid);
-    const state = await request(session, '/api/state');
-    if (
-      state.projects.filter((item: { projectid: string }) => item.projectid === project.projectid)
-        .length > 1
-    )
-      query.set('checkout', project.key);
   }
-  const url = `${session.origin}/${project ? '?' + query : ''}`;
-  if (options.no_open !== true) openBrowser(url);
-  process.stdout.write(
-    JSON.stringify(
-      { ok: true, url, projectKey: project?.key },
-      null,
-      options.json ? undefined : 2
-    ) + '\n'
-  );
+  if (!result.ok) {
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(result) + '\n');
+      process.exitCode = 1;
+      return;
+    }
+    throw new ConsoleError(result.error || `无法打开${MAKER_WORKBENCH_NAME}。`, 409);
+  }
+  process.stdout.write(JSON.stringify(result, null, options.json ? undefined : 2) + '\n');
 }

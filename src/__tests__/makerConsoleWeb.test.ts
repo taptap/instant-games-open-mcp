@@ -56,6 +56,10 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
       setItem: (key: string, value: string) => storage.set(key, value),
       getItem: (key: string) => storage.get(key) ?? null,
     },
+    localStorage: {
+      setItem: (key: string, value: string) => storage.set('local:' + key, value),
+      getItem: (key: string) => storage.get('local:' + key) ?? null,
+    },
     document: {
       documentElement: { dataset: { theme: 'dark' } },
       addEventListener: jest.fn(),
@@ -95,7 +99,7 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
   if (!storageAvailable) context.sessionStorage = undefined as never;
   const exposed = script().replace(
     /\}\)\(\);\s*$/,
-    `return {api, selectDialog, confirmQrcode, previewActions, graphLayout, gitPolyline, gitEdgePoints, gitGraphTrunk, gitHistoryRows, runAction, runProjectAction, loadProject, safePreviewUrl, taskPreviewUrl, healthLabel,
+    `return {api, openConsoleDialog, consoleConfirm, consoleAlert, getDropdownBranchCatalog, getOverviewBranchList, selectDialog, confirmQrcode, previewActions, graphLayout, gitPolyline, gitEdgePoints, gitGraphTrunk, gitHistoryRows, runAction, runProjectAction, loadProject, safePreviewUrl, taskPreviewUrl, healthLabel,
       qrcodeImageSource: typeof qrcodeImageSource === 'function' ? qrcodeImageSource : undefined,
       clearConsoleLogs: typeof clearConsoleLogs === 'function' ? clearConsoleLogs : undefined,
       consoleLogText, logView, tasksFor, loadFortuneFrame, logLineClass, markdownNodes,
@@ -2497,5 +2501,98 @@ describe('Maker console standalone UI', () => {
     expect(api.healthLabel({ status: 'warning' })).toBe('有待处理的问题');
     expect(api.healthLabel({ status: 'error' })).toBe('检查未通过');
     expect(api.healthLabel(undefined)).toBe('未提供检查结果');
+  });
+
+  it('unified modal dialog supports alert/confirm modes and persists "不再提示" only on accept', async () => {
+    const { api, context } = harness();
+    const elements = new Map<string, any>();
+    context.document.getElementById.mockImplementation(((id: string) => {
+      if (!elements.has(id)) {
+        const el: any = {
+          open: false,
+          hidden: false,
+          checked: false,
+          textContent: '',
+          className: '',
+          returnValue: 'cancel',
+          replaceChildren: jest.fn(),
+        };
+        el.showModal = jest.fn(() => {
+          el.open = true;
+        });
+        el.addEventListener = (_type: string, fn: () => unknown) => {
+          el.close = () => {
+            el.open = false;
+            return fn();
+          };
+        };
+        elements.set(id, el);
+      }
+      return elements.get(id);
+    }) as never);
+
+    const key = 'test-skip-switch';
+    // 1. Check box then cancel -> must NOT persist
+    const p1 = api.openConsoleDialog({
+      title: '切换工作分支？',
+      message: '确认切换',
+      dontAskAgain: { label: '不再提示', storageKey: key },
+    });
+    expect(elements.get('confirm-dont-ask-wrap').hidden).toBe(false);
+    expect(elements.get('confirm-cancel').hidden).toBe(false);
+    elements.get('confirm-dont-ask').checked = true;
+    elements.get('confirm').returnValue = 'cancel';
+    elements.get('confirm').close();
+    expect(await p1).toEqual({ confirmed: false, dontAskAgain: true });
+    expect(context.localStorage.getItem(key)).toBeNull();
+
+    // 2. Check box then accept -> persists and skips future dialogs
+    const p2 = api.openConsoleDialog({
+      title: '切换工作分支？',
+      message: '确认切换',
+      dontAskAgain: { label: '不再提示', storageKey: key },
+    });
+    elements.get('confirm-dont-ask').checked = true;
+    elements.get('confirm').returnValue = 'accept';
+    elements.get('confirm').close();
+    expect(await p2).toEqual({ confirmed: true, dontAskAgain: true });
+    expect(context.localStorage.getItem(key)).toBe('1');
+
+    const beforeCalls = elements.get('confirm').showModal.mock.calls.length;
+    const p3 = await api.openConsoleDialog({
+      title: '切换工作分支？',
+      message: '确认切换',
+      dontAskAgain: { label: '不再提示', storageKey: key },
+    });
+    expect(p3).toEqual({ confirmed: true, dontAskAgain: true, skipped: true });
+    expect(elements.get('confirm').showModal).toHaveBeenCalledTimes(beforeCalls);
+
+    // 3. Alert mode hides cancel button
+    const pAlert = api.openConsoleDialog({ mode: 'alert', title: '提示', message: '完成' });
+    expect(elements.get('confirm-cancel').hidden).toBe(true);
+    elements.get('confirm').returnValue = 'accept';
+    elements.get('confirm').close();
+    await pAlert;
+  });
+
+  it('pins main first, sorts active branches, hides >14d branches while keeping checked-out branch', () => {
+    const { api } = harness();
+    const now = Math.floor(Date.now() / 1000);
+    const day = 86400;
+    const branches = [
+      { name: 'old-hidden', local: 'h1', lastCommitUnix: now - 30 * day },
+      { name: 'feature/bag', local: 'h2', lastCommitUnix: now - 2 * day },
+      { name: 'main', local: 'h3', lastCommitUnix: now - 5 * day },
+      { name: 'old-current', local: 'h4', lastCommitUnix: now - 40 * day },
+      { name: 'v1.4.0', local: 'h5', lastCommitUnix: now - 1 * day },
+    ];
+    const catalog = api.getDropdownBranchCatalog(branches, 'old-current');
+    expect(catalog.visible.map((b: any) => b.name)).toEqual([
+      'main',
+      'v1.4.0',
+      'feature/bag',
+      'old-current',
+    ]);
+    expect(catalog.hiddenCount).toBe(1);
   });
 });

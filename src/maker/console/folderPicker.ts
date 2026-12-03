@@ -75,7 +75,7 @@ export async function chooseProjectDirectory(
       (error, stdout, stderr) => {
         if (error) {
           const message = stderr?.includes('MAKER_NO_INTERACTIVE_DESKTOP')
-            ? '控制台进程无法访问 Windows 桌面，请从本机交互式终端启动控制台后重试。'
+            ? '制造工作台进程无法访问 Windows 桌面，请从本机交互式终端启动制造工作台后重试。'
             : signal?.aborted
               ? '文件夹选择已取消。'
               : '无法打开文件夹选择窗口，或选择已超时，请重试。';
