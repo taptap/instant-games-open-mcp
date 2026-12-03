@@ -11,17 +11,21 @@
 
 | 任务范围                                | 先读                                                                                                                                         |
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 仓库文档索引、全部专题入口              | [docs/README.md](docs/README.md)、[CONTRIBUTING.md](CONTRIBUTING.md)                                                                         |
 | 仓库架构、模块依赖、认证                | [legacy/docs/ARCHITECTURE.md](legacy/docs/ARCHITECTURE.md)                                                                                   |
 | MCP 部署、传输协议、通用环境变量        | [legacy/docs/DEPLOYMENT.md](legacy/docs/DEPLOYMENT.md)、[legacy/docs/MCP_USAGE.md](legacy/docs/MCP_USAGE.md)                                 |
 | MCP Proxy、私有参数、连接生命周期       | [src/mcp-proxy/README.md](src/mcp-proxy/README.md)、[docs/PROXY.md](docs/PROXY.md)                                                           |
 | Maker CLI、PAT、项目初始化、客户端集成  | [docs/MAKER.md](docs/MAKER.md)                                                                                                               |
-| Maker 控制台、UI 编辑器                 | [docs/MAKER_CONSOLE.md](docs/MAKER_CONSOLE.md)                                                                                               |
+| Maker 控制台                            | [docs/MAKER_CONSOLE.md](docs/MAKER_CONSOLE.md)                                                                                               |
 | Maker Canvas                            | [src/maker/canvas/README.md](src/maker/canvas/README.md)、[共享画布开发指南](packages/maker-canvas/README.md)                                |
+| 共享 UI 编辑器产物                      | [packages/maker-ui-editor/README.md](packages/maker-ui-editor/README.md)、[docs/MAKER_CONSOLE.md](docs/MAKER_CONSOLE.md)                     |
 | 图片卡专用功能、菜单与生命周期          | [docs/MAKER_CANVAS_IMAGE_FEATURES.md](docs/MAKER_CANVAS_IMAGE_FEATURES.md)                                                                   |
 | Maker Runtime、本地预览、验证和进程清理 | [docs/MAKER_LOCAL_PREVIEW.md](docs/MAKER_LOCAL_PREVIEW.md)                                                                                   |
 | Maker 环境变量                          | [docs/MAKER_ENVIRONMENT_VARIABLES.md](docs/MAKER_ENVIRONMENT_VARIABLES.md)                                                                   |
 | UI 设计稿、切图和布局复原               | [docs/MAKER_UI_WORKFLOW.md](docs/MAKER_UI_WORKFLOW.md)                                                                                       |
 | 示例资源、CDN 和打包校验                | [docs/MAKER_DEMO_RESOURCES.md](docs/MAKER_DEMO_RESOURCES.md)                                                                                 |
+| 内置 Skill 与构建期依赖                 | [skills/README.md](skills/README.md)                                                                                                         |
+| 构建、验收与资源维护脚本                | [scripts/README.md](scripts/README.md)                                                                                                       |
 | 小游戏/H5 广告                          | [legacy/docs/MCP_USAGE.md](legacy/docs/MCP_USAGE.md)、[legacy/open-api-mcp/features/ads/tools.ts](legacy/open-api-mcp/features/ads/tools.ts) |
 | 代码审核                                | [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md)                                                                                                   |
 | 资源 `.meta` 和 UUID                    | [docs/MAKER_RESOURCE_META_WORKFLOW.md](docs/MAKER_RESOURCE_META_WORKFLOW.md)                                                                 |
@@ -33,23 +37,37 @@
 
 ## 仓库定位
 
-本仓库包含两类能力：
+本仓库以 TapTap Maker 为主：本地开发 CLI/MCP、控制台、创作画布、内置 UI 编辑器、
+本地窗口预览、多平台 Agent 插件（Codex / WorkBuddy / DSH），以及本地与 Web 共用的
+`packages/maker-canvas/`、`packages/maker-ui-editor/` 两个共享包。
 
-- `src/features/`：TapTap 小游戏/H5 Open API MCP，包含应用、排行榜、H5、广告和当前游戏
-  DC 等业务模块。
-- `src/maker/`、`packages/`、`plugins/`：Maker CLI/MCP、控制台、Canvas、客户端插件和
-  相关打包产物。
+- `src/maker/`：Maker CLI、MCP server、控制台、画布宿主与 UI 编辑器宿主。
+- `src/shared/`：本地与 legacy 共用的基础层（日志、环境变量、OAuth、进程生命周期）。
+- `src/mcp-proxy/`：持久化 MCP proxy、私有参数与连接生命周期。
+- `packages/`：`maker-canvas`、`maker-ui-editor`、`dsh-maker` 与独立包脚手架。
+- `plugins/`：`plugins/sources/` 是插件源码，其余是生成后的客户端插件产物。
+- `skills/`、`scripts/`、`docs/`：Agent 任务路由、构建与验收脚本、专题文档。
+- `legacy/open-api-mcp/`：旧版 TapTap 小游戏/H5 Open API MCP，仍随主包发布，维护见
+  [legacy/README.md](legacy/README.md)。对外文档不再宣传这部分能力。
 
-通用服务器入口是 `src/server.ts`，NPM 入口是 `bin/instant-games-open-mcp`。
+依赖方向严格单向：`src/* → src/shared/ ← legacy/`。`src/shared/` 不得 import
+`legacy/` 或 `native/`；`packages/maker-canvas/` 不得 import `src/maker/`。
+
+Maker bundle 入口是 `src/maker/index.ts`；主包与 legacy 服务器入口是
+`legacy/open-api-mcp/server.ts`，NPM 入口是 `bin/instant-games-open-mcp`。
 服务器支持 `stdio`、SSE 和 HTTP JSON；不要把某一种传输方式写成唯一模式。
 
 ### 模块边界
 
-- 业务模块可以依赖 `src/core/` 和应用上下文能力。
-- 业务模块之间不要直接互相依赖；需要共享逻辑时放入合适的 `core/` 抽象。
+- Maker 业务可以依赖 `src/shared/` 和 `src/maker/` 内部能力；共享基础层只放两侧都需要的
+  通用逻辑（日志、环境变量、OAuth、进程生命周期）。
+- 业务模块之间不要直接互相依赖；需要共享逻辑时下沉到合适的 `src/shared/` 或包内 core。
 - Maker 业务保持在 `src/maker/`，不要把 Maker 专属策略写入通用 `src/mcp-proxy/`。
+- `packages/maker-canvas/` 与 `packages/maker-ui-editor/` 是双端共享包：只允许它们依赖更
+  底层的共享源码，不要反向 import `src/maker/`。
 - 新增 MCP tool/resource 时沿用现有 `ToolRegistration`、`ResourceRegistration` 和模块
-  自动注册机制，先参考同目录实现，不要在 `src/server.ts` 重复编排业务逻辑。
+  自动注册机制，先参考同目录实现，不要在 `legacy/open-api-mcp/server.ts` 或
+  `src/maker/index.ts` 重复编排业务逻辑。
 
 ## 不可违反的行为约束
 
@@ -129,6 +147,19 @@
 - 不使用 `git reset --hard`、`git checkout -- .` 等破坏性清理命令，也不覆盖用户已有修改。
 - 发布、Native 复用、插件打包和 Release tag 规则只按
   [docs/CI_CD.md](docs/CI_CD.md) 与 [docs/RELEASE_PR_GUARDS.md](docs/RELEASE_PR_GUARDS.md) 执行。
+
+## 共享包构建与快照
+
+- `npm run maker:shared:build` 按序构建 `packages/maker-canvas` 与
+  `packages/maker-ui-editor`，随后执行 Node 冒烟与导出快照比对；CI 的 `pr.yml` 会在
+  `npm test` 之前跑这一步。
+- `packages/*/api-surface.*.txt` 是公开导出快照，`maker:shared:build` 只读比对、绝不回写。
+  有意变更公开 API 时运行 `npm run maker:api-surface:update` 并逐行确认 diff。
+- 两个共享包的 `dist/` 由构建生成且被 `.gitignore` 忽略；不要提交构建产物，也不要让
+  构建脚本以外的流程改写 `dist/`。
+- `skills/maker-ui-workflow/scripts/assemble-ui-lib.mjs` 与
+  `skills/lua-ui-to-json/scripts/ui-json-check.cjs` 是构建期依赖，改它们必须同时跑
+  `maker:shared:build` 与相关 UI 验收。
 
 ## 验证与交付
 

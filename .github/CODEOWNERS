@@ -1,0 +1,23 @@
+# 代码所有者
+#
+# 仓库尚未配置 GitHub Team，先沿用 auto-assign.yml 中的既有维护者账号。
+# 建立 @taptap/instant-games-maintainers 团队后，把下面的账号替换为团队名即可。
+
+# 默认：全部路径由维护者审核
+* @MikotoZero
+
+# CI、发布门禁与仓库级脚本：改动会影响构建、发版和 release guard
+/.github/workflows/ @MikotoZero
+/.github/CODEOWNERS @MikotoZero
+/scripts/ @MikotoZero
+/package.json @MikotoZero
+/package-lock.json @MikotoZero
+/.releaserc.cjs @MikotoZero
+/.github/workflows/release.yml @MikotoZero
+
+# 旧版 Open API MCP：只在维护该模块时改动
+/legacy/ @MikotoZero
+
+# 双端共享包：公开 API 变化需要同步快照
+/packages/maker-canvas/ @MikotoZero
+/packages/maker-ui-editor/ @MikotoZero
