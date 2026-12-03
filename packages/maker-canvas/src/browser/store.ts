@@ -54,8 +54,9 @@ export interface CanvasDocumentStore {
    * Optional: fetches media bytes so mediaUrl(path) can serve them (`refresh` re-reads changed
    * bytes). Rejects when the file is missing or not readable. The sprite mirror calls it for
    * `.build/sprite-gen/...`, `assets/sprites/...` and Agent candidate paths before showing a card.
+   * If a timeout is supplied, abort the underlying request on expiry.
    */
-  prepareMedia?(path: string, refresh?: boolean): Promise<void>;
+  prepareMedia?(path: string, refresh?: boolean, timeoutMs?: number): Promise<void>;
   /**
    * Optional, read-only: parsed JSON of a workspace-relative project file. Rejects with an Error
    * whose `status` is 404 when the file does not exist. Used by features.spriteGen for
