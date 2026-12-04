@@ -4,6 +4,11 @@
 
 0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.canvas.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
+## 0.2.0
+
+- `getCanvasModelPreviewHtml` 支持传入 `{ hostScript, script }`，将宿主脚本放在预览客户端之前。字符串参数继续覆盖客户端脚本。
+- `CanvasPageHost` 声明 `loadFailed`、`downloadUiSplit` 和 `openUiSplitEditor` 三个可选钩子，接入文档补充相关宿主契约。
+
 ## 0.1.2
 
 - 补齐 `LICENSE`（MIT）与 `THIRD_PARTY_NOTICES.md`（收录 `dist/model-preview.mjs` 内联的 `three@0.180.0` MIT 许可文本），并在 `package.json` 声明 `license: "MIT"` 且打入发布 `.tgz`。

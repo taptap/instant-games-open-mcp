@@ -272,6 +272,37 @@ describe('shared package build artifacts', () => {
     expect(result.cover).toBe('function');
   });
 
+  maybe.each(['string', 'object', 'escaped host script'])(
+    'builds the 3D preview with %s input',
+    (kind) => {
+      runNode(`
+        import assert from 'node:assert/strict';
+        const { getCanvasModelPreviewHtml } = await import('./packages/maker-canvas/dist/model-preview.mjs');
+        const scripts = (html) => [...html.matchAll(/<script>([\\s\\S]*?)<\\/script>/gi)].map((match) => match[1]);
+        const [client] = scripts(getCanvasModelPreviewHtml());
+        assert.ok(client.length > 1000, 'expected the bundled three client');
+        const hostScript = 'window.modelHost = {};';
+        const script = 'window.customPreview = true;';
+        switch (${JSON.stringify(kind)}) {
+          case 'string':
+            assert.deepEqual(scripts(getCanvasModelPreviewHtml(script)), [script]);
+            assert.equal(getCanvasModelPreviewHtml(''), getCanvasModelPreviewHtml());
+            break;
+          case 'object':
+            assert.deepEqual(scripts(getCanvasModelPreviewHtml({ hostScript })), [hostScript, client]);
+            assert.deepEqual(scripts(getCanvasModelPreviewHtml({ hostScript, script })), [hostScript, script]);
+            break;
+          case 'escaped host script': {
+            const unsafe = 'window.modelHost = "</ScRiPt><script>payload</script>";';
+            const safe = 'window.modelHost = "<' + String.fromCharCode(92) + '/script><script>payload<' + String.fromCharCode(92) + '/script>";';
+            assert.deepEqual(scripts(getCanvasModelPreviewHtml({ hostScript: unsafe })), [safe, client]);
+            assert.deepEqual(scripts(getCanvasModelPreviewHtml(unsafe)), [safe]);
+          }
+        }
+      `);
+    }
+  );
+
   maybe('builds the ui editor page with zero external file IO', () => {
     const output = runNode(
       `

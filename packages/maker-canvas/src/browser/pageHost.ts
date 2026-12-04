@@ -1,4 +1,4 @@
-import type { CanvasExportDelivery } from './exportDelivery.js';
+import type { CanvasExportDelivery, CanvasExportResult } from './exportDelivery.js';
 import type { CanvasPageFeatures } from './capabilities.js';
 import type { createCanvasTemplateUiWithHost } from './templateUi.js';
 import type { CanvasCommand, CanvasDocument, CanvasNode, Viewport } from '../contracts.js';
@@ -166,9 +166,16 @@ export interface CanvasPageHost {
     name: string;
     sourcePath: string;
   }): Promise<{ chatId?: string }>;
+  downloadUiSplit?(
+    name: string,
+    sourcePath: string,
+    canvas: { canvasId: string; groupId: string; title: string }
+  ): Promise<CanvasExportResult>;
+  openUiSplitEditor?(name: string, sourcePath: string): Promise<void> | void;
   /** Optional: 「打开生成对话」 in a sprite group header switches to that chat. */
   openSpriteChat?(chatId: string): Promise<void> | void;
   onReady?(editor: CanvasEditorHandle): void;
+  loadFailed?(message: string): void;
   /**
    * Optional: called after every change of the open canvas (the page's markDirty), with a copy.
    * Several changes in one task are reported once; a card drag or resize is reported on release;
