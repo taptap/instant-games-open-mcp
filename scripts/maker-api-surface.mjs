@@ -29,7 +29,11 @@ export const SNAPSHOTS = [
   {
     output: 'packages/maker-ui-editor/api-surface.ui-editor.txt',
     packageRoot: 'packages/maker-ui-editor',
-    declarations: ['dist/types/page.d.ts', 'dist/types/ui-assembly.d.mts'],
+    declarations: [
+      'dist/types/page.d.ts',
+      'dist/types/ui-assembly.d.mts',
+      'dist/types/ui-assembly-browser.d.ts',
+    ],
   },
 ];
 

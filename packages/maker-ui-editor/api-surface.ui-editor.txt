@@ -17,3 +17,17 @@ layoutDigest
 layoutFromBbox
 readAsset
 run
+
+# dist/types/ui-assembly-browser.d.ts
+AssembledUi
+UiAssemblyAsset
+UiAssemblyBbox
+UiAssemblyElement
+UiAssemblyImage
+UiAssemblyInput
+UiAssemblyLayout
+UiCheckDiagnostic
+UiCheckResult
+assemble
+checkDocument
+layoutFromBbox

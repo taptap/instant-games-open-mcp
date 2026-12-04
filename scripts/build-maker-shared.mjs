@@ -2,7 +2,7 @@
  * 统一构建 Maker 共享包，并按顺序做一次严格的产物校验。
  *
  *  1. packages/maker-canvas      → dist（含 Chrome 74 降级页面、内联 3D 预览、全部入口与 .d.ts）
- *  2. packages/maker-ui-editor   → dist（page / node / types 三个隔离产物）
+ *  2. packages/maker-ui-editor   → dist（page / node / browser / types）
  *  3. 基础校验：两个包的核心产物齐全，Node 入口可导入执行，导出快照与 .d.ts 一致
  *
  * 失败时以非零退出码结束，避免留下半成品。
@@ -44,8 +44,11 @@ export const UI_EDITOR_DIST_FILES = [
   'packages/maker-ui-editor/dist/page/index.mjs',
   'packages/maker-ui-editor/dist/node/ui-assembly.mjs',
   'packages/maker-ui-editor/dist/node/ui-json-check.cjs',
+  'packages/maker-ui-editor/dist/browser/ui-assembly.mjs',
   'packages/maker-ui-editor/dist/types/page.d.ts',
   'packages/maker-ui-editor/dist/types/ui-assembly.d.mts',
+  'packages/maker-ui-editor/dist/types/ui-assembly-browser.d.ts',
+  'packages/maker-ui-editor/dist/types/ui-assembly-input.d.mts',
 ];
 
 /** 断言两个包的核心产物存在。 */

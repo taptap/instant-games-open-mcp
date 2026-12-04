@@ -4,6 +4,11 @@
 
 0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.ui-editor.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
+## 0.2.0
+
+- 新增 `./ui-assembly/browser`，提供 Chrome 74 可用的异步装配函数、`checkDocument` 与 TypeScript 类型。摘要计算使用安全上下文中的 Web Crypto。
+- Node 装配入口和浏览器入口共用布局逻辑，Node 入口仍同步执行并保持原有 CLI 接口。
+
 ## 0.1.0
 
 首个正式版本，包含互不依赖的两类产物。

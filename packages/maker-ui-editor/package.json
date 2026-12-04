@@ -1,9 +1,9 @@
 {
   "name": "@taptap/maker-ui-editor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Maker UI editor artifacts: a Chrome 74 single-page browser bundle (./page) and independent Node tools for UI assembly and UI JSON checking (./ui-assembly, ./ui-json-check). The three targets do not depend on each other.",
+  "description": "Maker UI editor page and UI assembly and validation tools for Chrome 74 and Node.",
   "files": [
     "dist/",
     "README.md",
@@ -21,6 +21,10 @@
     "./ui-assembly": {
       "types": "./dist/types/ui-assembly.d.mts",
       "import": "./dist/node/ui-assembly.mjs"
+    },
+    "./ui-assembly/browser": {
+      "types": "./dist/types/ui-assembly-browser.d.ts",
+      "import": "./dist/browser/ui-assembly.mjs"
     },
     "./ui-json-check": {
       "require": "./dist/node/ui-json-check.cjs",
