@@ -687,6 +687,7 @@ try {
   });
   await check('默认宿主：功能入口保持原样且不显示连接点', async () => {
     const { page, errors } = await openCanvas({});
+    assert.equal(await page.locator('#add-audio, #add-voice, #import-audio').count(), 0);
     for (const id of [
       'add-template',
       'add-ui-recognition',

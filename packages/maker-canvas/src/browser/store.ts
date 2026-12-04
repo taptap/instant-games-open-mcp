@@ -130,6 +130,23 @@ export interface CanvasDocumentStore {
     purpose?: 'resource'
   ): Promise<{ relativePath: string }>;
   importVideo(canvasId: string, file: Blob, contentType: string): Promise<{ relativePath: string }>;
+  importAudio?(
+    canvasId: string,
+    file: Blob,
+    contentType: string
+  ): Promise<{
+    relativePath: string;
+    duration?: number;
+    sampleRate?: number;
+    lufs?: number;
+    peaks?: number[];
+  }>;
+  audioAction?<T = unknown>(
+    canvasId: string,
+    action: string,
+    payload?: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<T>;
   mediaUrl(assetPath: string): string;
   /** Optional display-only URL; may relocate missing images without changing document references. */
   previewMediaUrl?(assetPath: string): string;
