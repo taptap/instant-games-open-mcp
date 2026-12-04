@@ -1,11 +1,21 @@
 # CHANGELOG
 
-## 0.0.0
+版本遵循 semver。包保持 `private: true`，不发布到公网 npm registry，通过 GitHub Release 的 `.tgz` 或 Git tag 自构建接入。
 
-从 Maker 仓库中抽出 UI 编辑器产物的独立包，仍是 private 包。
+0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.ui-editor.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
-- `./page`：Chrome 74 浏览器单页产物，`buildUiEditorPageHtml` 零磁盘 IO 生成完整 HTML。
-- `./ui-assembly`：`skills/maker-ui-workflow` 的装配实现，编译为 Node ESM。
-- `./ui-json-check`：`skills/lua-ui-to-json` 的 UI.json 校验脚本，保持 CommonJS。
-- 编辑器页面源码本期仍在 `src/maker/uiEditor/web/`，本包构建时读取并预编译；
-  本地控制台与 Web 现有接入方式不变。
+## 0.1.0
+
+首个正式版本，包含互不依赖的两类产物。
+
+公开入口：
+
+- `.` / `./page`：Chrome 74 浏览器单页，`buildUiEditorPageHtml({ hostScript, themeStyles, themeScript })`，零磁盘 IO。
+- `./ui-assembly`：UI 装配 Node ESM 工具（`assembleUiInput`），`pngjs` 为可选 peer 依赖。
+- `./ui-json-check`：UI.json 校验 CommonJS 工具。
+
+宿主契约：
+
+- `hostScript`（必填）需定义 `window.UrhoxHost`；`themeStyles`（必填）为宿主主题 CSS；`themeScript`（可选）。
+- 与 `@taptap/maker-canvas` 的页面入口不同：画布没有 `themeStyles` 槽位，UI 编辑器必须传。
+- 编辑器页面源码仍在 `src/maker/uiEditor/web/`，构建时读取并预编译，本地控制台接入方式不变。

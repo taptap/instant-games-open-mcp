@@ -67,6 +67,33 @@ Web 宿主 ─┘                                                └─ Host / S
 模板与 UI 工作流按实际能力接入。`features.uiEditor` 目前控制画布导出后的交接入口，
 并不代表本地 UI 编辑器已经包含在共享包中；扩展时按真实依赖抽取可复用部分。
 
+## 宿主选项速查
+
+完整表格见[本地与Web接入](docs/本地与Web接入.md#宿主选项与钩子速查表)。宿主不提供时页面保持原有行为：
+
+| 名称                                                                                | 不提供时的默认行为                                                                            |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `features.*`                                                                        | 保留全部现有入口；`connectors`、`spriteGen`、`imageTools` 默认关闭                            |
+| `appearance`                                                                        | 本地控制台外观；`web` 切换 Web 外观                                                           |
+| `readOnly`                                                                          | 可编辑；`true` 时拒绝编辑、禁用复制粘贴、隐藏 3D 模型生成与 UI 切分入口，视角变化不标记未保存 |
+| `persistViewport`                                                                   | 视角随保存写入；`false` 时保存保留打开时的视角                                                |
+| `onDocumentChange` / `onSelectionChange` / `onBusyNodesChange` / `onViewportChange` | 不回调                                                                                        |
+| `nodeIdFor`                                                                         | `crypto.randomUUID()`                                                                         |
+| `history`                                                                           | 页面自带整文档快照撤销栈                                                                      |
+| `executeWithDocumentCommit`                                                         | 不调用则走普通保存流程；协作宿主用它接管文档提交边界                                          |
+| `worldToScreen` / `screenToWorld`                                                   | 由编辑器句柄提供，旧页面可能缺失，使用前先判空                                                |
+
+## 页面注入槽位
+
+| 入口                                                 | `hostScript` | `themeStyles` | `themeScript` |
+| ---------------------------------------------------- | ------------ | ------------- | ------------- |
+| `getCanvasPageHtml`（本包）                          | 必填         | 没有此槽位    | 可选          |
+| `buildUiEditorPageHtml`（`@taptap/maker-ui-editor`） | 必填         | **必填**      | 可选          |
+
+## 版本与接入
+
+包保持 `private: true`，不发布公网 npm。Web 按版本号接入：GitHub Release tag `maker-canvas-v0.1.0`，附件 `taptap-maker-canvas-0.1.0.tgz`；也可检出该 tag 自行构建。步骤与旧路径对应关系（`./presets`、`./template-cover`）见[本地与Web接入](docs/本地与Web接入.md#web-按版本接入)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 构建与检查
 
 开发共享包时，在源码仓库根目录使用现有命令：

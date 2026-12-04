@@ -450,11 +450,17 @@ validateCanvasPlatforms
 
 # dist/types/presets.d.ts
 CanvasPreset
+DemoResource
 assetPresetData
 builtinCanvasTemplates
 canvasPresets
 createAssetPresets
+demoResourceIdFromReference
+demoResourceInfo
+demoResourceReference
+demoResources
 demoResourcesManifest
+isDemoResourceReference
 modelPresetData
 presetData
 templateModelData

@@ -142,6 +142,57 @@ available/reason。平台适用性、服务是否接通与浏览器 API 支持�
 不能暗中创建本地 Store，也不能绕过确认门来模拟能力。生成、识图、模型服务及其任务
 持久化恢复、认证、项目隔离、预览允许来源、目录和下载策略始终属于宿主。
 
+## 宿主选项与钩子速查表
+
+下表列出宿主会用到的公开选项与钩子。宿主不提供时页面保持原有行为；签名以 [pageHost.ts](../src/browser/pageHost.ts) 为准。
+
+| 名称                              | 位置        | 宿主不提供时的默认行为                                                                                                               |
+| --------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `features.*`                      | host        | 保留全部现有入口；`connectors`、`spriteGen`、`imageTools` 默认关闭；`cutout` 未声明时跟随 `imageEditing`；只控制入口显示，不过滤命令 |
+| `appearance`                      | host        | 缺省或 `default` 为本地控制台外观；`web` 切换为 Web 外观与交互适配                                                                   |
+| `readOnly`                        | host        | 缺省可编辑。为 `true` 时页面拒绝编辑并提示当前画布为只读，禁用复制粘贴，隐藏 3D 模型生成与 UI 切分入口；平移缩放不标记未保存         |
+| `persistViewport`                 | host        | 缺省或 `true`：视角随保存写入。`false`：保存保留打开时的视角，平移缩放不标记未保存                                                   |
+| `onDocumentChange`                | host        | 不通知。提供后每次修改收到文档副本（同轮合并，拖动在松手后一次，内容未变不重复）                                                     |
+| `nodeIdFor`                       | host        | 新生成结果卡使用 `crypto.randomUUID()`；提供后使用返回的 ID，已占用时回退随机 ID                                                     |
+| `history`                         | host        | 页面使用自带的整文档快照撤销栈；提供后页面不再保留自己的栈，由宿主 `record` / `undo` / `redo`                                        |
+| `executeWithDocumentCommit`       | editor 方法 | 不调用则命令走页面普通保存流程；协作宿主调用后在保存前同步接收命令前后的文档副本，执行期间暂停普通文档通知（文档提交边界）           |
+| `onSelectionChange`               | host        | 不回调；提供后打开画布和选中集合变化时回调 ID 副本，空数组表示未选中                                                                 |
+| `onBusyNodesChange`               | host        | 不回调；提供后回调被本地任务或草稿占用的卡片 ID 副本，同轮变化合并                                                                   |
+| `onViewportChange`                | host        | 不回调；提供后在平移、缩放、切换画布时回调当前视角                                                                                   |
+| `worldToScreen` / `screenToWorld` | editor 方法 | 无需宿主提供，由编辑器句柄给出；旧版页面可能缺失，宿主使用前先判空                                                                   |
+
+`readOnly` 只改变页面行为，不替代宿主的授权：只读宿主仍须自行拒绝写入请求。
+
+## 页面注入槽位对照表
+
+两个包的页面入口槽位不同，接入时不要照搬：
+
+| 入口                                                 | `hostScript` | `themeStyles`  | `themeScript` |
+| ---------------------------------------------------- | ------------ | -------------- | ------------- |
+| `getCanvasPageHtml`（`@taptap/maker-canvas`）        | 必填         | **没有此槽位** | 可选          |
+| `buildUiEditorPageHtml`（`@taptap/maker-ui-editor`） | 必填         | **必填**       | 可选          |
+
+画布的主题样式通过 `themeScript` 注入；UI 编辑器缺少 `themeStyles` 会直接抛错。
+
+## 旧路径对应的包入口
+
+- `src/maker/canvas/templates.ts` 的等价导出：`./presets`（`builtinCanvasTemplates`）与 `./template-cover`（`templateCoverNode` 等）。不新增 `./templates` 重复入口。
+- `src/maker/demoResources.ts` 的纯函数与清单：`./presets`（`demoResources`、`demoResourceReference`、`demoResourceIdFromReference`、`isDemoResourceReference`、`demoResourceInfo`、`demoResourcesManifest`）。资源字节的下载与缓存仍由宿主实现。
+
+## Web 按版本接入
+
+包保持 `private: true`，不发布公网 npm。按版本号接入，两种方式任选其一：
+
+1. GitHub Release：tag 为 `maker-canvas-v0.1.0`，附件文件名 `taptap-maker-canvas-0.1.0.tgz`。
+
+```bash
+npm install https://github.com/taptap/instant-games-open-mcp/releases/download/maker-canvas-v0.1.0/taptap-maker-canvas-0.1.0.tgz
+```
+
+2. 按 tag 自构建：检出 `maker-canvas-v0.1.0`，执行 `npm ci`、`npm run maker:shared:build`，再进入 `packages/maker-canvas` 执行 `npm pack`。
+
+升级时换成新版本的 tag 与文件名，并对照 `CHANGELOG.md` 与 `api-surface.canvas.txt` 的变化。
+
 ## 功能迭代与验收
 
 - Web 专用改动沿用现有外观作用域及适用的宿主开关或回调。新增入口默认关闭，检查按钮、右键菜单、

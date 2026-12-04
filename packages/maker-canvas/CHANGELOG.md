@@ -1,11 +1,24 @@
 # CHANGELOG
 
-## 0.0.0
+版本遵循 semver。包保持 `private: true`，不发布到公网 npm registry，通过 GitHub Release 的 `.tgz` 或 Git tag 自构建接入。
 
-共享画布包保持 private，通过源码或 `dist` 产物被本地 Maker MCP 与 Maker Web 导入。
+0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.canvas.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
-- 集中维护画布页面、编辑规则、业务交互和合同类型。
-- 新增 `presets`、`model-preview`、`contracts/platform`、`template-cover` 子入口，
-  让宿主按需引入，不必经过 `browser` 入口。
-- 内置模板 JSON 与示例资源清单迁入 `src/presets/`，由本包作为唯一来源。
-- `dist/model-preview.mjs` 内联 3D 预览浏览器脚本，导入后无需额外文件即可输出完整页面。
+## 0.1.0
+
+首个正式版本，由 Maker 本地控制台与 Maker Web 共用。
+
+公开入口：
+
+- `.` / `./browser`：页面、控制器、编码与宿主契约，`getCanvasPageHtml({ hostScript, themeScript })`。
+- `./domain`：纯规则与 `executeDocumentCommand`，可在无 DOM 的 Node 中执行。
+- `./contracts`、`./contracts/platform`：文档、媒体、模板、命令契约与平台适用性判断。
+- `./presets`：内置模板、示例资源清单与 `demoResources` 纯函数（`demoResourceReference`、`demoResourceInfo` 等）。
+- `./model-preview`：3D 预览页，构建期已内联 three 与 OrbitControls，消费方无需安装 three。
+- `./template-cover`：模板封面与模板模型构建函数。
+
+宿主契约：
+
+- 页面通过 `hostScript` 提供 `createCanvasHost()`，主题通过可选 `themeScript` 注入；`getCanvasPageHtml` 没有 `themeStyles` 槽位。
+- 宿主选项与钩子的默认行为见 `docs/本地与Web接入.md` 的速查表。
+- 产物以 Chrome 74 为目标，保留函数名且不压缩。

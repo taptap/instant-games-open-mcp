@@ -448,6 +448,30 @@ PR 合入 `main`，再走稳定版准备流程。
 插件发布只创建 GitHub Release，不执行 `npm publish`，也不修改 Maker MCP 或主包的 npm 发布规则。
 重复运行同一提交时允许更新同一 Release 的附件；同名 tag 指向其它提交时必须失败。
 
+### 5.7 Maker 共享包发布与 Tag 体系
+
+`@taptap/maker-canvas` 与 `@taptap/maker-ui-editor` 保持 `private: true`，不发布公网 npm，由 `.github/workflows/publish-maker-shared.yml` 以 GitHub Release 附件（`.tgz`）的方式发布。
+
+仓库使用互相独立的 tag 前缀，每类 Release 只由对应 workflow 创建：
+
+| Tag                          | 对象                                                       | 创建方                         |
+| ---------------------------- | ---------------------------------------------------------- | ------------------------------ |
+| `v<version>`                 | 主包 `@taptap/instant-games-open-mcp`（含旧 Open API MCP） | `release.yml`                  |
+| `maker-v<version>`           | `@taptap/maker` npm 包                                     | `publish-maker.yml`            |
+| `maker-plugin-v<version>`    | Codex / WorkBuddy 客户端插件 ZIP                           | `publish-maker-plugin.yml`     |
+| `dsh-maker-v<version>`       | DSH Maker 插件                                             | `publish-dsh-maker-plugin.yml` |
+| `maker-canvas-v<version>`    | `@taptap/maker-canvas` tgz                                 | `publish-maker-shared.yml`     |
+| `maker-ui-editor-v<version>` | `@taptap/maker-ui-editor` tgz                              | `publish-maker-shared.yml`     |
+
+共享包发版步骤：
+
+1. 在 PR 中升级 `packages/<包名>/package.json` 的 version，并在同目录 `CHANGELOG.md` 新增对应 `## <version>` 段；公开导出有变化时运行 `npm run maker:api-surface:update` 并提交快照。
+2. PR 合入 `main` 后，手动运行 `Publish Maker Shared Package`，只选择 `package`（`maker-canvas` 或 `maker-ui-editor`）。版本号读取自 package.json，不在 workflow 输入里指定。
+3. workflow 只允许从 `main` 运行；版本不能是 `0.0.0` 且必须是 semver；tag 或 Release 已存在时直接失败，需要先升版本。
+4. 依次执行 `npm ci`、`npm run maker:shared:build`、`npx jest src/__tests__/makerSharedPackages.test.ts --runInBand`，在包目录 `npm pack`，再用 `gh release create <tag> --target <提交>` 一步创建 tag、Release 并上传 `.tgz`；版本含 `-` 时标记为 prerelease。
+
+Release 说明取自 CHANGELOG 对应版本段，并写明确切的 `.tgz` 文件名（如 `taptap-maker-canvas-0.1.0.tgz`）。该 workflow 属于 Maker-only 范围，不触发主包发布。
+
 ---
 
 ## 6. 配置文件
@@ -498,6 +522,7 @@ module.exports = {
 
 **PR 检查**：`.github/workflows/pr.yml`
 **主包手动发布**：`.github/workflows/release.yml`
+**共享包发布**：`.github/workflows/publish-maker-shared.yml`
 
 ---
 

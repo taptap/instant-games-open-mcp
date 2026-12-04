@@ -1,6 +1,6 @@
 {
   "name": "@taptap/maker-canvas",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "files": [
@@ -40,14 +40,6 @@
     "./template-cover": {
       "types": "./dist/types/templateCover.d.ts",
       "import": "./dist/template-cover.mjs"
-    }
-  },
-  "peerDependencies": {
-    "three": "0.180.0"
-  },
-  "peerDependenciesMeta": {
-    "three": {
-      "optional": true
     }
   },
   "scripts": {
