@@ -9,6 +9,10 @@
 - 新增 `./ui-assembly/browser`，提供 Chrome 74 可用的异步装配函数、`checkDocument` 与 TypeScript 类型。摘要计算使用安全上下文中的 Web Crypto。
 - Node 装配入口和浏览器入口共用布局逻辑，Node 入口仍同步执行并保持原有 CLI 接口。
 
+## 0.1.1
+
+- 补齐 `LICENSE`（MIT）与 `THIRD_PARTY_NOTICES.md`（收录 `dist/page/index.mjs` 内联的 `yoga-layout@3.2.1` MIT 许可文本），并在 `package.json` 声明 `license: "MIT"` 且打入发布 `.tgz`。
+
 ## 0.1.0
 
 首个正式版本，包含互不依赖的两类产物。

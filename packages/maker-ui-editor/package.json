@@ -1,11 +1,14 @@
 {
   "name": "@taptap/maker-ui-editor",
   "version": "0.2.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Maker UI editor page and UI assembly and validation tools for Chrome 74 and Node.",
   "files": [
     "dist/",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "README.md",
     "CHANGELOG.md"
   ],
