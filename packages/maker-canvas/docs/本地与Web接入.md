@@ -161,6 +161,17 @@ available/reason。平台适用性、服务是否接通与浏览器 API 支持�
 | `onViewportChange`                | host        | 不回调；提供后在平移、缩放、切换画布时回调当前视角                                                                                   |
 | `worldToScreen` / `screenToWorld` | editor 方法 | 无需宿主提供，由编辑器句柄给出；旧版页面可能缺失，宿主使用前先判空                                                                   |
 
+### 对话、UI 切分与页面状态
+
+- `dragImagesToChat(items, point, phase)` 把选中素材的拖拽交给宿主。每项含 `nodeId` 和 `assetPath`，也可能引用视频源或已完成的 3D 模型。`point` 是 iframe 内的 client 坐标，`phase` 为 `move`、`drop` 或 `cancel`。同步返回 `true` 表示宿主接管移动或接收放下。未提供或返回 `false` 时走画布内拖拽。
+- `startUiSplit({ canvasId, nodeId, name, sourcePath })` 在画布保存切分组后启动切分对话。返回 `Promise<{ chatId?: string }>`，页面将返回的对话 ID 写入组。拒绝时页面显示报错。未提供时隐藏图片卡上的「UI 切分」入口。
+- `downloadUiSplit(name, sourcePath, { canvasId, groupId, title })` 下载已完成组的 UI 资源 ZIP，返回 `Promise<CanvasExportResult>`。拒绝时页面显示报错，未提供时隐藏下载按钮。
+- `openUiSplitEditor(name, sourcePath)` 打开已完成组的 UI 编辑器，返回 `void` 或 `Promise<void>`。失败时页面显示报错，未提供时隐藏打开编辑器的入口。以上切分钩子中的 `name` 是切分名称，`sourcePath` 是源图的项目相对路径，`title` 是画布标题。
+- `openSpriteChat(chatId)` 切换到已存在的精灵生成或 UI 切分对话，返回 `void` 或 `Promise<void>`。未提供时组头不显示打开对话按钮。若提供 `startUiSplit` 且会返回 `chatId`，也应提供此钩子，供用户用相同切分名称重开已有对话。
+- `getWheelMode()` 返回 Web 画布的滚轮模式 `'auto' | 'mouse' | 'trackpad'`，缺省为 `'auto'`。`setWheelMode(mode)` 接收用户选中的模式，返回 `void`。未提供 setter 时，本页仍应用选择，宿主不接收变化。
+- `readLogs(canvasId)` 同步返回该画布的 `CanvasLogEntry[]`，未提供时首次进入从空日志开始。`writeLogs(canvasId, entries)` 接收更新后的日志列表，返回 `void`，未提供时日志只保存在当前页面内存中。
+- `loadFailed(message)` 在页面的初始化流程失败时接收报错文本，返回 `void`。未提供时只显示页面自身的错误。
+
 `readOnly` 只改变页面行为，不替代宿主的授权：只读宿主仍须自行拒绝写入请求。
 
 ## 页面注入槽位对照表
@@ -239,6 +250,10 @@ referenceEntryName 返回包内相对路径；映射后同步 Bbox 路径和 bin
 本地薄适配仍可复用，Web 不需要依赖本地私有 helper。
 
 ### 素材引用和宿主交互
+
+3D 预览宿主从 `@taptap/maker-canvas/model-preview` 导入 `getCanvasModelPreviewHtml` 后，可传入
+`{ hostScript }`。宿主脚本先于内置客户端执行，两段脚本中的 `</script` 都会被转义。
+对象中的可选 `script` 和原有字符串参数都可用来覆盖内置客户端。
 
 文档保存素材引用，访问时由宿主转换成授权 URL 或 Blob。临时 Blob URL、带凭证的访问地址
 不作为持久化素材身份；本地路径不能直接当作远端素材地址。引用结构合法不代表允许读取。

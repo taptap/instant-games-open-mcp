@@ -1,6 +1,10 @@
 declare const __MAKER_MODEL_PREVIEW_SCRIPT__: string;
 
-export function getCanvasModelPreviewHtml(scriptOverride?: string) {
+export function getCanvasModelPreviewHtml(
+  input?: string | { hostScript?: string; script?: string }
+) {
+  const { hostScript, script: scriptOverride } =
+    typeof input === 'string' ? { script: input } : (input ?? {});
   const script =
     scriptOverride ||
     (typeof __MAKER_MODEL_PREVIEW_SCRIPT__ === 'string'
@@ -12,8 +16,13 @@ export function getCanvasModelPreviewHtml(scriptOverride?: string) {
     'body.thumbnail header,body.thumbnail footer{display:none}' +
     '#close{width:30px;height:30px;flex:none;padding:0;border:0;background:transparent;font-size:24px;line-height:1}#close[hidden]{display:none}#close:hover{background:#ffffff16}header{gap:8px}' +
     'body.template footer,body.template button{display:none}body.template[data-state=ready] header{display:none}body.template header{padding:8px;font-size:11px}' +
-    '</style></head><body data-state="loading"><header><span id="status" role="status">正在读取本地模型与贴图…</span><button id="reset">复位</button><button id="close" aria-label="关闭预览" title="关闭预览" hidden>×</button></header><div id="viewport"></div><footer>静态外观预览 · 基础色贴图；不播放骨骼动画，光照效果不等同游戏引擎。</footer><script>' +
-    script.replace(/<\/script/gi, '<\\/script') +
-    '</script></body></html>'
+    '</style></head><body data-state="loading"><header><span id="status" role="status">正在读取本地模型与贴图…</span><button id="reset">复位</button><button id="close" aria-label="关闭预览" title="关闭预览" hidden>×</button></header><div id="viewport"></div><footer>静态外观预览 · 基础色贴图；不播放骨骼动画，光照效果不等同游戏引擎。</footer>' +
+    (hostScript ? inlineScript(hostScript) : '') +
+    inlineScript(script) +
+    '</body></html>'
   );
+}
+
+function inlineScript(script: string) {
+  return '<script>' + script.replace(/<\/script/gi, '<\\/script') + '</script>';
 }
