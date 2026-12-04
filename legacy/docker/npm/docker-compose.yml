@@ -39,7 +39,7 @@ services:
     ports:
       - '5002:3000'
     env_file:
-      - ../../.env
+      - ../../../.env
     environment:
       TAPTAP_MCP_TRANSPORT: sse
       TAPTAP_MCP_ENV: rnd
