@@ -111,3 +111,64 @@ export interface MergeIconSettings {
   instructions: string;
   series: Array<{ name: string; stages: string[] }>;
 }
+
+export type CanvasAudioCategory = 'sfx' | 'voice' | 'bgm' | 'scene' | 'stem';
+
+export interface CanvasAudioSegment {
+  id: string;
+  start: number;
+  end: number;
+  label: string;
+  color?: string;
+  note?: string;
+}
+
+export interface CanvasAudioWord {
+  char: string;
+  start: number;
+  end: number;
+}
+
+export interface CanvasAudioEdit {
+  trimStart?: number;
+  trimEnd?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  gainDb?: number;
+  speed?: number;
+  loop?: boolean;
+  syncOffsetMs?: number;
+}
+
+export interface CanvasAudioInfo {
+  category: CanvasAudioCategory;
+  duration: number;
+  sampleRate?: number;
+  format?: string;
+  lufs?: number;
+  prompt?: string;
+  model?: string;
+  description?: string;
+  mode?: 'timeline' | 'voice' | 'ti2a' | 'tav2a' | 'dubbing' | 'separate' | 'import';
+  segments?: CanvasAudioSegment[];
+  words?: CanvasAudioWord[];
+  srt?: string;
+  sourceSrt?: string;
+  edit?: CanvasAudioEdit;
+  stemType?: 'speaker' | 'sfx' | 'bgm';
+  sourceAudioId?: string;
+  targetLanguage?: string;
+  peaks?: number[];
+}
+
+export interface CanvasVoiceInfo {
+  name: string;
+  source: 'preset' | 'registered' | 'sample';
+  voiceUri: string;
+  description?: string;
+  sampleText?: string;
+  fileId?: string;
+  avatarAssetPath?: string;
+  sampleDuration?: number;
+  peaks?: number[];
+}

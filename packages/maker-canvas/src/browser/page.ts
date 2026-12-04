@@ -1,4 +1,5 @@
 import { installWebToolbarDrag } from './webToolbar.js';
+import { applyAudioPagePatch } from './audioPagePatch.js';
 import { createCanvasReferenceImages } from './referenceImages.js';
 import { canvasMediaSources, refreshCanvasMedia } from './mediaVersions.js';
 import { createCanvasUiSplitController } from './uiSplit.js';
@@ -5192,6 +5193,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   );
   // Must stay last: it patches the final text of the functions above.
   page = applyDocumentHookPatches(page);
+  page = applyAudioPagePatch(page);
   page = page.replace('/*__HELPERS__*/', () => helperSource);
   return page.replace(
     '<title data-maker-canvas="maker-canvas-page">创作画布</title>',

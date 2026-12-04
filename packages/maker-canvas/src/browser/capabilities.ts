@@ -40,12 +40,15 @@ export type CanvasPageFeature =
   | 'cutout'
   | 'connectors'
   | 'spriteGen'
-  | 'imageTools';
+  | 'imageTools'
+  | 'audio';
 /**
- * Omitted keeps the current page; false hides an entry. connectors, spriteGen and imageTools are
- * opt-in (true). imageTools (Web appearance only) adds 裁剪 / 旋转 90° / 水平翻转 / 垂直翻转 to image cards.
+ * Omitted keeps the current page; false hides an entry. connectors, spriteGen, imageTools and audio
+ * are opt-in (true). imageTools (Web appearance only) adds 裁剪 / 旋转 90° / 水平翻转 / 垂直翻转 to image cards.
  * spriteGen (Web appearance only) shows 「生成精灵」 when the host also provides startSpriteGen, and
  * mirrors sprite-gen progress into sprite groups through store.readProjectJson.
+ * audio (Local host only) enables audio/voice cards, timeline segment visualization, trim editing,
+ * sync-play, and local Seed Audio 1.5 workflows without affecting Web hosts.
  */
 export type CanvasPageFeatures = Partial<Record<CanvasPageFeature, boolean>>;
 export function canvasFeatureEnabled(
@@ -56,7 +59,12 @@ export function canvasFeatureEnabled(
   // Cutout used to ride on imageEditing; hosts that never set it keep that coupling.
   if (feature === 'cutout' && value === undefined)
     return canvasFeatureEnabled(host, 'imageEditing');
-  return feature === 'connectors' || feature === 'spriteGen' || feature === 'imageTools'
+  return (
+    feature === 'connectors' ||
+    feature === 'spriteGen' ||
+    feature === 'imageTools' ||
+    feature === 'audio'
+  )
     ? value === true
     : value !== false;
 }

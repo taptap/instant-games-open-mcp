@@ -72,7 +72,10 @@ const RESOURCE_RELATIVE = new RegExp(
 );
 const VIDEO_RELATIVE =
   /^(?:\.maker\/canvases\/[0-9a-f-]{36}\/videos\/video-[0-9a-f-]{36}|maker-demo\/[a-f0-9]{64})\.(?:mp4|mov|webm)$/i;
+const AUDIO_RELATIVE =
+  /^\.maker\/canvases\/[0-9a-f-]{36}\/audio\/audio-[0-9a-f-]{36}\.(?:mp3|wav|ogg|m4a)$/i;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 
 const UI015_ID = '7e1cb6ad-732f-4dc3-a951-000000000015';
 
@@ -1132,6 +1135,29 @@ export class MakerCanvasFiles {
     return this.writeVideo(canvasId, bytes, contentType);
   }
 
+  async importAudio(
+    canvasId: string,
+    bytes: Buffer,
+    contentType: string
+  ): Promise<{ relativePath: string }> {
+    this.assertStorageShape();
+    await this.assertIgnored();
+    await this.load(canvasId);
+    if (bytes.length < 16 || bytes.length > MAX_AUDIO_BYTES) {
+      fail('音频为空或超过 50 MiB。', 413, 'STORAGE_LIMIT');
+    }
+    const extension = audioExtension(bytes, contentType);
+    if (!extension) fail('只接受 MP3、WAV、OGG 或 M4A 音频。', 400, 'INVALID_AUDIO');
+    const folder = this.ensureDir(path.join(this.root, '.maker', 'canvases', canvasId, 'audio'));
+    const name = 'audio-' + randomUUID() + '.' + extension;
+    const relativePath = path
+      .relative(this.root, path.join(folder, name))
+      .split(path.sep)
+      .join('/');
+    this.atomicWrite(folder, name, bytes);
+    return { relativePath };
+  }
+
   private writeVideo(
     canvasId: string,
     bytes: Buffer,
@@ -1175,6 +1201,7 @@ export class MakerCanvasFiles {
     if (
       !isLocalCanvasImagePath(relativePath) &&
       !VIDEO_RELATIVE.test(relativePath) &&
+      !AUDIO_RELATIVE.test(relativePath) &&
       !RESOURCE_RELATIVE.test(relativePath)
     ) {
       fail('素材路径无效。', 400, 'UNSAFE_PATH');
@@ -1196,17 +1223,26 @@ export class MakerCanvasFiles {
     if ((!demo && !inside(this.root, real)) || !fs.statSync(real).isFile()) {
       fail('素材超出当前项目。', 400, 'UNSAFE_PATH');
     }
-    const type = relativePath.endsWith('.png')
+    const lower = relativePath.toLowerCase();
+    const type = lower.endsWith('.png')
       ? 'image/png'
-      : relativePath.endsWith('.webp')
+      : lower.endsWith('.webp')
         ? 'image/webp'
-        : relativePath.endsWith('.jpg')
+        : lower.endsWith('.jpg')
           ? 'image/jpeg'
-          : relativePath.endsWith('.webm')
-            ? 'video/webm'
-            : relativePath.endsWith('.mov')
-              ? 'video/quicktime'
-              : 'video/mp4';
+          : lower.endsWith('.mp3')
+            ? 'audio/mpeg'
+            : lower.endsWith('.wav')
+              ? 'audio/wav'
+              : lower.endsWith('.ogg')
+                ? 'audio/ogg'
+                : lower.endsWith('.m4a')
+                  ? 'audio/mp4'
+                  : lower.endsWith('.webm')
+                    ? 'video/webm'
+                    : lower.endsWith('.mov')
+                      ? 'video/quicktime'
+                      : 'video/mp4';
     return { file: real, type };
   }
 
@@ -1502,6 +1538,10 @@ export class MakerCanvasFiles {
               'image-variant',
               'resource-bundle',
               'workflow-step',
+              'audio-sync',
+              'voice-ref',
+              'audio-source',
+              'audio-stem',
             ].includes(edge.kind)
           ? edge.to + ':' + edge.from
           : edge.to;
@@ -1594,7 +1634,9 @@ export class MakerCanvasFiles {
       node.type !== 'model-views' &&
       node.type !== 'model' &&
       node.type !== 'section' &&
-      node.type !== 'mark'
+      node.type !== 'mark' &&
+      node.type !== 'audio' &&
+      node.type !== 'voice'
     ) {
       fail('节点类型无效。', 400, 'INVALID_DOCUMENT');
     }
@@ -1703,11 +1745,20 @@ export class MakerCanvasFiles {
       fail('图片素材必须引用画布工作目录或官方模板缓存。', 400, 'UNSAFE_PATH');
     }
     if (
+      ['audio', 'voice'].includes(String(node.type)) &&
+      assetPath &&
+      !AUDIO_RELATIVE.test(assetPath)
+    ) {
+      fail('音频素材必须引用本画布导入的音频。', 400, 'UNSAFE_PATH');
+    }
+    if (
       node.type !== 'image' &&
       node.type !== 'video-source' &&
       node.type !== 'sequence' &&
       node.type !== 'animation' &&
       node.type !== 'model-views' &&
+      node.type !== 'audio' &&
+      node.type !== 'voice' &&
       assetPath
     ) {
       fail('当前节点类型不能保存素材路径。', 400, 'INVALID_DOCUMENT');
@@ -2107,6 +2158,12 @@ export class MakerCanvasFiles {
       ...(assetVersion ? { assetVersion } : {}),
       ...(referenceInput ? { referenceInput } : {}),
       ...(videoInfo ? { videoInfo } : {}),
+      ...(node.audioInfo && typeof node.audioInfo === 'object' && !Array.isArray(node.audioInfo)
+        ? { audioInfo: structuredClone(node.audioInfo) as CanvasNode['audioInfo'] }
+        : {}),
+      ...(node.voiceInfo && typeof node.voiceInfo === 'object' && !Array.isArray(node.voiceInfo)
+        ? { voiceInfo: structuredClone(node.voiceInfo) as CanvasNode['voiceInfo'] }
+        : {}),
       ...(node.videoFrameBackground === 'black' ? { videoFrameBackground: 'black' as const } : {}),
       ...(node.videoInputMode === 'first_last_frame'
         ? { videoInputMode: 'first_last_frame' as const }
@@ -2306,7 +2363,11 @@ export class MakerCanvasFiles {
       edge.kind !== 'frame-last' &&
       edge.kind !== 'image-assets' &&
       edge.kind !== 'resource-bundle' &&
-      edge.kind !== 'workflow-step'
+      edge.kind !== 'workflow-step' &&
+      edge.kind !== 'audio-sync' &&
+      edge.kind !== 'voice-ref' &&
+      edge.kind !== 'audio-source' &&
+      edge.kind !== 'audio-stem'
     ) {
       fail('画布连线类型无效。', 400, 'INVALID_EDGE');
     }
@@ -2415,6 +2476,30 @@ function extensionOf(bytes: Buffer): 'png' | 'jpg' | 'webp' | undefined {
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg';
   if (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP')
     return 'webp';
+  return undefined;
+}
+
+function audioExtension(
+  bytes: Buffer,
+  contentType: string
+): 'mp3' | 'wav' | 'ogg' | 'm4a' | undefined {
+  const type = contentType.split(';', 1)[0].trim().toLowerCase();
+  if (
+    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    bytes.subarray(8, 12).toString('ascii') === 'WAVE'
+  )
+    return 'wav';
+  if (bytes.subarray(0, 4).toString('ascii') === 'OggS') return 'ogg';
+  if (bytes.subarray(4, 8).toString('ascii') === 'ftyp') return 'm4a';
+  if (
+    bytes.subarray(0, 3).toString('ascii') === 'ID3' ||
+    (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
+  )
+    return 'mp3';
+  if (type === 'audio/mpeg' || type === 'audio/mp3') return 'mp3';
+  if (type === 'audio/wav' || type === 'audio/x-wav' || type === 'audio/wave') return 'wav';
+  if (type === 'audio/ogg') return 'ogg';
+  if (type === 'audio/mp4' || type === 'audio/x-m4a' || type === 'audio/aac') return 'm4a';
   return undefined;
 }
 
