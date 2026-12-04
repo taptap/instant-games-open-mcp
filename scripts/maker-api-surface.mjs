@@ -97,10 +97,10 @@ export function collectExports(source, filePath = null, visited = new Set()) {
   return [...names].sort();
 }
 
-export function renderSnapshot({ packageRoot, declarations }) {
+export function renderSnapshot({ packageRoot, declarations }, rootDir = root) {
   const lines = [];
   for (const declaration of declarations) {
-    const declarationPath = path.join(root, packageRoot, declaration);
+    const declarationPath = path.resolve(rootDir, packageRoot, declaration);
     const source = readFileSync(declarationPath, 'utf8');
     lines.push(`# ${declaration}`);
     for (const name of collectExports(source, declarationPath)) lines.push(name);
@@ -126,7 +126,7 @@ export function writeSnapshots() {
 export function verifySnapshots({ snapshots = SNAPSHOTS, rootDir = root } = {}) {
   const failures = [];
   for (const snapshot of snapshots) {
-    const expected = renderSnapshot(snapshot);
+    const expected = renderSnapshot(snapshot, rootDir);
     const target = path.resolve(rootDir, snapshot.output);
     let actual;
     try {
