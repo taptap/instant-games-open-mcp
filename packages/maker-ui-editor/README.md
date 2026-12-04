@@ -1,12 +1,37 @@
 # @taptap/maker-ui-editor
 
-Maker UI 编辑器产物的独立包，含两类互不依赖的产物：`./page` 是 Chrome 74 浏览器单页，`./ui-assembly` 与 `./ui-json-check` 是 Node 工具。三者不共享运行时状态。
+Maker UI 编辑器的共享包，包含 Chrome 74 浏览器单页，以及浏览器和 Node 各自的 UI 装配与校验入口。
 
-| 入口               | 形态                        | 用途                                                                                                                                          |
-| ------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `./page`（同 `.`） | Chrome 74 浏览器单页（ESM） | Web 宿主把完整编辑器单页放进 iframe `srcdoc`                                                                                                  |
-| `./ui-assembly`    | Node ESM 工具               | 把 UI 切片布局与素材装配成可交付的 UI；`pngjs` 为可选 peer 依赖；TypeScript 消费方显式导入时需安装 `@types/node`（`readAsset` 返回 `Buffer`） |
-| `./ui-json-check`  | Node CommonJS 工具          | 校验 UI.json 结构与 NanoVG 调用                                                                                                               |
+| 入口                    | 形态                        | 用途                                                                                                                                          |
+| ----------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `./page`（同 `.`）      | Chrome 74 浏览器单页（ESM） | Web 宿主把完整编辑器单页放进 iframe `srcdoc`                                                                                                  |
+| `./ui-assembly`         | Node ESM 工具               | 把 UI 切片布局与素材装配成可交付的 UI；`pngjs` 为可选 peer 依赖；TypeScript 消费方显式导入时需安装 `@types/node`（`readAsset` 返回 `Buffer`） |
+| `./ui-json-check`       | Node CommonJS 工具          | 校验 UI.json 结构与 NanoVG 调用                                                                                                               |
+| `./ui-assembly/browser` | Chrome 74 浏览器 ESM        | 装配已经哈希校验的 UI 素材，并检查 UI.json 结构和资源引用                                                                                     |
+
+## 浏览器 UI 装配
+
+从 `@taptap/maker-ui-editor/ui-assembly/browser` 导入三个函数。浏览器需在安全上下文中运行，以使用 Web Crypto。宿主为每项素材提供 SHA-256，并通过 `resourceExists` 确认 UI 树中的资源引用。
+
+```js
+import {
+  layoutFromBbox,
+  assemble,
+  checkDocument,
+} from '@taptap/maker-ui-editor/ui-assembly/browser';
+
+const layout = await layoutFromBbox({
+  bbox,
+  assets,
+  bindings,
+  confirmed: true,
+  adaptation: { mode: 'screen', logicalShortSide: 720, safeArea: true },
+});
+const { ui } = await assemble(layout);
+const { diagnostics } = checkDocument({ tree: ui, resourceExists });
+```
+
+如果 `contentRect` 只覆盖 PNG 的一部分，宿主须先按它裁切图片，更新素材的 `path`、`width`、`height` 和 `sha256`，再移除 `contentRect`。两个浏览器装配函数都会拒绝尚需裁切的素材。覆盖整张 PNG 的 `contentRect` 可以保留，Bbox 坐标沿用识别结果。
 
 ## `./page` 槽位
 

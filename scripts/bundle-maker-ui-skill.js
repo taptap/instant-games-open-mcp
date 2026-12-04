@@ -6,6 +6,7 @@ import { join } from 'node:path';
 export function bundleMakerUiSkill(projectRoot, skillDirectory) {
   // The library is inlined into the bundled CLI; a copied raw file would import pngjs.
   rmSync(join(skillDirectory, 'scripts/assemble-ui-lib.mjs'), { force: true });
+  rmSync(join(skillDirectory, 'scripts/assemble-ui-core.mjs'), { force: true });
   buildSync({
     entryPoints: [join(projectRoot, 'skills/maker-ui-workflow/scripts/assemble-ui.mjs')],
     outfile: join(skillDirectory, 'scripts/assemble-ui.mjs'),

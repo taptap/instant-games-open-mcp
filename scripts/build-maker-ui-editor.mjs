@@ -1,12 +1,12 @@
 /**
- * 构建 @taptap/maker-ui-editor 的两个隔离产物。
+ * 构建 @taptap/maker-ui-editor 的独立入口。
  *
  * Target 1（dist/page）：读取 src/maker/uiEditor/web/ 与 maker-canvas 浏览器层，
  * 预编译成 Chrome 74 静态片段并内联，导出 buildUiEditorPageHtml，零磁盘 IO 生成页面。
  *
  * Target 2（dist/node）：把两个 Skill 的 Node 工具独立打包：UI 装配（ESM）与 UI.json 校验（CJS）。
  *
- * 两个 target 之间不共享任何运行时状态。
+ * Target 3（dist/browser）：Chrome 74 UI 装配和 UI.json 校验。
  */
 import { build } from 'esbuild';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -26,6 +26,7 @@ const dist = path.join(packageRoot, 'dist');
 await rm(dist, { recursive: true, force: true });
 await mkdir(path.join(dist, 'page'), { recursive: true });
 await mkdir(path.join(dist, 'node'), { recursive: true });
+await mkdir(path.join(dist, 'browser'), { recursive: true });
 await mkdir(path.join(dist, 'types'), { recursive: true });
 
 // --- Target 1: browser page -------------------------------------------------
@@ -107,10 +108,31 @@ await copyFile(
   path.join(dist, 'node', 'ui-json-check.cjs')
 );
 
+// --- Target 3: browser assembly and checker ---------------------------------
+await build({
+  absWorkingDir: root,
+  entryPoints: ['packages/maker-ui-editor/src/ui-assembly-browser.mjs'],
+  outfile: 'packages/maker-ui-editor/dist/browser/ui-assembly.mjs',
+  bundle: true,
+  platform: 'browser',
+  format: 'esm',
+  target: MAKER_UI_EDITOR_BROWSER_TARGET,
+  legalComments: 'none',
+  logLevel: 'warning',
+});
+await copyFile(
+  path.join(root, 'skills/maker-ui-workflow/scripts/ui-assembly-input.d.mts'),
+  path.join(dist, 'types', 'ui-assembly-input.d.mts')
+);
+await copyFile(
+  path.join(packageRoot, 'src/ui-assembly-browser.d.ts'),
+  path.join(dist, 'types', 'ui-assembly-browser.d.ts')
+);
+
 // --- Declaration check ------------------------------------------------------
 execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '--version'], {
   cwd: root,
   stdio: 'ignore',
 });
 
-console.log('已生成 packages/maker-ui-editor/dist：page/ node/ types/');
+console.log('已生成 packages/maker-ui-editor/dist：page/ node/ browser/ types/');

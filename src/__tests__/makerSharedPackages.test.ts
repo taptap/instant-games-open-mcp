@@ -34,7 +34,10 @@ const built = canvasBuilt && uiEditorBuilt;
 
 /** Jest 的 VM 环境不能 import 构建出的 .mjs，改由子进程 node 执行同一段检查。 */
 function runNode(script: string): string {
-  return execFileSync(process.execPath, ['-e', script], { cwd: root, encoding: 'utf8' });
+  return execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: root,
+    encoding: 'utf8',
+  });
 }
 
 describe('maker-canvas package contract', () => {
@@ -137,10 +140,14 @@ describe('maker-ui-editor package contract', () => {
     expect(manifest.type).toBe('module');
   });
 
-  test('separates the browser page from the two Node tools', () => {
+  test('declares separate page, browser assembly, and Node tool entries', () => {
     expect(manifest.exports['.'].import).toBe('./dist/page/index.mjs');
     expect(manifest.exports['./page'].import).toBe('./dist/page/index.mjs');
     expect(manifest.exports['./ui-assembly'].import).toBe('./dist/node/ui-assembly.mjs');
+    expect(manifest.exports['./ui-assembly/browser']).toEqual({
+      types: './dist/types/ui-assembly-browser.d.ts',
+      import: './dist/browser/ui-assembly.mjs',
+    });
     expect(manifest.exports['./ui-json-check'].require).toBe('./dist/node/ui-json-check.cjs');
     expect(manifest.exports['./ui-json-check'].default).toBe('./dist/node/ui-json-check.cjs');
   });
@@ -329,6 +336,54 @@ describe('shared package build artifacts', () => {
     expect(JSON.parse(output).checker).not.toBe('undefined');
   });
 
+  maybe('assembles identical UI in the browser and Node and validates resource references', () => {
+    runNode(`
+      import assert from 'node:assert/strict';
+      import { webcrypto } from 'node:crypto';
+      import { readFileSync } from 'node:fs';
+      const node = await import('./packages/maker-ui-editor/dist/node/ui-assembly.mjs');
+      const browserFile = './packages/maker-ui-editor/dist/browser/ui-assembly.mjs';
+      assert.ok(!/['"]node:|pngjs/.test(readFileSync(browserFile, 'utf8')), 'unexpected Node dependency');
+      const browser = await import(browserFile);
+      const design = { path: 'assets/design.png', sha256: 'a'.repeat(64), width: 400, height: 800 };
+      const bbox = {
+        version: 1, coordinateSpace: 'design-pixels', bboxFormat: 'xywh', design,
+        cutSource: { ...design, path: 'assets/cut.png' },
+        elements: [{ id: 'E001', type: 'button', bbox: [40, 80, 100, 50], parent: null }],
+        texts: [{ id: 'T001', text: '购买', bbox: [50, 90, 80, 30], parentId: 'E001',
+          align: 'center', color: '#FFFFFF', bold: true, cutout: false }],
+      };
+      const input = {
+        bbox, ui: { id: 'shop', bboxSha256: node.digest(JSON.stringify(bbox)) },
+        assets: [{ id: 'button', path: 'assets/button.png', role: 'bound',
+          width: 100, height: 50, sha256: 'b'.repeat(64) }],
+        bindings: [{ elementId: 'E001', assetId: 'button' }],
+        confirmed: true, adaptation: { mode: 'screen', logicalShortSide: 720, safeArea: true },
+      };
+      const nodeLayout = node.layoutFromBbox(input);
+      const nodeResult = node.assemble(nodeLayout);
+      Object.defineProperty(globalThis, 'crypto', { value: webcrypto });
+      Object.hasOwn = undefined; // The Chrome 74 WebView lacks this API.
+      const layout = await browser.layoutFromBbox(input);
+      assert.deepEqual(layout, nodeLayout);
+      const result = await browser.assemble(layout);
+      assert.deepEqual(result, nodeResult);
+      const paddedAssets = [{ ...input.assets[0], contentRect: [5, 6, 50, 30] }];
+      const cropRequired = /Crop the asset and update its path, dimensions and SHA-256.*button/;
+      await assert.rejects(browser.layoutFromBbox({ ...input, assets: paddedAssets }), cropRequired);
+      await assert.rejects(browser.assemble({ ...layout, assets: paddedAssets }), cropRequired);
+      const fullImageAssets = [{ ...input.assets[0], contentRect: [0, 0, 100, 50] }];
+      const fullImageLayout = await browser.layoutFromBbox({ ...input, assets: fullImageAssets });
+      assert.deepEqual(await browser.assemble(fullImageLayout), node.assemble(fullImageLayout));
+      const valid = browser.checkDocument({ tree: result.ui, resourceExists: (path) => path === 'button.png' });
+      assert.equal(valid.errors, 0, JSON.stringify(valid.diagnostics));
+      const invalid = browser.checkDocument({ tree: result.ui, resourceExists: () => false });
+      assert.equal(invalid.errors, 1);
+      assert.ok(invalid.diagnostics.some((item) =>
+        item.severity === 'error' && item.pointer.endsWith('/backgroundImage')));
+    `);
+  });
+
   maybe('keeps the export snapshots in sync with the declarations', () => {
     const output = runNode(
       `
@@ -423,6 +478,13 @@ describe('shared package build artifacts', () => {
           "import { getCanvasModelPreviewHtml, type CanvasModelMesh } from '@taptap/maker-canvas/model-preview';",
           "import { templateCoverNode } from '@taptap/maker-canvas/template-cover';",
           "import { buildUiEditorPageHtml, type UiEditorPageInput } from '@taptap/maker-ui-editor/page';",
+          "import { layoutFromBbox, assemble, checkDocument, type UiAssemblyAsset, type UiAssemblyLayout, type AssembledUi } from '@taptap/maker-ui-editor/ui-assembly/browser';",
+          'export async function checkUi(input: Parameters<typeof layoutFromBbox>[0]) {',
+          '  const layout: UiAssemblyLayout = await layoutFromBbox(input);',
+          '  const assets: UiAssemblyAsset[] = layout.assets;',
+          '  const { ui }: { ui: AssembledUi } = await assemble(layout);',
+          "  return checkDocument({ tree: ui, resourceExists: (path) => assets.some((asset) => asset.path === 'assets/' + path) });",
+          '}',
           'export const presetId: string = presetData[0].id;',
           'export const presetNodeId: string = presetData[0].nodes[0].id;',
           'export const assetPresetName: string = assetPresetData[0].name;',
