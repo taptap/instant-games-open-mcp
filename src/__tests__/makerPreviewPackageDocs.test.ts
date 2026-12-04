@@ -67,6 +67,8 @@ test('npm package includes both local workflow guides in an isolated package', (
       'skills/update-taptap-mcp',
       'docs',
       'LICENSE',
+      'packages/maker-canvas/THIRD_PARTY_NOTICES.md',
+      'packages/maker-ui-editor/THIRD_PARTY_NOTICES.md',
     ]) {
       if (!fs.existsSync(path.join(source, entry))) continue;
       fs.mkdirSync(path.dirname(path.join(root, entry)), { recursive: true });
@@ -137,6 +139,15 @@ test('npm package includes both local workflow guides in an isolated package', (
         fs.readFileSync(path.join(source, 'docs', name), 'utf8')
       );
     }
+    expect(fs.readFileSync(path.join(root, 'packages/maker/LICENSE'), 'utf8')).toContain(
+      'MIT License'
+    );
+    const notices = fs.readFileSync(
+      path.join(root, 'packages/maker/THIRD_PARTY_NOTICES.md'),
+      'utf8'
+    );
+    expect(notices).toContain('three.js authors');
+    expect(notices).toContain('Facebook, Inc.');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

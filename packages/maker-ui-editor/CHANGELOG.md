@@ -4,6 +4,10 @@
 
 0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.ui-editor.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
+## 0.1.1
+
+- 补齐 `LICENSE`（MIT）与 `THIRD_PARTY_NOTICES.md`（收录 `dist/page/index.mjs` 内联的 `yoga-layout@3.2.1` MIT 许可文本），并在 `package.json` 声明 `license: "MIT"` 且打入发布 `.tgz`。
+
 ## 0.1.0
 
 首个正式版本，包含互不依赖的两类产物。
