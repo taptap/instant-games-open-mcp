@@ -86,7 +86,9 @@ export interface UiCheckResult {
   skipped: string[];
 }
 
+/** Assets must be pre-cropped. Omit contentRect or use the full PNG bounds. */
 export function layoutFromBbox(input: UiAssemblyInput): Promise<UiAssemblyLayout>;
+/** Assets must be pre-cropped. Omit contentRect or use the full PNG bounds. */
 export function assemble(
   layout: UiAssemblyLayout,
   correction?: unknown

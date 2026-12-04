@@ -368,6 +368,13 @@ describe('shared package build artifacts', () => {
       assert.deepEqual(layout, nodeLayout);
       const result = await browser.assemble(layout);
       assert.deepEqual(result, nodeResult);
+      const paddedAssets = [{ ...input.assets[0], contentRect: [5, 6, 50, 30] }];
+      const cropRequired = /Crop the asset and update its path, dimensions and SHA-256.*button/;
+      await assert.rejects(browser.layoutFromBbox({ ...input, assets: paddedAssets }), cropRequired);
+      await assert.rejects(browser.assemble({ ...layout, assets: paddedAssets }), cropRequired);
+      const fullImageAssets = [{ ...input.assets[0], contentRect: [0, 0, 100, 50] }];
+      const fullImageLayout = await browser.layoutFromBbox({ ...input, assets: fullImageAssets });
+      assert.deepEqual(await browser.assemble(fullImageLayout), node.assemble(fullImageLayout));
       const valid = browser.checkDocument({ tree: result.ui, resourceExists: (path) => path === 'button.png' });
       assert.equal(valid.errors, 0, JSON.stringify(valid.diagnostics));
       const invalid = browser.checkDocument({ tree: result.ui, resourceExists: () => false });

@@ -32,11 +32,31 @@ async function runWithDigest(steps, hash) {
   return step.value;
 }
 
-export function assemble(layout, correction = null) {
+function assertPreparedAssets(assets) {
+  if (!Array.isArray(assets)) return; // The core validates the asset list.
+  for (const asset of assets) {
+    const box = asset?.contentRect;
+    if (box === undefined) continue;
+    assert(
+      Array.isArray(box) &&
+        box.length === 4 &&
+        box[0] === 0 &&
+        box[1] === 0 &&
+        box[2] === asset.width &&
+        box[3] === asset.height,
+      'Crop the asset and update its path, dimensions and SHA-256 before browser assembly: ' +
+        asset.id
+    );
+  }
+}
+
+export async function assemble(layout, correction = null) {
+  assertPreparedAssets(layout?.assets);
   return runWithDigest(assembleCore(assert, layout, correction), digest);
 }
 
-export function layoutFromBbox(input) {
+export async function layoutFromBbox(input) {
+  assertPreparedAssets(input?.assets);
   return runWithDigest(layoutFromBboxCore(assert, input), digest);
 }
 

@@ -31,6 +31,8 @@ const { ui } = await assemble(layout);
 const { diagnostics } = checkDocument({ tree: ui, resourceExists });
 ```
 
+如果 `contentRect` 只覆盖 PNG 的一部分，宿主须先按它裁切图片，更新素材的 `path`、`width`、`height` 和 `sha256`，再移除 `contentRect`。两个浏览器装配函数都会拒绝尚需裁切的素材。覆盖整张 PNG 的 `contentRect` 可以保留，Bbox 坐标沿用识别结果。
+
 ## `./page` 槽位
 
 `buildUiEditorPageHtml({ hostScript, themeStyles, themeScript })` 有 3 个槽位：
