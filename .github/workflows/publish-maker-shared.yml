@@ -35,6 +35,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: 'npm'
+
       - name: Resolve version and tag
         run: |
           set -euo pipefail
@@ -51,11 +57,14 @@ jobs:
       - name: Refuse to overwrite an existing release
         run: |
           set -euo pipefail
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | node -e '
+          RELEASES_FILE="${RUNNER_TEMP:-/tmp}/releases.json"
+          trap 'rm -f "$RELEASES_FILE"' EXIT
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RELEASES_FILE"
+          node -e '
             const fs = require("node:fs");
-            const pages = JSON.parse(fs.readFileSync(0, "utf8"));
-            const tag = process.argv[1];
-            const pkg = process.argv[2];
+            const pages = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const tag = process.argv[2];
+            const pkg = process.argv[3];
             const releases = Array.isArray(pages[0]) ? pages.flat() : pages;
             const existing = releases.find((r) => r && r.tag_name === tag);
             if (!existing) process.exit(0);
@@ -72,17 +81,11 @@ jobs:
               `::error::GitHub Release ${tag} is already published. Bump the version in packages/${pkg}/package.json and CHANGELOG.md first.`
             );
             process.exit(1);
-          ' "$TAG" "$PACKAGE"
+          ' "$RELEASES_FILE" "$TAG" "$PACKAGE"
           if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
             echo "::error::Tag $TAG already exists. Bump the version in packages/${PACKAGE}/package.json and CHANGELOG.md first."
             exit 1
           fi
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 'lts/*'
-          cache: 'npm'
 
       - name: Install dependencies
         run: npm ci

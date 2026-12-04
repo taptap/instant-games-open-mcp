@@ -422,15 +422,21 @@ describe('shared package build artifacts', () => {
         'utf8'
       );
 
-      execFileSync(
-        process.execPath,
-        [
-          path.join(root, 'node_modules/typescript/bin/tsc'),
-          '-p',
-          path.join(sandbox, 'tsconfig.json'),
-        ],
-        { cwd: sandbox, encoding: 'utf8', stdio: 'pipe' }
-      );
+      try {
+        execFileSync(
+          process.execPath,
+          [
+            path.join(root, 'node_modules/typescript/bin/tsc'),
+            '-p',
+            path.join(sandbox, 'tsconfig.json'),
+          ],
+          { cwd: sandbox, encoding: 'utf8', stdio: 'pipe' }
+        );
+      } catch (error) {
+        const execError = error as { stdout?: string; stderr?: string; message?: string };
+        const details = [execError.stdout, execError.stderr].filter(Boolean).join('\n').trim();
+        throw new Error(details || execError.message || String(error));
+      }
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }
