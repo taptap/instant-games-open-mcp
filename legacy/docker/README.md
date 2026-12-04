@@ -5,7 +5,7 @@
 ## 目录结构
 
 ```
-docker/
+legacy/docker/
 ├── local/              # 从本地代码构建
 │   ├── Dockerfile
 │   ├── docker-compose.yml
@@ -24,7 +24,7 @@ docker/
 同时启动 Production 和 RND 两个环境：
 
 ```bash
-cd docker/npm
+cd legacy/docker/npm
 
 # RND 环境变量从项目根目录 .env 读取
 # 确保 .env 中配置了 TAPTAP_MCP_CLIENT_ID 和 TAPTAP_MCP_CLIENT_SECRET
@@ -42,7 +42,7 @@ docker-compose down
 ### 方式 2：单独运行脚本
 
 ```bash
-cd docker/npm
+cd legacy/docker/npm
 
 # Production 环境（使用 Native Signer，无需配置）
 ./run.sh -p 5003
@@ -59,7 +59,7 @@ export TAPTAP_MCP_CLIENT_SECRET=your_client_secret
 ### 方式 3：从本地代码构建
 
 ```bash
-cd docker/local
+cd legacy/docker/local
 
 # 先构建项目
 npm run build
@@ -144,7 +144,7 @@ curl http://localhost:5002/health
 
 ```bash
 # 方式 1: docker-compose
-cd docker/npm
+cd legacy/docker/npm
 docker-compose build --no-cache
 docker-compose up -d
 
