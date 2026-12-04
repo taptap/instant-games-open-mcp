@@ -7,7 +7,16 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const root = path.resolve(__dirname, '../..');
@@ -313,5 +322,117 @@ describe('shared package build artifacts', () => {
     `.replace(/\n\s+/g, '\n')
     );
     expect(JSON.parse(output)).toEqual([]);
+  });
+
+  maybe('packs self-contained declarations that pass strict tsc without skipLibCheck', () => {
+    const sandbox = mkdtempSync(path.join(os.tmpdir(), 'maker-shared-tgz-tsc-'));
+    const resolveNpmCli = (): string | null => {
+      const fromEnv = process.env.npm_execpath;
+      if (fromEnv && /npm-cli\.js$/i.test(fromEnv) && existsSync(fromEnv)) return fromEnv;
+      const nodeDir = path.dirname(process.execPath);
+      const candidates = [
+        path.join(nodeDir, 'node_modules/npm/bin/npm-cli.js'),
+        path.resolve(nodeDir, '../lib/node_modules/npm/bin/npm-cli.js'),
+      ];
+      return candidates.find((candidate) => existsSync(candidate)) ?? null;
+    };
+    const packToSandbox = (pkgDir: string): string => {
+      const npmCli = resolveNpmCli();
+      const args = ['pack', '--silent', '--pack-destination', sandbox];
+      const output = npmCli
+        ? execFileSync(process.execPath, [npmCli, ...args], { cwd: pkgDir, encoding: 'utf8' })
+        : process.platform === 'win32'
+          ? execFileSync(
+              process.env.ComSpec || 'cmd.exe',
+              ['/d', '/s', '/c', `npm.cmd pack --silent --pack-destination "${sandbox}"`],
+              { cwd: pkgDir, encoding: 'utf8' }
+            )
+          : execFileSync('npm', args, { cwd: pkgDir, encoding: 'utf8' });
+      return output.trim().split(/\r?\n/).pop()!;
+    };
+    try {
+      const tarballs = new Map<string, string>();
+      for (const [pkgDir, pkgName] of [
+        [canvasRoot, '@taptap/maker-canvas'],
+        [uiEditorRoot, '@taptap/maker-ui-editor'],
+      ] as const) {
+        const tgzName = packToSandbox(pkgDir);
+        const tgzPath = path.join(sandbox, tgzName);
+        tarballs.set(pkgName, tgzPath);
+        const installDir = path.join(sandbox, 'node_modules', ...pkgName.split('/'));
+        mkdirSync(installDir, { recursive: true });
+        execFileSync('tar', ['-xzf', tgzPath, '--strip-components=1', '-C', installDir], {
+          stdio: 'pipe',
+        });
+      }
+
+      expect(tarballs.size).toBe(2);
+
+      // Verify every public entry from packed tarballs resolves cleanly under strict tsc
+      // with skipLibCheck: false, preserving field shapes without resolveJsonModule or @types/node.
+      writeFileSync(
+        path.join(sandbox, 'consumer.ts'),
+        [
+          "import { getCanvasPageHtml, type CanvasPageHost } from '@taptap/maker-canvas';",
+          "import { getCanvasPageHtml as getCanvasPageHtmlBrowser } from '@taptap/maker-canvas/browser';",
+          "import { executeDocumentCommand } from '@taptap/maker-canvas/domain';",
+          "import type { CanvasDocument } from '@taptap/maker-canvas/contracts';",
+          "import { canvasSupportsPlatform } from '@taptap/maker-canvas/contracts/platform';",
+          "import { canvasPresets, demoResources, demoResourcesManifest, demoResourceReference, templateModelData, presetData, assetPresetData, modelPresetData, type DemoResource } from '@taptap/maker-canvas/presets';",
+          "import { getCanvasModelPreviewHtml, type CanvasModelMesh } from '@taptap/maker-canvas/model-preview';",
+          "import { templateCoverNode } from '@taptap/maker-canvas/template-cover';",
+          "import { buildUiEditorPageHtml, type UiEditorPageInput } from '@taptap/maker-ui-editor/page';",
+          'export const presetId: string = presetData[0].id;',
+          'export const presetNodeId: string = presetData[0].nodes[0].id;',
+          'export const assetPresetName: string = assetPresetData[0].name;',
+          'export const assetEdgeFrom: string = assetPresetData[0].edges[0].from;',
+          'export const modelAssetCopy = { ...modelPresetData.asset };',
+          'export const modelViewsAssetCopy = { ...modelPresetData.viewsAsset };',
+          'export const modelGenPrompt: string = modelPresetData.generation.prompt;',
+          'export const characterModelPath: string = templateModelData.character.model;',
+          'export const voxelViewsResourceId: string = templateModelData.voxel.views.resourceId;',
+          'export const manifestVersion: number = demoResourcesManifest.version;',
+          'export const mutablePresetList: Array<{ id: string }> = presetData;',
+          'export const mutableAssetPresetList: Array<{ name: string }> = assetPresetData;',
+          'export const refs = [getCanvasPageHtml, getCanvasPageHtmlBrowser, executeDocumentCommand, canvasSupportsPlatform, canvasPresets, demoResources, demoResourcesManifest, demoResourceReference, templateModelData, presetData, assetPresetData, modelPresetData, getCanvasModelPreviewHtml, templateCoverNode, buildUiEditorPageHtml];',
+          'export type Types = [CanvasPageHost, CanvasDocument, DemoResource, CanvasModelMesh, UiEditorPageInput];',
+        ].join('\n'),
+        'utf8'
+      );
+
+      writeFileSync(
+        path.join(sandbox, 'tsconfig.json'),
+        JSON.stringify(
+          {
+            compilerOptions: {
+              noEmit: true,
+              strict: true,
+              skipLibCheck: false,
+              module: 'esnext',
+              moduleResolution: 'bundler',
+              target: 'ES2022',
+              lib: ['ES2022', 'DOM'],
+              types: [],
+            },
+            include: ['consumer.ts'],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      execFileSync(
+        process.execPath,
+        [
+          path.join(root, 'node_modules/typescript/bin/tsc'),
+          '-p',
+          path.join(sandbox, 'tsconfig.json'),
+        ],
+        { cwd: sandbox, encoding: 'utf8', stdio: 'pipe' }
+      );
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
   });
 });
