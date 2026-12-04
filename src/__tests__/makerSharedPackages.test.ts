@@ -43,8 +43,15 @@ function runNode(script: string): string {
 describe('maker-canvas package contract', () => {
   const manifest = readJson(path.join(canvasRoot, 'package.json'));
 
-  test('publishes only dist, README and CHANGELOG', () => {
-    expect(manifest.files).toEqual(['dist/', 'README.md', 'CHANGELOG.md']);
+  test('publishes only dist, license notices, README and CHANGELOG', () => {
+    expect(manifest.files).toEqual([
+      'dist/',
+      'LICENSE',
+      'THIRD_PARTY_NOTICES.md',
+      'README.md',
+      'CHANGELOG.md',
+    ]);
+    expect(manifest.license).toBe('MIT');
     expect(manifest.private).toBe(true);
   });
 
@@ -120,8 +127,15 @@ describe('maker-canvas package contract', () => {
 describe('maker-ui-editor package contract', () => {
   const manifest = readJson(path.join(uiEditorRoot, 'package.json'));
 
-  test('publishes only dist, README and CHANGELOG', () => {
-    expect(manifest.files).toEqual(['dist/', 'README.md', 'CHANGELOG.md']);
+  test('publishes only dist, license notices, README and CHANGELOG', () => {
+    expect(manifest.files).toEqual([
+      'dist/',
+      'LICENSE',
+      'THIRD_PARTY_NOTICES.md',
+      'README.md',
+      'CHANGELOG.md',
+    ]);
+    expect(manifest.license).toBe('MIT');
     expect(manifest.private).toBe(true);
     expect(manifest.type).toBe('module');
   });
@@ -406,6 +420,28 @@ describe('shared package build artifacts', () => {
       }
 
       expect(tarballs.size).toBe(2);
+
+      const canvasLicense = readFileSync(
+        path.join(sandbox, 'node_modules/@taptap/maker-canvas/LICENSE'),
+        'utf8'
+      );
+      const canvasNotices = readFileSync(
+        path.join(sandbox, 'node_modules/@taptap/maker-canvas/THIRD_PARTY_NOTICES.md'),
+        'utf8'
+      );
+      expect(canvasLicense).toContain('MIT License');
+      expect(canvasNotices).toContain('three.js authors');
+
+      const uiEditorLicense = readFileSync(
+        path.join(sandbox, 'node_modules/@taptap/maker-ui-editor/LICENSE'),
+        'utf8'
+      );
+      const uiEditorNotices = readFileSync(
+        path.join(sandbox, 'node_modules/@taptap/maker-ui-editor/THIRD_PARTY_NOTICES.md'),
+        'utf8'
+      );
+      expect(uiEditorLicense).toContain('MIT License');
+      expect(uiEditorNotices).toContain('Facebook, Inc.');
 
       // Verify every public entry from packed tarballs resolves cleanly under strict tsc
       // with skipLibCheck: false, preserving field shapes without resolveJsonModule or @types/node.

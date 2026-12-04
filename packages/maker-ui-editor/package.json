@@ -1,11 +1,14 @@
 {
   "name": "@taptap/maker-ui-editor",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Maker UI editor artifacts: a Chrome 74 single-page browser bundle (./page) and independent Node tools for UI assembly and UI JSON checking (./ui-assembly, ./ui-json-check). The three targets do not depend on each other.",
   "files": [
     "dist/",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "README.md",
     "CHANGELOG.md"
   ],

@@ -9,6 +9,10 @@
 - `getCanvasModelPreviewHtml` 支持传入 `{ hostScript, script }`，将宿主脚本放在预览客户端之前。字符串参数继续覆盖客户端脚本。
 - `CanvasPageHost` 声明 `loadFailed`、`downloadUiSplit` 和 `openUiSplitEditor` 三个可选钩子，接入文档补充相关宿主契约。
 
+## 0.1.2
+
+- 补齐 `LICENSE`（MIT）与 `THIRD_PARTY_NOTICES.md`（收录 `dist/model-preview.mjs` 内联的 `three@0.180.0` MIT 许可文本），并在 `package.json` 声明 `license: "MIT"` 且打入发布 `.tgz`。
+
 ## 0.1.1
 
 - 修复 `dist/types/presets.d.ts` 中对未随包发布的 5 份相对 `.json` 路径引用导致严格 TypeScript 消费方报 `TS2307` 的问题；改为自包含类型声明。
