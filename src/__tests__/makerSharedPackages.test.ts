@@ -55,9 +55,10 @@ describe('maker-canvas package contract', () => {
     }
   });
 
-  test('declares three as an optional peer dependency', () => {
-    expect(manifest.peerDependencies).toEqual({ three: '0.180.0' });
-    expect(manifest.peerDependenciesMeta?.three?.optional).toBe(true);
+  test('does not declare three because the model preview inlines it', () => {
+    // dist/model-preview.mjs bundles three and OrbitControls, so consumers need no runtime three.
+    expect(manifest.peerDependencies?.three).toBeUndefined();
+    expect(manifest.peerDependenciesMeta?.three).toBeUndefined();
     expect(manifest.dependencies?.three).toBeUndefined();
   });
 
@@ -255,6 +256,31 @@ describe('shared package build artifacts', () => {
       theme: true,
       externalScript: false,
       consoleTheme: false,
+    });
+  });
+
+  maybe('exposes demo resource helpers from ./presets in pure Node', () => {
+    const output = runNode(`
+      const presets = await import('./packages/maker-canvas/dist/presets.mjs');
+      const id = Object.keys(presets.demoResources)[0];
+      const reference = presets.demoResourceReference(id);
+      console.log(JSON.stringify({
+        count: Object.keys(presets.demoResources).length,
+        info: presets.demoResourceInfo(id).file === presets.demoResources[id].file,
+        reference: reference.startsWith('maker-demo/'),
+        valid: presets.isDemoResourceReference(reference),
+        roundTrip: presets.demoResourceIdFromReference(reference) === id,
+        manifest: typeof presets.demoResourcesManifest.resources,
+      }));
+    `);
+    const result = JSON.parse(output);
+    expect(result.count).toBeGreaterThan(0);
+    expect(result).toMatchObject({
+      info: true,
+      reference: true,
+      valid: true,
+      roundTrip: true,
+      manifest: 'object',
     });
   });
 

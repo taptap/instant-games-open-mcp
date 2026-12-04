@@ -55,6 +55,7 @@ const MAKER_EXACT_PATHS = new Set([
   '.github/workflows/publish-maker-plugin.yml',
   '.github/workflows/publish-dsh-maker-plugin.yml',
   '.github/workflows/publish-maker.yml',
+  '.github/workflows/publish-maker-shared.yml',
   'bin/taptap-maker',
   'config/maker-plugin-version.json',
   'config/maker-version-policy.json',

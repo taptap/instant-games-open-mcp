@@ -154,6 +154,19 @@ describe('release-scope classifier', () => {
     expect(result.skipLegacyRelease).toBe(true);
   });
 
+  it('classifies the shared package release workflow as Maker-only', () => {
+    expect(releaseScope.isMakerOwnedPath('.github/workflows/publish-maker-shared.yml')).toBe(true);
+
+    const result = releaseScope.shouldSkipLegacyRelease({
+      files: ['.github/workflows/publish-maker-shared.yml'],
+      markerText: 'ci(maker): add shared package release workflow',
+    });
+
+    expect(result.onlyMakerChanged).toBe(true);
+    expect(result.onlyReleaseInfrastructureChanged).toBe(false);
+    expect(result.skipLegacyRelease).toBe(true);
+  });
+
   it('uses three-dot diff to avoid base-only changes in PR scope detection', () => {
     const repo = mkdtempSync(join(tmpdir(), 'release-scope-diff-'));
     const git = (args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });

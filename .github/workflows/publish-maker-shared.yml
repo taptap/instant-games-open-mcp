@@ -1,0 +1,120 @@
+name: Publish Maker Shared Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Shared package to release (version is read from its package.json)'
+        required: true
+        type: choice
+        options:
+          - maker-canvas
+          - maker-ui-editor
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish ${{ inputs.package }}
+    runs-on: ubuntu-latest
+    env:
+      PACKAGE: ${{ inputs.package }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Require main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Shared packages can only be released from main (current ref: $GITHUB_REF)."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and tag
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./packages/${PACKAGE}/package.json').version")
+          if [ "$VERSION" = "0.0.0" ] || ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::packages/${PACKAGE}/package.json version '$VERSION' is not a releasable semver."
+            exit 1
+          fi
+          TAG="${PACKAGE}-v${VERSION}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Releasing $TAG"
+
+      - name: Refuse to overwrite an existing release
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            echo "::error::Tag $TAG already exists. Bump the version in packages/${PACKAGE}/package.json and CHANGELOG.md first."
+            exit 1
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::GitHub Release $TAG already exists. Bump the version in packages/${PACKAGE}/package.json and CHANGELOG.md first."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared packages
+        run: npm run maker:shared:build
+
+      - name: Verify shared packages
+        run: npx jest src/__tests__/makerSharedPackages.test.ts --runInBand
+
+      - name: Pack tarball
+        run: |
+          set -euo pipefail
+          cd "packages/${PACKAGE}"
+          TARBALL_NAME=$(npm pack --silent | tail -n 1)
+          echo "TARBALL_NAME=$TARBALL_NAME" >> "$GITHUB_ENV"
+          echo "TARBALL_PATH=$PWD/$TARBALL_NAME" >> "$GITHUB_ENV"
+
+      - name: Prepare release notes
+        run: |
+          set -euo pipefail
+          CHANGELOG="packages/${PACKAGE}/CHANGELOG.md"
+          awk -v version="$VERSION" '
+            $0 == "## " version || index($0, "## " version " ") == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' "$CHANGELOG" > section.md
+          {
+            echo "## ${PACKAGE} ${VERSION}"
+            echo
+            if [ -s section.md ]; then cat section.md; else echo "See packages/${PACKAGE}/CHANGELOG.md."; fi
+            echo
+            echo "### Install"
+            echo
+            echo "Attached tarball: \`${TARBALL_NAME}\` (the package stays private and is not on the public npm registry)."
+            echo
+            echo '```bash'
+            echo "npm install https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${TARBALL_NAME}"
+            echo '```'
+          } > release-notes.md
+
+      - name: Create GitHub Release
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --target "$GITHUB_SHA"
+            --title "$PACKAGE $VERSION"
+            --notes-file release-notes.md
+          )
+          case "$VERSION" in
+            *-*) ARGS+=(--prerelease) ;;
+          esac
+          gh release create "$TAG" "${ARGS[@]}" "$TARBALL_PATH"

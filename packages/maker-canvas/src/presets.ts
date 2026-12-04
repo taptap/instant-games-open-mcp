@@ -8,6 +8,14 @@ export { canvasPresets, builtinCanvasTemplates } from './presets/presets.js';
 export type { CanvasPreset } from './presets/presets.js';
 export { createAssetPresets } from './presets/assetPresets.js';
 export { default as demoResourcesManifest } from './presets/demoResources.json';
+export {
+  demoResources,
+  demoResourceReference,
+  demoResourceIdFromReference,
+  isDemoResourceReference,
+  demoResourceInfo,
+} from './presets/demoResources.js';
+export type { DemoResource } from './presets/demoResources.js';
 export { default as templateModelData } from './presets/templateModelData.json';
 export { default as presetData } from './presets/presetData.json';
 export { default as assetPresetData } from './presets/assetPresetData.json';
