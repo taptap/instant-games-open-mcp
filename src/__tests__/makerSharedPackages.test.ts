@@ -176,29 +176,34 @@ describe('maker-ui-editor package contract', () => {
   test('fails a stale snapshot instead of silently accepting it', () => {
     const output = runNode(
       `
-      import { mkdtempSync, writeFileSync } from 'node:fs';
+      import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
       import { tmpdir } from 'node:os';
       import path from 'node:path';
       const { verifySnapshots } = await import('./scripts/maker-api-surface.mjs');
       const rootDir = mkdtempSync(path.join(tmpdir(), 'stale-snapshot-'));
-      // A stale snapshot the gate must reject.
-      const snapshots = [{ output: 'stale.txt', packageRoot: 'packages/maker-canvas',
-        declarations: ['dist/types/domain.d.ts'] }];
-      const results = {};
       try {
-        verifySnapshots({ snapshots, rootDir });
-        results.missing = 'accepted';
-      } catch (error) {
-        results.missing = /快照文件不存在/.test(error.message) ? 'rejected' : 'wrong-error';
+        // Self-contained fixture so npm test passes even before shared dist/ is built.
+        mkdirSync(path.join(rootDir, 'pkg'), { recursive: true });
+        writeFileSync(path.join(rootDir, 'pkg', 'index.d.ts'), 'export declare function demo(): void;' + String.fromCharCode(10));
+        const snapshots = [{ output: 'stale.txt', packageRoot: 'pkg', declarations: ['index.d.ts'] }];
+        const results = {};
+        try {
+          verifySnapshots({ snapshots, rootDir });
+          results.missing = 'accepted';
+        } catch (error) {
+          results.missing = /快照文件不存在/.test(error.message) ? 'rejected' : 'wrong-error';
+        }
+        writeFileSync(path.join(rootDir, 'stale.txt'), 'out-of-date' + String.fromCharCode(10));
+        try {
+          verifySnapshots({ snapshots, rootDir });
+          results.stale = 'accepted';
+        } catch (error) {
+          results.stale = /不一致/.test(error.message) ? 'rejected' : 'wrong-error';
+        }
+        console.log(JSON.stringify(results));
+      } finally {
+        rmSync(rootDir, { recursive: true, force: true });
       }
-      writeFileSync(path.join(rootDir, 'stale.txt'), 'out-of-date' + String.fromCharCode(10));
-      try {
-        verifySnapshots({ snapshots, rootDir });
-        results.stale = 'accepted';
-      } catch (error) {
-        results.stale = /不一致/.test(error.message) ? 'rejected' : 'wrong-error';
-      }
-      console.log(JSON.stringify(results));
     `.replace(/\n\s+/g, '\n')
     );
     expect(JSON.parse(output)).toEqual({ missing: 'rejected', stale: 'rejected' });
