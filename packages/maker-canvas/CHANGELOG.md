@@ -4,6 +4,11 @@
 
 0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.canvas.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
+## 0.1.1
+
+- 修复 `dist/types/presets.d.ts` 中对未随包发布的 5 份相对 `.json` 路径引用导致严格 TypeScript 消费方报 `TS2307` 的问题；改为自包含类型声明。
+- 新增基于真实 `npm pack` 产物在隔离空目录运行 `tsc --strict --skipLibCheck false` 的回归校验，覆盖全部 8 个公开入口。
+
 ## 0.1.0
 
 首个正式版本，由 Maker 本地控制台与 Maker Web 共用。

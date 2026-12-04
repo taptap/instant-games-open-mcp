@@ -51,12 +51,30 @@ jobs:
       - name: Refuse to overwrite an existing release
         run: |
           set -euo pipefail
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | node -e '
+            const fs = require("node:fs");
+            const pages = JSON.parse(fs.readFileSync(0, "utf8"));
+            const tag = process.argv[1];
+            const pkg = process.argv[2];
+            const releases = Array.isArray(pages[0]) ? pages.flat() : pages;
+            const existing = releases.find((r) => r && r.tag_name === tag);
+            if (!existing) process.exit(0);
+            if (existing.draft) {
+              const assets = (existing.assets || [])
+                .map((a) => `${a.name} (${a.digest || "no-digest"})`)
+                .join(", ");
+              console.error(
+                `::error::Draft GitHub Release ${tag} exists from an interrupted run (target: ${existing.target_commitish || "unknown"}, assets: ${assets || "none"}). Inspect its target SHA and asset digest, then publish or delete the draft before re-running (see docs/CI_CD.md).`
+              );
+              process.exit(1);
+            }
+            console.error(
+              `::error::GitHub Release ${tag} is already published. Bump the version in packages/${pkg}/package.json and CHANGELOG.md first.`
+            );
+            process.exit(1);
+          ' "$TAG" "$PACKAGE"
           if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
             echo "::error::Tag $TAG already exists. Bump the version in packages/${PACKAGE}/package.json and CHANGELOG.md first."
-            exit 1
-          fi
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "::error::GitHub Release $TAG already exists. Bump the version in packages/${PACKAGE}/package.json and CHANGELOG.md first."
             exit 1
           fi
 
@@ -113,6 +131,7 @@ jobs:
             --target "$GITHUB_SHA"
             --title "$PACKAGE $VERSION"
             --notes-file release-notes.md
+            --latest=false
           )
           case "$VERSION" in
             *-*) ARGS+=(--prerelease) ;;

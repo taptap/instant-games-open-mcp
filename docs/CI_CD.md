@@ -467,10 +467,12 @@ PR 合入 `main`，再走稳定版准备流程。
 
 1. 在 PR 中升级 `packages/<包名>/package.json` 的 version，并在同目录 `CHANGELOG.md` 新增对应 `## <version>` 段；公开导出有变化时运行 `npm run maker:api-surface:update` 并提交快照。
 2. PR 合入 `main` 后，手动运行 `Publish Maker Shared Package`，只选择 `package`（`maker-canvas` 或 `maker-ui-editor`）。版本号读取自 package.json，不在 workflow 输入里指定。
-3. workflow 只允许从 `main` 运行；版本不能是 `0.0.0` 且必须是 semver；tag 或 Release 已存在时直接失败，需要先升版本。
-4. 依次执行 `npm ci`、`npm run maker:shared:build`、`npx jest src/__tests__/makerSharedPackages.test.ts --runInBand`，在包目录 `npm pack`，再用 `gh release create <tag> --target <提交>` 一步创建 tag、Release 并上传 `.tgz`；版本含 `-` 时标记为 prerelease。
+3. workflow 只允许从 `main` 运行；版本不能是 `0.0.0` 且必须是 semver；已发布 Release 或 tag 已存在时直接失败（需要先升版本）；若是上次上传中断遗留的同版草稿，会单独提示核对后恢复（见下方中断恢复说明）。
+4. 依次执行 `npm ci`、`npm run maker:shared:build`、`npx jest src/__tests__/makerSharedPackages.test.ts --runInBand`，在包目录 `npm pack`，再用 `gh release create <tag> --target <提交> --latest=false` 一步创建 tag、Release 并上传 `.tgz`（不抢占仓库级 Latest Release）；版本含 `-` 时标记为 prerelease。
 
-Release 说明取自 CHANGELOG 对应版本段，并写明确切的 `.tgz` 文件名（如 `taptap-maker-canvas-0.1.0.tgz`）。该 workflow 属于 Maker-only 范围，不触发主包发布。
+Release 说明取自 CHANGELOG 对应版本段，并写明确切的 `.tgz` 文件名（如 `taptap-maker-canvas-0.1.1.tgz`）。该 workflow 属于 Maker-only 范围，不触发主包发布。
+
+中断恢复说明：`gh release create` 附带资产时分为创建草稿、上传附件、发布三步。若上传中途失败并留下同名草稿，下次重跑会在预检阶段报草稿冲突而非静默覆盖；此时先核对草稿的目标 SHA 与已上传 `.tgz` 摘要，确认无误后在 GitHub 补传/发布该草稿，或删除无效草稿后再重新触发 workflow。
 
 ---
 

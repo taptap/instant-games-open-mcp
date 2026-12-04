@@ -92,7 +92,7 @@ Web 宿主 ─┘                                                └─ Host / S
 
 ## 版本与接入
 
-包保持 `private: true`，不发布公网 npm。Web 按版本号接入：GitHub Release tag `maker-canvas-v0.1.0`，附件 `taptap-maker-canvas-0.1.0.tgz`；也可检出该 tag 自行构建。步骤与旧路径对应关系（`./presets`、`./template-cover`）见[本地与Web接入](docs/本地与Web接入.md#web-按版本接入)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+包保持 `private: true`，不发布公网 npm。Web 按版本号接入：GitHub Release tag `maker-canvas-v0.1.1`，附件 `taptap-maker-canvas-0.1.1.tgz`；也可检出该 tag 自行构建。步骤与旧路径对应关系（`./presets`、`./template-cover`）见[本地与Web接入](docs/本地与Web接入.md#web-按版本接入)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 构建与检查
 

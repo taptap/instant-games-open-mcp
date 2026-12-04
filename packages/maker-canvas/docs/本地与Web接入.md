@@ -183,13 +183,13 @@ available/reason。平台适用性、服务是否接通与浏览器 API 支持�
 
 包保持 `private: true`，不发布公网 npm。按版本号接入，两种方式任选其一：
 
-1. GitHub Release：tag 为 `maker-canvas-v0.1.0`，附件文件名 `taptap-maker-canvas-0.1.0.tgz`。
+1. GitHub Release：tag 为 `maker-canvas-v0.1.1`，附件文件名 `taptap-maker-canvas-0.1.1.tgz`。
 
 ```bash
-npm install https://github.com/taptap/instant-games-open-mcp/releases/download/maker-canvas-v0.1.0/taptap-maker-canvas-0.1.0.tgz
+npm install https://github.com/taptap/instant-games-open-mcp/releases/download/maker-canvas-v0.1.1/taptap-maker-canvas-0.1.1.tgz
 ```
 
-2. 按 tag 自构建：检出 `maker-canvas-v0.1.0`，执行 `npm ci`、`npm run maker:shared:build`，再进入 `packages/maker-canvas` 执行 `npm pack`。
+2. 按 tag 自构建：检出 `maker-canvas-v0.1.1`，执行 `npm ci`、`npm run maker:shared:build`，再进入 `packages/maker-canvas` 执行 `npm pack`。
 
 升级时换成新版本的 tag 与文件名，并对照 `CHANGELOG.md` 与 `api-surface.canvas.txt` 的变化。
 
