@@ -371,6 +371,11 @@ videoInputSources
 videoTaskTiming
 
 # dist/types/contracts.d.ts
+CanvasAudioCategory
+CanvasAudioEdit
+CanvasAudioInfo
+CanvasAudioSegment
+CanvasAudioWord
 CanvasCommand
 CanvasCreateTemplate
 CanvasDocument
@@ -413,6 +418,7 @@ CanvasUiDelivery
 CanvasUiDeliveryStatus
 CanvasVideoHistory
 CanvasVideoMode
+CanvasVoiceInfo
 CanvasWorkflowPauseReason
 CanvasWorkflowState
 CanvasWorkflowTemplate

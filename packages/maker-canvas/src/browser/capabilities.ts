@@ -41,6 +41,7 @@ export type CanvasPageFeature =
   | 'connectors'
   | 'spriteGen'
   | 'imageTools'
+  | 'audio'
   | 'uiSplit';
 
 /**
@@ -63,11 +64,13 @@ export const CANVAS_FEATURE_PLATFORMS: Record<CanvasPageFeature, CanvasPlatformS
   connectors: {},
   spriteGen: { platforms: ['web'] },
   imageTools: { platforms: ['web'] },
+  // TODO(web): Connect the audio import and editing host before enabling audio cards.
+  audio: { platforms: ['local'] },
   uiSplit: { platforms: ['web'] },
 };
 
 /**
- * Omitted keeps the current page; false hides an entry. connectors, spriteGen and imageTools are
+ * Omitted keeps the current page; false hides an entry. connectors, spriteGen, imageTools and audio are
  * opt-in (true). Web-only entries declared in CANVAS_FEATURE_PLATFORMS (`spriteGen`, `imageTools`,
  * `uiSplit`) are automatically disabled when `host.platform` / `host.store.platform` is `'local'`.
  */
@@ -88,7 +91,12 @@ export function canvasFeatureEnabled(
   // Cutout used to ride on imageEditing; hosts that never set it keep that coupling.
   if (feature === 'cutout' && value === undefined)
     return canvasFeatureEnabled(host, 'imageEditing');
-  return feature === 'connectors' || feature === 'spriteGen' || feature === 'imageTools'
+  return (
+    feature === 'connectors' ||
+    feature === 'spriteGen' ||
+    feature === 'imageTools' ||
+    feature === 'audio'
+  )
     ? value === true
     : value !== false;
 }
