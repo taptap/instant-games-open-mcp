@@ -57,6 +57,16 @@ try {
     minify: true,
     legalComments: 'inline',
   });
+  const svgEditor = await esbuild.build({
+    entryPoints: [join(projectRoot, 'src/maker/svgEditor/client/index.ts')],
+    bundle: true,
+    platform: 'browser',
+    target: 'es2020',
+    format: 'iife',
+    write: false,
+    minify: true,
+    legalComments: 'none',
+  });
   await esbuild.build({
     entryPoints: [join(projectRoot, 'src/maker/index.ts')],
     bundle: true,
@@ -70,7 +80,8 @@ try {
         setup(build) {
           build.onLoad(
             {
-              filter: /[\\/]canvas[\\/](?:presetData|assetPresetData|modelPresetData|templateModelData)\.json$/,
+              filter:
+                /[\\/](?:canvas[\\/](?:presetData|assetPresetData|modelPresetData|templateModelData)|svgEditor[\\/]tutorialCanvasBundle)\.json$/,
             },
             ({ path }) => {
               // Keep template JSON compact even when the surrounding bundle is not minified.
@@ -119,6 +130,7 @@ const __MAKER_BUNDLE_URL__ = import.meta.url;
       __MAKER_DEMO_BUNDLED__: 'true',
       __MAKER_UI_EDITOR_ASSETS__: JSON.stringify(editorAssets()),
       __MAKER_MODEL_PREVIEW_SCRIPT__: JSON.stringify(preview.outputFiles[0].text),
+      __MAKER_SVG_EDITOR_SCRIPT__: JSON.stringify(svgEditor.outputFiles[0].text),
       __MAKER_UI_MOTION_ASSETS__: JSON.stringify(motionAssets(projectRoot)),
       __MAKER_VERSION__: `"${VERSION}"`,
     },

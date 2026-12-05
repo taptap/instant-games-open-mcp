@@ -41,6 +41,7 @@ import { runConsoleCli } from '../console/cli.js';
 import { runCanvasCli } from '../canvas/cli.js';
 import { runProjectCheckCli } from '../projectCheck/cli.js';
 import { runUiCli } from '../uiEditor/cli.js';
+import { runSvgCli } from '../svgEditor/cli.js';
 import { runBuildCli } from './build.js';
 import { runQrcodeCli } from './qrcode.js';
 import { IMAGE_CLI_USAGE, runImageCli } from './image.js';
@@ -151,6 +152,7 @@ const TWO_PART_COMMANDS = new Set([
   'project-check',
   'image',
   'ui',
+  'svg',
   'canvas',
   'console',
   'preview',
@@ -167,7 +169,17 @@ const TWO_PART_COMMANDS = new Set([
 ]);
 const BOOLEAN_OPTIONS = new Set([
   'component_preview',
+  'standalone',
+  'bind_stage',
+  'clear_spec',
+  'create_canvas',
+  'raw_items',
+  'unlock',
+  'clear_pivot',
+  'force',
+  'transparent',
   'dry_run',
+  'overwrite',
   'saved',
   'allow_paid',
   'new_version',
@@ -348,6 +360,11 @@ export async function runMakerCli(argv: string[]): Promise<void> {
 
   if (command === 'ui') {
     await runUiCli(subcommand, parsed.options, parsed.positionals);
+    return;
+  }
+
+  if (command === 'svg') {
+    await runSvgCli(subcommand, parsed.options, parsed.positionals);
     return;
   }
 
@@ -3302,6 +3319,11 @@ function printHelp(): void {
       '  taptap-maker canvas capabilities',
       `  ${IMAGE_CLI_USAGE}`,
       '  taptap-maker canvas list|pages|templates --target-dir PROJECT_ABSOLUTE_PATH',
+      '  taptap-maker svg capabilities --json',
+      '  taptap-maker svg list|create|inspect|push|update|delete|duplicate|compose|stage|plugin|image|group|ungroup|deliver --target-dir PATH|--standalone',
+      '  taptap-maker svg selection|link|unlink|lock|patch-layer --target-dir PATH|--standalone',
+      '  taptap-maker svg validate --file SVG_PATH [--profile static|layered|rigged|animated]',
+      '  taptap-maker svg render --file SVG_PATH --out IMAGE.png [--strip N] [--transparent]',
       '  taptap-maker canvas sessions --target-dir PATH',
       '  taptap-maker canvas <action> --target-dir PATH --session-id CONVERSATION_ID [options]',
       '  taptap-maker canvas ui-archives --target-dir PATH [--canvas-id ID]',

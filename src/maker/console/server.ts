@@ -41,6 +41,11 @@ import { UiRenderBridge } from '../uiEditor/renderBridge.js';
 import { consoleThemeScript, consoleThemeStyles } from '../webTheme.js';
 import { CanvasAutomationBridge } from '../canvas/automationBridge.js';
 import { getCanvasPageHtml } from '../canvas/page.js';
+import { getSvgEditorPageHtml } from '../svgEditor/page.js';
+import {
+  handleProjectSvgEditorRoute,
+  handleStandaloneSvgEditorRoute,
+} from '../svgEditor/routes.js';
 import { writePrivateJson } from '../system/privateJson.js';
 import { logLifecycleEvent } from '../lifecycle.js';
 import {
@@ -222,14 +227,22 @@ export async function startConsoleServer(options: {
         !(request.method === 'POST' && request.url === '/api/shutdown')
       )
         throw new ConsoleError('Console is shutting down. No new operations are accepted.', 503);
+      const url = new URL(request.url || '/', origin);
+      const isSandboxedPluginAssetRead =
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        request.headers.origin === 'null' &&
+        /^\/api\/(?:projects\/[^/]+\/)?svg-editor\/canvases\/[^/]+\/plugins\/[^/]+(?:\/.*)?$/.test(
+          url.pathname
+        );
       if (
         request.headers.host !== new URL(origin).host ||
-        (request.headers.origin && request.headers.origin !== origin) ||
+        (request.headers.origin &&
+          request.headers.origin !== origin &&
+          !isSandboxedPluginAssetRead) ||
         request.headers['sec-fetch-site'] === 'cross-site'
       ) {
         throw new ConsoleError('Foreign host or origin rejected.', 403);
       }
-      const url = new URL(request.url || '/', origin);
       if (request.method === 'GET' && url.pathname === '/ui-motion/runtime-reference') {
         json(200, bundledRuntimeReference());
         return;
@@ -315,9 +328,13 @@ export async function startConsoleServer(options: {
       }
       if (
         request.method === 'GET' &&
-        ['/canvas', '/canvas-model-preview', '/ui-motion', '/project-architecture'].includes(
-          url.pathname
-        )
+        [
+          '/canvas',
+          '/canvas-model-preview',
+          '/ui-motion',
+          '/project-architecture',
+          '/svg-editor/',
+        ].includes(url.pathname)
       ) {
         const html =
           url.pathname === '/project-architecture'
@@ -326,7 +343,9 @@ export async function startConsoleServer(options: {
               ? getUiMotionHtml()
               : url.pathname === '/canvas'
                 ? getCanvasPageHtml()
-                : getCanvasModelPreviewHtml();
+                : url.pathname === '/svg-editor/'
+                  ? getSvgEditorPageHtml()
+                  : getCanvasModelPreviewHtml();
         const source = html.match(/<script>([\s\S]*?)<\/script>/i)?.[1] ?? '';
         const hash = createHash('sha256').update(source).digest('base64');
         response.setHeader(
@@ -337,7 +356,9 @@ export async function startConsoleServer(options: {
             "style-src 'unsafe-inline'",
             "img-src 'self' data: blob:",
             "media-src 'self'",
-            "frame-src 'self'",
+            url.pathname === '/svg-editor/'
+              ? "frame-src 'self' http://127.0.0.1:* http://localhost:*"
+              : "frame-src 'self'",
             "connect-src 'self'",
             "base-uri 'none'",
             "form-action 'none'",
@@ -348,11 +369,29 @@ export async function startConsoleServer(options: {
         response.end(html);
         return;
       }
-      if (request.method !== 'GET' && request.headers.origin !== origin)
+      if (
+        request.method !== 'GET' &&
+        !(request.method === 'HEAD' && isSandboxedPluginAssetRead) &&
+        request.headers.origin !== origin
+      )
         throw new ConsoleError('Same-origin writes are required.', 403);
       if (request.method === 'GET' && url.pathname === '/api/health') {
         json(200, { instanceId: options.instanceId, draining, shutdownError });
         return;
+      }
+      if (url.pathname.startsWith('/api/svg-editor/')) {
+        if (
+          await handleStandaloneSvgEditorRoute({
+            request,
+            response,
+            method: request.method || 'GET',
+            pathname: url.pathname,
+          })
+        ) {
+          touch();
+          return;
+        }
+        throw new ConsoleError('Not found.', 404);
       }
       if (url.pathname === '/api/settings/models') {
         const key = url.searchParams.get('project');
@@ -534,6 +573,22 @@ export async function startConsoleServer(options: {
       const project = url.pathname.match(/^\/api\/projects\/([a-f0-9]{64})(?:\/(.*))?$/);
       if (!project) throw new ConsoleError('Not found.', 404);
       const [, key, suffix] = project;
+      if (suffix?.startsWith('svg-editor/')) {
+        if (
+          await handleProjectSvgEditorRoute({
+            request,
+            response,
+            method: request.method || 'GET',
+            suffix,
+            key,
+            registry: options.registry,
+          })
+        ) {
+          touch();
+          return;
+        }
+        throw new ConsoleError('Not found.', 404);
+      }
       if (suffix?.startsWith('ui-editor/')) {
         const release =
           request.method === 'POST' && suffix === 'ui-editor/save' ? tasks.occupy(key) : undefined;

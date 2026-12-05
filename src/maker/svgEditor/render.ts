@@ -1,0 +1,954 @@
+/// <reference lib="dom" />
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import WebSocket from 'ws';
+// @ts-expect-error pngjs does not ship declarations.
+import pngjs from 'pngjs';
+import type { SvgAssetSpec, SvgControlSpec } from './controls.js';
+import { SvgStoreError } from './model.js';
+import { inspectSvgContent, sanitizeAndScopeSvg, type ParsedSvgInfo } from './svgInfo.js';
+
+type ControlValue = string | number | boolean;
+type Background = 'transparent' | 'dark' | 'light' | 'checker';
+type ControlValues = Record<string, ControlValue>;
+
+export interface SvgRenderOptions {
+  out: string;
+  spec?: SvgAssetSpec;
+  zoom?: number;
+  width?: number;
+  height?: number;
+  set?: string;
+  timeMs?: number;
+  background?: Background;
+  strip?: number;
+  durationMs?: number;
+  transparent?: boolean;
+  overwrite?: boolean;
+}
+
+function browserExecutable(): string {
+  const win = process.platform === 'win32';
+  const names = win
+    ? ['msedge.exe', 'chrome.exe', 'chromium.exe']
+    : ['microsoft-edge', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
+  const roots = win
+    ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
+    : [];
+  const common = [
+    ...roots.flatMap((root) =>
+      root
+        ? [
+            'Microsoft/Edge/Application/msedge.exe',
+            'Google/Chrome/Application/chrome.exe',
+            'Chromium/Application/chrome.exe',
+          ].map((name) => path.join(root, name))
+        : []
+    ),
+    ...(process.platform === 'darwin'
+      ? ['Microsoft Edge', 'Google Chrome', 'Chromium'].map(
+          (name) => '/Applications/' + name + '.app/Contents/MacOS/' + name
+        )
+      : []),
+  ];
+  const candidates = [
+    process.env.TAPTAP_MAKER_SVG_BROWSER,
+    ...common,
+    ...names.flatMap((name) =>
+      (process.env.PATH ?? '')
+        .split(path.delimiter)
+        .filter(Boolean)
+        .map((folder) => path.join(folder.replace(/^"|"$/g, ''), name))
+    ),
+  ];
+  for (const executable of candidates) {
+    if (!executable) continue;
+    try {
+      if (fs.statSync(executable).isFile()) {
+        fs.accessSync(executable, fs.constants.X_OK);
+        return path.resolve(executable);
+      }
+    } catch {
+      // Continue searching installed browsers.
+    }
+  }
+  throw new SvgStoreError(
+    '未找到 Edge、Chrome 或 Chromium。可用 TAPTAP_MAKER_SVG_BROWSER 指定可执行文件。',
+    404,
+    'BROWSER_NOT_FOUND'
+  );
+}
+
+function controlSettings(
+  raw: string | undefined,
+  spec?: SvgAssetSpec
+): { values: ControlValues; applied: ControlValues } {
+  const invalid = (message: string): never => {
+    throw new SvgStoreError(message, 400, 'INVALID_CONTROL_VALUE');
+  };
+  let requested: unknown = {};
+  if (raw?.startsWith('{')) {
+    try {
+      requested = JSON.parse(raw);
+    } catch {
+      invalid('--set 必须是 JSON 对象或逗号分隔的 key=value。');
+    }
+  } else if (raw) {
+    const entries = raw.split(',').map((entry) => {
+      const equal = entry.indexOf('=');
+      if (equal < 1 || !entry.slice(equal + 1).trim()) invalid('--set 要求 key=value。');
+      return [entry.slice(0, equal).trim(), entry.slice(equal + 1).trim()];
+    });
+    if (new Set(entries.map(([id]) => id)).size !== entries.length) invalid('--set 控件重复。');
+    requested = Object.fromEntries(entries);
+  }
+  if (!requested || typeof requested !== 'object' || Array.isArray(requested))
+    invalid('--set 必须是对象。');
+  const controls = new Map((spec?.controls ?? []).map((control) => [control.id, control]));
+  const values: ControlValues = Object.fromEntries(
+    (spec?.controls ?? []).map((control) => [
+      control.id,
+      control.type === 'action' ? false : control.defaultValue,
+    ])
+  );
+  const applied: ControlValues = Object.create(null);
+  for (const [id, rawValue] of Object.entries(requested as Record<string, unknown>)) {
+    const control = controls.get(id);
+    if (!control) return invalid('未知控件 ' + id + '。可选：' + [...controls.keys()].join(', '));
+    let value: ControlValue;
+    if (control.type === 'select') {
+      value = String(rawValue);
+      if (!control.options.some((option) => option.value === value))
+        invalid('控件 ' + id + ' 的选项无效。');
+    } else if (control.type === 'slider') {
+      value =
+        typeof rawValue === 'number' || (typeof rawValue === 'string' && rawValue.trim())
+          ? Number(rawValue)
+          : NaN;
+      if (!Number.isFinite(value) || value < control.min || value > control.max) {
+        invalid('控件 ' + id + ' 需要 ' + control.min + ' 至 ' + control.max + ' 之间的数值。');
+      }
+    } else {
+      if (![true, false, 'true', 'false', 0, 1, '0', '1'].includes(rawValue as ControlValue)) {
+        invalid('控件 ' + id + ' 需要 true 或 false。');
+      }
+      value = rawValue === true || rawValue === 'true' || rawValue === 1 || rawValue === '1';
+    }
+    values[id] = value;
+    applied[id] = value;
+  }
+  return { values, applied };
+}
+
+interface FrameOptions {
+  svg: string;
+  width: number;
+  height: number;
+  timeMs: number;
+  background: Background;
+  controls: SvgControlSpec[];
+  values: ControlValues;
+}
+
+// This function runs in the isolated browser target. Keep it self-contained.
+async function prepareFrame(options: FrameOptions): Promise<void> {
+  const ns = 'http://www.w3.org/2000/svg';
+  const markup = options.svg.replace(/<svg\b[^>]*>/i, (open) =>
+    /\sxmlns\s*=/.test(open) ? open : open.replace('<svg', '<svg xmlns="' + ns + '"')
+  );
+  const svgDoc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+  if (svgDoc.documentElement.localName !== 'svg') throw new Error('SVG XML 无效。');
+  const svg = document.importNode(svgDoc.documentElement, true) as unknown as SVGSVGElement;
+  const byId = new Map<string, SVGElement>();
+  for (const el of [svg, ...Array.from(svg.querySelectorAll<SVGElement>('[data-orig-id]'))]) {
+    const id = el.getAttribute('data-orig-id');
+    if (id && !byId.has(id)) byId.set(id, el);
+  }
+  const closestSlotAncestor = (el: Element, stopAt: Element): Element | null => {
+    let cur = el.parentElement;
+    while (cur && cur !== stopAt) {
+      if (cur.hasAttribute('data-assembly-slot')) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+  const findDirectSlot = (scope: Element, slot: string): Element | null => {
+    const escSlot = slot.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    for (const candidate of Array.from(
+      scope.querySelectorAll(`[data-assembly-slot="${escSlot}"]`)
+    )) {
+      if (closestSlotAncestor(candidate, scope) === null) return candidate;
+    }
+    return null;
+  };
+  const resolveTarget = (id: string): SVGElement | null => {
+    if (!id) return null;
+    if (id.includes('::')) {
+      const parts = id.split('::');
+      const leaf = parts.pop() ?? '';
+      let scope: Element | null = svg;
+      for (const slot of parts) {
+        scope = findDirectSlot(scope, slot);
+        if (!scope) return null;
+      }
+      const escLeaf = leaf.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      for (const candidate of Array.from(
+        scope.querySelectorAll<SVGElement>(`[data-orig-id="${escLeaf}"]`)
+      )) {
+        if (closestSlotAncestor(candidate, scope) === null) return candidate;
+      }
+      return null;
+    }
+    for (const candidate of Array.from(svg.querySelectorAll<SVGElement>(`[data-orig-id]`))) {
+      if (
+        candidate.getAttribute('data-orig-id') === id &&
+        closestSlotAncestor(candidate, svg) === null
+      ) {
+        return candidate;
+      }
+    }
+    return byId.get(id) ?? null;
+  };
+
+  const show = (id: string, visible: boolean) => {
+    const el = resolveTarget(id);
+    if (el) el.style.display = visible ? 'inline' : 'none';
+  };
+  const pair = (text: string | null, fallback: [number, number] = [0, 0]): [number, number] => {
+    const value = text
+      ?.trim()
+      .split(/[\s,]+/)
+      .map(Number);
+    return value?.length === 2 && value.every(Number.isFinite) ? [value[0], value[1]] : fallback;
+  };
+  const appendTransform = (element: SVGElement, transform: string) => {
+    if (transform)
+      element.setAttribute(
+        'transform',
+        ((element.getAttribute('transform') ?? '') + ' ' + transform).trim()
+      );
+  };
+  const selectOption = (control: SvgControlSpec | undefined) =>
+    control?.type === 'select'
+      ? control.options.find((opt) => opt.value === options.values[control.id])
+      : undefined;
+  const controls = new Map(options.controls.map((control) => [control.id, control]));
+  const pulseValues = new Map<string, number>();
+  const findMatches = (selector: string): SVGElement[] => {
+    const originalIdSelector = selector.replace(
+      /#([a-zA-Z0-9_-]+)/g,
+      (_, id: string) => '[data-orig-id="' + id + '"]'
+    );
+    return Array.from(svg.querySelectorAll<SVGElement>(originalIdSelector));
+  };
+
+  for (const control of options.controls) {
+    if (control.type === 'select') {
+      const active = selectOption(control);
+      const managed = new Set([
+        ...(control.managedIds ?? []),
+        ...control.options.flatMap((option) => [
+          ...(option.showIds ?? []),
+          ...(option.hideIds ?? []),
+        ]),
+      ]);
+      for (const id of managed) show(id, false);
+      for (const id of active?.showIds ?? []) show(id, true);
+      for (const id of active?.hideIds ?? []) show(id, false);
+      continue;
+    }
+    if (options.values[control.id] !== true) continue;
+    for (const binding of control.bindings ?? []) {
+      if (binding.kind !== 'auto-pulse') continue;
+      const slider = controls.get(binding.targetControlId);
+      if (slider?.type !== 'slider') continue;
+      const elapsed = (options.timeMs / 1000) % (binding.intervalSec ?? 3.4);
+      const remaining = 1 - elapsed / (binding.pulseSec ?? 0.28);
+      if (remaining > 0)
+        pulseValues.set(
+          slider.id,
+          slider.min + (slider.max - slider.min) * Math.sin(Math.PI * remaining)
+        );
+    }
+  }
+
+  svg.style.display = 'block';
+  svg.style.width = options.width + 'px';
+  svg.style.height = options.height + 'px';
+  document.body.style.margin = '0';
+  document.body.style.overflow = 'hidden';
+  const backgrounds = {
+    transparent: 'transparent',
+    light: '#fafafa',
+    dark: '#19191f',
+    checker: 'conic-gradient(#dcdce4 25%, #f7f7fa 0 50%, #dcdce4 0 75%, #f7f7fa 0) 0 0 / 24px 24px',
+  };
+  document.documentElement.style.background = backgrounds[options.background];
+  document.body.replaceChildren(svg);
+
+  for (const control of options.controls) {
+    if (control.type === 'select') continue;
+    const value = options.values[control.id];
+    const active = value === true;
+    if (control.type === 'action' && !active) continue;
+    const t =
+      control.type === 'slider'
+        ? (Math.max(Number(value), pulseValues.get(control.id) ?? control.min) - control.min) /
+          (control.max - control.min)
+        : Number(active);
+    const lerp = (range: [number, number] | undefined, fallback: number) =>
+      range ? range[0] + (range[1] - range[0]) * t : fallback;
+    for (const binding of control.bindings ?? []) {
+      if (binding.kind === 'visibility') {
+        for (const id of binding.targetIds) show(id, Boolean(t) !== (binding.mode === 'hide'));
+      } else if (binding.kind === 'transform') {
+        for (const id of binding.targetIds) {
+          const el = resolveTarget(id);
+          if (!el) continue;
+          const [px, py] = binding.pivot ?? pair(el.getAttribute('data-pivot'));
+          const x = lerp(binding.translateX, 0),
+            y = lerp(binding.translateY, 0),
+            angle = lerp(binding.rotate, 0);
+          const sx = lerp(binding.scaleX, 1),
+            sy = lerp(binding.scaleY, 1);
+          const ops: string[] = [];
+          if (x || y) ops.push('translate(' + x + ' ' + y + ')');
+          if (angle) ops.push('rotate(' + angle + ' ' + px + ' ' + py + ')');
+          if (sx !== 1 || sy !== 1)
+            ops.push(
+              'translate(' +
+                px +
+                ' ' +
+                py +
+                ') scale(' +
+                sx +
+                ' ' +
+                sy +
+                ') translate(' +
+                -px +
+                ' ' +
+                -py +
+                ')'
+            );
+          appendTransform(el, ops.join(' '));
+          if (binding.opacity)
+            el.style.opacity = String(Math.max(0, Math.min(1, lerp(binding.opacity, 1))));
+        }
+      } else if (binding.kind === 'pivot-sway' && active) {
+        findMatches(binding.targetSelector ?? '[data-pivot]').forEach((el, index) => {
+          const [x, y] = pair(el.getAttribute('data-pivot'), [NaN, NaN]);
+          if (!Number.isFinite(x)) return;
+          const angle =
+            (binding.amplitude ?? 2) *
+            (0.8 + (index % 3) * 0.35) *
+            Math.sin((options.timeMs / 1000) * (binding.speed ?? 2.4) + index * 0.85);
+          appendTransform(el, 'rotate(' + angle + ' ' + x + ' ' + y + ')');
+        });
+      } else if (binding.kind === 'affine-clip') {
+        const selected = selectOption(controls.get(binding.linkedSelectId ?? ''));
+        const posedClosed = selected?.clipClosed === true;
+        const progress = posedClosed ? 0 : t;
+        const fadeStart = binding.crossfadeStart ?? 0.76;
+        const fadeEnd = binding.crossfadeEnd ?? 0.95;
+        const fade = Math.max(
+          0,
+          Math.min(1, (progress - fadeStart) / Math.max(0.01, fadeEnd - fadeStart))
+        );
+        const opacity = fade * fade * (3 - 2 * fade);
+        const closedGroup = resolveTarget(binding.crossfadeTargetGroup ?? '');
+        if (closedGroup) {
+          closedGroup.style.display = posedClosed || opacity > 0 ? 'inline' : 'none';
+          for (const child of Array.from(closedGroup.children) as SVGElement[]) {
+            const id = child.getAttribute('data-orig-id') ?? '';
+            const selectedChild =
+              posedClosed &&
+              (selected?.showIds?.some((sid) => sid === id || sid.endsWith('::' + id)) ?? false);
+            const fading =
+              !posedClosed &&
+              opacity > 0 &&
+              binding.crossfadeSuffix &&
+              id.endsWith(binding.crossfadeSuffix);
+            child.style.display = selectedChild || fading ? 'inline' : 'none';
+            child.style.opacity = selectedChild ? '1' : String(opacity);
+          }
+        }
+        const defs =
+          svg.querySelector('defs') ??
+          svg.insertBefore(document.createElementNS(ns, 'defs'), svg.firstChild);
+        findMatches(binding.targetSelector ?? 'path[data-seal]').forEach((white, index) => {
+          if (white.localName !== 'path' || !white.parentElement) return;
+          const parent = white.parentElement as unknown as SVGElement;
+          const d = white.getAttribute('d') ?? '';
+          const parts = d
+            .trim()
+            .replace(/^M/i, '')
+            .replace(/Z$/i, '')
+            .split(/C/i)
+            .map((segment) =>
+              segment
+                .trim()
+                .split(/[\s,]+/)
+                .map(Number)
+            );
+          const [leftSeal, rightSeal] = pair(white.getAttribute('data-seal'), [NaN, NaN]);
+          if (
+            parts.length < 5 ||
+            parts[0].length !== 2 ||
+            parts
+              .slice(1, 5)
+              .some(
+                (segment) => segment.length !== 6 || segment.some((n) => !Number.isFinite(n))
+              ) ||
+            !Number.isFinite(leftSeal)
+          )
+            return;
+          parent.style.opacity = posedClosed ? '0' : String(1 - opacity);
+          if (posedClosed || opacity >= 1) return;
+          const [x, y] = parts[0];
+          const slope = (rightSeal - leftSeal) / (parts[2][4] - x || 1);
+          const offset = leftSeal - slope * x;
+          const upper = Math.max(0.02, (selected?.clipOpenness ?? 1) * (1 - progress));
+          const lower = 1 - 0.18 * (1 - Math.min(1, upper));
+          const move = (x: number, y: number, scale: number) =>
+            scale * y + (1 - scale) * (slope * x + offset);
+          const startY = move(x, y, upper);
+          const pathData =
+            'M ' +
+            x +
+            ' ' +
+            startY +
+            parts
+              .slice(1, 5)
+              .map(([x1, y1, x2, y2, x3, y3], i) => {
+                const scale = i < 2 ? upper : lower;
+                return (
+                  ' C ' +
+                  [
+                    x1,
+                    move(x1, y1, scale),
+                    x2,
+                    move(x2, y2, scale),
+                    x3,
+                    i === 3 ? startY : move(x3, y3, scale),
+                  ].join(' ')
+                );
+              })
+              .join('') +
+            ' Z';
+          white.setAttribute('d', pathData);
+          const originalClip = Array.from(parent.querySelectorAll('clipPath use')).some(
+            (use) => use.getAttribute('href') === '#' + white.id
+          );
+          const iris =
+            parent.querySelector<SVGElement>('g[data-orig-id*="iris"]') ??
+            (Array.from(parent.children).find((child) => child.localName === 'g') as
+              | SVGElement
+              | undefined);
+          if (!originalClip && iris) {
+            const clip = document.createElementNS(ns, 'clipPath');
+            clip.id = 'maker_snapshot_clip_' + control.id + '_' + index;
+            const shape = document.createElementNS(ns, 'path');
+            shape.setAttribute('d', pathData);
+            clip.append(shape);
+            defs.append(clip);
+            iris.setAttribute('clip-path', 'url(#' + clip.id + ')');
+          }
+          const lash = parent.querySelector<SVGElement>('path[data-orig-id*="lash" i]');
+          if (lash) {
+            const transform =
+              'matrix(1 ' +
+              slope * (1 - upper) +
+              ' 0 ' +
+              upper +
+              ' 0 ' +
+              offset * (1 - upper) +
+              ')';
+            lash.setAttribute(
+              'transform',
+              transform + ' ' + (lash.getAttribute('transform') ?? '')
+            );
+          }
+        });
+      }
+    }
+  }
+  svg.pauseAnimations();
+  svg.setCurrentTime(options.timeMs / 1000);
+  document.body.getBoundingClientRect();
+  for (const animation of svg.getAnimations({ subtree: true })) {
+    animation.pause();
+    animation.currentTime = options.timeMs;
+  }
+  await document.fonts.ready;
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+interface CdpReply {
+  id?: number;
+  result?: unknown;
+  error?: { message: string };
+}
+
+class Cdp {
+  private nextId = 0;
+  private readonly pending = new Map<number, (reply: CdpReply) => void>();
+
+  constructor(readonly socket: WebSocket) {
+    socket.on('message', (raw) => {
+      const reply = JSON.parse(raw.toString()) as CdpReply;
+      if (reply.id !== undefined) this.pending.get(reply.id)?.(reply);
+    });
+    socket.on('close', () => {
+      for (const settle of this.pending.values())
+        settle({ error: { message: '浏览器连接已关闭。' } });
+    });
+  }
+
+  call<T = unknown>(method: string, params: object = {}, sessionId?: string): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const id = ++this.nextId;
+      const finish = (reply: CdpReply) => {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        if (reply.error)
+          reject(new SvgStoreError(method + '：' + reply.error.message, 500, 'RENDER_FAILED'));
+        else resolve(reply.result as T);
+      };
+      const timer = setTimeout(() => finish({ error: { message: '操作超时。' } }), 12_000);
+      this.pending.set(id, finish);
+      this.socket.send(
+        JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }),
+        (error) => {
+          if (error) finish({ error: { message: error.message } });
+        }
+      );
+    });
+  }
+}
+
+async function capture(
+  browser: string,
+  workspace: string,
+  options: FrameOptions,
+  timestamps: number[]
+): Promise<Buffer[]> {
+  let failure: Error | undefined;
+  const child: ChildProcess = spawn(
+    browser,
+    [
+      '--headless=new',
+      '--remote-debugging-port=0',
+      '--remote-debugging-address=127.0.0.1',
+      '--user-data-dir=' + workspace,
+      '--disable-extensions',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--no-first-run',
+      '--no-default-browser-check',
+      'about:blank',
+    ],
+    { windowsHide: true, stdio: 'ignore' }
+  );
+  child.once('error', (error) => {
+    failure = error;
+  });
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+  let socket: WebSocket | undefined;
+  let cdp: Cdp | undefined;
+  try {
+    const portFile = path.join(workspace, 'DevToolsActivePort');
+    const deadline = Date.now() + 10_000;
+    let endpoint: string | undefined;
+    while (Date.now() < deadline && !failure && child.exitCode === null) {
+      if (fs.existsSync(portFile)) {
+        const [port, address] = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
+        if (/^\d+$/.test(port) && /^\/devtools\/browser\/[a-f0-9-]+$/i.test(address ?? '')) {
+          endpoint = 'ws://127.0.0.1:' + port + address;
+          break;
+        }
+      }
+      await delay(40);
+    }
+    if (!endpoint)
+      throw new SvgStoreError(
+        '无头浏览器启动失败或超时。' + (failure?.message ?? ''),
+        500,
+        'RENDER_FAILED'
+      );
+    socket = new WebSocket(endpoint, { handshakeTimeout: 5_000, maxPayload: 100 * 1024 * 1024 });
+    await new Promise<void>((resolve, reject) => {
+      socket!.once('open', resolve);
+      socket!.on('error', reject);
+    });
+    cdp = new Cdp(socket);
+    const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', {
+      url: 'about:blank',
+    });
+    const { sessionId } = await cdp.call<{ sessionId: string }>('Target.attachToTarget', {
+      targetId,
+      flatten: true,
+    });
+    const call = <T>(method: string, params: object = {}) =>
+      cdp!.call<T>(method, params, sessionId);
+    await call('Emulation.setDeviceMetricsOverride', {
+      width: options.width,
+      height: options.height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    if (options.background === 'transparent') {
+      await call('Emulation.setDefaultBackgroundColorOverride', {
+        color: { r: 0, g: 0, b: 0, a: 0 },
+      });
+    }
+    const { frameTree } = await call<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree');
+    await call('Page.setDocumentContent', {
+      frameId: frameTree.frame.id,
+      html: '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:"><body></body>',
+    });
+    const frames: Buffer[] = [];
+    for (const timeMs of timestamps) {
+      const evaluated = await call<{
+        exceptionDetails?: { text: string; exception?: { description?: string } };
+      }>('Runtime.evaluate', {
+        expression:
+          '(' + prepareFrame.toString() + ')(' + JSON.stringify({ ...options, timeMs }) + ')',
+        awaitPromise: true,
+      });
+      if (evaluated.exceptionDetails) {
+        throw new SvgStoreError(
+          evaluated.exceptionDetails.exception?.description ?? evaluated.exceptionDetails.text,
+          400,
+          'RENDER_FAILED'
+        );
+      }
+      const { data } = await call<{ data: string }>('Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+        clip: { x: 0, y: 0, width: options.width, height: options.height, scale: 1 },
+      });
+      frames.push(Buffer.from(data, 'base64'));
+    }
+    return frames;
+  } finally {
+    if (cdp && socket?.readyState === WebSocket.OPEN) {
+      const closing = cdp.call('Browser.close').catch(() => {});
+      await Promise.race([closing, delay(500)]);
+    }
+    socket?.terminate();
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      closed,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 500);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await closed;
+    }
+  }
+}
+
+interface RgbaImage {
+  width: number;
+  height: number;
+  data: Buffer;
+}
+
+const PNG = pngjs.PNG as {
+  new (size: { width: number; height: number }): RgbaImage;
+  sync: { read(bytes: Buffer): RgbaImage; write(image: RgbaImage): Buffer };
+};
+
+async function captureFrames(
+  svg: string,
+  options: Omit<FrameOptions, 'svg'>,
+  timestamps: number[]
+) {
+  const browser = browserExecutable();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-svg-render-'));
+  try {
+    return await capture(
+      browser,
+      workspace,
+      {
+        ...options,
+        svg: sanitizeAndScopeSvg(svg, 'snapshot'),
+      },
+      timestamps
+    );
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  }
+}
+
+function timelineDuration(info: ParsedSvgInfo): number | undefined {
+  const timeline = info.spec?.timeline;
+  return (
+    timeline?.durationMs ??
+    (timeline?.segments?.length
+      ? Math.max(...timeline.segments.map(({ endMs }) => endMs))
+      : undefined)
+  );
+}
+
+export async function verifySvgMotion(raw: string, info: ParsedSvgInfo): Promise<number> {
+  const first = info.spec?.timeline?.segments?.[0];
+  const duration = timelineDuration(info);
+  const sample = first ? (first.startMs + first.endMs) / 2 : Math.min(350, (duration ?? 700) / 2);
+  const { width, height } = info.viewBox;
+  const scale = 384 / Math.max(width, height);
+  const [initial, end] = (
+    await captureFrames(
+      raw,
+      {
+        width: Math.max(1, Math.round(width * scale)),
+        height: Math.max(1, Math.round(height * scale)),
+        timeMs: 0,
+        background: 'transparent',
+        controls: info.spec?.controls ?? [],
+        values: controlSettings(undefined, info.spec).values,
+      },
+      [0, sample]
+    )
+  ).map((buffer) => PNG.sync.read(buffer));
+  let changed = 0;
+  for (let i = 0; i < initial.data.length; i += 4) {
+    const a = initial.data[i + 3];
+    const b = end.data[i + 3];
+    if (
+      Math.abs(a - b) > 1 ||
+      [0, 1, 2].some(
+        (channel) => Math.abs(initial.data[i + channel] * a - end.data[i + channel] * b) > 255
+      )
+    )
+      changed += 1;
+  }
+  return changed / (initial.width * initial.height);
+}
+
+const TIMESTAMP_GLYPHS: Record<string, string[]> = {
+  '0': ['111', '101', '101', '101', '111'],
+  '1': ['010', '110', '010', '010', '111'],
+  '2': ['111', '001', '111', '100', '111'],
+  '3': ['111', '001', '111', '001', '111'],
+  '4': ['101', '101', '111', '001', '001'],
+  '5': ['111', '100', '111', '001', '111'],
+  '6': ['111', '100', '111', '101', '111'],
+  '7': ['111', '001', '010', '010', '010'],
+  '8': ['111', '101', '111', '101', '111'],
+  '9': ['111', '101', '111', '001', '111'],
+  m: ['00000', '00000', '11011', '10101', '10101'],
+  s: ['000', '011', '110', '001', '110'],
+};
+
+function renderStrip(
+  buffers: Buffer[],
+  timestamps: number[],
+  width: number,
+  height: number
+): Buffer {
+  const cellWidth = Math.max(width, 48);
+  const output = new PNG({
+    width: cellWidth * buffers.length + (buffers.length - 1),
+    height: height + 14,
+  });
+  output.data.fill(0);
+  const set = (x: number, y: number, value: number, alpha: number) => {
+    const offset = (y * output.width + x) * 4;
+    output.data.fill(value, offset, offset + 3);
+    output.data[offset + 3] = alpha;
+  };
+  for (const [index, bytes] of buffers.entries()) {
+    const frame = PNG.sync.read(bytes);
+    const left = index * (cellWidth + 1);
+    const center = left + Math.floor((cellWidth - width) / 2);
+    for (let y = 0; y < height; y += 1) {
+      frame.data.copy(
+        output.data,
+        (y * output.width + center) * 4,
+        y * width * 4,
+        (y + 1) * width * 4
+      );
+    }
+    if (index < buffers.length - 1) {
+      for (let y = 0; y < output.height; y += 1) set(left + cellWidth, y, 128, 90);
+    }
+    for (let y = height; y < output.height; y += 1) {
+      for (let x = left; x < left + cellWidth; x += 1) set(x, y, 34, 220);
+    }
+    let x = left + 4;
+    for (const char of String(Math.round(timestamps[index])) + 'ms') {
+      const glyph = TIMESTAMP_GLYPHS[char];
+      if (!glyph || x + glyph[0].length > left + cellWidth - 2) break;
+      glyph.forEach((row, dy) =>
+        [...row].forEach((value, dx) => {
+          if (value === '1') set(x + dx, height + 4 + dy, 247, 255);
+        })
+      );
+      x += glyph[0].length + 1;
+    }
+  }
+  return PNG.sync.write(output);
+}
+
+export async function renderSvgSnapshot(raw: string, options: SvgRenderOptions) {
+  const outPath = path.resolve(options.out);
+  if (!/\.png$/i.test(outPath))
+    throw new SvgStoreError('--out 必须是 PNG 文件路径。', 400, 'INVALID_ARGS');
+  const info = inspectSvgContent(raw, options.spec);
+  const zoom = options.zoom ?? 1;
+  if (!Number.isFinite(zoom) || zoom < 0.25 || zoom > 8) {
+    throw new SvgStoreError('--zoom 必须在 0.25 至 8 之间。', 400, 'INVALID_ARGS');
+  }
+  const ratio = info.viewBox.width / info.viewBox.height;
+  const renderWidth =
+    (options.width ??
+      (options.height === undefined ? info.viewBox.width : options.height * ratio)) * zoom;
+  const renderHeight =
+    (options.height ??
+      (options.width === undefined ? info.viewBox.height : options.width / ratio)) * zoom;
+  const width = Math.max(1, Math.round(renderWidth));
+  const height = Math.max(1, Math.round(renderHeight));
+  if (
+    !Number.isFinite(renderWidth) ||
+    !Number.isFinite(renderHeight) ||
+    renderWidth <= 0 ||
+    renderHeight <= 0 ||
+    width > 8192 ||
+    height > 8192 ||
+    width * height > 32 * 1024 * 1024
+  ) {
+    throw new SvgStoreError('PNG 尺寸无效或超过渲染限制。', 400, 'INVALID_ARGS');
+  }
+  const background = options.transparent ? 'transparent' : (options.background ?? 'transparent');
+  const frames = options.strip;
+  if (frames !== undefined && (!Number.isInteger(frames) || frames < 2 || frames > 12)) {
+    throw new SvgStoreError('--strip 必须为 2 至 12 的整数。', 400, 'INVALID_ARGS');
+  }
+  if (
+    options.durationMs !== undefined &&
+    (frames === undefined ||
+      !Number.isFinite(options.durationMs) ||
+      options.durationMs <= 0 ||
+      options.durationMs > 3_600_000)
+  ) {
+    throw new SvgStoreError(
+      '--duration-ms 需要 --strip，且时长须大于 0、至多 3600000。',
+      400,
+      'INVALID_ARGS'
+    );
+  }
+  const stripWidth = frames === undefined ? width : Math.max(width, 48) * frames + frames - 1;
+  const stripHeight = frames === undefined ? height : height + 14;
+  if (stripWidth > 16_384 || stripWidth * stripHeight > 32 * 1024 * 1024) {
+    throw new SvgStoreError('序列帧 PNG 超过尺寸限制，请减少帧数或缩小画面。', 400, 'INVALID_ARGS');
+  }
+  if (!['transparent', 'dark', 'light', 'checker'].includes(background)) {
+    throw new SvgStoreError(
+      '--background 必须为 transparent、dark、light 或 checker。',
+      400,
+      'INVALID_ARGS'
+    );
+  }
+  const { values, applied } = controlSettings(options.set, info.spec);
+  const selectedSegment = info.spec?.controls.find(
+    (control) => control.type === 'action' && control.targetSegmentId && values[control.id] === true
+  );
+  const segmentId =
+    selectedSegment?.type === 'action'
+      ? selectedSegment.targetSegmentId
+      : info.spec?.timeline?.defaultSegmentId;
+  const start = info.spec?.timeline?.segments?.find(({ id }) => id === segmentId)?.startMs ?? 0;
+  const timeMs = options.timeMs ?? start;
+  if (!Number.isFinite(timeMs) || timeMs < 0) {
+    throw new SvgStoreError('--time-ms 必须是非负数。', 400, 'INVALID_ARGS');
+  }
+  const duration = options.durationMs ?? timelineDuration(info) ?? 1000;
+  const timestamps =
+    frames === undefined
+      ? [timeMs]
+      : Array.from(
+          { length: frames },
+          (_, i) => Math.round((timeMs + (i * duration) / (frames - 1)) * 1000) / 1000
+        );
+  const images = await captureFrames(
+    raw,
+    {
+      width,
+      height,
+      timeMs,
+      background,
+      controls: info.spec?.controls ?? [],
+      values,
+    },
+    timestamps
+  );
+  const png = frames === undefined ? images[0] : renderStrip(images, timestamps, width, height);
+  const outDir = path.dirname(outPath);
+  if (fs.existsSync(outPath)) {
+    const stat = fs.lstatSync(outPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new SvgStoreError('PNG 输出路径不能是符号链接或目录。', 400, 'UNSAFE_PATH');
+    }
+    if (options.overwrite === false) {
+      throw new SvgStoreError(
+        `输出文件已存在：${outPath}。如需覆盖请显式传 overwrite=true。`,
+        409,
+        'FILE_EXISTS'
+      );
+    }
+  }
+  fs.mkdirSync(outDir, { recursive: true });
+  if (options.overwrite === false) {
+    try {
+      const fd = fs.openSync(outPath, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, png);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new SvgStoreError(
+          `输出文件已存在：${outPath}。如需覆盖请显式传 overwrite=true。`,
+          409,
+          'FILE_EXISTS'
+        );
+      }
+      throw error;
+    }
+  } else {
+    const tempOut = path.join(
+      outDir,
+      `.tmp-${process.pid}-${Date.now()}-${path.basename(outPath)}`
+    );
+    try {
+      fs.writeFileSync(tempOut, png);
+      fs.renameSync(tempOut, outPath);
+    } catch (error) {
+      try {
+        fs.rmSync(tempOut, { force: true });
+      } catch {
+        /* ignore cleanup */
+      }
+      throw error;
+    }
+  }
+  return {
+    ok: true,
+    outPath,
+    outputPath: outPath,
+    width: stripWidth,
+    height: stripHeight,
+    byteSize: png.length,
+    appliedControls: applied,
+    timeMs,
+    ...(frames !== undefined ? { stripFrames: frames, sampleTimestampsMs: timestamps } : {}),
+  };
+}

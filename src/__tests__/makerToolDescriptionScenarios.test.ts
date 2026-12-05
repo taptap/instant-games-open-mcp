@@ -124,6 +124,7 @@ describe('Maker tool description override coverage', () => {
       expect(result.tools.map((tool) => tool.name)).toEqual([
         ...baseline.toolOrder.slice(0, 2),
         'generate_resource_meta',
+        'maker_svg_canvas',
         ...baseline.toolOrder.slice(2),
       ]);
       expect(JSON.stringify(result.tools)).not.toMatch(

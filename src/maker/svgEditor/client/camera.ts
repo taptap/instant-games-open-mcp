@@ -1,0 +1,197 @@
+import { canvas, inspectorPanel, world, zoomIn, zoomOut, zoomValue } from './editorDom.js';
+import { camera, maxZoom, minZoom, state } from './editorState.js';
+import { getAllBoxes, positionSelectionBar } from './canvasSelection.js';
+import { scheduleCameraSave, scheduleSelectionSave } from './canvasPersistence.js';
+import { scheduleLodReconcile } from './artboardView.js';
+import { renderMinimap } from './navigation.js';
+import { interpolateSpringProgress, prefersReducedMotion, sampleSpring } from './spring.js';
+import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
+import type { SvgArtboardNode, SvgWorldRect } from '../model.js';
+
+const CAMERA_SPRING_KEY = 'camera-spring';
+
+export function originX() {
+  return canvas.clientWidth / 2 + camera.left;
+}
+
+export function originY() {
+  return canvas.clientHeight / 2 + camera.top;
+}
+
+export function clientToWorld(clientX: number, clientY: number): [number, number] {
+  const rect = canvas.getBoundingClientRect();
+  return [
+    (clientX - rect.left - originX()) / camera.scale,
+    (clientY - rect.top - originY()) / camera.scale,
+  ];
+}
+
+export function getViewportWorldRect(overscanPx = 0): SvgWorldRect | null {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (w <= 0 || h <= 0) return null;
+  const inv = 1 / Math.max(0.01, camera.scale);
+  const ox = originX();
+  const oy = originY();
+  return {
+    x: (-overscanPx - ox) * inv,
+    y: (-overscanPx - oy) * inv,
+    width: (w + overscanPx * 2) * inv,
+    height: (h + overscanPx * 2) * inv,
+  };
+}
+
+export function updateView() {
+  const ox = originX();
+  const oy = originY();
+  const gap = 36 * camera.scale;
+  canvas.style.setProperty('--canvas-zoom', String(camera.scale));
+  canvas.dataset.compactLabels = String(camera.scale < 0.7);
+  canvas.style.setProperty('--grid-x', (ox % gap) + 'px');
+  canvas.style.setProperty('--grid-y', (oy % gap) + 'px');
+  canvas.style.setProperty('--grid-gap', gap + 'px');
+  // 2D translate + scale (no translate3d / will-change) keeps SVGs & text razor-sharp at every zoom
+  world.style.transform = `translate(${Math.round(ox)}px, ${Math.round(oy)}px) scale(${camera.scale})`;
+  zoomValue.value = Math.round(camera.scale * 100) + '%';
+  zoomIn.disabled = camera.scale >= maxZoom;
+  zoomOut.disabled = camera.scale <= minZoom;
+  positionSelectionBar();
+  renderMinimap();
+  scheduleLodReconcile();
+  scheduleCameraSave();
+  scheduleSelectionSave();
+}
+
+export function cancelCameraAnimation() {
+  unsubscribeFrame(CAMERA_SPRING_KEY);
+  if (state.cameraAnimRafId !== undefined) {
+    window.cancelAnimationFrame(state.cameraAnimRafId);
+    state.cameraAnimRafId = undefined;
+  }
+}
+
+export function animateCameraTo(
+  targetLeft: number,
+  targetTop: number,
+  targetScale: number,
+  durationMs = 220
+) {
+  cancelCameraAnimation();
+  if (prefersReducedMotion() || durationMs <= 0) {
+    camera.left = targetLeft;
+    camera.top = targetTop;
+    camera.scale = targetScale;
+    updateView();
+    return;
+  }
+  const startLeft = camera.left;
+  const startTop = camera.top;
+  const startScale = camera.scale;
+  const { frames } = sampleSpring(0, 1);
+  if (frames.length <= 1) {
+    camera.left = targetLeft;
+    camera.top = targetTop;
+    camera.scale = targetScale;
+    updateView();
+    return;
+  }
+  const startTime = performance.now();
+  state.cameraAnimRafId = 1;
+  subscribeFrame(CAMERA_SPRING_KEY, (now) => {
+    const elapsed = Math.max(0, now - startTime);
+    const { value: progress, done } = interpolateSpringProgress(frames, elapsed);
+    camera.left = startLeft + (targetLeft - startLeft) * progress;
+    camera.top = startTop + (targetTop - startTop) * progress;
+    camera.scale = startScale + (targetScale - startScale) * progress;
+    updateView();
+    if (done) {
+      camera.left = targetLeft;
+      camera.top = targetTop;
+      camera.scale = targetScale;
+      updateView();
+      cancelCameraAnimation();
+    }
+  });
+}
+
+export function zoomBy(
+  factor: number,
+  anchorX = canvas.clientWidth / 2,
+  anchorY = canvas.clientHeight / 2,
+  animate = false
+) {
+  cancelCameraAnimation();
+  const next = Math.min(maxZoom, Math.max(minZoom, camera.scale * factor));
+  const ratio = next / camera.scale;
+  const nextOriginX = anchorX - (anchorX - originX()) * ratio;
+  const nextOriginY = anchorY - (anchorY - originY()) * ratio;
+  const nextLeft = nextOriginX - canvas.clientWidth / 2;
+  const nextTop = nextOriginY - canvas.clientHeight / 2;
+  if (animate) {
+    animateCameraTo(nextLeft, nextTop, next, 180);
+  } else {
+    camera.left = nextLeft;
+    camera.top = nextTop;
+    camera.scale = next;
+    updateView();
+  }
+}
+
+export function resetZoomTo100() {
+  const cx = canvas.clientWidth / 2;
+  const cy = canvas.clientHeight / 2;
+  zoomBy(1 / camera.scale, cx, cy, true);
+}
+
+export function focusNodeAt(node: SvgArtboardNode, targetScale?: number, animate = true) {
+  const nextScale =
+    typeof targetScale === 'number'
+      ? Math.min(maxZoom, Math.max(minZoom, targetScale))
+      : camera.scale;
+  const cx = node.x + node.width / 2;
+  const cy = node.y + node.height / 2;
+  const rightOffset = !inspectorPanel.hidden ? 140 : 0;
+  const nextLeft = -cx * nextScale - rightOffset;
+  const nextTop = -cy * nextScale;
+  animateCameraTo(nextLeft, nextTop, nextScale, animate ? 220 : 0);
+}
+
+export function fitBoxes(
+  boxes: Array<{ x: number; y: number; width: number; height: number }>,
+  animate = true
+) {
+  if (boxes.length === 0) {
+    animateCameraTo(0, 0, 1, animate ? 200 : 0);
+    return;
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const b of boxes) {
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.width);
+    maxY = Math.max(maxY, b.y + b.height);
+  }
+  const contentW = Math.max(64, maxX - minX);
+  const contentH = Math.max(64, maxY - minY);
+  const rightReserve = !inspectorPanel.hidden ? 300 : 0;
+  const padX = Math.max(140, canvas.clientWidth * 0.2) + rightReserve;
+  const padY = Math.max(170, canvas.clientHeight * 0.24);
+  const availW = Math.max(160, canvas.clientWidth - padX);
+  const availH = Math.max(160, canvas.clientHeight - padY);
+  const nextScale = Math.min(
+    1.85,
+    Math.max(minZoom, Math.min(availW / contentW, availH / contentH))
+  );
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const nextLeft = -cx * nextScale - rightReserve / 2;
+  const nextTop = -cy * nextScale;
+  animateCameraTo(nextLeft, nextTop, nextScale, animate ? 240 : 0);
+}
+
+export function fitAllNodes(animate = true) {
+  fitBoxes(getAllBoxes(), animate);
+}

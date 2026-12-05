@@ -1,0 +1,948 @@
+import {
+  camera,
+  type InspectorTab,
+  type NodeQaState,
+  selectedIds,
+  selectedNode,
+  setSingleSelection,
+  state,
+  timelinePlayers,
+} from './editorState.js';
+import {
+  inspectorBody,
+  inspectorPanel,
+  inspectorTabs,
+  inspectorToggle,
+  KIND_LABELS,
+  makeSvgIcon,
+  world,
+} from './editorDom.js';
+import type { SvgArtboardNode } from '../model.js';
+import type { SvgControlSpec, SvgViewPreset } from '../controls.js';
+import { animateCameraTo, focusNodeAt } from './camera.js';
+import {
+  applyNodeQaVisuals,
+  getQaState,
+  resetRuntimeLayerVisibility,
+  resolvePresetLayerId,
+  syncControlValues,
+  triggerAction,
+} from './controlsRuntime.js';
+import { renderNativeTimeline } from './timelinePlayer.js';
+import { formatViewBox, startInlineArtboardRename } from './artboardView.js';
+import { renderAssemblyCard } from './assembly.js';
+import { clearControlVisibilityOverrides, resetControls, toggleControl } from './controlState.js';
+import { openSpecDocModal } from './dialogs.js';
+import { showToast } from './api.js';
+import { buildQaRepairPrompt, describeQaIssueForHuman } from './qaPromptBuilder.js';
+import { syncSelectionDom } from './editorView.js';
+import { getGroupMemberIds, toggleLockSelected, ungroupSelected } from './canvasSelection.js';
+import { pluginHost, selectedSandboxItem } from './stage.js';
+import { renderLayersTab } from './layers.js';
+import { removeCanvasEdge } from './wires.js';
+import { fitWorldRectInCanvas } from './navigation.js';
+
+let releaseTimeline: (() => void) | undefined;
+let lastInspectorRenderKey = '';
+
+function copyAiRepairPrompt(text: string, labelEl?: HTMLElement, successToast?: string) {
+  const finish = (ok: boolean) => {
+    if (ok) {
+      if (labelEl) {
+        const prev = labelEl.textContent || '';
+        labelEl.textContent = '已复制';
+        window.setTimeout(() => {
+          if (labelEl.isConnected && labelEl.textContent === '已复制') {
+            labelEl.textContent = prev;
+          }
+        }, 1600);
+      }
+      showToast(successToast || '已复制 AI 返修提示词，可直接粘贴发给 AI');
+    } else {
+      showToast('复制失败，请检查浏览器剪贴板权限', 'error');
+    }
+  };
+  const fallback = () => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.append(ta);
+    ta.select();
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    ta.remove();
+    finish(copied);
+  };
+  if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).then(() => finish(true), fallback);
+  } else {
+    fallback();
+  }
+}
+
+export function flashActionBtn(btn: HTMLButtonElement) {
+  btn.dataset.flash = 'true';
+  window.setTimeout(() => {
+    delete btn.dataset.flash;
+  }, 240);
+}
+
+export function setInspectorOpen(open: boolean, tab?: InspectorTab) {
+  if (tab) state.activeTab = tab;
+  inspectorPanel.hidden = !open;
+  inspectorToggle.setAttribute('aria-expanded', String(open));
+  for (const btn of inspectorTabs) {
+    btn.setAttribute('aria-selected', String(btn.dataset.tab === state.activeTab));
+  }
+  if (open) renderInspector();
+  else releaseTimeline?.();
+}
+
+function renderLayerEntryBridge(node: SvgArtboardNode, qa: NodeQaState) {
+  const layerCount = node.layers?.length ?? 0;
+  const overrideCount = qa.hiddenLayers.size + qa.shownLayers.size + (qa.soloLayerId ? 1 : 0);
+  if (!layerCount && !overrideCount) return;
+
+  const card = document.createElement('div');
+  card.className = 'qa-section qa-layer-bridge';
+  const head = document.createElement('div');
+  head.className = 'qa-card-head';
+  const title = document.createElement('span');
+  title.className = 'qa-card-title';
+  title.textContent = overrideCount > 0 ? `图层结构 · 已调显隐` : `图层结构 · ${layerCount} 层`;
+  head.append(title);
+
+  const actions = document.createElement('div');
+  actions.className = 'qa-inline-actions';
+  if (overrideCount > 0) {
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.className = 'action-btn compact accent';
+    restoreBtn.textContent = '恢复显隐';
+    restoreBtn.addEventListener('click', () => {
+      resetRuntimeLayerVisibility(node);
+      renderInspector();
+    });
+    actions.append(restoreBtn);
+  }
+  const openTreeBtn = document.createElement('button');
+  openTreeBtn.type = 'button';
+  openTreeBtn.className = 'action-btn compact';
+  openTreeBtn.textContent = '结构树 →';
+  openTreeBtn.addEventListener('click', () => setInspectorOpen(true, 'layers'));
+  actions.append(openTreeBtn);
+
+  head.append(actions);
+  card.append(head);
+  inspectorBody.append(card);
+}
+
+export function applyViewPreset(node: SvgArtboardNode, st: NodeQaState, preset: SvgViewPreset) {
+  const isolates = Boolean(preset.hideLayerIds?.length || preset.showOnlyLayerIds?.length);
+  if (isolates && st.viewPreset?.id === preset.id) {
+    const previous = st.viewPreset;
+    st.hiddenLayers = previous.hidden;
+    st.shownLayers = previous.shown;
+    st.soloLayerId = previous.solo;
+    st.viewPreset = undefined;
+    animateCameraTo(previous.camera.left, previous.camera.top, previous.camera.scale);
+  } else {
+    if (isolates) {
+      const previous = st.viewPreset;
+      st.viewPreset = {
+        id: preset.id,
+        camera: previous?.camera ?? { ...camera },
+        hidden: previous?.hidden ?? new Set(st.hiddenLayers),
+        shown: previous?.shown ?? new Set(st.shownLayers),
+        solo: previous?.solo ?? st.soloLayerId,
+      };
+      const layers = node.layers ?? [];
+      const keyOf = (layer: (typeof layers)[number]) => layer.scopedId || layer.id;
+      const parentKeyOf = (layer: (typeof layers)[number]) =>
+        layer.parentScopedId || layer.parentId;
+      const layerByKey = new Map(layers.map((layer) => [keyOf(layer), layer]));
+      const resolveKey = (rawId: string): string => {
+        if (layerByKey.has(rawId)) return rawId;
+        const resolved = resolvePresetLayerId(node, rawId);
+        return layerByKey.has(resolved) ? resolved : rawId;
+      };
+      const keep = new Set((preset.showOnlyLayerIds ?? []).map(resolveKey));
+      if (keep.size) {
+        for (const layer of layers) {
+          let parent = parentKeyOf(layer);
+          while (parent) {
+            if (keep.has(parent)) {
+              keep.add(keyOf(layer));
+              break;
+            }
+            const parentLayer = layerByKey.get(parent);
+            parent = parentLayer ? parentKeyOf(parentLayer) : undefined;
+          }
+        }
+        for (const key of [...keep]) {
+          const cur = layerByKey.get(key);
+          let parent = cur ? parentKeyOf(cur) : undefined;
+          while (parent && !keep.has(parent)) {
+            keep.add(parent);
+            const parentLayer = layerByKey.get(parent);
+            parent = parentLayer ? parentKeyOf(parentLayer) : undefined;
+          }
+        }
+      }
+      st.soloLayerId = null;
+      st.shownLayers = new Set();
+      st.hiddenLayers = keep.size
+        ? new Set(layers.filter((layer) => !keep.has(keyOf(layer))).map(keyOf))
+        : new Set((preset.hideLayerIds ?? []).map(resolveKey));
+    }
+    if (typeof preset.zoom === 'number') focusNodeAt(node, preset.zoom);
+  }
+  applyNodeQaVisuals(node);
+  renderInspector();
+}
+
+function renderQaTab(node: SvgArtboardNode) {
+  const st = getQaState(node.id);
+  syncControlValues(node, st);
+  const caps = node.capabilities;
+  const qa = node.qa;
+  const spec = node.spec;
+  const controls = spec?.controls || [];
+  releaseTimeline = renderNativeTimeline(inspectorBody, timelinePlayers.get(node.id));
+  // 1. Compact 1-line summary header (zero nested boxes!)
+  const summary = document.createElement('div');
+  summary.className = 'qa-summary-strip';
+  const sumLeft = document.createElement('div');
+  sumLeft.className = 'qa-summary-left';
+  const titleSpan = document.createElement('span');
+  titleSpan.className = 'qa-summary-title';
+  titleSpan.textContent = node.title;
+  const renameBtn = document.createElement('button');
+  renameBtn.type = 'button';
+  renameBtn.className = 'svg-icon-btn';
+  renameBtn.dataset.tooltip = '重命名画板';
+  renameBtn.append(makeSvgIcon('pencil'));
+  renameBtn.addEventListener('click', () => {
+    const artTitle = world.querySelector<HTMLElement>(
+      `.artboard[data-node-id="${node.id}"] .artboard-title`
+    );
+    if (artTitle) startInlineArtboardRename(node, artTitle);
+  });
+  const copyPromptIconBtn = document.createElement('button');
+  copyPromptIconBtn.type = 'button';
+  copyPromptIconBtn.className = 'svg-icon-btn';
+  copyPromptIconBtn.setAttribute('aria-label', '复制 AI 诊断与返修提示词');
+  copyPromptIconBtn.dataset.tooltip = qa?.issues.length
+    ? '复制给 AI 的返修提示词'
+    : '复制给 AI 的画板诊断/排查提示词';
+  copyPromptIconBtn.append(makeSvgIcon('copy'));
+  copyPromptIconBtn.addEventListener('click', () => {
+    const prompt = buildQaRepairPrompt({
+      canvasId: state.doc?.id,
+      canvasTitle: state.doc?.title,
+      node,
+      issues: qa?.issues ?? [],
+    });
+    copyAiRepairPrompt(
+      prompt,
+      undefined,
+      qa?.issues.length
+        ? '已复制 AI 返修提示词，可直接粘贴发给 AI'
+        : '已复制画板 AI 排查提示词，可直接粘贴发给 AI'
+    );
+  });
+  sumLeft.append(titleSpan, renameBtn, copyPromptIconBtn);
+
+  const badge = document.createElement('span');
+  badge.className = 'qa-summary-badge';
+  badge.dataset.tone = qa?.status === 'fail' ? 'fail' : qa?.status === 'warn' ? 'warn' : 'ok';
+  badge.textContent =
+    qa?.status === 'fail'
+      ? `${qa.errorCount} 错误`
+      : qa?.status === 'warn'
+        ? `${qa.warnCount} 提示`
+        : `${node.layers?.length ?? 0} 层 · 纯矢量`;
+  summary.append(sumLeft, badge);
+  inspectorBody.append(summary);
+
+  if (qa && qa.issues.length > 0) {
+    const issueSec = document.createElement('div');
+    issueSec.className = 'qa-section';
+
+    const issueBar = document.createElement('div');
+    issueBar.className = 'qa-issue-bar';
+    const barTitle = document.createElement('span');
+    barTitle.className = 'qa-issue-bar-title';
+    barTitle.textContent = `检测到 ${qa.issues.length} 项待修`;
+    const copyAllBtn = document.createElement('button');
+    copyAllBtn.type = 'button';
+    copyAllBtn.className = 'qa-prompt-copy-btn';
+    const copyAllLabel = document.createElement('span');
+    copyAllLabel.textContent = '复制 AI 返修提示词';
+    copyAllBtn.append(makeSvgIcon('copy'), copyAllLabel);
+    copyAllBtn.addEventListener('click', () => {
+      const prompt = buildQaRepairPrompt({
+        canvasId: state.doc?.id,
+        canvasTitle: state.doc?.title,
+        node,
+        issues: qa.issues,
+      });
+      copyAiRepairPrompt(prompt, copyAllLabel);
+    });
+    issueBar.append(barTitle, copyAllBtn);
+    issueSec.append(issueBar);
+
+    for (const issue of qa.issues.slice(0, 6)) {
+      const human = describeQaIssueForHuman(issue, node);
+      const row = document.createElement('div');
+      row.className = 'qa-issue';
+      row.dataset.level = issue.level;
+
+      const head = document.createElement('div');
+      head.className = 'qa-issue-head';
+      const titleEl = document.createElement('strong');
+      titleEl.className = 'qa-issue-title';
+      titleEl.textContent = human.title;
+      head.append(titleEl);
+      if (qa.issues.length > 1) {
+        const singleCopyBtn = document.createElement('button');
+        singleCopyBtn.type = 'button';
+        singleCopyBtn.className = 'qa-issue-copy-btn';
+        singleCopyBtn.textContent = '复制这项';
+        singleCopyBtn.addEventListener('click', () => {
+          const prompt = buildQaRepairPrompt({
+            canvasId: state.doc?.id,
+            canvasTitle: state.doc?.title,
+            node,
+            issues: [issue],
+          });
+          copyAiRepairPrompt(prompt, singleCopyBtn);
+        });
+        head.append(singleCopyBtn);
+      }
+
+      const whyEl = document.createElement('div');
+      whyEl.className = 'qa-issue-why';
+      whyEl.textContent = human.why;
+
+      const detailEl = document.createElement('div');
+      detailEl.className = 'qa-issue-detail';
+      detailEl.textContent = issue.message;
+
+      row.append(head, whyEl, detailEl);
+      issueSec.append(row);
+    }
+    inspectorBody.append(issueSec);
+  }
+
+  // 4. Dynamic Declarative Controls (prominently placed ABOVE view/appearance!)
+  if (spec && controls.length > 0) {
+    const groups = new Map<string, SvgControlSpec[]>();
+    for (const control of controls) {
+      const groupName = control.group || spec.title || '自定义交互控制';
+      const list = groups.get(groupName);
+      if (list) list.push(control);
+      else groups.set(groupName, [control]);
+    }
+
+    const sourceLabel =
+      spec.source === 'auto' ? '自动' : spec.source === 'preset' ? '预设' : '自定义';
+    let isFirstGroup = true;
+    for (const [groupName, controls] of groups.entries()) {
+      const card = document.createElement('div');
+      card.className = 'qa-section';
+      const head = document.createElement('div');
+      head.className = 'qa-card-head';
+      const title = document.createElement('span');
+      title.className = 'qa-card-title';
+      title.textContent = groupName;
+      head.append(title);
+
+      const rightMeta = document.createElement('div');
+      rightMeta.style.display = 'flex';
+      rightMeta.style.alignItems = 'center';
+      rightMeta.style.gap = '6px';
+      if (isFirstGroup) {
+        const bdg = document.createElement('span');
+        bdg.className = 'qa-card-meta';
+        bdg.textContent = sourceLabel;
+        rightMeta.append(bdg);
+      }
+      const jointGroup = spec.source === 'auto' && groupName === '关节与动件拨动';
+      if (jointGroup) {
+        title.textContent = `${groupName} (${controls.length})`;
+      }
+      const dirty = controls.some((c) => c.type !== 'action' && st.values[c.id] !== c.defaultValue);
+      if (dirty || jointGroup) {
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'qa-reset-btn';
+        resetBtn.textContent = jointGroup ? '全部归零' : '重置';
+        resetBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          resetControls(st.values, controls, jointGroup);
+          for (const c of controls) {
+            if (c.type === 'toggle') {
+              for (const b of c.bindings) {
+                if (b.kind === 'visibility') clearControlVisibilityOverrides(st, b.targetIds);
+              }
+            }
+          }
+          applyNodeQaVisuals(node);
+          renderInspector();
+        });
+        rightMeta.append(resetBtn);
+      }
+      head.append(rightMeta);
+      card.append(head);
+
+      let toggleRow: HTMLDivElement | null = null;
+      const flushToggleRow = () => {
+        if (toggleRow) {
+          card.append(toggleRow);
+          toggleRow = null;
+        }
+      };
+
+      let actionRow: HTMLDivElement | null = null;
+      const flushActionRow = () => {
+        if (actionRow) {
+          card.append(actionRow);
+          actionRow = null;
+        }
+      };
+
+      for (const control of controls) {
+        if (control.type === 'toggle') {
+          flushActionRow();
+          if (!toggleRow) {
+            toggleRow = document.createElement('div');
+            toggleRow.className = 'chip-grid';
+          }
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'toggle-pill';
+          btn.setAttribute('aria-pressed', String(st.values[control.id] === true));
+          btn.textContent = control.label;
+          btn.addEventListener('click', () => {
+            toggleControl(st.values, control.id, control.defaultValue);
+            for (const b of control.bindings) {
+              if (b.kind === 'visibility') clearControlVisibilityOverrides(st, b.targetIds);
+            }
+            applyNodeQaVisuals(node);
+            renderInspector();
+          });
+          toggleRow.append(btn);
+          continue;
+        }
+
+        flushToggleRow();
+
+        if (control.type === 'action') {
+          if (!actionRow) {
+            actionRow = document.createElement('div');
+            actionRow.className = 'chip-grid';
+          }
+          const action = document.createElement('button');
+          action.type = 'button';
+          action.className = 'action-btn qa-action-btn';
+          action.textContent = `▶ ${control.label}`;
+          action.addEventListener('click', () => {
+            flashActionBtn(action);
+            triggerAction(node, control);
+          });
+          actionRow.append(action);
+          continue;
+        }
+
+        flushActionRow();
+
+        if (control.type === 'select') {
+          const sub = document.createElement('div');
+          sub.className = 'control-sublabel';
+          sub.textContent = control.label;
+          card.append(sub);
+
+          const row = document.createElement('div');
+          row.className = 'seg-group';
+          row.setAttribute('role', 'radiogroup');
+          row.setAttribute('aria-label', control.label);
+          const currentVal = String(st.values[control.id] ?? control.defaultValue);
+          const allManagedIds = [
+            ...(control.managedIds ?? []),
+            ...control.options.flatMap((o) => [...(o.showIds ?? []), ...(o.hideIds ?? [])]),
+          ];
+          for (const opt of control.options) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'seg-btn';
+            btn.setAttribute('role', 'radio');
+            const active = currentVal === opt.value;
+            btn.setAttribute('aria-checked', String(active));
+            btn.setAttribute('aria-pressed', String(active));
+            btn.textContent = opt.label;
+            btn.addEventListener('click', () => {
+              st.values[control.id] = opt.value;
+              clearControlVisibilityOverrides(st, allManagedIds);
+              applyNodeQaVisuals(node);
+              renderInspector();
+            });
+            row.append(btn);
+          }
+          card.append(row);
+        } else if (control.type === 'slider') {
+          const currentVal = Number(st.values[control.id] ?? control.defaultValue);
+          const unit = control.unit || '';
+          const sliderRow = document.createElement('label');
+          sliderRow.className = 'slider-row';
+          const sLabel = document.createElement('span');
+          sLabel.textContent = control.label;
+          const range = document.createElement('input');
+          range.type = 'range';
+          range.min = String(control.min);
+          range.max = String(control.max);
+          range.step = String(control.step ?? 1);
+          range.value = String(currentVal);
+          range.setAttribute('aria-label', control.label);
+          const sVal = document.createElement('span');
+          sVal.className = 'slider-val';
+          sVal.textContent = `${currentVal}${unit}`;
+          range.addEventListener('input', () => {
+            const nextVal = Number(range.value);
+            st.values[control.id] = nextVal;
+            sVal.textContent = `${nextVal}${unit}`;
+            applyNodeQaVisuals(node);
+          });
+          sliderRow.append(sLabel, range, sVal);
+          card.append(sliderRow);
+
+          if (control.presets && control.presets.length > 0) {
+            const presetRow = document.createElement('div');
+            presetRow.className = 'snap-row';
+            for (const val of control.presets) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'snap-chip';
+              btn.setAttribute('aria-pressed', String(Math.abs(currentVal - val) < 0.001));
+              btn.textContent = `${val}${unit}`;
+              btn.addEventListener('click', () => {
+                st.values[control.id] = val;
+                applyNodeQaVisuals(node);
+                renderInspector();
+              });
+              presetRow.append(btn);
+            }
+            card.append(presetRow);
+          }
+        }
+      }
+      flushToggleRow();
+      flushActionRow();
+      if (jointGroup) {
+        const autoJointCollapseKey = '__auto_joints__';
+        const defaultCollapsed = controls.length > 8;
+        const explicitState = st.collapsedLayers.has(autoJointCollapseKey)
+          ? false
+          : st.collapsedLayers.has('__auto_joints_open__')
+            ? true
+            : !defaultCollapsed;
+        const details = document.createElement('details');
+        details.className = 'qa-control-group';
+        details.open = explicitState;
+        const summary = document.createElement('summary');
+        summary.append(head);
+        details.append(summary, ...Array.from(card.children));
+        details.addEventListener('toggle', () => {
+          if (details.open) {
+            st.collapsedLayers.delete(autoJointCollapseKey);
+            st.collapsedLayers.add('__auto_joints_open__');
+          } else {
+            st.collapsedLayers.add(autoJointCollapseKey);
+            st.collapsedLayers.delete('__auto_joints_open__');
+          }
+        });
+        card.append(details);
+      }
+      inspectorBody.append(card);
+      isFirstGroup = false;
+    }
+  }
+
+  if (node.assembly) renderAssemblyCard(node);
+  renderLayerEntryBridge(node, st);
+
+  const viewCard = document.createElement('div');
+  viewCard.className = 'qa-section';
+  const viewHead = document.createElement('div');
+  viewHead.className = 'qa-card-head';
+  const viewTitle = document.createElement('span');
+  viewTitle.className = 'qa-card-title';
+  viewTitle.textContent = '视角与外观';
+  viewHead.append(viewTitle);
+  viewCard.append(viewHead);
+
+  // 1. One-shot Camera Zoom Triggers
+  const zoomLbl = document.createElement('div');
+  zoomLbl.className = 'control-sublabel';
+  zoomLbl.textContent = '镜头定位';
+  const lensRow = document.createElement('div');
+  lensRow.className = 'chip-grid';
+  for (const [label, scale] of [
+    ['1×', 1],
+    ['2.4×', 2.4],
+    ['4×', 4],
+  ] as const) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'action-btn compact';
+    btn.textContent = `⌖ ${label}`;
+    btn.addEventListener('click', () => {
+      flashActionBtn(btn);
+      focusNodeAt(node, scale);
+    });
+    lensRow.append(btn);
+  }
+  const zoomOnlyPresets = (spec?.viewPresets ?? []).filter(
+    (p) => !p.hideLayerIds?.length && !p.showOnlyLayerIds?.length
+  );
+  for (const preset of zoomOnlyPresets) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'action-btn compact';
+    chip.textContent = `⌖ ${preset.label}`;
+    chip.addEventListener('click', () => {
+      flashActionBtn(chip);
+      applyViewPreset(node, st, preset);
+    });
+    lensRow.append(chip);
+  }
+  viewCard.append(zoomLbl, lensRow);
+
+  // 2. Segmented Background Radio Group
+  const bgLbl = document.createElement('div');
+  bgLbl.className = 'control-sublabel';
+  bgLbl.textContent = '画板底色';
+  const bgGroup = document.createElement('div');
+  bgGroup.className = 'seg-group';
+  bgGroup.setAttribute('role', 'radiogroup');
+  bgGroup.setAttribute('aria-label', '画板底色');
+  for (const [mode, label] of [
+    ['checker', '棋盘'],
+    ['dark', '深灰'],
+    ['light', '纯白'],
+    ['black', '纯黑'],
+  ] as const) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'seg-btn';
+    btn.setAttribute('role', 'radio');
+    const active = st.bg === mode;
+    btn.setAttribute('aria-checked', String(active));
+    btn.setAttribute('aria-pressed', String(active));
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      st.bg = mode;
+      applyNodeQaVisuals(node);
+      renderInspector();
+    });
+    bgGroup.append(btn);
+  }
+  viewCard.append(bgLbl, bgGroup);
+
+  // 3. Segmented Outline Radio Group
+  const outlineLbl = document.createElement('div');
+  outlineLbl.className = 'control-sublabel';
+  outlineLbl.textContent = '轮廓描边';
+  const outlineGroup = document.createElement('div');
+  outlineGroup.className = 'seg-group';
+  outlineGroup.setAttribute('role', 'radiogroup');
+  outlineGroup.setAttribute('aria-label', '轮廓描边');
+  for (const [outline, label] of [
+    ['none', '无边'],
+    ['white', '白描边'],
+    ['black', '黑描边'],
+  ] as const) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'seg-btn';
+    btn.setAttribute('role', 'radio');
+    const active = st.outline === outline;
+    btn.setAttribute('aria-checked', String(active));
+    btn.setAttribute('aria-pressed', String(active));
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      st.outline = outline;
+      applyNodeQaVisuals(node);
+      renderInspector();
+    });
+    outlineGroup.append(btn);
+  }
+  viewCard.append(outlineLbl, outlineGroup);
+
+  // 4. Persistent Helper Switches (Mirror / Ruler / Layer-Isolating Presets)
+  const switchLbl = document.createElement('div');
+  switchLbl.className = 'control-sublabel';
+  switchLbl.textContent = '辅助开关';
+  const fxRow = document.createElement('div');
+  fxRow.className = 'chip-grid';
+  const flipBtn = document.createElement('button');
+  flipBtn.type = 'button';
+  flipBtn.className = 'toggle-pill';
+  flipBtn.setAttribute('aria-pressed', String(st.flipped));
+  flipBtn.textContent = '左右镜像';
+  flipBtn.addEventListener('click', () => {
+    st.flipped = !st.flipped;
+    applyNodeQaVisuals(node);
+    renderInspector();
+  });
+  fxRow.append(flipBtn);
+
+  if (caps?.hasPivots || caps?.hasAffineClip) {
+    const overlayBtn = document.createElement('button');
+    overlayBtn.type = 'button';
+    overlayBtn.className = 'toggle-pill';
+    overlayBtn.setAttribute('aria-pressed', String(st.showOverlay));
+    overlayBtn.textContent = '枢轴标尺';
+    overlayBtn.addEventListener('click', () => {
+      st.showOverlay = !st.showOverlay;
+      applyNodeQaVisuals(node);
+      renderInspector();
+    });
+    fxRow.append(overlayBtn);
+  }
+
+  const lockBtn = document.createElement('button');
+  lockBtn.type = 'button';
+  lockBtn.className = 'toggle-pill';
+  lockBtn.setAttribute('aria-pressed', String(Boolean(node.locked)));
+  lockBtn.textContent = node.locked ? '已锁定' : '锁定位置';
+  lockBtn.addEventListener('click', () => toggleLockSelected());
+  fxRow.append(lockBtn);
+
+  const isolatingPresets = (spec?.viewPresets ?? []).filter((p) =>
+    Boolean(p.hideLayerIds?.length || p.showOnlyLayerIds?.length)
+  );
+  for (const preset of isolatingPresets) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'toggle-pill';
+    chip.textContent = preset.label;
+    chip.setAttribute('aria-pressed', String(st.viewPreset?.id === preset.id));
+    chip.addEventListener('click', () => applyViewPreset(node, st, preset));
+    fxRow.append(chip);
+  }
+  viewCard.append(switchLbl, fxRow);
+
+  const specBtnRow = document.createElement('div');
+  specBtnRow.className = 'chip-grid';
+  specBtnRow.style.marginTop = '4px';
+  const openRigJsonBtn = document.createElement('button');
+  openRigJsonBtn.type = 'button';
+  openRigJsonBtn.className = 'action-btn compact';
+  openRigJsonBtn.textContent = '查看基座指南';
+  openRigJsonBtn.addEventListener('click', () => void openSpecDocModal('canvas-handbook'));
+  specBtnRow.append(openRigJsonBtn);
+  viewCard.append(specBtnRow);
+  inspectorBody.append(viewCard);
+
+  // Connected Upstream / Downstream Lineage Card
+  const edges = (state.doc?.edges || []).filter((e) => e.fromId === node.id || e.toId === node.id);
+  if (edges.length > 0 && state.doc) {
+    const lineageCard = document.createElement('div');
+    lineageCard.className = 'qa-section';
+    const lHead = document.createElement('div');
+    lHead.className = 'qa-card-head';
+    const lTitle = document.createElement('span');
+    lTitle.className = 'qa-card-title';
+    lTitle.textContent = `关联节点 · ${edges.length}`;
+    lHead.append(lTitle);
+    lineageCard.append(lHead);
+
+    const resolveLabel = (id: string) => {
+      const n = state.doc?.nodes.find((cand) => cand.id === id);
+      if (n) return { label: n.title, node: n, rect: n };
+      const it = (state.doc?.items || []).find((cand) => cand.id === id);
+      if (it) {
+        const name =
+          it.type === 'image'
+            ? it.name || '参考图'
+            : it.type === 'sandbox'
+              ? it.spec?.title || '验收台'
+              : it.type === 'note'
+                ? it.text?.slice(0, 14) || '便签'
+                : '对象';
+        return { label: name, node: undefined, rect: it };
+      }
+      return null;
+    };
+
+    const list = document.createElement('div');
+    list.className = 'lineage-list';
+    for (const edge of edges) {
+      const isUpstream = edge.toId === node.id;
+      const peerId = isUpstream ? edge.fromId : edge.toId;
+      const peer = resolveLabel(peerId);
+      if (!peer) continue;
+      const row = document.createElement('div');
+      row.className = 'lineage-row';
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'lineage-jump-btn';
+      const dir = isUpstream ? '← 上游' : '→ 下游';
+      jumpBtn.textContent = edge.label
+        ? `${dir} · ${peer.label}（${edge.label}）`
+        : `${dir} · ${peer.label}`;
+      jumpBtn.addEventListener('click', () => {
+        setSingleSelection(peerId);
+        syncSelectionDom();
+        if (peer.node) focusNodeAt(peer.node);
+        else fitWorldRectInCanvas(peer.rect, true);
+      });
+      const unlinkBtn = document.createElement('button');
+      unlinkBtn.type = 'button';
+      unlinkBtn.className = 'svg-icon-btn';
+      unlinkBtn.dataset.tooltip = '断开此连线';
+      unlinkBtn.append(makeSvgIcon('close'));
+      unlinkBtn.addEventListener('click', () => {
+        removeCanvasEdge(edge.id);
+        renderInspector();
+      });
+      row.append(jumpBtn, unlinkBtn);
+      list.append(row);
+    }
+    lineageCard.append(list);
+    inspectorBody.append(lineageCard);
+  }
+}
+
+function renderBoardsTab() {
+  const nodes = state.doc?.nodes ?? [];
+  const groups = state.doc?.groups ?? [];
+  if (nodes.length === 0) {
+    const p = document.createElement('p');
+    p.className = 'layer-empty';
+    p.textContent = '当前画布暂无 SVG 画板';
+    inspectorBody.append(p);
+    return;
+  }
+
+  const renderNodeRow = (node: SvgArtboardNode, inGroup: boolean) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = inGroup ? 'layer-row artboard-group-child' : 'layer-row';
+    row.dataset.selected = String(selectedIds.has(node.id));
+    const dot = document.createElement('span');
+    dot.className = 'qa-dot';
+    dot.dataset.status = node.qa?.status || 'pass';
+    const name = document.createElement('span');
+    name.className = 'layer-row-name';
+    name.textContent = node.title;
+    const kind = document.createElement('span');
+    kind.className = 'artboard-kind';
+    kind.dataset.kind = node.capabilities?.kind || 'static';
+    kind.textContent = KIND_LABELS[node.capabilities?.kind || 'static'] || '静态';
+    const sub = document.createElement('span');
+    sub.className = 'layer-row-sub';
+    sub.textContent = formatViewBox(node);
+
+    row.append(dot, name, kind, sub);
+    row.addEventListener('click', () => {
+      setSingleSelection(node.id);
+      syncSelectionDom();
+      focusNodeAt(node);
+    });
+    inspectorBody.append(row);
+  };
+
+  const renderedNodeIds = new Set<string>();
+  for (const grp of groups) {
+    const members = nodes.filter((n) => n.groupId === grp.id);
+    if (members.length === 0) continue;
+    const header = document.createElement('div');
+    header.className = 'artboard-group-header';
+    const folderIcon = document.createElement('span');
+    folderIcon.className = 'part-group-icon';
+    folderIcon.append(makeSvgIcon('folder'));
+    const label = document.createElement('span');
+    label.className = 'layer-row-name';
+    label.textContent = `${grp.name} (${members.length})`;
+    const ungrpBtn = document.createElement('button');
+    ungrpBtn.type = 'button';
+    ungrpBtn.className = 'svg-icon-btn';
+    ungrpBtn.dataset.tooltip = '取消分组';
+    ungrpBtn.append(makeSvgIcon('ungroup'));
+    ungrpBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      selectedIds.clear();
+      for (const id of getGroupMemberIds(grp.id)) selectedIds.add(id);
+      ungroupSelected();
+    });
+    header.append(folderIcon, label, ungrpBtn);
+    header.addEventListener('click', () => {
+      selectedIds.clear();
+      for (const id of getGroupMemberIds(grp.id)) selectedIds.add(id);
+      syncSelectionDom();
+    });
+    inspectorBody.append(header);
+    for (const m of members) {
+      renderedNodeIds.add(m.id);
+      renderNodeRow(m, true);
+    }
+  }
+
+  for (const node of nodes) {
+    if (renderedNodeIds.has(node.id)) continue;
+    renderNodeRow(node, false);
+  }
+}
+
+export function renderInspector() {
+  if (inspectorPanel.hidden) return;
+  const activeTargetId =
+    state.activeTab === 'boards'
+      ? '__boards__'
+      : (selectedSandboxItem()?.id ?? selectedNode()?.id ?? '__none__');
+  const nextRenderKey = `${state.activeTab}:${activeTargetId}`;
+  const preserveScroll = nextRenderKey === lastInspectorRenderKey;
+  const prevBodyScroll = preserveScroll ? inspectorBody.scrollTop : 0;
+  const prevTreeScroll = preserveScroll
+    ? (inspectorBody.querySelector<HTMLElement>('.layer-tree-viewport')?.scrollTop ?? 0)
+    : 0;
+  lastInspectorRenderKey = nextRenderKey;
+
+  releaseTimeline?.();
+  releaseTimeline = undefined;
+  inspectorBody.replaceChildren();
+  if (state.activeTab === 'boards') {
+    renderBoardsTab();
+  } else {
+    const sandbox = selectedSandboxItem();
+    if (sandbox) {
+      pluginHost.renderInspector(sandbox, inspectorBody);
+    } else {
+      const node = selectedNode();
+      if (!node) {
+        const p = document.createElement('p');
+        p.className = 'layer-empty';
+        p.textContent = '选择 SVG 画板或项目验收台';
+        inspectorBody.append(p);
+      } else if (state.activeTab === 'layers') {
+        renderLayersTab(node);
+      } else {
+        renderQaTab(node);
+      }
+    }
+  }
+
+  if (preserveScroll) {
+    inspectorBody.scrollTop = prevBodyScroll;
+    const nextTreeViewport = inspectorBody.querySelector<HTMLElement>('.layer-tree-viewport');
+    if (nextTreeViewport) nextTreeViewport.scrollTop = prevTreeScroll;
+  }
+}

@@ -1,0 +1,351 @@
+import type { SvgAssetSpec } from './controls.js';
+import type { SvgSandboxSpec } from './sandbox.js';
+
+export const SVG_CANVAS_SCHEMA = 1;
+export const SVG_CANVAS_JSON_LIMIT = 8 * 1024 * 1024;
+export const MAX_SVG_CANVAS_NODES = 240;
+export const MAX_SVG_CANVAS_ITEMS = 500;
+export const MAX_SVG_CANVAS_EDGES = 400;
+export const MAX_SVG_TITLE_LENGTH = 120;
+
+export interface SvgWorldRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface SvgCanvasItemBase {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color?: string;
+  groupId?: string;
+  locked?: boolean;
+}
+
+export interface SvgFrameItem extends SvgCanvasItemBase {
+  type: 'frame';
+  title: string;
+}
+
+export interface SvgTextItem extends SvgCanvasItemBase {
+  type: 'text';
+  text: string;
+  fontSize?: number;
+}
+
+export interface SvgNoteItem extends SvgCanvasItemBase {
+  type: 'note';
+  text: string;
+}
+
+export interface SvgPenItem extends SvgCanvasItemBase {
+  type: 'pen';
+  points: Array<[number, number]>;
+  strokeWidth?: number;
+}
+
+export const SVG_ARROW_STYLES = ['open', 'filled', 'double', 'dashed', 'line'] as const;
+export type SvgArrowStyle = (typeof SVG_ARROW_STYLES)[number];
+
+export interface SvgArrowItem extends SvgCanvasItemBase {
+  type: 'arrow';
+  from: [number, number];
+  to: [number, number];
+  strokeWidth?: number;
+  label?: string;
+  style?: SvgArrowStyle;
+}
+
+export interface SvgRectangleItem extends SvgCanvasItemBase {
+  type: 'rectangle';
+  strokeWidth?: number;
+}
+
+export interface SvgStampItem extends SvgCanvasItemBase {
+  type: 'stamp';
+  stampId: string;
+  label: string;
+  rotation?: number;
+}
+
+export interface SvgImageItem extends SvgCanvasItemBase {
+  type: 'image';
+  imagePath: string;
+  name?: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  opacity?: number;
+}
+
+export interface SvgSandboxItem extends SvgCanvasItemBase {
+  type: 'sandbox';
+  spec: SvgSandboxSpec;
+}
+
+export type SvgCanvasItem =
+  | SvgFrameItem
+  | SvgTextItem
+  | SvgNoteItem
+  | SvgPenItem
+  | SvgArrowItem
+  | SvgRectangleItem
+  | SvgStampItem
+  | SvgImageItem
+  | SvgSandboxItem;
+
+export interface SvgCanvasGroup {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+  locked?: boolean;
+}
+
+export interface SvgViewBox {
+  minX: number;
+  minY: number;
+  width: number;
+  height: number;
+}
+
+export interface SvgLayerSummary {
+  id: string;
+  /** Full assembly-scoped path key (`slot1::slot2::origId`) when inside an assembly slot. */
+  scopedId?: string;
+  label?: string;
+  parentId?: string;
+  /** Full assembly-scoped parent key when inside an assembly slot. */
+  parentScopedId?: string;
+  tag: string;
+  depth: number;
+  hasPivot?: boolean;
+  pivot?: [number, number];
+  hasSeal?: boolean;
+  initialHidden?: boolean;
+  bbox?: SvgWorldRect;
+}
+
+export type SvgArtboardKind = 'static' | 'layered' | 'interactive' | 'assembly';
+
+export type SvgBlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten';
+
+export interface SvgAssemblyPartGroup {
+  id: string;
+  name: string;
+  x?: number;
+  y?: number;
+  scale?: number;
+  rotation?: number;
+  opacity?: number;
+  blendMode?: SvgBlendMode;
+  visible?: boolean;
+  locked?: boolean;
+  collapsed?: boolean;
+}
+
+export interface SvgAssemblyPart {
+  id: string;
+  label?: string;
+  sourceNodeId: string;
+  groupId?: string;
+  x: number;
+  y: number;
+  scale?: number;
+  rotation?: number;
+  opacity?: number;
+  blendMode?: SvgBlendMode;
+  visible?: boolean;
+  locked?: boolean;
+  flipX?: boolean;
+}
+
+export interface SvgAssemblyConfig {
+  width: number;
+  height: number;
+  parts: SvgAssemblyPart[];
+  groups?: SvgAssemblyPartGroup[];
+}
+
+export interface SvgCapabilities {
+  kind: SvgArtboardKind;
+  hasLayers: boolean;
+  hasPivots: boolean;
+  hasAffineClip: boolean;
+  hasControls: boolean;
+  pivotCount: number;
+  sealCount: number;
+  controlCount: number;
+  partCount?: number;
+  hasAnimation?: boolean;
+  animationCount?: number;
+  specOrigin?: 'explicit' | 'inline' | 'auto' | 'none';
+  hasAutoControls?: boolean;
+  hiddenLayerCount?: number;
+}
+
+export interface SvgLinkedAnnotation {
+  itemId: string;
+  itemType: 'note' | 'arrow' | 'rectangle' | 'stamp' | 'text' | 'pen';
+  targetNodeId: string;
+  distancePx: number;
+  summary: string;
+}
+
+export interface SvgQaIssue {
+  level: 'error' | 'warn';
+  code: string;
+  message: string;
+  targetId?: string;
+}
+
+export interface SvgQaSummary {
+  status: 'pass' | 'warn' | 'fail';
+  errorCount: number;
+  warnCount: number;
+  issues: SvgQaIssue[];
+}
+
+export const SVG_EDGE_SIDES = ['left', 'right', 'top', 'bottom'] as const;
+export type SvgEdgeSide = (typeof SVG_EDGE_SIDES)[number];
+
+export interface SvgCanvasEdge {
+  id: string;
+  fromId: string;
+  toId: string;
+  fromSide?: SvgEdgeSide;
+  toSide?: SvgEdgeSide;
+  label?: string;
+}
+
+export const SVG_VALIDATION_PROFILES = ['static', 'layered', 'rigged', 'animated'] as const;
+export type SvgValidationProfile = (typeof SVG_VALIDATION_PROFILES)[number];
+
+export interface SvgDeliveryReadiness {
+  mountedOnCanvas: boolean;
+  layerCount: number;
+  hasSemanticLayers: boolean;
+  controlCount: number;
+  pivotCount: number;
+  hasTimelineSegments: boolean;
+  hasAnimation: boolean;
+  motionVerified?: boolean;
+  motionPixelDiffRatio?: number;
+}
+
+export interface SvgCanvasSelectionState {
+  canvasId: string;
+  updatedAt: string;
+  selectedNodeIds: string[];
+  selectedItemIds: string[];
+  selectedLayerId?: string | null;
+  selectedFrameId?: string | null;
+  viewport?: SvgWorldRect;
+}
+
+export interface SvgArtboardNode {
+  id: string;
+  type: 'svg';
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  svgPath: string;
+  sourceAssetPath?: string;
+  deliveredAssetPath?: string;
+  viewBox: SvgViewBox;
+  byteSize: number;
+  contentHash: string;
+  layers?: SvgLayerSummary[];
+  capabilities?: SvgCapabilities;
+  qa?: SvgQaSummary;
+  spec?: SvgAssetSpec;
+  assembly?: SvgAssemblyConfig;
+  groupId?: string;
+  locked?: boolean;
+}
+
+export interface SvgCanvasCamera {
+  left: number;
+  top: number;
+  scale: number;
+}
+
+export interface SvgCanvasDocument {
+  schema: 1;
+  id: string;
+  title: string;
+  revision: number;
+  updatedAt: string;
+  camera: SvgCanvasCamera;
+  nodes: SvgArtboardNode[];
+  items?: SvgCanvasItem[];
+  groups?: SvgCanvasGroup[];
+  edges?: SvgCanvasEdge[];
+  /** Unified bottom-to-top visual stacking order across SVG artboards and non-frame canvas items. */
+  zOrder?: string[];
+}
+
+export interface SvgCanvasSummary {
+  id: string;
+  title: string;
+  revision: number;
+  nodeCount: number;
+  updatedAt: string;
+}
+
+export interface ProjectSvgEntry {
+  path: string;
+  name: string;
+  byteSize: number;
+  updatedAt: string;
+}
+
+export class SvgStoreError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(
+    message: string,
+    status = 400,
+    code = 'BAD_REQUEST',
+    readonly details?: object
+  ) {
+    super(message);
+    this.name = 'SvgStoreError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function sanitizeSvgTitle(raw: unknown, fallback = '未命名画布'): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.replace(/[\r\n\t]+/g, ' ').trim();
+  if (!cleaned) return fallback;
+  return cleaned.slice(0, MAX_SVG_TITLE_LENGTH);
+}
+
+export function normalizeCamera(raw: unknown): SvgCanvasCamera {
+  const input = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const left = typeof input.left === 'number' && Number.isFinite(input.left) ? input.left : 0;
+  const top = typeof input.top === 'number' && Number.isFinite(input.top) ? input.top : 0;
+  const scaleRaw =
+    typeof input.scale === 'number' && Number.isFinite(input.scale) ? input.scale : 1;
+  const scale = Math.min(4, Math.max(0.25, scaleRaw));
+  return { left, top, scale };
+}
+
+export function emptySvgCanvas(id: string, title?: string): SvgCanvasDocument {
+  return {
+    schema: SVG_CANVAS_SCHEMA,
+    id,
+    title: sanitizeSvgTitle(title, '未命名画布'),
+    revision: 1,
+    updatedAt: new Date().toISOString(),
+    camera: { left: 0, top: 0, scale: 1 },
+    nodes: [],
+  };
+}

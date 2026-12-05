@@ -1,4 +1,5 @@
 import { consoleIcons } from './webIcons.js';
+import { markdownReaderScript } from '../markdownReader.js';
 import { consoleThemeScript } from '../webTheme.js';
 import { modelSettingsScript } from './modelSettingsUi.js';
 import { contextCheckScript } from './contextCheckUi.js';
@@ -103,66 +104,16 @@ let documentTab = 'docs', documentSearch = '', documentItems = [], documentSelec
 let requestedSkill = initialQuery.get('skill') || '';
 if (requestedSkill) documentTab = 'skills';
 let documentRequest = 0, documentDirectoryRequest = 0;
-function markdownText(value) {
-  // Decode only entity-shaped fragments; all resulting content still uses textContent.
-  return String(value || '').replace(/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/gi, entity => {
-    return new DOMParser().parseFromString('<body>' + entity + '</body>','text/html').body.textContent;
-  });
-}
-function markdownNodes(tokens) {
-  const fragment = document.createDocumentFragment();
-  for (const token of tokens || []) {
-    let element;
-    const children = () => markdownNodes(token.tokens || []);
-    if (token.type === 'space' || token.type === 'def') continue;
-    if (token.type === 'heading') { element = node('h' + Math.min(6,Math.max(1,token.depth))); element.append(children()); }
-    else if (token.type === 'paragraph' || token.type === 'text') {
-      element = node(token.type === 'paragraph' ? 'p' : 'span');
-      if (token.tokens) element.append(children()); else element.textContent = markdownText(token.text);
-    } else if (['strong','em','del'].includes(token.type)) { element = node(token.type); element.append(children()); }
-    else if (token.type === 'code') { element = node('pre'); element.append(node('code',token.text)); }
-    else if (token.type === 'codespan') element = node('code',markdownText(token.text));
-    else if (token.type === 'blockquote') { element = node('blockquote'); element.append(children()); }
-    else if (token.type === 'br' || token.type === 'hr') element = node(token.type);
-    else if (token.type === 'list') {
-      element = node(token.ordered ? 'ol' : 'ul');
-      if (token.ordered && Number.isInteger(token.start)) element.start = token.start;
-      for (const item of token.items || []) {
-        const li = node('li'); if (item.task) li.append(node('span',item.checked ? '[x] ' : '[ ] '));
-        li.append(markdownNodes(item.tokens)); element.append(li);
-      }
-    } else if (token.type === 'table') {
-      element = node('div',undefined,'doc-table');
-      const table = node('table'), head = node('thead'), body = node('tbody'), row = node('tr');
-      (token.header || []).forEach(cell => { const th = node('th'); th.append(markdownNodes(cell.tokens)); row.append(th); });
-      head.append(row); table.append(head,body);
-      (token.rows || []).forEach(cells => { const tr = node('tr'); cells.forEach(cell => {
-        const td = node('td'); td.append(markdownNodes(cell.tokens)); tr.append(td);
-      }); body.append(tr); }); element.append(table);
-    } else if (token.type === 'link') {
-      element = node('a'); element.append(children());
-      const href = token.href || '';
-      if (/^https?:\/\//i.test(href)) {
-        element.href = href; element.target = '_blank'; element.rel = 'noopener noreferrer'; element.referrerPolicy = 'no-referrer';
-      } else {
-        element.href = '#';
-        element.addEventListener('click',event => {
-          event.preventDefault();
-          const current = documentItems.find(item => item.id === documentSelected);
-          if (!current) return;
-          let relative;
-          try { relative = decodeURIComponent(new URL(href,'https://local.invalid/' + current.relativePath).pathname.slice(1)); }
-          catch (_) { return; }
-          const next = documentItems.find(item => item.source === current.source && item.relativePath === relative);
-          if (next) { documentTab = next.kind; documentSearch = ''; renderDocumentDirectory(); void openDocument(next); }
-          else announce('该链接不在当前文档目录中');
-        });
-      }
-    } else if (token.type === 'image') element = node('span','[图片：' + markdownText(token.text || token.href) + ']','muted');
-    else element = node('span',token.type === 'escape' ? markdownText(token.text) : token.text || token.raw || '');
-    fragment.append(element);
-  }
-  return fragment;
+${markdownReaderScript}
+function openRelativeDocument(href) {
+  const current = documentItems.find(item => item.id === documentSelected);
+  if (!current) return;
+  let relative;
+  try { relative = decodeURIComponent(new URL(href,'https://local.invalid/' + current.relativePath).pathname.slice(1)); }
+  catch (_) { return; }
+  const next = documentItems.find(item => item.source === current.source && item.relativePath === relative);
+  if (next) { documentTab = next.kind; documentSearch = ''; renderDocumentDirectory(); void openDocument(next); }
+  else announce('该链接不在当前文档目录中');
 }
 function documentApi(id) {
   const query = new URLSearchParams();
@@ -210,7 +161,7 @@ async function openDocument(item) {
     }
     const tokens = result.tokens || [];
     const content = node('div',undefined,'markdown-content');
-    content.append(markdownNodes(tokens[0]?.type === 'heading' && tokens[0]?.depth === 1 ? tokens.slice(1) : tokens)); reader.append(content);
+    content.append(markdownNodes(tokens[0]?.type === 'heading' && tokens[0]?.depth === 1 ? tokens.slice(1) : tokens, openRelativeDocument)); reader.append(content);
     reader.scrollTop = 0;
   } catch (error) {
     if (request === documentRequest && epoch === viewEpoch) replace(reader,[node('p',error.message,'bad')]);
@@ -1233,7 +1184,7 @@ function chooseProject(key, updateUrl = true) {
   }
   const project = state.projects.find(p => p.key === key);
   selected = key;
-  if (!project?.valid && !['projects','documents','other'].includes(page)) page = 'projects';
+  if (!project?.valid && !['projects','documents','other','svg-editor'].includes(page)) page = 'projects';
   if (updateUrl) setProjectQuery();
   if (updateUrl) void api('/api/console-preferences', {
     method:'PUT',body:{selectedProjectKey:key || null}
@@ -1264,7 +1215,7 @@ function updateChrome() {
   if (shutdownButton) shutdownButton.disabled = !loaded || offline || shutdownPending;
   $('footer-path').textContent = currentProject()?.path || '';
   document.querySelectorAll('nav [data-page]').forEach(b => {
-    b.disabled = !loaded || (!['documents','settings','other'].includes(b.dataset.page) && !currentProject()?.valid);
+    b.disabled = !loaded || (!['documents','settings','other','svg-editor'].includes(b.dataset.page) && !currentProject()?.valid);
     if (b.dataset.page === page) b.setAttribute('aria-current','page');
     else b.removeAttribute('aria-current');
   });
@@ -1276,6 +1227,7 @@ function updateChrome() {
     documents: ['资料与工具', '文档 / Skill'],
     canvas: ['创作台', '自由画布'],
     'ui-editor': ['创作台', 'UI 编辑器'],
+    'svg-editor': ['创作台', 'SVG 编辑器'],
     other: ['其他', otherTab === 'motion' ? 'UI 动效' : '项目检查'],
     projects: ['工作区', '本地项目'],
     settings: ['系统', '设置'],
@@ -1775,7 +1727,7 @@ async function shutdownConsole() {
     updateChrome();
     $('connection').textContent = '正在关闭';
     $('connection').className = 'muted';
-    for (const id of ['other-view','plugin-views','canvas-views','ui-editor-view']) $(id).hidden = true;
+    for (const id of ['other-view','plugin-views','canvas-views','ui-editor-view','svg-editor-view']) $(id).hidden = true;
     const view = $('view');
     view.hidden = false;
     view.dataset.view = '';
@@ -3702,8 +3654,22 @@ function renderOther() {
     void loadProjectCheck();
   }
 }
+let svgEditorFrame;
+let svgEditorProject = null;
+function renderSvgEditor() {
+  const host = $('svg-editor-view');
+  const activeKey = currentProject()?.valid ? selected : '';
+  if (svgEditorFrame && svgEditorProject === activeKey) return;
+  const frame = node('iframe', undefined, 'canvas-frame');
+  frame.title = 'SVG 编辑器';
+  frame.referrerPolicy = 'origin';
+  frame.src = activeKey ? '/svg-editor/?project=' + encodeURIComponent(activeKey) : '/svg-editor/';
+  svgEditorFrame = frame;
+  svgEditorProject = activeKey;
+  host.replaceChildren(frame);
+}
 function navigate(next) {
-  if (!currentProject()?.valid && !['projects','documents','settings','other'].includes(next)) return;
+  if (!currentProject()?.valid && !['projects','documents','settings','other','svg-editor'].includes(next)) return;
   viewEpoch++; commitRequest++; gitLoading = false; page = next;
   render();
   if (next === 'overview' && !detail) void loadProject();
@@ -3713,20 +3679,22 @@ function navigate(next) {
 function render() {
   architecturePreview.suspend();
   setMotionVisible(page === 'other' && otherTab === 'motion');
-  document.body.classList.toggle('canvas-mode', page === 'canvas' || page === 'ui-editor');
+  document.body.classList.toggle('canvas-mode', ['canvas','ui-editor','svg-editor'].includes(page));
   $('close-canvas').hidden = true;
   syncValidationPolling();
   updateChrome();
   $('view').setAttribute('aria-busy','false');
   const plugin = currentProject()?.valid && pluginDescriptors().find(item => page === 'plugin:' + item.id);
-  $('view').hidden = Boolean(plugin) || ['canvas','ui-editor','other'].includes(page);
+  $('view').hidden = Boolean(plugin) || ['canvas','ui-editor','svg-editor','other'].includes(page);
   $('other-view').hidden = page !== 'other';
   $('plugin-views').hidden = !plugin;
   $('canvas-views').hidden = page !== 'canvas';
   $('ui-editor-view').hidden = page !== 'ui-editor';
+  $('svg-editor-view').hidden = page !== 'svg-editor';
   pluginSessions.forEach(session => { session.element.hidden = true; });
   if (page === 'canvas') { renderCanvas(); return; }
   if (page === 'ui-editor') { renderUiEditor(); return; }
+  if (page === 'svg-editor') { renderSvgEditor(); return; }
   if (plugin) { renderPlugin(plugin); return; }
   const activeView = page === 'documents' || page === 'settings' || page === 'other'
     ? page
@@ -3799,6 +3767,7 @@ async function pollState() {
   if (first && initialQuery.get('page') === 'documents') page = 'documents';
   if (first && initialQuery.get('page') === 'settings') page = 'settings';
   if (first && initialQuery.get('page') === 'other') page = 'other';
+  if (first && initialQuery.get('page') === 'svg-editor') page = 'svg-editor';
   const settled = [];
   state.tasks.forEach(task => {
     const prior = acceptedTasks.get(task.id);
@@ -3817,11 +3786,11 @@ async function pollState() {
   $('connection').title = '最近连接：' + new Date().toLocaleTimeString('zh-CN');
   $('connection').className = 'good';
   lastStateError = '';
-  if (selected && !currentProject()?.valid && !['projects','documents','settings','other'].includes(page)) page = 'projects';
+  if (selected && !currentProject()?.valid && !['projects','documents','settings','other','svg-editor'].includes(page)) page = 'projects';
   let projectChanged = false;
   if (first && projectNotice === '') projectNotice = currentProjectNotice();
   else projectChanged = publishProjectChange();
-  if (projectChanged || (first && ['ui-editor', 'documents', 'settings', 'other'].includes(page))) render();
+  if (projectChanged || (first && ['ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page))) render();
   else {
     updateChrome();
     if (page === 'projects' && (first || priorProjects !== JSON.stringify(state.projects))) renderProjects();

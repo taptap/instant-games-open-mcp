@@ -1,0 +1,1451 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { getMakerHome } from '../storage.js';
+import { validateSvgAssetSpec, type SvgAssetSpec } from './controls.js';
+import { SvgCanvasFiles } from './files.js';
+import {
+  SvgStoreError,
+  SVG_EDGE_SIDES,
+  SVG_VALIDATION_PROFILES,
+  type SvgArtboardNode,
+  type SvgCanvasDocument,
+  type SvgCanvasItem,
+  type SvgDeliveryReadiness,
+  type SvgValidationProfile,
+  type SvgWorldRect,
+  type SvgLinkedAnnotation,
+  type SvgPenItem,
+  type SvgSandboxItem,
+} from './model.js';
+import {
+  getCanvasGuideDocById,
+  getCanvasGuideDocs,
+  getCanvasGuideSummaries,
+} from './pluginSdkDocs.js';
+import {
+  MAKER_SVG_PLUGIN_PROTOCOL,
+  MAX_SVG_CANVAS_PLUGIN_BYTES,
+  validatePluginRelPath,
+} from './pluginProtocol.js';
+import { renderSvgSnapshot, verifySvgMotion, type SvgRenderOptions } from './render.js';
+import { normalizeSandboxSpec } from './sandbox.js';
+import {
+  inspectSvgContent,
+  MAX_SVG_BYTES,
+  svgDeliveryReadiness,
+  svgProfileIssues,
+  type ParsedSvgInfo,
+} from './svgInfo.js';
+
+const scope = '(--target-dir PATH | --standalone)';
+const canvas = scope + ' --canvas-id ID';
+const node = canvas + ' --node-id ID';
+const revision = ' [--expected-revision N]';
+const specFlag = ' [--spec JSON_PATH_OR_OBJECT]';
+const profiles = {
+  static: { description: '有效 viewBox，且 QA 无错误。', codes: ['PROFILE_REQUIRES_VIEWBOX'] },
+  layered: { description: '至少两个图层。', codes: ['PROFILE_REQUIRES_LAYERS'] },
+  rigged: { description: '至少一个控件或有效枢轴。', codes: ['PROFILE_REQUIRES_RIG_CONTROLS'] },
+  animated: {
+    description: '有动画及时间轴片段或控件，且浏览器实测像素变化比例至少为 0.0005。',
+    codes: ['PROFILE_REQUIRES_ANIMATION', 'DEAD_ANIMATION_ZERO_MOTION'],
+  },
+};
+const profileFlag = ' [--profile static|layered|rigged|animated]';
+const readCanvas = scope + ' [--canvas-id ID]';
+const placement = ' [--title TEXT] [--x N --y N] [--width N --height N]';
+const commands = {
+  help: '',
+  capabilities: '',
+  guides: '[--id GUIDE_ID]',
+  list: scope,
+  create: scope + ' [--title TEXT]' + revision,
+  inspect:
+    readCanvas +
+    ' (--node-id ID | [--frame-id ID] [--region X,Y,W,H] [--limit N] [--cursor CURSOR]) [--raw-items]',
+  selection: readCanvas,
+  link:
+    canvas +
+    ' --from ID --to ID [--from-side left|right|top|bottom] [--to-side left|right|top|bottom] [--label TEXT]' +
+    revision,
+  unlink: canvas + ' (--edge-id ID | --from ID --to ID)' + revision,
+  lock: node + ' [--unlock]' + revision,
+  'patch-layer':
+    readCanvas +
+    ' --node-id ID --layer-id LAYER_ID [--label TEXT] [--pivot X,Y | --clear-pivot] [--transform STR] [--display none|inline|clear] [--replace-file PATH] [--force]' +
+    revision,
+  validate: '--file PATH' + specFlag + profileFlag,
+  push:
+    scope +
+    ' (--canvas-id ID | --create-canvas) --file PATH' +
+    specFlag +
+    placement +
+    ' [--group-id ID]' +
+    profileFlag +
+    revision,
+  update:
+    node +
+    ' [--file PATH] [--title TEXT] [--spec JSON_PATH_OR_OBJECT | --clear-spec] [--force]' +
+    profileFlag +
+    revision,
+  delete: node + ' [--force]' + revision,
+  duplicate: node + ' [--title TEXT] [--x N --y N] [--group-id ID]' + revision,
+  compose: canvas + ' --parts JSON_PATH [--node-id ID]' + placement + specFlag + revision,
+  stage:
+    canvas + ' [--stage-id ID] [--config JSON_PATH | --export JSON_PATH]' + placement + revision,
+  'plugin list': canvas,
+  'plugin push':
+    canvas +
+    ' --dir FOLDER [--plugin-id ID] [--name TEXT] [--entry index.html] [--bind-stage [--stage-id ID] [--stage-title TEXT]]' +
+    revision,
+  'plugin remove': canvas + ' --plugin-id ID' + revision,
+  'image list': canvas,
+  'image add': canvas + ' --file IMAGE_PATH [--name TEXT] [--x N --y N]' + revision,
+  group: canvas + ' --ids ID,ID [--name TEXT]' + revision,
+  ungroup: canvas + ' --group-id ID' + revision,
+  deliver:
+    '--target-dir PATH --canvas-id ID --node-id ID [--to assets/svg/name.svg] [--overwrite]' +
+    revision,
+  render:
+    '(--file PATH' +
+    specFlag +
+    ' | ' +
+    node +
+    ') --out PNG_PATH [--zoom 0.25..8] [--width N --height N] [--set JSON_OR_KEY_VALUES] [--time-ms N] [--background transparent|dark|light|checker] [--strip N [--duration-ms N]] [--transparent]',
+};
+
+const commandContracts = Object.fromEntries(
+  Object.entries(commands).map(([name, args]) => [
+    name,
+    {
+      usage: ['taptap-maker svg', name, args, '[--json]'].filter(Boolean).join(' '),
+      flags: [...(args + ' [--json]').matchAll(/(--[a-z-]+)(?: ([A-Za-z0-9_.|,]+))?/g)].map(
+        ([, flag, argument]) => ({ flag, ...(argument ? { argument } : {}) })
+      ),
+    },
+  ])
+);
+
+const templates = {
+  layeredStatic: [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">',
+    '  <g id="body" data-label="主体">',
+    '    <rect x="24" y="24" width="48" height="48" rx="6" fill="#526bee"/>',
+    '  </g>',
+    '  <g id="arm" data-pivot="48,48">',
+    '    <path d="M48 48h28" fill="none" stroke="white" stroke-width="4"/>',
+    '  </g>',
+    '  <g id="highlight" display="none">',
+    '    <circle cx="48" cy="48" r="10" fill="#fff"/>',
+    '  </g></svg>',
+  ].join('\n'),
+  segmentedAnimation: [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">',
+    '  <metadata id="maker-spec">{"schema":1,"timeline":{"fps":30,"durationMs":1000,',
+    '    "segments":[{"id":"rise","label":"升起","startMs":0,"endMs":500},',
+    '                {"id":"fall","label":"下降","startMs":500,"endMs":1000}],"defaultSegmentId":"rise"},',
+    '    "controls":[{"id":"play-rise","type":"action","label":"播放升起","targetSegmentId":"rise"}]}</metadata>',
+    '  <style>@keyframes move{50%{transform:translateY(-24px)}} #orb{animation:move 1s linear infinite}</style>',
+    '  <g id="orb">',
+    '    <circle cx="48" cy="60" r="14" fill="#526bee"/>',
+    '  </g>',
+    '</svg>',
+  ].join('\n'),
+};
+
+const capabilities = {
+  commandContracts,
+  profiles,
+  SvgAssetSpec: {
+    schema: 1,
+    sourceOrder: [
+      'explicit --spec',
+      'sibling <stem>.spec.json',
+      'inline SVG metadata',
+      'automatic structure',
+    ],
+    inline: [
+      '<metadata id="maker-spec">JSON</metadata>',
+      '<metadata type="application/maker-svg-spec+json">JSON</metadata>',
+    ],
+    fields: {
+      title: 'string?',
+      controls: 'SvgControlSpec[]',
+      timeline: 'SvgTimelineSpec?',
+      viewPresets: 'SvgViewPreset[]?',
+    },
+    timeline: {
+      fps: 'number?',
+      durationMs: 'positive number?',
+      defaultSegmentId: 'segment id?',
+      segments: [
+        {
+          id: 'string',
+          label: 'string',
+          startMs: 'non-negative number',
+          endMs: 'number > startMs',
+          loop: 'boolean?',
+          nextSegmentId: 'segment id?',
+        },
+      ],
+    },
+    controls: {
+      common: { id: 'string', label: 'string', group: 'string?' },
+      select: {
+        defaultValue: 'string',
+        options: [
+          {
+            value: 'string',
+            label: 'string',
+            showIds: 'string[]?',
+            hideIds: 'string[]?',
+            clipOpenness: 'number?',
+            clipClosed: 'boolean?',
+          },
+        ],
+        managedIds: 'string[]?',
+      },
+      toggle: { defaultValue: 'boolean', bindings: 'SvgControlBinding[]' },
+      slider: {
+        min: 'number',
+        max: 'number',
+        defaultValue: 'number',
+        step: 'number?',
+        unit: 'string?',
+        presets: 'number[]?',
+        bindings: 'SvgControlBinding[]',
+      },
+      action: {
+        targetSegmentId: 'segment id?',
+        pulseMs: 'positive number?',
+        bindings: 'SvgControlBinding[]?',
+      },
+    },
+    bindings: {
+      visibility: { targetIds: 'string[]', mode: 'show|hide?' },
+      transform: {
+        targetIds: 'string[]',
+        translateX: '[min,max]?',
+        translateY: '[min,max]?',
+        rotate: '[min,max]?',
+        scaleX: '[min,max]?',
+        scaleY: '[min,max]?',
+        opacity: '[min,max]?',
+        pivot: '[x,y]?',
+      },
+      'affine-clip': {
+        targetSelector: 'CSS selector?',
+        crossfadeTargetGroup: 'SVG id?',
+        crossfadeSuffix: 'string?',
+        crossfadeStart: 'number?',
+        crossfadeEnd: 'number?',
+        linkedSelectId: 'select id?',
+      },
+      'pivot-sway': { targetSelector: 'CSS selector?', amplitude: 'number?', speed: 'number?' },
+      'auto-pulse': { targetControlId: 'control id', intervalSec: 'number?', pulseSec: 'number?' },
+    },
+    viewPresets: [
+      {
+        id: 'string',
+        label: 'string',
+        zoom: 'number?',
+        hideLayerIds: 'string[]?',
+        showOnlyLayerIds: 'string[]?',
+      },
+    ],
+  },
+  attributes: {
+    'data-pivot': 'x,y，单位为 SVG 用户坐标；提供稳定 id 以生成旋转滑块。',
+    'data-seal': 'leftY,rightY，用于 path[data-seal] 的仿射裁剪封线。',
+  },
+  iframe: {
+    protocol: MAKER_SVG_PLUGIN_PROTOCOL,
+    envelope: ['protocol', 'type', 'stageId'],
+    hostToPlugin: ['maker:init', 'maker:canvas-updated', 'maker:lifecycle', 'maker:svg-response'],
+    pluginToHost: [
+      'maker:ready',
+      'maker:save-spec',
+      'maker:request-svg',
+      'maker:open-modal',
+      'maker:toast',
+    ],
+    saveSpecPatch: ['pluginState'],
+  },
+  qaRules: {
+    MISSING_VIEWBOX: 'warn',
+    UNSAFE_MARKUP: 'warn',
+    DOUBLE_DASH_ID: 'error',
+    INVALID_PIVOT: 'warn',
+    DISLOCATED_PIVOT: 'warn',
+    PROFILE_REQUIRES_VIEWBOX: 'error',
+    PROFILE_REQUIRES_LAYERS: 'error',
+    PROFILE_REQUIRES_RIG_CONTROLS: 'error',
+    PROFILE_REQUIRES_ANIMATION: 'error',
+    DEAD_ANIMATION_ZERO_MOTION: 'error',
+    INVALID_SEAL: 'warn',
+    EMBEDDED_RASTER: 'error',
+    MAIN_THREAD_CSS_ANIMATION: 'warn',
+    HEAVY_SVG_EFFECT: 'warn',
+    SUSPECTED_AUTO_TRACE: 'warn',
+    UNREACHABLE_HIDDEN_LAYER: 'warn',
+    ANIMATED_SVG_NO_TIMELINE: 'warn',
+  },
+  templates,
+};
+
+function createStore(targetDir?: string, standalone = false): SvgCanvasFiles {
+  if (targetDir && standalone) {
+    throw new SvgStoreError(
+      '请只选一个存储范围，例如 svg list --target-dir PATH 或 svg list --standalone。',
+      400,
+      'CONFLICTING_SCOPE'
+    );
+  }
+  if (targetDir)
+    return new SvgCanvasFiles({ mode: 'project', projectRoot: path.resolve(targetDir) });
+  if (!standalone) {
+    throw new SvgStoreError(
+      '请显式选择范围，例如 svg list --target-dir PATH 或 svg list --standalone。',
+      400,
+      'MISSING_SCOPE'
+    );
+  }
+  return new SvgCanvasFiles({
+    mode: 'standalone',
+    baseDir: path.join(getMakerHome(), 'svg-canvases'),
+  });
+}
+
+function readText(filename: string, maxBytes: number): string {
+  const full = path.resolve(filename);
+  const stat = fs.statSync(full, { throwIfNoEntry: false });
+  if (!stat) throw new SvgStoreError('文件不存在：' + filename, 404, 'NOT_FOUND');
+  if (!stat.isFile()) throw new SvgStoreError('路径不是文件：' + filename, 400, 'INVALID_PATH');
+  if (stat.size > maxBytes)
+    throw new SvgStoreError('文件超过限制：' + filename, 413, 'STORAGE_LIMIT');
+  return fs.readFileSync(full, 'utf8').replace(/^\uFEFF/, '');
+}
+
+function parseJson(text: string, label: string, code: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new SvgStoreError('JSON 格式无效：' + label, 400, code);
+  }
+}
+
+function readSpec(arg?: string, svgFile?: string): SvgAssetSpec | undefined {
+  const companion = svgFile
+    ? path.resolve(path.dirname(svgFile), path.parse(svgFile).name + '.spec.json')
+    : undefined;
+  const file =
+    arg ??
+    (companion && companion !== path.resolve(svgFile!) && fs.existsSync(companion)
+      ? companion
+      : undefined);
+  if (!file) return undefined;
+  const value = parseJson(
+    file.startsWith('{') ? file : readText(file, 256 * 1024),
+    arg?.startsWith('{') ? '--spec' : file,
+    'INVALID_SPEC'
+  );
+  const raw =
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? { ...value, source: 'explicit' }
+      : value;
+  return validateSvgAssetSpec(raw);
+}
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new SvgStoreError('配置必须是 JSON 对象。', 400, 'INVALID_ARGS');
+  }
+  return value as Record<string, unknown>;
+}
+
+async function missingCanvas(
+  store: SvgCanvasFiles,
+  existing?: Awaited<ReturnType<SvgCanvasFiles['list']>>
+): Promise<never> {
+  const canvases = existing ?? (await store.list());
+  throw new SvgStoreError(
+    '请用 --canvas-id ID 指定画布。空存储可先执行 svg create，或在 svg push 添加 --create-canvas。',
+    400,
+    'MISSING_CANVAS_ID',
+    { canvases, activeCanvasId: store.activeCanvasId() ?? null }
+  );
+}
+
+function feedback(
+  node: Partial<Pick<SvgArtboardNode, 'capabilities' | 'spec' | 'qa'>>,
+  doc?: SvgCanvasDocument,
+  cliScope = scope
+) {
+  const origin = node.capabilities?.specOrigin ?? 'none';
+  const count = node.spec?.controls.length ?? 0;
+  const issues =
+    node.qa?.issues.filter(
+      ({ code }) => code === 'ANIMATED_SVG_NO_TIMELINE' || code === 'UNREACHABLE_HIDDEN_LAYER'
+    ) ?? [];
+  const nextSteps: string[] = issues.map(({ code }) =>
+    code === 'ANIMATED_SVG_NO_TIMELINE'
+      ? '添加 timeline.segments 后运行 taptap-maker svg validate --file PATH --json。'
+      : '为隐藏层添加 visibility 或 select 控件后运行 taptap-maker svg validate --file PATH --json。'
+  );
+  if (doc?.nodes.some((entry) => entry.assembly)) {
+    nextSteps.push(
+      '更新组合装配可用 taptap-maker svg compose ' +
+        cliScope +
+        ' --canvas-id ' +
+        doc.id +
+        ' --node-id ID --parts PATH。'
+    );
+  }
+  if (
+    doc?.items?.some(
+      (entry) => entry.type === 'sandbox' && entry.spec.sceneType === 'plugin-iframe'
+    )
+  ) {
+    nextSteps.push(
+      '查看舞台插件可用 taptap-maker svg plugin list ' +
+        cliScope +
+        ' --canvas-id ' +
+        doc.id +
+        ' --json。'
+    );
+  }
+  return {
+    specSummary: {
+      origin,
+      hasTimeline: Boolean(node.spec?.timeline),
+      segmentCount: node.spec?.timeline?.segments?.length ?? 0,
+      explicitControlCount: origin === 'explicit' || origin === 'inline' ? count : 0,
+      autoControlCount: origin === 'auto' ? count : 0,
+    },
+    uncontrolledWarnings: issues.map(({ message }) => message),
+    nextSteps,
+  };
+}
+
+function penSummary(item: SvgPenItem) {
+  const xs = item.points.map(([x]) => item.x + x);
+  const ys = item.points.map(([, y]) => item.y + y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return {
+    pointCount: item.points.length,
+    bounds: { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y },
+  };
+}
+
+function linkedAnnotations(doc: SvgCanvasDocument): SvgLinkedAnnotation[] {
+  const linked: SvgLinkedAnnotation[] = [];
+  for (const item of doc.items ?? []) {
+    if (item.type === 'frame' || item.type === 'image' || item.type === 'sandbox') continue;
+    const box =
+      item.type === 'arrow'
+        ? { x: item.x + item.to[0], y: item.y + item.to[1], width: 0, height: 0 }
+        : item.type === 'pen'
+          ? penSummary(item).bounds
+          : item;
+    let targetNodeId: string | undefined;
+    let distancePx = Infinity;
+    for (const artboard of doc.nodes) {
+      const x = Math.max(0, artboard.x - box.x - box.width, box.x - artboard.x - artboard.width);
+      const y = Math.max(0, artboard.y - box.y - box.height, box.y - artboard.y - artboard.height);
+      const distance = Math.hypot(x, y);
+      if (distance < distancePx) {
+        distancePx = distance;
+        targetNodeId = artboard.id;
+      }
+    }
+    if (!targetNodeId || distancePx > 260) continue;
+    const summary =
+      item.type === 'note' || item.type === 'text'
+        ? item.text
+        : item.type === 'arrow'
+          ? (item.label ?? '箭头')
+          : item.type === 'stamp'
+            ? item.label
+            : item.type === 'pen'
+              ? '画笔（' + item.points.length + ' 点）'
+              : '矩形批注';
+    linked.push({
+      itemId: item.id,
+      itemType: item.type,
+      targetNodeId,
+      distancePx: Math.round(distancePx * 100) / 100,
+      summary: summary.slice(0, 300),
+    });
+  }
+  return linked;
+}
+
+function serializeItem(store: SvgCanvasFiles, canvasId: string, item: SvgCanvasItem, raw: boolean) {
+  if (item.type === 'image') return store.canvasImageInfo(canvasId, item);
+  if (item.type !== 'pen' || raw) return item;
+  const { points: _points, ...fields } = item;
+  return { ...fields, ...penSummary(item) };
+}
+
+function readPluginFolder(dir: string): Record<string, string> {
+  const root = path.resolve(dir);
+  if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new SvgStoreError('本地插件目录不存在。', 404, 'NOT_FOUND');
+  }
+  const files: Record<string, string> = Object.create(null);
+  let size = 0;
+  let count = 0;
+  const visit = (directory: string, prefix: string, depth: number) => {
+    if (depth > 16) return;
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const file = path.join(directory, entry.name);
+      const relative = prefix + entry.name;
+      if (entry.isDirectory()) visit(file, relative + '/', depth + 1);
+      if (!entry.isFile() || !validatePluginRelPath(relative)) continue;
+      size += fs.statSync(file).size;
+      if (++count > 256 || size > MAX_SVG_CANVAS_PLUGIN_BYTES) {
+        throw new SvgStoreError('插件文件数超过 256 或总大小超过 2 MiB。', 413, 'STORAGE_LIMIT');
+      }
+      files[relative] = fs.readFileSync(file, 'utf8');
+    }
+  };
+  visit(root, '', 0);
+  return files;
+}
+
+function validationProfile(raw?: string): SvgValidationProfile | undefined {
+  if (!raw) return undefined;
+  const profile = SVG_VALIDATION_PROFILES.find((entry) => entry === raw);
+  if (!profile)
+    throw new SvgStoreError(
+      '--profile 必须为 static、layered、rigged 或 animated。',
+      400,
+      'INVALID_ARGS'
+    );
+  return profile;
+}
+
+async function checkProfile(content: string, info: ParsedSvgInfo, profile: SvgValidationProfile) {
+  const deliveryReadiness = svgDeliveryReadiness(info, false);
+  const extra = svgProfileIssues(info, profile, deliveryReadiness);
+  if (profile === 'animated' && !extra.length && info.qa.errorCount === 0) {
+    const motionPixelDiffRatio = await verifySvgMotion(content, info);
+    deliveryReadiness.motionPixelDiffRatio = motionPixelDiffRatio;
+    deliveryReadiness.motionVerified = motionPixelDiffRatio >= 0.0005;
+    if (!deliveryReadiness.motionVerified) {
+      extra.push({
+        level: 'error',
+        code: 'DEAD_ANIMATION_ZERO_MOTION',
+        message: '动画采样帧的像素变化不足，请检查动画选择器、时间轴或实际运动范围。',
+      });
+    }
+  }
+  const errors = info.qa.errorCount + extra.length;
+  const qa = {
+    ...info.qa,
+    status: errors ? ('fail' as const) : info.qa.status,
+    errorCount: errors,
+    issues: [...info.qa.issues, ...extra],
+  };
+  return {
+    deliveryReadiness,
+    qa,
+    code: extra[0]?.code ?? info.qa.issues.find((issue) => issue.level === 'error')?.code,
+  };
+}
+
+function parseRegion(raw?: string): SvgWorldRect | undefined {
+  if (!raw) return undefined;
+  const fields = raw.split(',').map((entry) => entry.trim());
+  const [x, y, width, height] = fields.map(Number);
+  if (
+    fields.length !== 4 ||
+    fields.some((entry) => !entry) ||
+    ![x, y, width, height, x + width, y + height].every(Number.isFinite) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    throw new SvgStoreError(
+      '--region 需要有限的 x,y,width,height，宽高必须大于零。',
+      400,
+      'INVALID_ARGS'
+    );
+  }
+  return { x, y, width, height };
+}
+
+function intersects(a: SvgWorldRect, b: SvgWorldRect): boolean {
+  return (
+    a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height
+  );
+}
+
+function inspectPage(
+  doc: SvgCanvasDocument,
+  frameId?: string,
+  region?: SvgWorldRect,
+  limit = 100,
+  cursor?: string,
+  rawItems = false
+) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw new SvgStoreError('--limit 必须为 1 至 100 的整数。', 400, 'INVALID_ARGS');
+  }
+  const filterSig = createHash('sha256')
+    .update(JSON.stringify({ canvasId: doc.id, frameId, region, limit, rawItems }))
+    .digest('base64url');
+  let offset = 0;
+  if (cursor) {
+    const invalid = () =>
+      new SvgStoreError('--cursor 无效，请从下一页游标继续。', 400, 'INVALID_CURSOR');
+    if (cursor.length > 1024 || !/^[a-zA-Z0-9_-]+$/.test(cursor)) throw invalid();
+    const decoded = Buffer.from(cursor, 'base64url');
+    if (decoded.toString('base64url') !== cursor) throw invalid();
+    let data: Record<string, unknown>;
+    try {
+      data = record(JSON.parse(decoded.toString('utf8')));
+    } catch {
+      throw invalid();
+    }
+    if (
+      !Number.isSafeInteger(data.offset) ||
+      (data.offset as number) < 0 ||
+      !Number.isSafeInteger(data.revision) ||
+      typeof data.filterSig !== 'string'
+    )
+      throw invalid();
+    if (data.revision !== doc.revision || data.filterSig !== filterSig) {
+      throw new SvgStoreError(
+        '画布版本或过滤条件已变更，请从第一页重新检查。',
+        409,
+        'STALE_CURSOR',
+        { currentRevision: doc.revision }
+      );
+    }
+    offset = data.offset as number;
+  }
+  const frame = frameId
+    ? doc.items?.find((item) => item.type === 'frame' && item.id === frameId)
+    : undefined;
+  if (frameId && !frame) throw new SvgStoreError('指定分区不存在。', 404, 'FRAME_NOT_FOUND');
+  const match = (item: SvgWorldRect & { id: string }) =>
+    (!frame || (item.id !== frame.id && intersects(item, frame))) &&
+    (!region || intersects(item, region));
+  const nodes = doc.nodes.filter(match);
+  const items = (doc.items ?? []).filter(match);
+  const size = nodes.length + items.length;
+  if (offset > size) throw new SvgStoreError('--cursor 的偏移量无效。', 400, 'INVALID_CURSOR');
+  const end = offset + limit;
+  const truncated = end < size;
+  return {
+    nodes: nodes.slice(offset, end),
+    items: items.slice(Math.max(0, offset - nodes.length), Math.max(0, end - nodes.length)),
+    truncated,
+    nextCursor: truncated
+      ? Buffer.from(JSON.stringify({ offset: end, revision: doc.revision, filterSig })).toString(
+          'base64url'
+        )
+      : null,
+  };
+}
+
+function endpointSummary(item: SvgArtboardNode | SvgCanvasItem) {
+  const title =
+    'title' in item
+      ? item.title
+      : item.type === 'image'
+        ? item.name
+        : item.type === 'sandbox'
+          ? item.spec.title
+          : 'text' in item
+            ? item.text
+            : 'label' in item
+              ? item.label
+              : undefined;
+  return { id: item.id, kind: item.type, title: title?.slice(0, 120) || item.id };
+}
+
+function inspectNodeEdges(doc: SvgCanvasDocument, nodeId: string) {
+  const peers = new Map(
+    [...doc.nodes, ...(doc.items ?? [])].map((item) => [item.id, endpointSummary(item)])
+  );
+  const edges = doc.edges ?? [];
+  return {
+    upstreamEdges: edges
+      .filter((edge) => edge.toId === nodeId)
+      .map((edge) => ({ ...edge, peer: peers.get(edge.fromId) })),
+    downstreamEdges: edges
+      .filter((edge) => edge.fromId === nodeId)
+      .map((edge) => ({ ...edge, peer: peers.get(edge.toId) })),
+  };
+}
+
+export async function runSvgCli(
+  action: string | undefined,
+  options: Record<string, string | boolean>,
+  positionals: string[] = []
+): Promise<void> {
+  const print = (value: unknown) =>
+    process.stdout.write(JSON.stringify(value, null, options.json ? undefined : 2) + '\n');
+  const str = (key: string) => {
+    const value = options[key];
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  };
+  const requireOption = (key: string) => {
+    const value = str(key);
+    if (!value)
+      throw new SvgStoreError('缺少 --' + key.replace(/_/g, '-') + ' 参数。', 400, 'INVALID_ARGS');
+    return value;
+  };
+  const num = (key: string) => {
+    const raw = str(key);
+    if (raw === undefined) return undefined;
+    const value = Number(raw);
+    if (!Number.isFinite(value))
+      throw new SvgStoreError(
+        '--' + key.replace(/_/g, '-') + ' 必须为有效数字。',
+        400,
+        'INVALID_ARGS'
+      );
+    return value;
+  };
+  const targetDir = str('target_dir');
+  const standalone = options.standalone === true;
+  const cliScope = targetDir ? '--target-dir ' + JSON.stringify(targetDir) : '--standalone';
+  const requestedId = str('canvas_id');
+
+  try {
+    const operation = positionals[0];
+    const name = operation ? action + ' ' + operation : (action ?? 'help');
+    if (
+      positionals.length &&
+      (!['plugin', 'image'].includes(action ?? '') || positionals.length > 1)
+    ) {
+      throw new SvgStoreError(
+        'svg 命令使用命名参数，例如 --target-dir、--file。',
+        400,
+        'INVALID_ARGS'
+      );
+    }
+    if (name === 'help' || name === 'capabilities' || options.help === true) {
+      const base = {
+        ok: true,
+        commands: Object.keys(commands),
+        usage: Object.values(commandContracts).map(({ usage }) => usage),
+      };
+      print(
+        name === 'capabilities'
+          ? { ...base, ...capabilities }
+          : { ...base, guides: getCanvasGuideSummaries() }
+      );
+      return;
+    }
+    if (!Object.prototype.hasOwnProperty.call(commands, name)) {
+      throw new SvgStoreError(
+        '未知 svg 子命令：' + name + '。请查看 svg capabilities。',
+        400,
+        'UNKNOWN_ACTION'
+      );
+    }
+    if (action === 'guides') {
+      const id = str('id');
+      const guide = id ? getCanvasGuideDocById(id) : undefined;
+      if (id && !guide) throw new SvgStoreError('未找到内置指南：' + id, 404, 'NOT_FOUND');
+      print(guide ? { ok: true, guide } : { ok: true, guides: getCanvasGuideDocs() });
+      return;
+    }
+    if (action === 'validate') {
+      const file = requireOption('file');
+      const content = readText(file, MAX_SVG_BYTES);
+      const info = inspectSvgContent(content, readSpec(str('spec'), file));
+      const profile = validationProfile(str('profile'));
+      const checked = profile ? await checkProfile(content, info, profile) : undefined;
+      const qa = checked?.qa ?? info.qa;
+      const deliveryReadiness = checked?.deliveryReadiness ?? svgDeliveryReadiness(info, false);
+      const {
+        inferredSpec: _inferred,
+        displayWidth: _width,
+        displayHeight: _height,
+        ...result
+      } = info;
+      print({
+        ok: qa.status !== 'fail',
+        file: path.basename(file),
+        ...result,
+        qa,
+        deliveryReadiness,
+        ...(profile ? { profile } : {}),
+        ...(checked?.code ? { code: checked.code } : {}),
+        layerCount: info.layers.length,
+        ...feedback(info),
+        linkedAnnotations: [],
+      });
+      if (qa.status === 'fail') process.exitCode = 1;
+      return;
+    }
+
+    const renderFile = action === 'render' ? str('file') : undefined;
+    if (renderFile && (targetDir || standalone || requestedId || str('node_id'))) {
+      throw new SvgStoreError(
+        'render 只接受 --file 或画布节点其中一种来源。',
+        400,
+        'CONFLICTING_SCOPE'
+      );
+    }
+    if (action === 'render') {
+      const out = requireOption('out');
+      let content: string;
+      let spec: SvgAssetSpec | undefined;
+      if (renderFile) {
+        if (path.resolve(renderFile) === path.resolve(out)) {
+          throw new SvgStoreError('PNG 输出路径必须与源 SVG 路径不同。', 400, 'INVALID_ARGS');
+        }
+        content = readText(renderFile, MAX_SVG_BYTES);
+        spec = readSpec(str('spec'), renderFile);
+      } else {
+        if (options.spec)
+          throw new SvgStoreError('画布节点使用已保存的控件配置。', 400, 'INVALID_ARGS');
+        const store = createStore(targetDir, standalone);
+        const id = requestedId ?? (await missingCanvas(store));
+        const nodeId = requireOption('node_id');
+        const snapshot = await store.inspectNodeSnapshot(id, nodeId);
+        spec = snapshot.node.spec;
+        content = snapshot.content.toString('utf8');
+      }
+      print(
+        await renderSvgSnapshot(content, {
+          out,
+          spec,
+          zoom: num('zoom'),
+          width: num('width'),
+          height: num('height'),
+          set: str('set'),
+          timeMs: num('time_ms'),
+          strip: num('strip'),
+          durationMs: num('duration_ms'),
+          transparent: options.transparent === true,
+          background: str('background') as SvgRenderOptions['background'],
+        })
+      );
+      return;
+    }
+
+    const store = createStore(targetDir, standalone);
+    const expectedRevision = num('expected_revision');
+    if (
+      expectedRevision !== undefined &&
+      (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
+    ) {
+      throw new SvgStoreError('--expected-revision 必须为正整数。', 400, 'INVALID_ARGS');
+    }
+    const requireNewRevision = () => {
+      if (expectedRevision !== undefined && expectedRevision !== 1) {
+        throw new SvgStoreError('新画布的初始版本为 1。', 409, 'REVISION_CONFLICT');
+      }
+    };
+    const storage = store.storageHint();
+    const mode = store.mode;
+    if (action === 'list') {
+      print({
+        ok: true,
+        mode,
+        storage,
+        canvases: await store.list(),
+        activeCanvasId: store.activeCanvasId() ?? null,
+      });
+      return;
+    }
+    if (action === 'create') {
+      requireNewRevision();
+      print({ ok: true, mode, storage, canvas: await store.create(str('title')) });
+      return;
+    }
+    const resolveReadCanvas = async () => {
+      if (requestedId) return requestedId;
+      const candidates = await store.list();
+      if (candidates.length === 0 && action === 'inspect') return undefined;
+      if (candidates.length === 1) return candidates[0].id;
+      return missingCanvas(store, candidates);
+    };
+    if (action === 'selection') {
+      const id = (await resolveReadCanvas())!;
+      const { document: doc, selection } = await store.inspectSelectionSnapshot(id);
+      const selectedNodes = doc.nodes.filter((entry) =>
+        selection?.selectedNodeIds.includes(entry.id)
+      );
+      const selectedItems = (doc.items ?? [])
+        .filter((entry) => selection?.selectedItemIds.includes(entry.id))
+        .map((entry) => serializeItem(store, id, entry, false));
+      const selectedFrame =
+        doc.items?.find(
+          (entry) => entry.type === 'frame' && entry.id === selection?.selectedFrameId
+        ) ?? null;
+      print({
+        ok: true,
+        canvasId: id,
+        revision: doc.revision,
+        selection,
+        selectedNodes,
+        selectedItems,
+        selectedFrame,
+      });
+      return;
+    }
+    if (action === 'inspect') {
+      const id = await resolveReadCanvas();
+      if (!id) {
+        print({
+          ok: true,
+          mode,
+          storage,
+          canvas: null,
+          ...feedback({}),
+          linkedAnnotations: [],
+          truncated: false,
+          nextCursor: null,
+        });
+        return;
+      }
+      const doc = await store.get(id);
+      const idFilter = str('node_id');
+      const filtered = doc.nodes.find((entry) => entry.id === idFilter);
+      if (idFilter && !filtered) throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
+      const rawItems = options.raw_items === true || options.raw_items === 'true';
+      if (
+        idFilter &&
+        ['frame_id', 'region', 'limit', 'cursor'].some((key) => options[key] !== undefined)
+      ) {
+        throw new SvgStoreError('--node-id 不与区域过滤或分页参数一起使用。', 400, 'INVALID_ARGS');
+      }
+      const page = filtered
+        ? { nodes: [filtered], items: doc.items ?? [], truncated: false, nextCursor: null }
+        : inspectPage(
+            doc,
+            str('frame_id'),
+            parseRegion(str('region')),
+            num('limit'),
+            str('cursor'),
+            rawItems
+          );
+      const selected = filtered ?? (page.nodes.length === 1 ? page.nodes[0] : undefined);
+      const nodes = page.nodes.map((entry) => ({
+        ...entry,
+        ...feedback(entry, doc, cliScope),
+        deliveryReadiness: svgDeliveryReadiness(entry, true),
+      }));
+      const summary = feedback(selected ?? {}, doc, cliScope);
+      if (!selected) {
+        summary.uncontrolledWarnings = [
+          ...new Set(nodes.flatMap((entry) => entry.uncontrolledWarnings)),
+        ];
+        summary.nextSteps = [
+          ...new Set([...summary.nextSteps, ...nodes.flatMap((entry) => entry.nextSteps)]),
+        ];
+      }
+      const ids = new Set([...page.nodes, ...page.items].map((entry) => entry.id));
+      print({
+        ok: true,
+        mode,
+        storage,
+        canvasId: id,
+        revision: doc.revision,
+        guides: getCanvasGuideSummaries(),
+        canvas: {
+          ...doc,
+          nodes,
+          ...(doc.items
+            ? { items: page.items.map((entry) => serializeItem(store, id, entry, rawItems)) }
+            : {}),
+          ...(doc.edges
+            ? { edges: doc.edges.filter((edge) => ids.has(edge.fromId) || ids.has(edge.toId)) }
+            : {}),
+        },
+        ...summary,
+        ...(selected ? { deliveryReadiness: svgDeliveryReadiness(selected, true) } : {}),
+        ...(filtered ? inspectNodeEdges(doc, filtered.id) : {}),
+        ...(filtered ? { node: nodes[0] } : {}),
+        truncated: page.truncated,
+        nextCursor: page.nextCursor,
+        linkedAnnotations: linkedAnnotations(doc).filter((entry) => ids.has(entry.targetNodeId)),
+      });
+      return;
+    }
+
+    const position = () => ({ x: num('x'), y: num('y') });
+    const size = () => ({ width: num('width'), height: num('height') });
+    const profile = validationProfile(str('profile'));
+    let readiness: SvgDeliveryReadiness | undefined;
+    let checkedHash: string | undefined;
+    let checkedSpec: string | undefined;
+    const preflight = profile
+      ? async (content: string, info: ParsedSvgInfo) => {
+          const spec = JSON.stringify(info.spec);
+          if (info.contentHash === checkedHash && spec === checkedSpec) return;
+          const checked = await checkProfile(content, info, profile);
+          if (checked.qa.status === 'fail') {
+            throw new SvgStoreError(
+              'SVG 未通过 ' + profile + ' 档位检查。',
+              400,
+              checked.code ?? 'PROFILE_VALIDATION_FAILED',
+              { profile, qa: checked.qa, deliveryReadiness: checked.deliveryReadiness }
+            );
+          }
+          readiness = checked.deliveryReadiness;
+          checkedHash = info.contentHash;
+          checkedSpec = spec;
+        }
+      : undefined;
+    const printNode = ({
+      document,
+      node,
+    }: {
+      document: SvgCanvasDocument;
+      node: SvgArtboardNode;
+    }) =>
+      print({
+        ok: true,
+        mode,
+        canvasId: document.id,
+        revision: document.revision,
+        node,
+        ...feedback(node, document, cliScope),
+        deliveryReadiness: readiness
+          ? { ...readiness, mountedOnCanvas: true }
+          : svgDeliveryReadiness(node, true),
+        ...(profile ? { profile } : {}),
+        linkedAnnotations: linkedAnnotations(document).filter(
+          (entry) => entry.targetNodeId === node.id
+        ),
+      });
+
+    if (action === 'push') {
+      const file = requireOption('file');
+      const flag = options.create_canvas === true;
+      if (requestedId && flag)
+        throw new SvgStoreError('--canvas-id 和 --create-canvas 只能选一个。', 400, 'INVALID_ARGS');
+      if (!requestedId) {
+        const candidates = await store.list();
+        if (candidates.length || !flag) await missingCanvas(store, candidates);
+        requireNewRevision();
+      }
+      const assetPath = file.replace(/\\/g, '/');
+      const projectAsset =
+        mode === 'project' && !path.isAbsolute(file) && assetPath.startsWith('assets/');
+      const spec = readSpec(str('spec'), projectAsset ? undefined : file);
+      const content = projectAsset ? undefined : readText(file, MAX_SVG_BYTES);
+      if (!requestedId) {
+        const source =
+          content === undefined
+            ? store.readProjectSvgForImport(assetPath, spec)
+            : { content, spec };
+        const raw = source.spec as SvgAssetSpec | undefined;
+        const info = inspectSvgContent(source.content, raw);
+        await preflight?.(source.content, info);
+      }
+      const placement = {
+        ...position(),
+        ...size(),
+        groupId: str('group_id'),
+        title: str('title'),
+        spec,
+        expectedRevision,
+        preflight,
+      };
+      let id = requestedId;
+      if (!id) {
+        try {
+          id = (await store.create(undefined, true)).id;
+        } catch (error) {
+          if (error instanceof SvgStoreError && error.code === 'MISSING_CANVAS_ID')
+            await missingCanvas(store);
+          throw error;
+        }
+      }
+      printNode(
+        content === undefined
+          ? await store.importProjectSvg(id, { ...placement, assetPath })
+          : await store.importSvgContent(id, {
+              ...placement,
+              filename: path.basename(file),
+              content,
+            })
+      );
+      return;
+    }
+
+    const id =
+      requestedId ??
+      (action === 'patch-layer'
+        ? ((await resolveReadCanvas()) ?? (await missingCanvas(store)))
+        : await missingCanvas(store));
+    if (action === 'link' || action === 'unlink') {
+      const edgeId = str('edge_id');
+      const fromId = str('from');
+      const toId = str('to');
+      const side = (value?: string) => {
+        const found = SVG_EDGE_SIDES.find((entry) => entry === value);
+        if (value && !found)
+          throw new SvgStoreError(
+            '连线方向必须为 left、right、top 或 bottom。',
+            400,
+            'INVALID_EDGE'
+          );
+        return found;
+      };
+      if (action === 'unlink' && edgeId && (fromId || toId)) {
+        throw new SvgStoreError('--edge-id 和 --from/--to 只能选一组。', 400, 'INVALID_ARGS');
+      }
+      const result =
+        action === 'link'
+          ? await store.link(
+              id,
+              {
+                fromId: requireOption('from'),
+                toId: requireOption('to'),
+                fromSide: side(str('from_side')),
+                toSide: side(str('to_side')),
+                label: str('label'),
+              },
+              expectedRevision
+            )
+          : await store.unlink(
+              id,
+              edgeId ? { edgeId } : { fromId: requireOption('from'), toId: requireOption('to') },
+              expectedRevision
+            );
+      print({ ok: true, canvasId: id, revision: result.document.revision, edge: result.edge });
+      return;
+    }
+    if (action === 'lock') {
+      printNode(
+        await store.updateArtboardSvg(id, requireOption('node_id'), {
+          locked: options.unlock !== true,
+          expectedRevision,
+          force: options.force === true,
+        })
+      );
+      return;
+    }
+    if (action === 'patch-layer') {
+      const pivotRaw = str('pivot');
+      const pivot = pivotRaw
+        ?.trim()
+        .split(/[\s,]+/)
+        .map(Number) as [number, number] | undefined;
+      const replacement = str('replace_file');
+      const label = typeof options.label === 'string' ? options.label : undefined;
+      const transform = typeof options.transform === 'string' ? options.transform : undefined;
+      const display = str('display') as 'none' | 'inline' | 'clear' | undefined;
+      const clearPivot = options.clear_pivot === true;
+      if (
+        label === undefined &&
+        transform === undefined &&
+        !display &&
+        !replacement &&
+        !clearPivot &&
+        !pivot
+      ) {
+        throw new SvgStoreError('请指定要修改的图层属性或替换文件。', 400, 'INVALID_ARGS');
+      }
+      const result = await store.patchArtboardLayer(id, requireOption('node_id'), {
+        layerId: requireOption('layer_id'),
+        label,
+        transform,
+        display,
+        clearPivot,
+        pivot,
+        replaceXml: replacement ? readText(replacement, MAX_SVG_BYTES) : undefined,
+        force: options.force === true,
+        expectedRevision,
+      });
+      print({
+        ok: true,
+        canvasId: id,
+        revision: result.document.revision,
+        node: result.node,
+        deliveryReadiness: svgDeliveryReadiness(result.node, true),
+        undoPath: result.undoPath,
+      });
+      return;
+    }
+    if (action === 'update') {
+      const nodeId = requireOption('node_id');
+      const file = str('file');
+      const specPath = str('spec');
+      const title = str('title');
+      const clearSpec = options.clear_spec === true;
+      if (specPath && clearSpec)
+        throw new SvgStoreError('--spec 与 --clear-spec 只能选一个。', 400, 'INVALID_ARGS');
+      if (!file && !specPath && !title && !clearSpec)
+        throw new SvgStoreError(
+          'update 需要 --file、--spec、--clear-spec 或 --title。',
+          400,
+          'INVALID_ARGS'
+        );
+      const spec = clearSpec ? null : readSpec(specPath, file);
+      printNode(
+        await store.updateArtboardSvg(id, nodeId, {
+          title,
+          content: file ? readText(file, MAX_SVG_BYTES) : undefined,
+          spec,
+          companionSpec: Boolean(spec && !specPath),
+          expectedRevision,
+          force: options.force === true,
+          preflight,
+        })
+      );
+      return;
+    }
+
+    if (action === 'delete') {
+      const nodeId = requireOption('node_id');
+      const doc = await store.deleteArtboard(id, nodeId, expectedRevision, options.force === true);
+      print({ ok: true, canvasId: id, nodeId, revision: doc.revision });
+      return;
+    }
+    if (action === 'duplicate') {
+      printNode(
+        await store.duplicateArtboard(id, requireOption('node_id'), {
+          ...position(),
+          title: str('title'),
+          groupId: str('group_id'),
+          expectedRevision,
+        })
+      );
+      return;
+    }
+    if (action === 'compose') {
+      const partsFile = requireOption('parts');
+      const raw = parseJson(readText(partsFile, 2 * 1024 * 1024), partsFile, 'INVALID_ASSEMBLY');
+      const fields = Array.isArray(raw) ? { parts: raw } : record(raw);
+      const config = {
+        width: num('width') ?? (typeof fields.width === 'number' ? fields.width : undefined),
+        height: num('height') ?? (typeof fields.height === 'number' ? fields.height : undefined),
+        title: str('title') ?? (typeof fields.title === 'string' ? fields.title : undefined),
+        parts: fields.parts,
+        groups: fields.groups,
+        spec: readSpec(str('spec')),
+        expectedRevision,
+        force: options.force === true,
+      };
+      const idOfNode = str('node_id');
+      printNode(
+        idOfNode
+          ? await store.updateAssemblyArtboard(id, idOfNode, config)
+          : await store.createAssemblyArtboard(id, { ...config, ...position() })
+      );
+      return;
+    }
+    if (action === 'deliver') {
+      const result = await store.deliverArtboard(id, requireOption('node_id'), {
+        targetPath: str('to'),
+        overwrite: options.overwrite === true,
+        expectedRevision,
+      });
+      print({
+        ok: true,
+        canvasId: id,
+        revision: result.document.revision,
+        assetPath: result.assetPath,
+        node: result.node,
+      });
+      return;
+    }
+    if (action === 'plugin') {
+      if (operation === 'list') {
+        print({ ok: true, canvasId: id, plugins: await store.listPlugins(id) });
+        return;
+      }
+      if (operation === 'remove') {
+        const pluginId = requireOption('plugin_id');
+        await store.deletePlugin(id, pluginId, expectedRevision);
+        print({ ok: true, canvasId: id, pluginId, revision: (await store.get(id)).revision });
+        return;
+      }
+      const directory = requireOption('dir');
+      const fallback = path.basename(path.resolve(directory));
+      const pluginId =
+        str('plugin_id') ??
+        (fallback
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^[^a-z0-9]+|[-_]+$/g, '')
+          .slice(0, 48) ||
+          'canvas-plugin');
+      const bindStage =
+        options.bind_stage === true
+          ? { id: str('stage_id'), title: str('stage_title') }
+          : undefined;
+      const plugin = await store.savePlugin(
+        id,
+        {
+          id: pluginId,
+          name: str('name') ?? fallback,
+          entry: str('entry') ?? 'index.html',
+          files: readPluginFolder(directory),
+        },
+        { expectedRevision, bindStage }
+      );
+      const doc = await store.get(id);
+      const stage = bindStage
+        ? doc.items?.find(
+            (item) =>
+              item.type === 'sandbox' &&
+              (bindStage.id ? item.id === bindStage.id : item.spec.pluginId === pluginId)
+          )
+        : undefined;
+      print({
+        ok: true,
+        canvasId: id,
+        revision: doc.revision,
+        plugin,
+        ...(stage ? { stage } : {}),
+      });
+      return;
+    }
+    if (action === 'image') {
+      if (operation === 'list') {
+        const doc = await store.get(id);
+        const images = (doc.items ?? []).flatMap((item) =>
+          item.type === 'image' ? [store.canvasImageInfo(id, item)] : []
+        );
+        print({ ok: true, canvasId: id, revision: doc.revision, images });
+        return;
+      }
+      const result = await store.addCanvasImage(id, path.resolve(requireOption('file')), {
+        ...position(),
+        name: str('name'),
+        expectedRevision,
+      });
+      print({ ok: true, canvasId: id, revision: result.document.revision, image: result.image });
+      return;
+    }
+
+    const doc = await store.get(id);
+    if (expectedRevision !== undefined && expectedRevision !== doc.revision) {
+      throw new SvgStoreError('画布版本已变化，请刷新后再保存。', 409, 'REVISION_CONFLICT', {
+        canvasId: id,
+        revision: doc.revision,
+        expectedRevision,
+      });
+    }
+    const save = (patch: Pick<SvgCanvasDocument, 'nodes' | 'items' | 'groups'>) =>
+      store.save(id, { revision: doc.revision, ...patch });
+    if (action === 'stage') {
+      const stageId = str('stage_id');
+      const exportPath = str('export');
+      const config = str('config');
+      if (config && exportPath)
+        throw new SvgStoreError('--config 与 --export 只能选一个。', 400, 'INVALID_ARGS');
+      const stages = (doc.items ?? []).filter(
+        (item): item is SvgSandboxItem => item.type === 'sandbox'
+      );
+      const stage = stageId ? stages.find((item) => item.id === stageId) : undefined;
+      if (exportPath) {
+        const selected = stage ?? (!stageId && stages.length === 1 ? stages[0] : undefined);
+        if (!selected)
+          throw new SvgStoreError('请用 --stage-id 指定要导出的舞台。', 400, 'INVALID_ARGS', {
+            stages: stages.map(({ id, spec }) => ({ id, title: spec.title })),
+          });
+        const out = path.resolve(exportPath);
+        fs.mkdirSync(path.dirname(out), { recursive: true });
+        fs.writeFileSync(out, JSON.stringify(selected.spec, null, 2) + '\n', 'utf8');
+        print({
+          ok: true,
+          canvasId: id,
+          stageId: selected.id,
+          exportedTo: out,
+          spec: selected.spec,
+        });
+        return;
+      }
+      if (
+        stageId &&
+        (!/^[a-zA-Z0-9_-]{4,64}$/.test(stageId) ||
+          (!stage && doc.items?.some((item) => item.id === stageId)))
+      ) {
+        throw new SvgStoreError('舞台 ID 无效或已被使用。', 400, 'INVALID_ID');
+      }
+      const input = config
+        ? record(parseJson(readText(config, 256 * 1024), config, 'INVALID_SANDBOX'))
+        : {};
+      const next: SvgSandboxItem = {
+        id: stageId ?? randomUUID(),
+        type: 'sandbox',
+        x:
+          num('x') ??
+          stage?.x ??
+          Math.max(0, ...doc.nodes.map((entry) => entry.x + entry.width)) + 80,
+        y: num('y') ?? stage?.y ?? 60,
+        width: num('width') ?? stage?.width ?? 620,
+        height: num('height') ?? stage?.height ?? 420,
+        ...(stage?.groupId ? { groupId: stage.groupId } : {}),
+        spec: normalizeSandboxSpec({
+          ...stage?.spec,
+          ...input,
+          ...(str('title') ? { title: str('title') } : {}),
+        }),
+      };
+      const items = stage
+        ? doc.items!.map((item) => (item.id === stage.id ? next : item))
+        : [...(doc.items ?? []), next];
+      const updated = await save({ nodes: doc.nodes, items, groups: doc.groups });
+      print({
+        ok: true,
+        canvasId: id,
+        revision: updated.revision,
+        stage: updated.items?.find((item) => item.id === next.id),
+      });
+      return;
+    }
+    if (action === 'group') {
+      const ids = new Set(
+        requireOption('ids')
+          .split(',')
+          .map((value) => value.trim())
+          .filter(Boolean)
+      );
+      const available = new Set([...doc.nodes, ...(doc.items ?? [])].map((item) => item.id));
+      if (ids.size < 2 || [...ids].some((item) => !available.has(item))) {
+        throw new SvgStoreError('打组需要当前画布中至少两个有效的对象 ID。', 400, 'INVALID_ARGS');
+      }
+      const group = {
+        id: randomUUID(),
+        name: str('name') ?? '分组 ' + ((doc.groups?.length ?? 0) + 1),
+      };
+      const attach = <T extends { id: string }>(item: T) =>
+        ids.has(item.id) ? { ...item, groupId: group.id } : item;
+      const updated = await save({
+        nodes: doc.nodes.map(attach),
+        items: doc.items?.map(attach),
+        groups: [...(doc.groups ?? []), group],
+      });
+      print({
+        ok: true,
+        canvasId: id,
+        revision: updated.revision,
+        group: { ...group, memberCount: ids.size },
+      });
+      return;
+    }
+    if (action === 'ungroup') {
+      const groupId = requireOption('group_id');
+      const groups = (doc.groups ?? []).filter((group) => group.id !== groupId);
+      const updated = await save({ nodes: doc.nodes, items: doc.items, groups });
+      print({ ok: true, canvasId: id, revision: updated.revision, removedGroupId: groupId });
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const code = error instanceof SvgStoreError ? error.code : 'ERROR';
+    print({
+      ok: false,
+      code,
+      error: message,
+      ...(error instanceof SvgStoreError ? error.details : {}),
+    });
+    process.exitCode = 1;
+  }
+}

@@ -56,6 +56,7 @@ export function getConsoleHtml(): string {
         <span class="nav-group-label">创作台</span>
         <button data-page="canvas" data-nav-icon="layers" title="自由画布"><span class="nav-label">自由画布</span></button>
         <button data-page="ui-editor" data-nav-icon="layoutTemplate" title="UI 编辑器"><span class="nav-label">UI 编辑器</span></button>
+        <button data-page="svg-editor" data-nav-icon="penTool" title="SVG 编辑器"><span class="nav-label">SVG 编辑器</span></button>
         <span id="plugin-tabs" class="plugin-tabs"></span>
       </div>
       <div class="nav-group">
@@ -98,6 +99,7 @@ export function getConsoleHtml(): string {
       <section id="plugin-views" aria-label="插件工作区" hidden></section>
       <section id="canvas-views" aria-label="自由画布" hidden></section>
       <section id="ui-editor-view" aria-label="UI 编辑器" hidden></section>
+      <section id="svg-editor-view" aria-label="SVG 编辑器" hidden></section>
     </div>
     <div id="announcement" role="status" aria-live="polite" class="context" hidden></div>
     <footer><div class="footer-start"><span id="version">Maker 本地服务</span>
