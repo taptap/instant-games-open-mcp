@@ -543,6 +543,7 @@ function analyzeStructure(
   qa: SvgQaSummary;
   inferredSpec?: SvgAssetSpec;
   hiddenLayers: SvgLayerSummary[];
+  hasArtwork: boolean;
 } {
   const { root } = document;
   const elements = document.elements.filter((element) => isSvgElement(element, root));
@@ -592,7 +593,8 @@ function analyzeStructure(
     pushIssue({
       level: 'warn',
       code: 'MAIN_THREAD_CSS_ANIMATION',
-      message: '检测到 @property 或 :has()，建议用可合成的 transform/opacity 动画。',
+      message:
+        '语法扫描检测到 @property 或 :has()，建议先实测流畅度与兼容性，有需要时再改用可合成的 transform/opacity 动画或声明式控件。',
     });
   }
   const complexFilter = elements.some(
@@ -679,11 +681,17 @@ function analyzeStructure(
     finish(group.bounds.rectangle(), group.transform, group.layer);
   };
   let ignoredUntil = -1;
+  let artworkIgnoredUntil = -1;
+  let hasArtwork = false;
   for (const element of elements) {
     if (element.start < ignoredUntil) continue;
     while (groupStack.length && groupStack[groupStack.length - 1].end <= element.start)
       finishGroup();
     const tag = element.localName;
+    if (!hasArtwork && element.start >= artworkIgnoredUntil) {
+      if (NON_RENDERABLE_SVG_TAGS.has(tag.toLowerCase())) artworkIgnoredUntil = element.end;
+      else hasArtwork = GEOMETRY_TAGS.has(tag) || tag === 'use';
+    }
     if (tag === 'defs' || tag === 'style' || isMakerMetadataElement(element, root)) {
       ignoredUntil = element.end;
       continue;
@@ -832,6 +840,7 @@ function analyzeStructure(
 
   return {
     layers,
+    hasArtwork,
     hiddenLayers: controlLayers.filter((layer) => layer.initialHidden),
     capabilities,
     qa,
@@ -840,6 +849,7 @@ function analyzeStructure(
 }
 
 interface SvgStructure extends ParsedSvgInfo {
+  hasArtwork: boolean;
   hiddenLayers: SvgLayerSummary[];
   readonly inlineSpec?: SvgAssetSpec;
 }
@@ -1457,19 +1467,20 @@ export function applySvgSpec(
       if (leaf) shownIds.add(leaf);
     }
   };
-  if (deliberate) {
-    for (const control of spec?.controls ?? []) {
-      if (control.type === 'select') {
-        for (const option of control.options) {
-          for (const id of option.showIds ?? []) recordShown(id);
-        }
-      } else {
-        for (const binding of control.bindings ?? []) {
-          if (binding.kind === 'visibility') {
-            for (const id of binding.targetIds) recordShown(id);
-          } else if (binding.kind === 'affine-clip' && binding.crossfadeTargetGroup) {
-            recordShown(binding.crossfadeTargetGroup);
-          }
+  const reachabilitySpec = deliberate || spec === inferredSpec ? spec : undefined;
+  for (const control of reachabilitySpec?.controls ?? []) {
+    // Generic fallback toggles do not establish that a preset exposes this state.
+    if (!deliberate && control.group === '隐藏层快切') continue;
+    if (control.type === 'select') {
+      for (const option of control.options) {
+        for (const id of option.showIds ?? []) recordShown(id);
+      }
+    } else {
+      for (const binding of control.bindings ?? []) {
+        if (binding.kind === 'visibility') {
+          for (const id of binding.targetIds) recordShown(id);
+        } else if (binding.kind === 'affine-clip' && binding.crossfadeTargetGroup) {
+          recordShown(binding.crossfadeTargetGroup);
         }
       }
     }
@@ -1479,7 +1490,8 @@ export function applySvgSpec(
     issues.push({
       level: 'warn',
       code: 'ANIMATED_SVG_NO_TIMELINE',
-      message: '检测到 SVG 动画，请通过显式或内联 spec 声明 timeline.segments。',
+      message:
+        '检测到 SVG 动画，尚未声明原生命名分段 timeline.segments（毫秒制 startMs/endMs）。如需按段验收可补充，并注意避免与已有自定义播放控件冲突。',
     });
   }
   const hidden = structure.hiddenLayers.filter((layer) => !shownIds.has(layer.id));

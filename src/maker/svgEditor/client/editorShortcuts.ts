@@ -1,6 +1,7 @@
 import {
   canvas,
   canvasMenu,
+  canvasSettingsPanel,
   composePanel,
   confirmBackdrop,
   contextMenuEl,
@@ -24,6 +25,8 @@ import {
 import { createBlankSvg, importImageFile, importLocalFile, setImportOpen } from './importExport.js';
 import { selectedIds, selectedNode, setSingleSelection, state } from './editorState.js';
 import { copySelected, duplicateSelected, pasteCanvasClipboard } from './clipboardActions.js';
+import { copySingleSelectionToSystemClipboard } from './systemClipboard.js';
+import { setCanvasSettingsOpen } from './canvasSettings.js';
 import {
   ensureCanvas,
   mergeServerCanvasResponse,
@@ -107,7 +110,11 @@ export function bindEditorShortcuts() {
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
-    if (selectedIds.size === 0) return;
+    if (selectedIds.size === 0 || window.getSelection()?.toString()) return;
+    if (copySingleSelectionToSystemClipboard()) {
+      event.preventDefault();
+      return;
+    }
     let tok = state.lastCanvasClipboardToken;
     if (!tok || Date.now() - state.lastCopyAt > 150) {
       state.inCopyEvent = true;
@@ -135,6 +142,16 @@ export function bindEditorShortcuts() {
       if (text.startsWith('__MAKER_SVG_CLIPBOARD__:') && state.doc) {
         event.preventDefault();
         void pasteCanvasClipboard(text);
+        return;
+      }
+      const svgFiles = Array.from(dt.files).filter(
+        (file) => file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)
+      );
+      if (svgFiles.length) {
+        event.preventDefault();
+        void (async () => {
+          for (const file of svgFiles) await importLocalFile(file);
+        })();
         return;
       }
       // 2. Pasted image blob (fresh screenshot / copied image from design tools, browser, explorer)
@@ -191,8 +208,8 @@ export function bindEditorShortcuts() {
       }
     }
 
-    // 4. Fallback internal canvas clipboard (when clipboardData is empty)
-    if (state.canvasClipboard && state.doc) {
+    // An unrelated clipboard value (such as a copied stage ID) must not paste an older object.
+    if (!dt?.types.length && state.canvasClipboard && state.doc) {
       event.preventDefault();
       void pasteCanvasClipboard();
     }
@@ -276,8 +293,9 @@ export function bindEditorShortcuts() {
         return;
       }
       if (key === 'c' && selectedIds.size > 0) {
+        if (window.getSelection()?.toString()) return;
         event.preventDefault();
-        copySelected();
+        if (!copySingleSelectionToSystemClipboard()) copySelected();
         return;
       }
       if (key === 'd' && selectedIds.size > 0) {
@@ -328,6 +346,7 @@ export function bindEditorShortcuts() {
       if (state.searchOpen) closeSearchPalette();
       else if (state.regionOverviewOpen) closeRegionOverview();
       else if (!contextMenuEl.hidden) closeContextMenu();
+      else if (!canvasSettingsPanel.hidden) setCanvasSettingsOpen(false);
       else if (!shortcutsPanel.hidden) setShortcutsOpen(false);
       else if (!canvasMenu.hidden) setCanvasMenuOpen(false);
       else if (!importPanel.hidden) setImportOpen(false);

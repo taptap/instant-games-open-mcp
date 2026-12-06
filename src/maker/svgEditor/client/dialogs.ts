@@ -4,10 +4,10 @@ import {
   confirmOkBtn,
   confirmTitle,
   specDocBackdrop,
+  specDocCategory,
   specDocCode,
   specDocCopyBtn,
   specDocDesc,
-  specDocPath,
   specDocReader,
   specDocTabs,
 } from './editorDom.js';
@@ -42,11 +42,20 @@ export function askConfirm(opts: {
 export interface SpecDocItem {
   id: string;
   fileName: string;
+  category?: string;
+  categoryLabel?: string;
   label: string;
   description: string;
   content: unknown;
   tokens?: unknown[];
 }
+
+const SPEC_DOC_CATEGORY_ORDER = ['tech', 'production', 'integration'] as const;
+const SPEC_DOC_CATEGORY_FALLBACK_LABELS: Record<string, string> = {
+  tech: '技术规范',
+  production: '资产制作',
+  integration: '合成与联调',
+};
 
 export function closeSpecDocModal() {
   specDocBackdrop.hidden = true;
@@ -64,25 +73,73 @@ export async function openSpecDocModal(preferredId?: string) {
     const renderModalBody = () => {
       if (!state.cachedSpecDocs || state.cachedSpecDocs.length === 0) return;
       specDocTabs.replaceChildren();
+      const grouped = new Map<string, { label: string; items: SpecDocItem[] }>();
       for (const entry of state.cachedSpecDocs) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'doc-tab';
-        b.setAttribute('aria-selected', String(state.activeSpecDocId === entry.id));
-        b.textContent = entry.label;
-        b.addEventListener('click', () => {
-          state.activeSpecDocId = entry.id;
-          renderModalBody();
-        });
-        specDocTabs.append(b);
+        const key = entry.category || 'other';
+        const groupLabel =
+          entry.categoryLabel || SPEC_DOC_CATEGORY_FALLBACK_LABELS[key] || '其他规范';
+        let bucket = grouped.get(key);
+        if (!bucket) {
+          bucket = { label: groupLabel, items: [] };
+          grouped.set(key, bucket);
+        }
+        bucket.items.push(entry);
+      }
+      const orderedKeys = [
+        ...SPEC_DOC_CATEGORY_ORDER.filter((key) => grouped.has(key)),
+        ...Array.from(grouped.keys()).filter(
+          (key) => !(SPEC_DOC_CATEGORY_ORDER as readonly string[]).includes(key)
+        ),
+      ];
+      const useGroups =
+        orderedKeys.length > 1 || (orderedKeys.length === 1 && orderedKeys[0] !== 'other');
+      for (const key of orderedKeys) {
+        const bucket = grouped.get(key)!;
+        const container = useGroups ? document.createElement('div') : specDocTabs;
+        if (useGroups) {
+          container.className = 'spec-doc-group';
+          container.setAttribute('role', 'group');
+          container.setAttribute('aria-label', bucket.label);
+          container.dataset.category = key;
+          const heading = document.createElement('div');
+          heading.className = 'spec-doc-group-title';
+          heading.textContent = bucket.label;
+          container.append(heading);
+        }
+        for (const entry of bucket.items) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'doc-tab';
+          b.setAttribute('role', 'tab');
+          b.setAttribute('aria-selected', String(state.activeSpecDocId === entry.id));
+          b.dataset.guideId = entry.id;
+          b.textContent = entry.label;
+          b.addEventListener('click', () => {
+            state.activeSpecDocId = entry.id;
+            renderModalBody();
+          });
+          container.append(b);
+        }
+        if (useGroups) specDocTabs.append(container);
       }
       const cur =
         state.cachedSpecDocs.find((d) => d.id === state.activeSpecDocId) || state.cachedSpecDocs[0];
+      if (specDocCategory) {
+        const curCatLabel =
+          cur.categoryLabel ||
+          (cur.category ? SPEC_DOC_CATEGORY_FALLBACK_LABELS[cur.category] : undefined);
+        if (curCatLabel) {
+          specDocCategory.textContent = curCatLabel;
+          specDocCategory.dataset.category = cur.category || 'other';
+          specDocCategory.hidden = false;
+        } else {
+          specDocCategory.textContent = '';
+          delete specDocCategory.dataset.category;
+          specDocCategory.hidden = true;
+        }
+      }
       specDocDesc.textContent = cur.description;
       const isMd = typeof cur.content === 'string';
-      specDocPath.textContent = isMd
-        ? `AI 读取：taptap-maker svg guides --id ${cur.id} · GET /guides`
-        : `规范文件名：assets/rigs/${cur.fileName}`;
       specDocCopyBtn.textContent = isMd ? '复制全文交给 AI' : '复制 JSON';
       specDocCode.value =
         typeof cur.content === 'string' ? cur.content : JSON.stringify(cur.content, null, 2);

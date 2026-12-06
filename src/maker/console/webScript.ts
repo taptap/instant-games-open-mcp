@@ -3660,6 +3660,7 @@ function renderSvgEditor() {
   const host = $('svg-editor-view');
   const activeKey = currentProject()?.valid ? selected : '';
   if (svgEditorFrame && svgEditorProject === activeKey) return;
+  svgEditorFrame?.contentDocument?.dispatchEvent(new Event('maker-svg-editor-detach'));
   const frame = node('iframe', undefined, 'canvas-frame');
   frame.title = 'SVG 编辑器';
   frame.referrerPolicy = 'origin';

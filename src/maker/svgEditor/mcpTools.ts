@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { identifyMakerProject } from '../server/identify.js';
 import { getMakerHome } from '../storage.js';
+import { svgEditorContext } from '../console/cli.js';
 import type { SvgAssetSpec } from './controls.js';
 import { SvgCanvasFiles } from './files.js';
 import {
   SVG_EDGE_SIDES,
+  SVG_REPAIR_PHASES,
   SvgStoreError,
   type SvgArtboardNode,
   type SvgCanvasDocument,
@@ -18,6 +20,7 @@ import { MAX_SVG_BYTES } from './svgInfo.js';
 export type MakerSvgCanvasAction =
   | 'capabilities'
   | 'list'
+  | 'context'
   | 'selection'
   | 'inspect'
   | 'patch_layer'
@@ -32,8 +35,10 @@ export const MAKER_SVG_CANVAS_TOOL = {
   name: 'maker_svg_canvas' as const,
   description:
     'Inspect, edit, link, lock, and render local Maker SVG Editor canvases without spawning shell CLI commands. ' +
-    'Supports read-only queries (capabilities, list, selection, inspect), PNG file export (render), and mutations (push, patch_layer, link, unlink, lock, delete). ' +
-    'Preconditions: call action="list" or action="selection" before mutating so canvas_id and node_id are explicit; pass target_dir pointing to a bound Maker project (.maker/svg-canvases) or omit target_dir for standalone storage (~/.taptap-maker/svg-canvases). ' +
+    'Use this tool for SVG Editor / SG Editor requests to draw, fix this artboard, or make a comparison version. Start with action="context" to verify the currently open canvas and live selection for the confirmed project or standalone scope. selection is the saved selection only. ' +
+    'Always pass the confirmed canvas_id on writes and the existing node_id for repair. Pass target_dir for a bound Maker project or omit it only for standalone storage. If context has no unique matching view, use a verified explicit canvas URL or ask when targets conflict. ' +
+    'Before creating a new SVG, push with generation="reserve", title and the confirmed canvas_id. Follow nextAction to fill the reserved node, or cancelAction if generation is cancelled or fails. Direct new SVG content requires a reservation (PLACEHOLDER_REQUIRED). Use source="import" only for an existing SVG, or pass its project assets/ path. Reserving a board starts no generation job. ' +
+    'Before replacing SVG content on an existing board, inspect it and push with repair="begin" and base_content_hash. An optional summary describes the repair on the board. Follow nextAction to complete on the same node, or failAction/cancelAction to keep the current art. Direct replacement returns REPAIR_BEGIN_REQUIRED. Title, lock and spec-only edits do not require a repair. Create a linked reservation using link_from only for explicit branching or comparison. ' +
     'Side effects & safety: push, patch_layer, link, unlink, lock, and delete modify local canvas files (pass optional expected_revision to enforce optimistic concurrency); locked artboards are rejected unless force=true or action="lock" with locked=false; action="render" writes a PNG file at out_path, refuses symlinks, and refuses overwriting existing files unless overwrite=true. ' +
     'Failure recovery: on REVISION_CONFLICT, re-read via action="inspect" and retry with the latest revision; on ARTBOARD_LOCKED, confirm with the user before unlocking or using force=true.',
   inputSchema: {
@@ -46,6 +51,7 @@ export const MAKER_SVG_CANVAS_TOOL = {
         enum: [
           'capabilities',
           'list',
+          'context',
           'selection',
           'inspect',
           'patch_layer',
@@ -108,6 +114,39 @@ export const MAKER_SVG_CANVAS_TOOL = {
         type: 'string',
         description: 'Artboard title (for push).',
       },
+      generation: {
+        type: 'string',
+        enum: ['reserve', 'complete', 'cancel'],
+        description:
+          'For push. Reserve without SVG or node_id before generating. Complete with node_id and SVG, or cancel with node_id only. Completing and cancelling require a pending, unlocked artboard.',
+      },
+      repair: {
+        type: 'string',
+        enum: SVG_REPAIR_PHASES,
+        description:
+          'Push to an existing board. Begin with base_content_hash and no SVG; complete with task_id and SVG; cancel or fail with task_id and no SVG. The old SVG remains visible until completion.',
+      },
+      task_id: {
+        type: 'string',
+        description:
+          'Task ID returned in node.repairTask.id when beginning the same artboard repair.',
+      },
+      base_content_hash: {
+        type: 'string',
+        description:
+          'SHA-256 from inspect. Required to begin a repair and to complete after incorporating a concurrent layer patch.',
+      },
+      summary: {
+        type: 'string',
+        description:
+          'Short visible description for repair begin or patch_layer (up to 80 characters).',
+      },
+      source: {
+        type: 'string',
+        enum: ['import'],
+        description:
+          'Only for importing existing SVG content into a new board. New generation must reserve first.',
+      },
       svg_content: {
         type: 'string',
         description: 'Inline SVG XML content (for push). Mutually exclusive with file_path.',
@@ -118,7 +157,8 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       spec: {
         type: 'object',
-        description: 'Optional declarative SvgAssetSpec JSON object (for push).',
+        description:
+          'Declarative SvgAssetSpec JSON for push. Default for same-artboard visibility, expressions, hair sway, gaze sliders, blinking and timeline clips. Review these in the native panel. Use compose for declarative groups and reserve iframe for an explicit request or a concrete runtime gap.',
       },
       x: { type: 'number', description: 'Optional world X coordinate (for push create).' },
       y: { type: 'number', description: 'Optional world Y coordinate (for push create).' },
@@ -251,6 +291,7 @@ export interface MakerSvgCanvasToolResult {
 const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
   capabilities: new Set(['action', 'target_dir']),
   list: new Set(['action', 'target_dir']),
+  context: new Set(['action', 'target_dir']),
   selection: new Set(['action', 'target_dir', 'canvas_id']),
   inspect: new Set([
     'action',
@@ -268,6 +309,7 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'canvas_id',
     'node_id',
     'layer_id',
+    'summary',
     'label',
     'pivot',
     'clear_pivot',
@@ -284,6 +326,12 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'canvas_id',
     'node_id',
     'title',
+    'generation',
+    'repair',
+    'task_id',
+    'base_content_hash',
+    'summary',
+    'source',
     'svg_content',
     'file_path',
     'x',
@@ -520,6 +568,7 @@ export async function handleMakerSvgCanvasTool(
     const action = requireString(rawArgs, 'action');
     const store = createStore(rawArgs);
     const meta = { mode: store.mode, storage: store.storageHint() };
+    const scope = store.projectRoot ? { target_dir: store.projectRoot } : {};
 
     if (action === 'capabilities') {
       return {
@@ -529,6 +578,7 @@ export async function handleMakerSvgCanvasTool(
         actions: [
           'capabilities',
           'list',
+          'context',
           'selection',
           'inspect',
           'patch_layer',
@@ -543,10 +593,32 @@ export async function handleMakerSvgCanvasTool(
           optimisticConcurrency: true,
           lockProtection: true,
           atomicLinkFromOnPush: true,
+          generationPlaceholder: ['reserve', 'complete', 'cancel'],
+          liveCanvasContext: true,
+          artboardRepair: SVG_REPAIR_PHASES,
+          requiresGenerationReservation: true,
+          requiresRepairForContentReplacement: true,
+          existingSvgImport: 'source="import" or an existing project assets/ SVG path',
+          workflowReceipts: ['nextAction', 'failAction', 'cancelAction'],
+          repairSummaryMaxLength: 80,
           regionInspect: ['frame_id', 'viewport', 'selected_only'],
           multiHopAssemblyPropagation: true,
           stageBindingIsolation: true,
           renderExclusiveCreateByDefault: true,
+        },
+        specContract: {
+          defaultReview:
+            'Use the same node and native review panel for expressions, light motion and timeline clips. Prefer svg compose for declarative groups. Use iframe for explicit requests or a specific unmet runtime requirement.',
+          maxControls: 48,
+          timelineUnits: 'ms',
+          timelineExample: {
+            fps: 60,
+            durationMs: 1000,
+            defaultSegmentId: 'idle',
+            segments: [{ id: 'idle', label: 'Idle', startMs: 0, endMs: 1000, loop: true }],
+          } satisfies NonNullable<SvgAssetSpec['timeline']>,
+          projectScopeParam: 'target_dir',
+          fullCliCommand: 'taptap-maker svg capabilities --json',
         },
       };
     }
@@ -554,6 +626,25 @@ export async function handleMakerSvgCanvasTool(
     if (action === 'list') {
       const canvases = await store.list();
       return { success: true, action, ...meta, canvases };
+    }
+    if (action === 'context') {
+      const context: Record<string, unknown> = await svgEditorContext(store.projectRoot);
+      return {
+        success: true,
+        action,
+        ...meta,
+        ...context,
+        ...(context.status === 'active' && typeof context.canvasId === 'string'
+          ? {
+              ...scope,
+              canvas_id: context.canvasId,
+              recommendedScope: { ...scope, canvas_id: context.canvasId },
+              selectedNodeIds: Array.isArray(context.selectedNodeIds)
+                ? context.selectedNodeIds
+                : [],
+            }
+          : {}),
+      };
     }
 
     const canvasId = requireString(rawArgs, 'canvas_id');
@@ -664,6 +755,7 @@ export async function handleMakerSvgCanvasTool(
       }
       const result = await store.patchArtboardLayer(canvasId, nodeId, {
         layerId,
+        summary: optionalString(rawArgs, 'summary'),
         expectedRevision,
         label: optionalNullableString(rawArgs, 'label'),
         pivot: rawArgs.pivot as [number, number] | undefined,
@@ -689,8 +781,56 @@ export async function handleMakerSvgCanvasTool(
       const nodeId = optionalString(rawArgs, 'node_id');
       const inlineContent = optionalRawString(rawArgs, 'svg_content');
       const filePath = optionalString(rawArgs, 'file_path');
+      const generation = optionalString(rawArgs, 'generation');
+      const repair = SVG_REPAIR_PHASES.find((phase) => phase === optionalString(rawArgs, 'repair'));
+      const summary = optionalString(rawArgs, 'summary');
+      const source = optionalString(rawArgs, 'source');
+      const taskId = optionalString(rawArgs, 'task_id');
+      const hasSvg = inlineContent !== undefined || filePath !== undefined;
+      const assetPath = !nodeId && filePath ? store.projectSvgAssetPath(filePath) : undefined;
+      const receipt = (fields: Record<string, unknown>, requires?: string) => ({
+        tool: MAKER_SVG_CANVAS_TOOL.name,
+        arguments: { action: 'push', ...scope, canvas_id: canvasId.toLowerCase(), ...fields },
+        ...(requires ? { requires } : {}),
+      });
+      if (
+        (rawArgs.repair !== undefined && (!repair || !nodeId)) ||
+        (!repair && (rawArgs.task_id !== undefined || rawArgs.base_content_hash !== undefined)) ||
+        (summary !== undefined && repair !== 'begin')
+      )
+        throw new SvgStoreError('返修必须指定有效阶段和原画板 node_id。', 400, 'INVALID_ARGS');
+      if (
+        generation !== undefined &&
+        generation !== 'reserve' &&
+        generation !== 'complete' &&
+        generation !== 'cancel'
+      ) {
+        throw new SvgStoreError(
+          'generation 必须为 reserve、complete 或 cancel。',
+          400,
+          'INVALID_ARGS'
+        );
+      }
+      if (
+        (generation === 'reserve' &&
+          (nodeId || inlineContent !== undefined || filePath !== undefined)) ||
+        ((generation === 'complete' || generation === 'cancel') && !nodeId)
+      ) {
+        throw new SvgStoreError(
+          '预留占位不传 SVG 或 node_id，完成和取消必须传占位的 node_id。',
+          400,
+          'INVALID_ARGS'
+        );
+      }
       if (inlineContent !== undefined && filePath !== undefined) {
         throw new SvgStoreError('svg_content 与 file_path 只能提供其一。', 400, 'INVALID_ARGS');
+      }
+      if (rawArgs.source !== undefined && (source !== 'import' || generation || !hasSvg)) {
+        throw new SvgStoreError(
+          'source="import" 仅用于导入已有 SVG 到新画板。',
+          400,
+          'INVALID_ARGS'
+        );
       }
       if (
         rawArgs.spec !== undefined &&
@@ -701,11 +841,52 @@ export async function handleMakerSvgCanvasTool(
       const title = optionalString(rawArgs, 'title');
       const lockedOpt = optionalBoolean(rawArgs, 'locked');
       const force = optionalBoolean(rawArgs, 'force') ?? false;
+      if (!nodeId && (rawArgs.locked !== undefined || rawArgs.force !== undefined)) {
+        throw new SvgStoreError(
+          '新建画板不支持 locked/force 参数；如需锁定请在创建后调用 action="lock"。',
+          400,
+          'INVALID_ARGS'
+        );
+      }
+      if (!nodeId && hasSvg && source !== 'import' && !assetPath) {
+        const placement = Object.fromEntries(
+          ['title', 'x', 'y', 'width', 'height', 'group_id', 'link_from', 'expected_revision']
+            .filter((key) => rawArgs[key] !== undefined)
+            .map((key) => [key, rawArgs[key]])
+        );
+        throw new SvgStoreError(
+          '新生成的 SVG 请先占位，再用回执填入成稿。已有文件请显式导入。',
+          409,
+          'PLACEHOLDER_REQUIRED',
+          { nextAction: receipt({ ...placement, generation: 'reserve' }) }
+        );
+      }
+      if (nodeId && hasSvg && generation !== 'complete' && !(repair === 'complete' && taskId)) {
+        const node = await store.artboardRepairTarget(canvasId, nodeId, expectedRevision);
+        throw new SvgStoreError(
+          '替换 SVG 内容前请先开始返修，再使用原画板的任务回执提交。',
+          409,
+          'REPAIR_BEGIN_REQUIRED',
+          {
+            base_content_hash: node.contentHash,
+            nextAction: receipt({
+              node_id: node.id,
+              repair: 'begin',
+              base_content_hash: node.contentHash,
+              ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+            }),
+          }
+        );
+      }
+
+      if (nodeId && source === 'import') {
+        throw new SvgStoreError('原地返修无需声明导入。', 400, 'INVALID_ARGS');
+      }
 
       let content: string | undefined;
       if (inlineContent !== undefined) {
         content = inlineContent;
-      } else if (filePath !== undefined) {
+      } else if (filePath !== undefined && !assetPath) {
         const resolved = path.resolve(filePath);
         if (
           !fs.existsSync(resolved) ||
@@ -733,6 +914,17 @@ export async function handleMakerSvgCanvasTool(
           locked: lockedOpt,
           force,
           expectedRevision,
+          generation: generation === 'reserve' ? undefined : generation,
+          ...(repair
+            ? {
+                repair: {
+                  phase: repair,
+                  taskId,
+                  baseContentHash: optionalString(rawArgs, 'base_content_hash'),
+                  summary,
+                },
+              }
+            : {}),
         });
         return {
           success: true,
@@ -741,15 +933,29 @@ export async function handleMakerSvgCanvasTool(
           canvasId: result.document.id,
           revision: result.document.revision,
           node: result.node,
+          ...(repair === 'begin' && result.node.repairTask
+            ? {
+                nextAction: receipt(
+                  {
+                    node_id: result.node.id,
+                    repair: 'complete',
+                    task_id: result.node.repairTask.id,
+                  },
+                  'Provide svg_content or file_path.'
+                ),
+                failAction: receipt({
+                  node_id: result.node.id,
+                  repair: 'fail',
+                  task_id: result.node.repairTask.id,
+                }),
+                cancelAction: receipt({
+                  node_id: result.node.id,
+                  repair: 'cancel',
+                  task_id: result.node.repairTask.id,
+                }),
+              }
+            : {}),
         };
-      }
-
-      if (rawArgs.locked !== undefined || rawArgs.force !== undefined) {
-        throw new SvgStoreError(
-          '新建画板不支持 locked/force 参数；如需锁定请在创建后调用 action="lock"。',
-          400,
-          'INVALID_ARGS'
-        );
       }
 
       let linkFrom:
@@ -777,9 +983,8 @@ export async function handleMakerSvgCanvasTool(
         };
       }
 
-      const result = await store.createSvgArtboard(canvasId, {
+      const options = {
         title,
-        content,
         x: optionalNumber(rawArgs, 'x'),
         y: optionalNumber(rawArgs, 'y'),
         width: optionalNumber(rawArgs, 'width'),
@@ -788,7 +993,20 @@ export async function handleMakerSvgCanvasTool(
         ...(rawArgs.spec !== undefined ? { spec: rawArgs.spec } : {}),
         ...(linkFrom ? { linkFrom } : {}),
         expectedRevision,
-      });
+      };
+      const result = assetPath
+        ? await store.importProjectSvg(canvasId, { ...options, assetPath })
+        : source === 'import' && content !== undefined
+          ? await store.importSvgContent(canvasId, {
+              ...options,
+              content,
+              filename: filePath ? path.basename(filePath) : undefined,
+            })
+          : await store.createSvgArtboard(canvasId, {
+              ...options,
+              content,
+              ...(generation === 'reserve' ? { generationPending: true } : {}),
+            });
       return {
         success: true,
         action,
@@ -797,6 +1015,15 @@ export async function handleMakerSvgCanvasTool(
         revision: result.document.revision,
         node: result.node,
         ...(result.edge ? { edge: result.edge } : {}),
+        ...(generation === 'reserve'
+          ? {
+              nextAction: receipt(
+                { node_id: result.node.id, generation: 'complete' },
+                'Provide svg_content or file_path.'
+              ),
+              cancelAction: receipt({ node_id: result.node.id, generation: 'cancel' }),
+            }
+          : {}),
       };
     }
 

@@ -6,23 +6,31 @@ import {
   ensureItems,
   makeItemId,
   selectedIds,
+  stageCoverId,
   setSingleSelection,
   state,
 } from './editorState.js';
 import { rawSvgUrl } from './artboardView.js';
 import { apiJson, showToast } from './api.js';
 import { renderCanvasItems } from './canvasItems.js';
-import { ensureCanvas, queueSave } from './canvasPersistence.js';
-import { openSpecDocModal } from './dialogs.js';
+import { ensureCanvas, queueSave, runSerializedMutation } from './canvasPersistence.js';
+import { askConfirm, openSpecDocModal } from './dialogs.js';
 import { clientToWorld } from './camera.js';
 import { pushUndoSnapshot } from './canvasSelection.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
+import { syncAnimationSelection } from './controlsRuntime.js';
 import type { SvgSandboxItem } from '../model.js';
 
 export const pluginHost = createPluginHost({
   canvas,
   apiBase,
+  renderCoverOnly: Boolean(stageCoverId),
   getDocument: () => state.doc,
+  onStageActivity: (active) => {
+    if (canvas.hasAttribute('data-stage-active') === active) return;
+    canvas.toggleAttribute('data-stage-active', active);
+    syncAnimationSelection();
+  },
   rawSvgUrl,
   listPlugins: async (id) =>
     (
@@ -30,6 +38,39 @@ export const pluginHost = createPluginHost({
         plugins: Array<{ id: string; name: string; version: string; entry: string }>;
       }>('/canvases/' + encodeURIComponent(id) + '/plugins')
     ).plugins,
+  removeUnusedPlugin: async (canvasId, plugin) => {
+    if (
+      !(await askConfirm({
+        title: '删除未绑定插件',
+        message: `确定删除「${plugin.name}」？此插件没有验收台绑定，删除后无法撤销。`,
+        confirmLabel: '确认删除',
+        danger: true,
+      }))
+    )
+      return false;
+    try {
+      return Boolean(
+        await runSerializedMutation(canvasId, '删除插件…', async () => {
+          const revision = state.doc!.revision;
+          await apiJson(
+            '/canvases/' +
+              encodeURIComponent(canvasId) +
+              '/plugins/' +
+              encodeURIComponent(plugin.id) +
+              '?onlyUnused=true&expectedRevision=' +
+              revision,
+            { method: 'DELETE' }
+          );
+          state.pendingRemoteRevision = Math.max(state.pendingRemoteRevision, revision + 1);
+          showToast('已删除未绑定插件');
+          return true;
+        })
+      );
+    } catch (error) {
+      showToast((error as Error).message, 'error');
+      return false;
+    }
+  },
   update: () => {
     renderCanvasItems();
     queueSave();

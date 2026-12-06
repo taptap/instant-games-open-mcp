@@ -2,14 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { getMakerHome } from '../storage.js';
+import { openSvgEditorConsole, svgEditorContext } from '../console/cli.js';
 import { validateSvgAssetSpec, type SvgAssetSpec } from './controls.js';
 import { SvgCanvasFiles } from './files.js';
 import {
   SvgStoreError,
   SVG_EDGE_SIDES,
   SVG_VALIDATION_PROFILES,
+  SVG_REPAIR_PHASES,
   type SvgArtboardNode,
   type SvgCanvasDocument,
+  type SvgCanvasEdge,
   type SvgCanvasItem,
   type SvgDeliveryReadiness,
   type SvgValidationProfile,
@@ -21,7 +24,9 @@ import {
 import {
   getCanvasGuideDocById,
   getCanvasGuideDocs,
+  getCanvasGuideDocsByCategory,
   getCanvasGuideSummaries,
+  isCanvasGuideCategory,
 } from './pluginSdkDocs.js';
 import {
   MAKER_SVG_PLUGIN_PROTOCOL,
@@ -58,8 +63,10 @@ const placement = ' [--title TEXT] [--x N --y N] [--width N --height N]';
 const commands = {
   help: '',
   capabilities: '',
-  guides: '[--id GUIDE_ID]',
+  guides: '[--id GUIDE_ID] [--category tech|production|integration]',
   list: scope,
+  context: scope,
+  open: canvas + ' [--no-open]',
   create: scope + ' [--title TEXT]' + revision,
   inspect:
     readCanvas +
@@ -73,20 +80,22 @@ const commands = {
   lock: node + ' [--unlock]' + revision,
   'patch-layer':
     readCanvas +
-    ' --node-id ID --layer-id LAYER_ID [--label TEXT] [--pivot X,Y | --clear-pivot] [--transform STR] [--display none|inline|clear] [--replace-file PATH] [--force]' +
+    ' --node-id ID --layer-id LAYER_ID [--label TEXT] [--summary TEXT] [--pivot X,Y | --clear-pivot] [--transform STR] [--display none|inline|clear] [--replace-file PATH] [--force]' +
     revision,
   validate: '--file PATH' + specFlag + profileFlag,
   push:
     scope +
-    ' (--canvas-id ID | --create-canvas) --file PATH' +
+    ' (--canvas-id ID | --create-canvas) (--placeholder [--title TEXT] | --file PATH [--source import])' +
     specFlag +
     placement +
-    ' [--group-id ID]' +
+    ' [--group-id ID] [--link-from ID]' +
     profileFlag +
     revision,
   update:
     node +
     ' [--file PATH] [--title TEXT] [--spec JSON_PATH_OR_OBJECT | --clear-spec] [--force]' +
+    ' [--complete-placeholder | --cancel-placeholder]' +
+    ' [--repair begin|complete|cancel|fail] [--base-content-hash HASH] [--task-id ID] [--summary TEXT]' +
     profileFlag +
     revision,
   delete: node + ' [--force]' + revision,
@@ -157,8 +166,19 @@ const templates = {
 const capabilities = {
   commandContracts,
   profiles,
+  aiWorkflow: {
+    newSvg: 'Reserve with svg push --placeholder or receive PLACEHOLDER_REQUIRED.',
+    existingSvgImport:
+      'Use svg push --file PATH --source import, or an existing project assets/ path.',
+    replaceSvg:
+      'Use svg update --repair begin before replacing SVG, or receive REPAIR_BEGIN_REQUIRED.',
+    repairSummaryMaxLength: 80,
+    workflowReceipts: ['nextAction', 'failAction', 'cancelAction'],
+  },
   SvgAssetSpec: {
     schema: 1,
+    review:
+      '单画板显隐、表情预设、轻摆、眼球位置、眨眼和短片段用同一画板的 SvgAssetSpec 与右侧验收。可声明式组合的多部件用 svg compose；明确要求或存在持续输入、实时求解、独立状态等缺口时使用 iframe。',
     sourceOrder: [
       'explicit --spec',
       'sibling <stem>.spec.json',
@@ -378,7 +398,12 @@ async function missingCanvas(
 }
 
 function feedback(
-  node: Partial<Pick<SvgArtboardNode, 'capabilities' | 'spec' | 'qa'>>,
+  node: Partial<
+    Pick<
+      SvgArtboardNode,
+      'id' | 'capabilities' | 'spec' | 'qa' | 'generationPending' | 'workStatus' | 'repairTask'
+    >
+  >,
   doc?: SvgCanvasDocument,
   cliScope = scope
 ) {
@@ -393,6 +418,24 @@ function feedback(
       ? '添加 timeline.segments 后运行 taptap-maker svg validate --file PATH --json。'
       : '为隐藏层添加 visibility 或 select 控件后运行 taptap-maker svg validate --file PATH --json。'
   );
+  if (node.generationPending && doc && node.id) {
+    const command = `taptap-maker svg update ${cliScope} --canvas-id ${doc.id} --node-id ${node.id}`;
+    nextSteps.push(
+      `完成 SVG 后执行 ${command} --complete-placeholder --file PATH --json。`,
+      `生成失败或取消时执行 ${command} --cancel-placeholder --json。`
+    );
+  }
+  if (node.workStatus === 'repairing' && doc && node.id && node.repairTask) {
+    const command = `taptap-maker svg update ${cliScope} --canvas-id ${doc.id} --node-id ${node.id}`;
+    const hash = node.repairTask.requiresBaseConfirmation
+      ? ' --base-content-hash ' + node.repairTask.baseContentHash
+      : '';
+    nextSteps.push(
+      ...(hash ? ['返修期间图层已更新，请重读 SVG 并合并最新修改再提交。'] : []),
+      `完成返修后执行 ${command} --repair complete --task-id ${node.repairTask.id}${hash} --file PATH --json。`,
+      `返修失败或取消时执行 ${command} --repair fail 或 --repair cancel，并传入 --task-id ${node.repairTask.id} --json。`
+    );
+  }
   if (doc?.nodes.some((entry) => entry.assembly)) {
     nextSteps.push(
       '更新组合装配可用 taptap-maker svg compose ' +
@@ -752,9 +795,27 @@ export async function runSvgCli(
     }
     if (action === 'guides') {
       const id = str('id');
+      const category = options.category === undefined ? undefined : requireOption('category');
+      if (category !== undefined && !isCanvasGuideCategory(category)) {
+        throw new SvgStoreError(
+          `无效的指南分类：${category}。可选值：tech、production、integration。`,
+          400,
+          'INVALID_ARGS'
+        );
+      }
       const guide = id ? getCanvasGuideDocById(id) : undefined;
       if (id && !guide) throw new SvgStoreError('未找到内置指南：' + id, 404, 'NOT_FOUND');
-      print(guide ? { ok: true, guide } : { ok: true, guides: getCanvasGuideDocs() });
+      if (guide && category && guide.category !== category) {
+        throw new SvgStoreError(`内置指南 ${id} 不属于分类 ${category}。`, 404, 'NOT_FOUND');
+      }
+      print(
+        guide
+          ? { ok: true, guide }
+          : {
+              ok: true,
+              guides: category ? getCanvasGuideDocsByCategory(category) : getCanvasGuideDocs(),
+            }
+      );
       return;
     }
     if (action === 'validate') {
@@ -834,6 +895,20 @@ export async function runSvgCli(
     }
 
     const store = createStore(targetDir, standalone);
+    const receipt = (action: 'push' | 'update', flags: string[], requires?: string) => {
+      const scopeArgs = store.projectRoot ? ['--target-dir', store.projectRoot] : ['--standalone'];
+      const args = ['svg', action, ...scopeArgs, ...flags, '--json'];
+      const quote = (arg: string) => {
+        if (/^[\w./:-]+$/.test(arg)) return arg;
+        if (process.platform === 'win32') return "'" + arg.replace(/'/g, "''") + "'";
+        return "'" + arg.replace(/'/g, "'\"'\"'") + "'";
+      };
+      return {
+        command: ['taptap-maker', ...args.map(quote)].join(' '),
+        args,
+        ...(requires ? { requires } : {}),
+      };
+    };
     const expectedRevision = num('expected_revision');
     if (
       expectedRevision !== undefined &&
@@ -855,6 +930,29 @@ export async function runSvgCli(
         storage,
         canvases: await store.list(),
         activeCanvasId: store.activeCanvasId() ?? null,
+      });
+      return;
+    }
+    if (action === 'context') {
+      print({
+        ok: true,
+        mode,
+        storage,
+        ...(await svgEditorContext(targetDir ? path.resolve(targetDir) : undefined)),
+      });
+      return;
+    }
+    if (action === 'open') {
+      if (!requestedId) return await missingCanvas(store);
+      const doc = await store.get(requestedId);
+      print({
+        ok: true,
+        canvasId: doc.id,
+        ...(await openSvgEditorConsole(
+          doc.id,
+          targetDir ? path.resolve(targetDir) : undefined,
+          options.no_open === true
+        )),
       });
       return;
     }
@@ -998,19 +1096,56 @@ export async function runSvgCli(
           checkedSpec = spec;
         }
       : undefined;
-    const printNode = ({
-      document,
-      node,
-    }: {
-      document: SvgCanvasDocument;
-      node: SvgArtboardNode;
-    }) =>
+    const printNode = (
+      {
+        document,
+        node,
+        edge,
+      }: {
+        document: SvgCanvasDocument;
+        node: SvgArtboardNode;
+        edge?: SvgCanvasEdge;
+      },
+      phase?: 'reserve' | 'begin'
+    ) => {
+      const flags = ['--canvas-id', document.id, '--node-id', node.id];
+      const task = node.repairTask;
+      const requires = 'Replace PATH with the SVG file to submit.';
+      const actions =
+        phase === 'reserve'
+          ? {
+              nextAction: receipt(
+                'update',
+                [...flags, '--complete-placeholder', '--file', 'PATH'],
+                requires
+              ),
+              cancelAction: receipt('update', [...flags, '--cancel-placeholder']),
+            }
+          : phase === 'begin' && task
+            ? {
+                nextAction: receipt(
+                  'update',
+                  [...flags, '--repair', 'complete', '--task-id', task.id, '--file', 'PATH'],
+                  requires
+                ),
+                failAction: receipt('update', [...flags, '--repair', 'fail', '--task-id', task.id]),
+                cancelAction: receipt('update', [
+                  ...flags,
+                  '--repair',
+                  'cancel',
+                  '--task-id',
+                  task.id,
+                ]),
+              }
+            : {};
       print({
         ok: true,
         mode,
         canvasId: document.id,
         revision: document.revision,
         node,
+        ...(edge ? { edge } : {}),
+        ...actions,
         ...feedback(node, document, cliScope),
         deliveryReadiness: readiness
           ? { ...readiness, mountedOnCanvas: true }
@@ -1020,27 +1155,109 @@ export async function runSvgCli(
           (entry) => entry.targetNodeId === node.id
         ),
       });
+    };
 
     if (action === 'push') {
-      const file = requireOption('file');
+      const source = str('source');
       const flag = options.create_canvas === true;
+      const importFlag =
+        source === 'import' || options.import === 'true' || options.import === true;
+      if (
+        (options.source !== undefined && source !== 'import') ||
+        (options.import !== undefined && options.import !== 'true' && options.import !== true)
+      ) {
+        throw new SvgStoreError('已有 SVG 请使用 --source import。', 400, 'INVALID_ARGS');
+      }
       if (requestedId && flag)
         throw new SvgStoreError('--canvas-id 和 --create-canvas 只能选一个。', 400, 'INVALID_ARGS');
+      if (options.placeholder === true) {
+        if (options.file !== undefined || options.spec !== undefined || importFlag || preflight) {
+          throw new SvgStoreError(
+            '--placeholder 无需文件、规范、导入声明或验收 profile。',
+            400,
+            'INVALID_ARGS'
+          );
+        }
+        let id = requestedId;
+        if (!id) {
+          const candidates = await store.list();
+          if (candidates.length || !flag || options.link_from !== undefined)
+            await missingCanvas(store, candidates);
+          requireNewRevision();
+          try {
+            id = (await store.create(undefined, true)).id;
+          } catch (error) {
+            if (error instanceof SvgStoreError && error.code === 'MISSING_CANVAS_ID')
+              await missingCanvas(store);
+            throw error;
+          }
+        }
+        printNode(
+          await store.createSvgArtboard(id!, {
+            ...position(),
+            ...size(),
+            groupId: str('group_id'),
+            title: str('title'),
+            expectedRevision,
+            generationPending: true,
+            ...(options.link_from !== undefined
+              ? { linkFrom: { fromId: requireOption('link_from'), label: '衍生' } }
+              : {}),
+          }),
+          'reserve'
+        );
+        return;
+      }
+      const file = requireOption('file');
       if (!requestedId) {
         const candidates = await store.list();
         if (candidates.length || !flag) await missingCanvas(store, candidates);
         requireNewRevision();
       }
-      const assetPath = file.replace(/\\/g, '/');
-      const projectAsset =
-        mode === 'project' && !path.isAbsolute(file) && assetPath.startsWith('assets/');
-      const spec = readSpec(str('spec'), projectAsset ? undefined : file);
-      const content = projectAsset ? undefined : readText(file, MAX_SVG_BYTES);
+      const assetPath = store.projectSvgAssetPath(file);
+      if (!importFlag && !assetPath) {
+        const placementFlags = [
+          'title',
+          'x',
+          'y',
+          'width',
+          'height',
+          'group_id',
+          'link_from',
+          'expected_revision',
+        ];
+        throw new SvgStoreError(
+          '新生成的 SVG 请先占位，再用回执填入成稿。已有文件请使用 --source import。',
+          409,
+          'PLACEHOLDER_REQUIRED',
+          {
+            nextAction: receipt('push', [
+              ...(requestedId ? ['--canvas-id', requestedId] : ['--create-canvas']),
+              '--placeholder',
+              ...placementFlags.flatMap((key) => {
+                const value = str(key);
+                if (value === undefined) return [];
+                const flag = '--' + key.replace(/_/g, '-');
+                return value.startsWith('-') && !/^-\d/.test(value)
+                  ? [flag + '=' + value]
+                  : [flag, value];
+              }),
+            ]),
+          }
+        );
+      }
+      if (options.link_from !== undefined) {
+        throw new SvgStoreError(
+          '--link-from 用于新建对比占位，需配合 --placeholder。',
+          400,
+          'INVALID_ARGS'
+        );
+      }
+      const spec = readSpec(str('spec'), assetPath ? undefined : file);
       if (!requestedId) {
-        const source =
-          content === undefined
-            ? store.readProjectSvgForImport(assetPath, spec)
-            : { content, spec };
+        const source = assetPath
+          ? store.readProjectSvgForImport(assetPath, spec)
+          : { content: readText(file, MAX_SVG_BYTES), spec };
         const raw = source.spec as SvgAssetSpec | undefined;
         const info = inspectSvgContent(source.content, raw);
         await preflight?.(source.content, info);
@@ -1065,12 +1282,12 @@ export async function runSvgCli(
         }
       }
       printNode(
-        content === undefined
+        assetPath
           ? await store.importProjectSvg(id, { ...placement, assetPath })
           : await store.importSvgContent(id, {
               ...placement,
               filename: path.basename(file),
-              content,
+              content: readText(file, MAX_SVG_BYTES),
             })
       );
       return;
@@ -1152,6 +1369,7 @@ export async function runSvgCli(
       }
       const result = await store.patchArtboardLayer(id, requireOption('node_id'), {
         layerId: requireOption('layer_id'),
+        summary: str('summary'),
         label,
         transform,
         display,
@@ -1177,14 +1395,63 @@ export async function runSvgCli(
       const specPath = str('spec');
       const title = str('title');
       const clearSpec = options.clear_spec === true;
+      const complete = options.complete_placeholder === true;
+      const cancel = options.cancel_placeholder === true;
+      const repairPhase = SVG_REPAIR_PHASES.find((phase) => phase === str('repair'));
+      const summary = str('summary');
+      const taskId = str('task_id');
+      if (
+        (options.repair !== undefined && !repairPhase) ||
+        (!repairPhase &&
+          (options.task_id !== undefined || options.base_content_hash !== undefined)) ||
+        (repairPhase && repairPhase !== 'complete' && preflight) ||
+        (options.summary !== undefined && repairPhase !== 'begin')
+      ) {
+        throw new SvgStoreError(
+          '请指定有效的 --repair 阶段。只有完成返修时可执行 SVG 验收。',
+          400,
+          'INVALID_ARGS'
+        );
+      }
+      if ((complete && cancel) || (cancel && preflight)) {
+        throw new SvgStoreError(
+          '完成占位与取消占位互斥，取消不执行 SVG 验收。',
+          400,
+          'INVALID_ARGS'
+        );
+      }
       if (specPath && clearSpec)
         throw new SvgStoreError('--spec 与 --clear-spec 只能选一个。', 400, 'INVALID_ARGS');
-      if (!file && !specPath && !title && !clearSpec)
+      if (!file && !specPath && !title && !clearSpec && !cancel && !complete && !repairPhase)
         throw new SvgStoreError(
           'update 需要 --file、--spec、--clear-spec 或 --title。',
           400,
           'INVALID_ARGS'
         );
+      if (file && !complete && !(repairPhase === 'complete' && taskId)) {
+        const node = await store.artboardRepairTarget(id, nodeId, expectedRevision);
+        throw new SvgStoreError(
+          '替换 SVG 内容前请先开始返修，再使用原画板的任务回执提交。',
+          409,
+          'REPAIR_BEGIN_REQUIRED',
+          {
+            base_content_hash: node.contentHash,
+            nextAction: receipt('update', [
+              '--canvas-id',
+              id,
+              '--node-id',
+              node.id,
+              '--repair',
+              'begin',
+              '--base-content-hash',
+              node.contentHash,
+              ...(expectedRevision === undefined
+                ? []
+                : ['--expected-revision', String(expectedRevision)]),
+            ]),
+          }
+        );
+      }
       const spec = clearSpec ? null : readSpec(specPath, file);
       printNode(
         await store.updateArtboardSvg(id, nodeId, {
@@ -1195,7 +1462,22 @@ export async function runSvgCli(
           expectedRevision,
           force: options.force === true,
           preflight,
-        })
+          ...(complete || cancel ? { generation: complete ? 'complete' : 'cancel' } : {}),
+          ...(repairPhase
+            ? {
+                repair: {
+                  phase: repairPhase,
+                  baseContentHash:
+                    options.base_content_hash === undefined
+                      ? undefined
+                      : requireOption('base_content_hash'),
+                  taskId,
+                  summary,
+                },
+              }
+            : {}),
+        }),
+        repairPhase === 'begin' ? 'begin' : undefined
       );
       return;
     }

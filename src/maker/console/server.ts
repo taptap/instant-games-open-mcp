@@ -43,6 +43,11 @@ import { CanvasAutomationBridge } from '../canvas/automationBridge.js';
 import { getCanvasPageHtml } from '../canvas/page.js';
 import { getSvgEditorPageHtml } from '../svgEditor/page.js';
 import {
+  mergeCanvasBackgroundPreferences,
+  parseCanvasBackgroundPatch,
+  type CanvasBackgroundPreferences,
+} from '../svgEditor/canvasBackgroundPreferences.js';
+import {
   handleProjectSvgEditorRoute,
   handleStandaloneSvgEditorRoute,
 } from '../svgEditor/routes.js';
@@ -59,20 +64,31 @@ import {
   type MakerRemoteProxyManager,
 } from '../server/remoteProxyManager.js';
 
-function readSelectedProjectKey(filename?: string): string | null {
-  if (!filename) return null;
+interface ConsolePreferences {
+  selectedProjectKey: string | null;
+  svgCanvasBackground: CanvasBackgroundPreferences | null;
+}
+
+function readConsolePreferences(filename?: string): ConsolePreferences {
+  const defaults = { selectedProjectKey: null, svgCanvasBackground: null };
+  if (!filename) return defaults;
   try {
     const stat = fs.lstatSync(filename);
-    if (!stat.isFile() || stat.size > 16 * 1024) return null;
+    if (!stat.isFile() || stat.size > 16 * 1024) return defaults;
     const value = JSON.parse(fs.readFileSync(filename, 'utf8')) as {
       schema?: unknown;
       selectedProjectKey?: unknown;
+      svgCanvasBackground?: unknown;
     };
-    return value.schema === 1 && typeof value.selectedProjectKey === 'string'
-      ? value.selectedProjectKey
-      : null;
+    if (value.schema !== 1) return defaults;
+    const background = parseCanvasBackgroundPatch(value.svgCanvasBackground);
+    return {
+      selectedProjectKey:
+        typeof value.selectedProjectKey === 'string' ? value.selectedProjectKey : null,
+      svgCanvasBackground: background ? mergeCanvasBackgroundPreferences(null, background) : null,
+    };
   } catch {
-    return null;
+    return defaults;
   }
 }
 
@@ -109,7 +125,11 @@ export async function startConsoleServer(options: {
   const canvasAutomation = new CanvasAutomationBridge();
   const uiRender = new UiRenderBridge();
   const remoteProxyManager = options.remoteProxyManager || createMakerRemoteProxyManager();
-  let selectedProjectKey = readSelectedProjectKey(options.preferencesFile);
+  let preferences = readConsolePreferences(options.preferencesFile);
+  function savePreferences(next: ConsolePreferences) {
+    if (options.preferencesFile) writePrivateJson(options.preferencesFile, { schema: 1, ...next });
+    preferences = next;
+  }
   let luaLspCache: { at: number; value: Record<string, unknown> } | undefined;
   let luaLspPending: Promise<void> | undefined;
   const luaLspStatus = (): Record<string, unknown> => {
@@ -344,7 +364,7 @@ export async function startConsoleServer(options: {
               : url.pathname === '/canvas'
                 ? getCanvasPageHtml()
                 : url.pathname === '/svg-editor/'
-                  ? getSvgEditorPageHtml()
+                  ? getSvgEditorPageHtml(preferences.svgCanvasBackground)
                   : getCanvasModelPreviewHtml();
         const source = html.match(/<script>([\s\S]*?)<\/script>/i)?.[1] ?? '';
         const hash = createHash('sha256').update(source).digest('base64');
@@ -410,6 +430,7 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/console-preferences') {
+        const { selectedProjectKey } = preferences;
         const project = selectedProjectKey
           ? options.registry.list().find((item) => item.key === selectedProjectKey && item.valid)
           : undefined;
@@ -427,20 +448,42 @@ export async function startConsoleServer(options: {
           if (!project.valid)
             throw new ConsoleError('The selected project is no longer valid.', 409);
         }
-        if (options.preferencesFile) {
-          try {
-            writePrivateJson(options.preferencesFile, {
-              schema: 1,
-              selectedProjectKey: value,
-            });
-          } catch {
-            throw new ConsoleError('Could not save the console project preference.', 500);
-          }
+        try {
+          savePreferences({ ...preferences, selectedProjectKey: value });
+        } catch {
+          throw new ConsoleError('Could not save the console project preference.', 500);
         }
-        selectedProjectKey = typeof value === 'string' ? value : null;
         touch();
         json(200, { ok: true });
         return;
+      }
+      if (url.pathname === '/api/console-preferences/svg-canvas-background') {
+        if (request.method === 'GET') {
+          json(200, { background: preferences.svgCanvasBackground });
+          return;
+        }
+        if (request.method === 'PATCH') {
+          const body = await bodyForMutation();
+          const { ifUnset, ...fields } = body;
+          const patch = parseCanvasBackgroundPatch(fields);
+          if (!patch || (ifUnset !== undefined && typeof ifUnset !== 'boolean')) {
+            throw new ConsoleError('Invalid SVG canvas background preferences.');
+          }
+          if (!ifUnset || !preferences.svgCanvasBackground) {
+            try {
+              const background = mergeCanvasBackgroundPreferences(
+                preferences.svgCanvasBackground,
+                patch
+              );
+              savePreferences({ ...preferences, svgCanvasBackground: background });
+            } catch {
+              throw new ConsoleError('Could not save the SVG canvas background preferences.', 500);
+            }
+          }
+          touch();
+          json(200, { background: preferences.svgCanvasBackground });
+          return;
+        }
       }
       if (request.method === 'POST' && url.pathname === '/api/activity') {
         await bodyForMutation();

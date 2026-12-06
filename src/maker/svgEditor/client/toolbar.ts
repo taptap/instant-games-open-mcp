@@ -9,9 +9,12 @@ import {
 } from './editorState.js';
 import {
   canvas,
+  canvasSettingsBtn,
+  canvasSettingsPanel,
   composePanel,
   deliverPanel,
   importPanel,
+  makeSvgIcon,
   shortcutsPanel,
   toolIndicator,
   toolOptionsBar,
@@ -53,7 +56,8 @@ export function applyDockEdge(edge: 'bottom' | 'left' | 'right' | 'top', persist
 export function appendArrowStyles(
   container: HTMLElement,
   selected: SvgArrowStyle,
-  onSelect: (style: SvgArrowStyle) => void
+  onSelect: (style: SvgArrowStyle) => void,
+  disabled = false
 ) {
   const group = document.createElement('div');
   group.className = 'seg-group compact arrow-style-options';
@@ -65,6 +69,7 @@ export function appendArrowStyles(
   ][]) {
     const button = document.createElement('button');
     button.type = 'button';
+    button.disabled = disabled;
     button.className = 'seg-btn';
     button.setAttribute('role', 'radio');
     button.textContent = glyph;
@@ -73,9 +78,7 @@ export function appendArrowStyles(
     const active = style === selected;
     button.setAttribute('aria-checked', String(active));
     button.setAttribute('aria-pressed', String(active));
-    button.addEventListener('click', () => {
-      if (style !== selected) onSelect(style);
-    });
+    button.addEventListener('click', () => onSelect(style));
     group.append(button);
   }
   container.append(group);
@@ -137,13 +140,13 @@ function renderToolOptionsBar() {
     sep.className = 'separator';
     toolOptionsBar.append(sep);
     const widthGroup = document.createElement('div');
-    widthGroup.className = 'seg-group compact';
+    widthGroup.className = 'seg-group compact stroke-width-options';
     widthGroup.setAttribute('role', 'radiogroup');
     widthGroup.setAttribute('aria-label', '笔画粗细');
-    for (const [w, label] of [
-      [2, '细'],
-      [4, '中'],
-      [7, '粗'],
+    for (const [w, label, icon] of [
+      [2, '细线', 'strokeThin'],
+      [4, '中线', 'strokeMedium'],
+      [7, '粗线', 'strokeThick'],
     ] as const) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -152,7 +155,9 @@ function renderToolOptionsBar() {
       const active = state.activeStrokeWidth === w;
       btn.setAttribute('aria-checked', String(active));
       btn.setAttribute('aria-pressed', String(active));
-      btn.textContent = label;
+      btn.setAttribute('aria-label', label);
+      btn.dataset.tooltip = label;
+      btn.append(makeSvgIcon(icon));
       btn.addEventListener('click', () => {
         state.activeStrokeWidth = w;
         renderToolOptionsBar();
@@ -163,6 +168,7 @@ function renderToolOptionsBar() {
   }
   if (activeTool === 'arrow') {
     appendArrowStyles(toolOptionsBar, state.activeArrowStyle, (style) => {
+      if (state.activeArrowStyle === style) return;
       state.activeArrowStyle = style;
       renderToolOptionsBar();
     });
@@ -184,6 +190,8 @@ export function setShortcutsOpen(open: boolean) {
     importPanel.hidden = true;
     deliverPanel.hidden = true;
     composePanel.hidden = true;
+    canvasSettingsPanel.hidden = true;
+    canvasSettingsBtn.setAttribute('aria-expanded', 'false');
     setCanvasMenuOpen(false);
   }
   positionSelectionBar();

@@ -1,6 +1,22 @@
 import type { SvgArtboardNode, SvgCanvasDocument, SvgSandboxItem } from '../model.js';
+import {
+  cleanPluginDiagnostic,
+  SVG_PLUGIN_DIAGNOSTIC,
+  SVG_PLUGIN_PERFORMANCE,
+  SVG_PLUGIN_PERFORMANCE_CONTROL,
+} from '../pluginDiagnostics.js';
+import {
+  beginCanvasPerformance,
+  isCanvasPerformanceEnabled,
+  onCanvasPerformanceToggle,
+  setIframePerformanceSample,
+  type EndPerformanceSpan,
+} from './performanceMetrics.js';
 import { MAKER_SVG_PLUGIN_PROTOCOL, type SvgCanvasPluginManifest } from '../pluginProtocol.js';
 import { normalizeBoundNodeId, normalizeCustomStageUrl, type SvgSandboxSpec } from '../sandbox.js';
+import { downloadCanvasDiagnostics } from './diagnosticExport.js';
+import { createCardFeedback, type CardFeedback, type CardFeedbackState } from './cardFeedback.js';
+import { decodeCardImage } from './imageCard.js';
 
 export function isStageNodeAllowed(boundNodeIds: string[] | undefined, nodeId: string): boolean {
   if (boundNodeIds === undefined) return true;
@@ -43,11 +59,14 @@ export function appendLaunchTokenToUrl(rawUrl: string, launchToken: string): str
 }
 
 interface HostOptions {
+  renderCoverOnly?: boolean;
   canvas: HTMLElement;
   apiBase: string;
   getDocument: () => SvgCanvasDocument | null;
   rawSvgUrl: (canvasId: string, node: SvgArtboardNode) => string;
   listPlugins: (canvasId: string) => Promise<SvgCanvasPluginManifest[]>;
+  removeUnusedPlugin?: (canvasId: string, plugin: SvgCanvasPluginManifest) => Promise<boolean>;
+  onStageActivity?: (active: boolean) => void;
   update: (stage: SvgSandboxItem) => void;
   guide: () => void;
   toast: (message: string, tone?: 'error' | 'info') => void;
@@ -63,6 +82,7 @@ interface HostedFrame {
   url: string;
   mode: 'cover' | 'modal';
   iframe: HTMLIFrameElement;
+  cover?: HTMLElement;
   loaded: boolean;
   initialized: boolean;
   authorized: boolean;
@@ -71,6 +91,28 @@ interface HostedFrame {
   launchToken: string;
   port?: MessagePort;
   token: symbol;
+  readyTimeout?: number;
+  diagnosticWindow?: { started: number; count: number };
+  performanceActive?: boolean;
+  lastPerformanceSample?: number;
+  finishPageLoad?: EndPerformanceSpan;
+  finishHandshake?: EndPerformanceSpan;
+}
+
+interface StageCoverVisual {
+  feedback: CardFeedback;
+  corner: HTMLElement;
+  url?: string;
+  pending?: boolean;
+  failed?: boolean;
+  frameStatus?: CardFeedbackState;
+}
+
+interface StageLogLine {
+  time: string;
+  recordedAt: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
 }
 
 export function resolveIframeSource(
@@ -119,6 +161,35 @@ function button(label: string, action: () => void) {
   return el;
 }
 
+function stageMediaButton(
+  label: string,
+  className: string,
+  pathData: string,
+  filled: boolean,
+  action: () => void
+) {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = `stage-media-button ${className}`;
+  el.title = label;
+  el.setAttribute('aria-label', label);
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(icon.namespaceURI, 'path');
+  path.setAttribute('d', pathData);
+  path.setAttribute('fill', filled ? 'currentColor' : 'none');
+  path.setAttribute('stroke', filled ? 'none' : 'currentColor');
+  path.setAttribute('stroke-width', '1.8');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  icon.append(path);
+  el.append(icon);
+  el.addEventListener('click', action);
+  el.addEventListener('dblclick', (event) => event.stopPropagation());
+  return el;
+}
+
 export function createPluginHost(options: HostOptions) {
   const { canvas, getDocument, apiBase, rawSvgUrl } = options;
   const backdrop = canvas.querySelector<HTMLElement>('#stage-modal-backdrop')!;
@@ -126,13 +197,71 @@ export function createPluginHost(options: HostOptions) {
   const heading = canvas.querySelector<HTMLElement>('#stage-modal-title')!;
   const viewport = canvas.querySelector<HTMLElement>('#stage-modal-web')!;
   const config = canvas.querySelector<HTMLElement>('#stage-modal-inspector')!;
+  const logPanel = canvas.querySelector<HTMLElement>('#stage-modal-logs')!;
+  const logOutput = canvas.querySelector<HTMLElement>('#stage-log-output')!;
+  const logButton = canvas.querySelector<HTMLButtonElement>('#stage-modal-log-btn')!;
   const dock = canvas.querySelector<HTMLElement>('#stage-minimized-dock')!;
   const dockTitle = canvas.querySelector<HTMLElement>('#stage-minimized-title')!;
-  const covers = new Map<string, HostedFrame>();
   let modalFrame: HostedFrame | undefined;
+  let inlineFrame: HostedFrame | undefined;
   let modalId: string | undefined;
+  let modalFeedback: CardFeedback | undefined;
+  let modalFailureUrl: string | undefined;
+  const coverVisuals = new WeakMap<HTMLElement, StageCoverVisual>();
+  let coverObserver: IntersectionObserver | undefined;
   let restoreFocus: HTMLElement | undefined;
   let revision: number | undefined;
+  let logScope = '';
+  const logLines: StageLogLine[] = [];
+
+  function makeLogLine({ time, level, message }: StageLogLine) {
+    const line = document.createElement('pre');
+    line.className = 'stage-log-line';
+    line.dataset.level = level;
+    const label = document.createElement('span');
+    label.className = 'stage-log-time';
+    label.textContent = `[${time}] ${level.toUpperCase().padEnd(5)} `;
+    line.append(label, message);
+    return line;
+  }
+
+  function toggleLogs(show: boolean) {
+    logPanel.hidden = !show;
+    logButton.setAttribute('aria-expanded', String(show));
+    if (show) {
+      logOutput.replaceChildren(...logLines.map(makeLogLine));
+      logOutput.scrollTop = logOutput.scrollHeight;
+    }
+  }
+
+  function log(level: StageLogLine['level'], message: string, frame?: HostedFrame) {
+    if (!modalId || (frame && (frame !== modalFrame || frame.canvasId !== getDocument()?.id)))
+      return;
+    const clean = cleanPluginDiagnostic(message, frame?.launchToken ?? '');
+    if (!clean) return;
+    const now = new Date();
+    const entry = {
+      time: now.toLocaleTimeString('zh-CN', { hour12: false }),
+      recordedAt: now.toISOString(),
+      level,
+      message: clean,
+    };
+    const trimmed = logLines.push(entry) > 200;
+    if (trimmed) logLines.shift();
+    if (level === 'error') logButton.setAttribute('data-log-error', '');
+    if (!logPanel.hidden) {
+      const stickToBottom =
+        logOutput.scrollHeight - logOutput.scrollTop - logOutput.clientHeight < 24;
+      logOutput.append(makeLogLine(entry));
+      if (trimmed) logOutput.firstElementChild?.remove();
+      if (stickToBottom) logOutput.scrollTop = logOutput.scrollHeight;
+    }
+  }
+
+  function cancelReadyTimeout(frame: HostedFrame) {
+    clearTimeout(frame.readyTimeout);
+    frame.readyTimeout = undefined;
+  }
 
   function findStage(id?: string) {
     return getDocument()?.items?.find(
@@ -144,8 +273,122 @@ export function createPluginHost(options: HostOptions) {
     return resolveIframeSource(apiBase, getDocument()!.id, stage, mode, location.href);
   }
 
+  function refreshCoverFeedback(box: HTMLElement) {
+    const visual = coverVisuals.get(box);
+    if (!visual) return;
+    const hasPicture = box.dataset.hasStageCover === 'true';
+    const playing = box.dataset.stagePlaying === 'true';
+    const coverStatus: CardFeedbackState | undefined = visual.pending
+      ? { label: '加载舞台封面', tone: 'active' }
+      : visual.failed
+        ? {
+            label: hasPicture ? '封面更新失败' : '封面不可用，可直接播放',
+            action: {
+              label: '重试封面',
+              run: () => {
+                if (!box.isConnected || !visual.url || visual.pending) return;
+                visual.pending = true;
+                visual.failed = false;
+                refreshCoverFeedback(box);
+                loadCover(box, visual, true);
+              },
+            },
+          }
+        : undefined;
+    visual.feedback.show(
+      visual.frameStatus ?? (playing ? undefined : coverStatus),
+      hasPicture ? visual.corner : undefined
+    );
+  }
+
+  function showFrameFeedback(frame: HostedFrame, status?: CardFeedbackState) {
+    if (frame.cover) {
+      const visual = coverVisuals.get(frame.cover);
+      if (!visual) return;
+      visual.frameStatus = status;
+      refreshCoverFeedback(frame.cover);
+    } else {
+      modalFeedback ??= createCardFeedback(viewport);
+      modalFeedback.show(status);
+    }
+  }
+
+  function failFrame(frame: HostedFrame, label: string) {
+    if (frame.revoked) return;
+    const stageId = frame.stageId;
+    const box = frame.cover;
+    disposeFrame(frame);
+    if (!box) modalFailureUrl = frame.url;
+    showFrameFeedback(frame, {
+      label,
+      tone: 'error',
+      action: {
+        label: '重试',
+        run: () => {
+          if (box?.isConnected) playInline(stageId, box);
+          else if (!box && modalId === stageId) restartModal();
+        },
+      },
+    });
+  }
+
+  function restartModal() {
+    modalFailureUrl = undefined;
+    disposeFrame(modalFrame);
+    syncWindow();
+  }
+
+  function playInline(stageId: string, box: HTMLElement) {
+    const stage = findStage(stageId);
+    const url = stage && urlFor(stage, 'cover');
+    if (!stage || !url) return;
+    closeModal(false);
+    const frame = makeFrame(stage, url, 'cover', box);
+    inlineFrame = frame;
+    box.append(frame.iframe);
+    box.dataset.stagePlaying = 'true';
+    showFrameFeedback(frame, { label: '载入验收台', tone: 'active' });
+  }
+
+  function loadCover(box: HTMLElement, visual: StageCoverVisual, retry = false) {
+    const url = visual.url;
+    if (!url || !visual.pending) return;
+    const picture = document.createElement('img');
+    picture.alt = '';
+    picture.className = 'stage-cover-image';
+    picture.decoding = 'async';
+    const src = retry ? url + '&retry=' + Date.now() : url;
+    void decodeCardImage(picture, src).then((ok) => {
+      if (coverVisuals.get(box) !== visual || visual.url !== url || !box.isConnected) return;
+      visual.pending = false;
+      visual.failed = !ok;
+      if (ok) {
+        box.querySelector('.stage-cover-image')?.remove();
+        box.prepend(picture);
+        box.dataset.hasStageCover = 'true';
+      }
+      refreshCoverFeedback(box);
+    });
+  }
+
+  function disposeCover(box: HTMLElement) {
+    if (inlineFrame?.cover === box) disposeFrame(inlineFrame);
+    coverObserver?.unobserve(box);
+    coverVisuals.get(box)?.feedback.dispose();
+    coverVisuals.delete(box);
+  }
+
   function disposeFrame(frame: HostedFrame | undefined, showNavigationNotice = false) {
     if (!frame) return;
+    stopFramePerformance(frame);
+    frame.finishPageLoad?.('cancelled');
+    frame.finishHandshake?.('cancelled');
+    cancelReadyTimeout(frame);
+    if (showNavigationNotice) {
+      log('warn', '插件页面已跳转或握手被拒绝，画布数据通道已关闭。', frame);
+      failFrame(frame, '验收台连接已断开');
+      return;
+    }
     frame.revoked = true;
     frame.loaded = false;
     frame.authorized = false;
@@ -155,20 +398,13 @@ export function createPluginHost(options: HostOptions) {
       frame.port.close();
       frame.port = undefined;
     }
-    if (covers.get(frame.stageId) === frame) {
-      covers.delete(frame.stageId);
+    if (modalFrame === frame) modalFrame = undefined;
+    if (inlineFrame === frame) {
+      inlineFrame = undefined;
+      if (frame.cover) delete frame.cover.dataset.stagePlaying;
     }
-    if (modalFrame === frame) {
-      modalFrame = undefined;
-      if (showNavigationNotice) {
-        const notice = document.createElement('span');
-        notice.className = 'stage-cover-empty';
-        notice.textContent = '插件页面已发生跳转，为保护画布数据已自动断开连接';
-        viewport.replaceChildren(notice);
-      }
-    } else {
-      frame.iframe.remove();
-    }
+    frame.iframe.remove();
+    showFrameFeedback(frame);
   }
 
   function post(frame: HostedFrame, data: Record<string, unknown>) {
@@ -183,11 +419,41 @@ export function createPluginHost(options: HostOptions) {
   function lifecycle(frame: HostedFrame) {
     const stage = findStage(frame.stageId);
     const active =
-      frame.mode === 'modal'
-        ? !backdrop.hidden && stage?.spec.autoPlay !== false
-        : modalId !== frame.stageId && stage?.spec.autoPlay === true;
+      !document.hidden &&
+      (frame === inlineFrame ||
+        (!backdrop.hidden && (options.renderCoverOnly || stage?.spec.autoPlay !== false)));
     post(frame, { type: 'maker:lifecycle', active, mode: frame.mode });
+    syncFramePerformance(frame);
   }
+
+  function syncFramePerformance(frame: HostedFrame) {
+    if (frame !== modalFrame || !frame.authorized || frame.revoked) return;
+    const active = isCanvasPerformanceEnabled() && !backdrop.hidden;
+    if (active === Boolean(frame.performanceActive)) return;
+    frame.performanceActive = active;
+    frame.lastPerformanceSample = undefined;
+    if (!active) setIframePerformanceSample('');
+    // The sandbox has an opaque origin. This message only carries the local debug switch.
+    frame.iframe.contentWindow?.postMessage(
+      {
+        protocol: MAKER_SVG_PLUGIN_PROTOCOL,
+        type: SVG_PLUGIN_PERFORMANCE_CONTROL,
+        stageId: frame.stageId,
+        enabled: active,
+      },
+      '*'
+    );
+  }
+
+  function stopFramePerformance(frame: HostedFrame) {
+    if (frame !== modalFrame) return;
+    frame.performanceActive = false;
+    setIframePerformanceSample('');
+  }
+
+  onCanvasPerformanceToggle(() => {
+    if (modalFrame) syncFramePerformance(modalFrame);
+  });
 
   function sendContext(frame: HostedFrame, type: 'maker:init' | 'maker:canvas-updated') {
     const doc = getDocument();
@@ -222,7 +488,12 @@ export function createPluginHost(options: HostOptions) {
     frame.iframe.style.transform = `scale(${zoom})`;
   }
 
-  function makeFrame(stage: SvgSandboxItem, url: string, mode: HostedFrame['mode']): HostedFrame {
+  function makeFrame(
+    stage: SvgSandboxItem,
+    url: string,
+    mode: HostedFrame['mode'] = 'modal',
+    cover?: HTMLElement
+  ): HostedFrame {
     const iframe = document.createElement('iframe');
     // Only host-served installed plugin packages (non-redirecting static console routes) are eligible
     // for canvas bridge authorization. External custom-url pages may HTTP-redirect and inherit fragments
@@ -231,6 +502,7 @@ export function createPluginHost(options: HostOptions) {
     const launchToken = bridgeAllowed ? createLaunchToken() : '';
     const frame: HostedFrame = {
       iframe,
+      cover,
       url,
       mode,
       stageId: stage.id,
@@ -244,14 +516,12 @@ export function createPluginHost(options: HostOptions) {
       token: Symbol('stage-frame'),
     };
     iframe.title = stage.spec.title || 'iframe 验收台';
+    frame.finishPageLoad = beginCanvasPerformance('iframe 加载事件', iframe.title);
+    if (bridgeAllowed)
+      frame.finishHandshake = beginCanvasPerformance('iframe 插件握手', iframe.title);
     iframe.setAttribute('sandbox', 'allow-scripts');
     iframe.referrerPolicy = 'no-referrer';
-    if (mode === 'cover') {
-      iframe.loading = 'lazy';
-      iframe.tabIndex = -1;
-      iframe.setAttribute('inert', '');
-      iframe.className = 'stage-cover-live';
-    }
+    iframe.style.visibility = 'hidden';
     iframe.addEventListener('load', () => {
       if (frame.initialized) {
         // Any secondary navigation inside the sandboxed iframe invalidates the document session immediately.
@@ -260,8 +530,56 @@ export function createPluginHost(options: HostOptions) {
       }
       frame.initialized = true;
       frame.loaded = true;
+      frame.finishPageLoad?.();
+      log('info', 'iframe 触发加载事件。', frame);
+      if (bridgeAllowed && !frame.authorized) {
+        showFrameFeedback(frame, { label: '等待验收台连接', tone: 'active' });
+      } else {
+        cancelReadyTimeout(frame);
+        frame.iframe.style.visibility = '';
+        showFrameFeedback(frame);
+      }
+    });
+    iframe.addEventListener('error', () => {
+      frame.finishPageLoad?.('failed');
+      log('error', '浏览器报告 iframe 加载失败。', frame);
+      failFrame(frame, '验收台加载失败');
     });
     iframe.src = bridgeAllowed ? appendLaunchTokenToUrl(url, launchToken) : url;
+    frame.readyTimeout = iframe.ownerDocument?.defaultView?.setTimeout(
+      () => {
+        if (frame.revoked || frame.authorized) return;
+        if (!bridgeAllowed) {
+          frame.finishPageLoad?.('failed');
+          log('error', '验收台加载超时。', frame);
+          failFrame(frame, '验收台加载超时');
+          return;
+        }
+        frame.finishHandshake?.('failed');
+        log('error', '等待插件握手超时。请检查入口脚本和 maker:ready 协议。', frame);
+        const diagnose = async () => {
+          let label = '验收台连接超时';
+          try {
+            const response = await fetch(frame.url, {
+              redirect: 'error',
+              cache: 'no-store',
+              signal: AbortSignal.timeout(2500),
+            });
+            void response.body?.cancel().catch(() => {});
+            if (!response.ok) {
+              log('error', `插件入口请求失败（HTTP ${response.status}）。`, frame);
+              label = '验收台入口加载失败';
+            }
+          } catch {
+            log('error', '插件入口请求失败，无法取得 HTTP 状态。', frame);
+            label = '验收台入口加载失败';
+          }
+          if (!frame.authorized) failFrame(frame, label);
+        };
+        void diagnose();
+      },
+      bridgeAllowed ? 5000 : 15_000
+    );
     fitFrame(frame, stage.spec);
     return frame;
   }
@@ -295,21 +613,45 @@ export function createPluginHost(options: HostOptions) {
     box.style.transform = '';
     box.dataset.background = stage.spec.background || 'studio-dark';
     const canvasId = getDocument()!.id;
-    const url = stage.spec.autoPlay === true ? urlFor(stage, 'cover') : undefined;
     const pluginId = stage.spec.sceneType === 'plugin-iframe' ? stage.spec.pluginId : undefined;
-    let prior = covers.get(stage.id);
-    if (prior && (prior.url !== url || !box.contains(prior.iframe))) {
-      disposeFrame(prior);
-      prior = undefined;
+    const inlineUrl = urlFor(stage, 'cover');
+    if (inlineFrame?.stageId === stage.id && inlineFrame.url !== inlineUrl)
+      disposeFrame(inlineFrame);
+    if (inlineFrame?.stageId === stage.id) fitFrame(inlineFrame, stage.spec);
+    let visual = coverVisuals.get(box);
+    if (!visual) {
+      const corner = document.createElement('div');
+      corner.className = 'card-feedback-corner';
+      box.append(corner);
+      visual = { corner, feedback: createCardFeedback(box) };
+      coverVisuals.set(box, visual);
     }
-    if (url) {
-      if (!prior) {
-        prior = makeFrame(stage, url, 'cover');
-        covers.set(stage.id, prior);
-        box.replaceChildren(prior.iframe);
+    const coverUrl = pluginId
+      ? `${apiBase}/canvases/${encodeURIComponent(canvasId)}/stages/${encodeURIComponent(stage.id)}/cover.png?v=${getDocument()!.revision}`
+      : undefined;
+    if (coverUrl !== visual.url) {
+      coverObserver?.unobserve(box);
+      visual.url = coverUrl;
+      visual.pending = Boolean(coverUrl);
+      visual.failed = false;
+      if (!coverUrl) {
+        delete box.dataset.hasStageCover;
+        box.querySelector('.stage-cover-image')?.remove();
+      } else if (typeof IntersectionObserver !== 'undefined') {
+        coverObserver ??= new IntersectionObserver((entries) => {
+          for (const { target, isIntersecting } of entries) {
+            if (!isIntersecting) continue;
+            coverObserver?.unobserve(target);
+            const element = target as HTMLElement;
+            const current = coverVisuals.get(element);
+            if (current) loadCover(element, current);
+          }
+        });
+        coverObserver.observe(box);
+      } else {
+        loadCover(box, visual);
       }
-      fitFrame(prior, stage.spec);
-      return;
+      refreshCoverFeedback(box);
     }
     let cover = box.querySelector<HTMLElement>('.stage-cover-empty');
     if (!cover) {
@@ -327,13 +669,36 @@ export function createPluginHost(options: HostOptions) {
       symbol.append(path);
       const subtitle = document.createElement('span');
       subtitle.className = 'stage-cover-subtitle';
-      cover.append(
-        symbol,
-        subtitle,
-        button('打开验收台', () => openModal(stage.id))
+      cover.append(symbol, subtitle);
+      box.append(cover);
+      const actions = document.createElement('div');
+      actions.className = 'stage-cover-actions';
+      const play = stageMediaButton('播放', 'stage-inline-play', 'M6 4 20 12 6 20Z', true, () => {
+        const focused = document.activeElement === play;
+        playInline(stage.id, box);
+        if (focused && box.dataset.stagePlaying) stop.focus({ preventScroll: true });
+      });
+      const stop = stageMediaButton('停播', 'stage-inline-stop', 'M6 6h12v12H6Z', true, () => {
+        if (inlineFrame?.cover !== box) return;
+        const focused = document.activeElement === stop;
+        disposeFrame(inlineFrame);
+        if (focused) play.focus({ preventScroll: true });
+      });
+      actions.append(
+        play,
+        stop,
+        stageMediaButton(
+          '打开验收台',
+          'stage-expand',
+          'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+          false,
+          () => openModal(stage.id)
+        )
       );
-      box.replaceChildren(cover);
+      box.append(actions);
     }
+    box.querySelector<HTMLButtonElement>('.stage-inline-play')!.disabled = !inlineUrl;
+    box.toggleAttribute('data-stage-playable', Boolean(inlineUrl));
     const subtitle = cover.querySelector<HTMLElement>('.stage-cover-subtitle')!;
     const external = stage.spec.sceneType === 'custom-url' && urlFor(stage, 'modal');
     subtitle.textContent = pluginId || (external ? new URL(external).hostname : '未绑定页面');
@@ -349,39 +714,54 @@ export function createPluginHost(options: HostOptions) {
   }
 
   function syncWindow() {
-    for (const [id, frame] of covers) {
-      if (!findStage(id) || !frame.iframe.isConnected || frame.canvasId !== getDocument()?.id) {
-        disposeFrame(frame);
-      }
-    }
     if (!modalId) return;
     const stage = findStage(modalId);
     if (!stage) return closeModal(false);
     heading.textContent = dockTitle.textContent = stage.spec.title || 'iframe 验收台';
     viewport.dataset.background = stage.spec.background || 'studio-dark';
     const url = urlFor(stage, 'modal');
+    if (url && modalFailureUrl === url) return;
+    modalFailureUrl = undefined;
     if (modalFrame?.url === url && modalFrame) {
       fitFrame(modalFrame, stage.spec);
       return;
     }
     if (modalFrame) disposeFrame(modalFrame);
-    modalFrame = url ? makeFrame(stage, url, 'modal') : undefined;
+    modalFrame = url ? makeFrame(stage, url) : undefined;
     if (modalFrame) {
-      viewport.replaceChildren(modalFrame.iframe);
+      const frame = modalFrame;
+      log(
+        'info',
+        frame.bridgeAllowed
+          ? `正在打开插件 ${stage.spec.pluginId} / ${stage.spec.pluginEntry || 'index.html'}`
+          : '正在打开自定义页面。自定义页面仅显示宿主侧诊断。',
+        frame
+      );
+      if (modalFeedback) viewport.append(frame.iframe);
+      else viewport.replaceChildren(frame.iframe);
+      showFrameFeedback(frame, { label: '载入验收台', tone: 'active' });
     } else {
+      modalFeedback?.dispose();
+      modalFeedback = undefined;
       const empty = document.createElement('span');
       empty.className = 'stage-cover-empty';
       empty.textContent = '设置一个已安装插件或页面地址以开始验收';
       viewport.replaceChildren(empty);
+      if (!logLines.length || logLines.at(-1)?.message !== empty.textContent) {
+        log('warn', empty.textContent);
+      }
     }
   }
 
   function broadcast() {
     syncWindow();
-    for (const frame of [...covers.values(), ...(modalFrame ? [modalFrame] : [])]) {
-      if (!frame.authorized || frame.revoked) continue;
-      sendContext(frame, 'maker:canvas-updated');
-      lifecycle(frame);
+    if (inlineFrame?.authorized && !inlineFrame.revoked) {
+      sendContext(inlineFrame, 'maker:canvas-updated');
+      lifecycle(inlineFrame);
+    }
+    if (modalFrame?.authorized && !modalFrame.revoked) {
+      sendContext(modalFrame, 'maker:canvas-updated');
+      lifecycle(modalFrame);
     }
     if (!config.hidden && revision !== getDocument()?.revision) {
       revision = getDocument()?.revision;
@@ -393,6 +773,7 @@ export function createPluginHost(options: HostOptions) {
   function restore() {
     dock.hidden = true;
     backdrop.hidden = false;
+    options.onStageActivity?.(true);
     if (modalFrame) lifecycle(modalFrame);
     windowEl.focus({ preventScroll: true });
   }
@@ -404,23 +785,31 @@ export function createPluginHost(options: HostOptions) {
       restoreFocus =
         document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
       modalId = id;
+      const scope = `${getDocument()?.id}/${id}`;
+      if (scope !== logScope) {
+        logScope = scope;
+        logLines.length = 0;
+        logButton.removeAttribute('data-log-error');
+      }
       config.hidden = true;
       canvas.querySelector('#stage-modal-info-btn')?.setAttribute('aria-pressed', 'false');
       syncWindow();
-      const cover = covers.get(id);
-      if (cover) lifecycle(cover);
     }
     restore();
   }
 
   function closeModal(focus = true) {
-    const cover = modalId ? covers.get(modalId) : undefined;
+    disposeFrame(inlineFrame);
     modalId = undefined;
     backdrop.hidden = dock.hidden = true;
+    options.onStageActivity?.(false);
     disposeFrame(modalFrame);
+    modalFailureUrl = undefined;
+    modalFeedback?.dispose();
+    modalFeedback = undefined;
     viewport.replaceChildren();
     config.hidden = true;
-    if (cover) lifecycle(cover);
+    toggleLogs(false);
     if (focus) restoreFocus?.focus({ preventScroll: true });
     restoreFocus = undefined;
   }
@@ -429,6 +818,7 @@ export function createPluginHost(options: HostOptions) {
     if (!modalId) return;
     backdrop.hidden = true;
     dock.hidden = false;
+    options.onStageActivity?.(false);
     if (modalFrame) lifecycle(modalFrame);
     canvas.querySelector<HTMLElement>('#stage-minimized-restore-btn')?.focus();
   }
@@ -519,6 +909,39 @@ export function createPluginHost(options: HostOptions) {
           plugin.value = spec.pluginId || '';
           plugin.disabled = !list.length;
           syncSelect(plugin);
+          const bound = new Set(
+            getDocument()
+              ?.items?.filter((item) => item.type === 'sandbox')
+              .map((item) => item.spec.pluginId)
+          );
+          const unused = list.filter((entry) => !bound.has(entry.id));
+          if (!options.removeUnusedPlugin || !unused.length) return;
+          const maintenance = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = `未绑定插件 (${unused.length})`;
+          maintenance.className = 'stage-unused-plugins';
+          maintenance.append(summary);
+          for (const entry of unused) {
+            const row = document.createElement('div');
+            const title = document.createElement('span');
+            title.textContent = entry.name;
+            row.append(
+              title,
+              button('删除', () => {
+                void options.removeUnusedPlugin?.(doc.id, entry).then((removed) => {
+                  if (!removed || !section.isConnected) return;
+                  manifestsByCanvas.delete(doc.id);
+                  const latest = findStage(stage.id);
+                  if (latest) {
+                    section.remove();
+                    renderInspector(latest, host);
+                  }
+                });
+              })
+            );
+            maintenance.append(row);
+          }
+          section.append(maintenance);
         })
         .catch(() => {
           if (!section.isConnected) return;
@@ -608,9 +1031,38 @@ export function createPluginHost(options: HostOptions) {
   }
 
   canvas.querySelector('#stage-modal-guide-btn')?.addEventListener('click', options.guide);
+  logButton.addEventListener('click', () => toggleLogs(logPanel.hidden));
+  canvas.querySelector('#stage-log-export')?.addEventListener('click', () => {
+    const stage = findStage(modalId);
+    if (!stage) return;
+    try {
+      downloadCanvasDiagnostics('stage-log', getDocument(), {
+        stage: {
+          id: stage.id,
+          title: cleanPluginDiagnostic(stage.spec.title || 'iframe 验收台', ''),
+          type: stage.spec.sceneType,
+        },
+        entries: logLines.map(({ recordedAt, level, message }) => ({ recordedAt, level, message })),
+      });
+    } catch {
+      options.toast('导出验收台日志失败', 'error');
+    }
+  });
+  canvas.querySelector('#stage-log-copy')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(
+        logLines
+          .map(({ time, level, message }) => `[${time}] ${level.toUpperCase()} ${message}`)
+          .join('\n')
+      );
+      options.toast('已复制验收台日志', 'info');
+    } catch {
+      options.toast('复制失败，请手动选择日志文本。', 'info');
+    }
+  });
   canvas.querySelector('#stage-modal-refresh-btn')?.addEventListener('click', () => {
-    disposeFrame(modalFrame);
-    syncWindow();
+    log('info', '手动刷新验收台。');
+    restartModal();
   });
   canvas.querySelector('#stage-modal-close-btn')?.addEventListener('click', () => closeModal());
   canvas.querySelector('#stage-modal-minimize-btn')?.addEventListener('click', minimize);
@@ -658,12 +1110,16 @@ export function createPluginHost(options: HostOptions) {
   });
 
   window.addEventListener('maker-console:theme', () => {
-    for (const frame of [...covers.values(), ...(modalFrame ? [modalFrame] : [])]) {
-      post(frame, {
+    if (modalFrame) {
+      post(modalFrame, {
         type: 'maker:theme-changed',
         theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
       });
     }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (modalFrame) lifecycle(modalFrame);
+    if (inlineFrame) lifecycle(inlineFrame);
   });
   document.addEventListener('securitypolicyviolation', (event) => {
     if (event.effectiveDirective !== 'frame-src' || !modalFrame || backdrop.hidden) return;
@@ -671,6 +1127,7 @@ export function createPluginHost(options: HostOptions) {
     if (stage?.spec.sceneType !== 'custom-url') return;
     const source = new URL(modalFrame.url);
     if (event.blockedURI !== source.href && event.blockedURI !== source.origin) return;
+    log('error', 'Maker 的内容安全策略阻止嵌入此页面。', modalFrame);
     const blocked = document.createElement('div');
     blocked.className = 'stage-cover-empty';
     const link = document.createElement('a');
@@ -716,22 +1173,26 @@ export function createPluginHost(options: HostOptions) {
         if (frame.revoked || frame.token !== expectedToken || frame.port !== expectedPort) return;
         post(frame, { type: 'maker:svg-response', requestId, nodeId, ...payload });
       };
-      if (!node) send({ ok: false, error: '未找到已绑定的 SVG 画板' });
-      else {
+      if (!node) {
+        log('error', '插件请求了不存在或未绑定的 SVG 画板。', frame);
+        send({ ok: false, error: '未找到已绑定的 SVG 画板' });
+      } else {
         const expectedCanvasId = doc.id;
+        const finish =
+          frame.mode === 'modal'
+            ? beginCanvasPerformance('iframe 读取 SVG', node.title)
+            : undefined;
         void fetch(rawSvgUrl(doc.id, node))
           .then(async (response) => {
-            if (!response.ok) throw new Error('读取 SVG 失败');
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const svg = await response.text();
             const isFrameActive =
-              [modalFrame, ...covers.values()].some(
-                (candidate) =>
-                  candidate === frame &&
-                  !candidate.revoked &&
-                  candidate.authorized &&
-                  candidate.token === expectedToken &&
-                  candidate.port === expectedPort
-              ) && frame.iframe.isConnected;
+              (modalFrame === frame || inlineFrame === frame) &&
+              !frame.revoked &&
+              frame.authorized &&
+              frame.token === expectedToken &&
+              frame.port === expectedPort &&
+              frame.iframe.isConnected;
             const latestDoc = getDocument();
             const latestStage = findStage(frame.stageId);
             if (
@@ -741,14 +1202,29 @@ export function createPluginHost(options: HostOptions) {
               !latestStage ||
               !isStageNodeAllowed(latestStage.spec.boundNodeIds, normalizedNodeId)
             ) {
+              finish?.('cancelled');
               send({ ok: false, error: '画板绑定权限已变更' });
               return;
             }
             send({ ok: true, svg });
+            finish?.();
           })
-          .catch(() => send({ ok: false, error: '读取 SVG 失败' }));
+          .catch((error: unknown) => {
+            finish?.('failed');
+            const detail =
+              error instanceof Error && /^HTTP \d{3}$/.test(error.message)
+                ? `（${error.message}）`
+                : '';
+            log('error', `读取 SVG「${node.title}」失败${detail}。`, frame);
+            send({ ok: false, error: '读取 SVG 失败' });
+          });
       }
-    } else if (data.type === 'maker:save-spec' && frame === modalFrame && !backdrop.hidden) {
+    } else if (
+      data.type === 'maker:save-spec' &&
+      frame === modalFrame &&
+      !backdrop.hidden &&
+      !options.renderCoverOnly
+    ) {
       const patch = (data.patch as { pluginState?: unknown } | undefined)?.pluginState;
       if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
         stage.spec.pluginState = { ...stage.spec.pluginState, ...patch };
@@ -769,17 +1245,67 @@ export function createPluginHost(options: HostOptions) {
   window.addEventListener('message', (event) => {
     const data = event.data as Record<string, unknown> | null;
     if (event.origin !== 'null' || data?.protocol !== MAKER_SVG_PLUGIN_PROTOCOL) return;
-    const frame = [modalFrame, ...covers.values()].find(
-      (candidate) =>
-        candidate &&
-        !candidate.revoked &&
-        candidate.iframe.isConnected &&
-        candidate.iframe.contentWindow === event.source
-    );
+    const frame = modalFrame ?? inlineFrame;
+    if (
+      !frame ||
+      frame.revoked ||
+      !frame.iframe.isConnected ||
+      frame.iframe.contentWindow !== event.source
+    )
+      return;
     if (!frame || (data.stageId && data.stageId !== frame.stageId)) return;
     const doc = getDocument();
     const stage = findStage(frame.stageId);
     if (!doc || doc.id !== frame.canvasId || !stage) return;
+    if (data.type === SVG_PLUGIN_PERFORMANCE) {
+      if (
+        frame !== modalFrame ||
+        !frame.authorized ||
+        !frame.performanceActive ||
+        data.stageId !== frame.stageId ||
+        data.launchToken !== frame.launchToken ||
+        document.hidden ||
+        typeof data.fps !== 'number' ||
+        !Number.isFinite(data.fps) ||
+        data.fps <= 0 ||
+        data.fps > 1000 ||
+        typeof data.p95 !== 'number' ||
+        !Number.isFinite(data.p95) ||
+        data.p95 < 0 ||
+        typeof data.worst !== 'number' ||
+        !Number.isFinite(data.worst) ||
+        data.worst < data.p95
+      )
+        return;
+      const now = performance.now();
+      if (frame.lastPerformanceSample !== undefined && now - frame.lastPerformanceSample < 500)
+        return;
+      frame.lastPerformanceSample = now;
+      setIframePerformanceSample(frame.iframe.title, {
+        fps: data.fps,
+        p95: data.p95,
+        worst: data.worst,
+      });
+      return;
+    }
+    if (data.type === SVG_PLUGIN_DIAGNOSTIC) {
+      if (
+        frame !== modalFrame ||
+        !frame.bridgeAllowed ||
+        data.stageId !== frame.stageId ||
+        data.launchToken !== frame.launchToken ||
+        typeof data.message !== 'string'
+      )
+        return;
+      const now = performance.now();
+      if (!frame.diagnosticWindow || now - frame.diagnosticWindow.started >= 1000) {
+        frame.diagnosticWindow = { started: now, count: 0 };
+      }
+      if (++frame.diagnosticWindow.count > 60) return;
+      const level = data.level === 'error' || data.level === 'warn' ? data.level : 'info';
+      log(level, `插件 · ${data.message.slice(0, 4096)}`, frame);
+      return;
+    }
     if (data.type !== 'maker:ready') return;
     if (!frame.bridgeAllowed) {
       event.ports?.[0]?.close();
@@ -798,6 +1324,7 @@ export function createPluginHost(options: HostOptions) {
     }
     const port = event.ports?.[0];
     if (!port) {
+      log('error', '拒绝插件握手：maker:ready 缺少 MessagePort。', frame);
       if (frame === modalFrame) {
         options.toast(
           '插件未在 maker:ready 中提供安全通信端口（MessagePort），已拒绝授权。',
@@ -811,6 +1338,7 @@ export function createPluginHost(options: HostOptions) {
       // A handshake missing or mismatching the host-issued per-document launchToken cannot prove it came
       // from the approved initial document (e.g., a navigated document sending the first ready before load fires).
       port.close();
+      log('error', '拒绝插件握手：maker:ready 的启动凭证缺失或无效。', frame);
       if (frame === modalFrame && !providedLaunchToken && !frame.initialized) {
         options.toast(
           '插件未在 maker:ready 中回传初始会话凭证（launchToken），已拒绝授权。',
@@ -821,12 +1349,26 @@ export function createPluginHost(options: HostOptions) {
       return;
     }
     frame.port = port;
+    cancelReadyTimeout(frame);
     frame.authorized = true;
+    frame.iframe.style.visibility = '';
+    showFrameFeedback(frame);
+    frame.finishHandshake?.();
     frame.loaded = true;
     port.onmessage = (portEvent) => handleAuthorizedMessage(frame, portEvent.data);
     if (typeof port.start === 'function') port.start();
+    log('info', '插件握手成功，已连接画布数据。', frame);
     sendContext(frame, 'maker:init');
     lifecycle(frame);
+    if (options.renderCoverOnly) viewport.dataset.stageCoverReady = 'true';
   });
-  return { renderCover, renderInspector, openModal, closeModal, syncWindow, broadcast };
+  return {
+    renderCover,
+    disposeCover,
+    renderInspector,
+    openModal,
+    closeModal,
+    syncWindow,
+    broadcast,
+  };
 }

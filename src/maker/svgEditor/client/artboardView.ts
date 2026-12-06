@@ -1,6 +1,7 @@
 import type { SvgArtboardNode } from '../model.js';
 import { getArtboardSvgRoot, installShadowSvg } from './shadowSvg.js';
 import {
+  canvas,
   canvasTitleText,
   emptyState,
   inspectorPanel,
@@ -17,6 +18,7 @@ import {
   qaStates,
   runtimes,
   selectedIds,
+  setSingleSelection,
   state,
   timelinePlayers,
 } from './editorState.js';
@@ -25,17 +27,18 @@ import {
   applyNodeQaVisuals,
   buildArtboardRuntime,
   getQaState,
+  seekDeclarativeMotion,
   syncAnimationSelection,
 } from './controlsRuntime.js';
 import { NativeTimelinePlayer } from './timelinePlayer.js';
 import { findSvgPathByOrigId, syncSelectedLayerHighlight } from './layers.js';
-import { renderInspector } from './inspector.js';
+import { renderInspector, setInspectorOpen } from './inspector.js';
 import { getVisualZIndex, pushUndoSnapshot } from './canvasSelection.js';
 import { queueSave, syncSummaryFromDoc } from './canvasPersistence.js';
 import { renderAll } from './editorView.js';
 import { renderCanvasMenu, setCanvasMenuOpen } from './canvasMenu.js';
 import { renderAssemblyEditOverlay } from './assembly.js';
-import { getViewportWorldRect } from './camera.js';
+import { focusNodeAt, getViewportWorldRect } from './camera.js';
 import {
   computeArtboardLodPlan,
   getOrCreateVectorBlobUrl,
@@ -43,28 +46,125 @@ import {
   VIEWPORT_OVERSCAN_PX,
 } from './vectorLod.js';
 import { attachConnectionPorts } from './wires.js';
+import { beginCanvasPerformance } from './performanceMetrics.js';
+import { declaredMotionDuration } from '../animationDuration.js';
 
+import { createCardFeedback, type CardFeedback } from './cardFeedback.js';
+import {
+  getArtboardNotice,
+  resolveArtboardFeedback,
+  setArtboardNotice,
+} from './artboardFeedback.js';
 import { isBlankArtboardPlaceholder } from './layerHelpers.js';
+
+const artboardFeedback = new WeakMap<HTMLElement, CardFeedback>();
+const previewErrors = new WeakMap<HTMLElement, string>();
+
+function syncArtboardFeedback(
+  el: HTMLElement,
+  node: SvgArtboardNode,
+  preview?: 'loading' | 'failed'
+) {
+  const { doc } = state;
+  const visible = el.querySelector(
+    '.artboard-svg-host:not([hidden]), .artboard-cold-img:not([hidden])'
+  );
+  const notice = doc && getArtboardNotice(doc.id, node.id);
+  const blank = isBlankArtboardPlaceholder(node);
+  const waitingForPreview = Boolean(notice?.waitsForPreview && !blank && (preview || !visible));
+  const showingNotice = Boolean(
+    notice &&
+      (notice.feedback.tone === 'active' ||
+        (!waitingForPreview &&
+          !preview &&
+          !node.generationPending &&
+          node.workStatus !== 'repairing'))
+  );
+  const result = showingNotice ? notice : undefined;
+  if (result?.highlight) el.dataset.activity = result.highlight;
+  else if (
+    (waitingForPreview && notice && preview === 'loading') ||
+    (node.workStatus === 'repairing' && preview !== 'failed') ||
+    result?.feedback.tone === 'active'
+  )
+    el.dataset.activity = 'active';
+  else delete el.dataset.activity;
+  if (result?.highlight && !result.expiresAt && result.highlight !== 'failed' && doc) {
+    result.expiresAt = Date.now() + 6500;
+    window.setTimeout(() => {
+      if (getArtboardNotice(doc.id, node.id) !== result) return;
+      setArtboardNotice(doc.id, node.id);
+      if (state.doc?.id === doc.id && el.isConnected) {
+        const latest = state.doc.nodes.find((entry) => entry.id === node.id);
+        if (latest) syncArtboardFeedback(el, latest);
+      }
+    }, 6500);
+  }
+  const feedback = result
+    ? { ...result.feedback }
+    : resolveArtboardFeedback({
+        generationPending: node.generationPending,
+        workStatus: node.workStatus,
+        repairSummary: node.repairTask?.summary,
+        awaitingGeneratedPreview: el.hasAttribute('data-awaiting-generated-preview'),
+        awaitingActivityPreview: waitingForPreview,
+        preview,
+        hasPreview: Boolean(visible),
+      });
+  if (feedback && result?.highlight === 'failed' && !feedback.action) {
+    feedback.action = {
+      label: '查看验收',
+      run: () => {
+        setSingleSelection(node.id);
+        focusNodeAt(node);
+        setInspectorOpen(true, 'qa');
+        renderAll();
+      },
+    };
+  }
+  if (feedback && preview === 'failed' && !result) {
+    feedback.action = {
+      label: '重试',
+      run: () => {
+        if (state.doc !== doc || !el.isConnected) return;
+        previewErrors.delete(el);
+        inlineCache.delete(node.id);
+        releaseVectorBlobUrl(node.id);
+        reconcileArtboardLod();
+      },
+    };
+  }
+  const head = el.querySelector<HTMLElement>('.artboard-head')!;
+  artboardFeedback.get(el)?.show(feedback, visible || result?.highlight ? head : undefined);
+}
 
 const inFlightInline = new Map<
   string,
   Promise<{ contentHash: string; specSig: string; svg: string }>
 >();
-const coldTokens = new WeakMap<HTMLImageElement, symbol>();
+const pendingColdPreviews = new WeakMap<HTMLImageElement, { key: string }>();
+const pendingLivePreviews = new WeakMap<HTMLElement, { key: string; token: symbol }>();
+const retainedColdPreviews = new Set<HTMLImageElement>();
+const MAX_RETAINED_COLD_PREVIEWS = 12;
 let hoverPromoteTimer: number | undefined;
 
-async function decodeColdImageSafely(img: HTMLImageElement): Promise<boolean> {
+async function decodeColdImageSafely(img: HTMLImageElement, timeoutMs = 1500): Promise<boolean> {
   if (typeof img.decode !== 'function') {
     return img.complete && img.naturalWidth > 0;
   }
+  let timeout: number | undefined;
   try {
     const decoded = await Promise.race<boolean>([
       img.decode().then(() => true),
-      new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 1500)),
+      new Promise<boolean>((resolve) => {
+        timeout = window.setTimeout(() => resolve(false), timeoutMs);
+      }),
     ]);
     return decoded || (img.complete && img.naturalWidth > 0);
   } catch {
     return img.complete && img.naturalWidth > 0;
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 
@@ -74,6 +174,7 @@ function nodeSpecSignature(node: SvgArtboardNode): string {
 
 export function resetArtboardLodState() {
   inFlightInline.clear();
+  retainedColdPreviews.clear();
   window.clearTimeout(hoverPromoteTimer);
   window.clearTimeout(state.lodTimer);
   state.lodTimer = undefined;
@@ -115,9 +216,10 @@ async function fetchInlineArtboardSvg(
   if (cached && cached.contentHash === node.contentHash && cached.specSig === specSig) {
     return cached;
   }
-  const key = `${canvasId}:${node.id}:${node.contentHash}:${specSig.length}`;
+  const key = JSON.stringify([canvasId, node.id, node.contentHash, specSig]);
   let pending = inFlightInline.get(key);
   if (!pending) {
+    const finish = beginCanvasPerformance('读取 SVG', node.title);
     pending = apiJson<{ contentHash: string; svg: string }>(
       '/canvases/' +
         encodeURIComponent(canvasId) +
@@ -126,14 +228,31 @@ async function fetchInlineArtboardSvg(
         '/inline?v=' +
         encodeURIComponent(
           (node.contentHash || String(state.doc?.revision ?? 1)) + '-' + specSig.length
-        )
+        ),
+      { signal: AbortSignal.timeout(15_000) }
     )
       .then((payload) => {
+        if (node.contentHash && payload.contentHash !== node.contentHash) {
+          throw new Error('SVG revision changed while loading');
+        }
+        finish?.();
         const entry = { contentHash: payload.contentHash, specSig, svg: payload.svg };
-        if (state.doc?.id === canvasId && state.doc.nodes.some((n) => n.id === node.id)) {
+        if (
+          state.doc?.id === canvasId &&
+          state.doc.nodes.some(
+            (n) =>
+              n.id === node.id &&
+              n.contentHash === node.contentHash &&
+              nodeSpecSignature(n) === specSig
+          )
+        ) {
           inlineCache.set(node.id, entry);
         }
         return entry;
+      })
+      .catch((error: unknown) => {
+        finish?.('failed');
+        throw error;
       })
       .finally(() => {
         inFlightInline.delete(key);
@@ -146,7 +265,8 @@ async function fetchInlineArtboardSvg(
 function disposeLiveArtboard(nodeId: string, host?: HTMLElement | null) {
   if (host) {
     mounts.delete(host);
-    if (host.shadowRoot) host.shadowRoot.replaceChildren();
+    pendingLivePreviews.delete(host);
+    if (host.shadowRoot?.firstChild) host.shadowRoot.replaceChildren();
   }
   runtimes.delete(nodeId);
   timelinePlayers.get(nodeId)?.dispose();
@@ -155,57 +275,91 @@ function disposeLiveArtboard(nodeId: string, host?: HTMLElement | null) {
   animatedArtboards.delete(nodeId);
 }
 
+function unloadColdPreview(img: HTMLImageElement) {
+  img.removeAttribute('src');
+  delete img.dataset.previewKey;
+}
+
+function retainColdPreview(img: HTMLImageElement) {
+  if (!img.dataset.previewKey) {
+    unloadColdPreview(img);
+    return;
+  }
+  retainedColdPreviews.add(img);
+  if (retainedColdPreviews.size <= MAX_RETAINED_COLD_PREVIEWS) return;
+  const oldest = retainedColdPreviews.values().next().value!;
+  retainedColdPreviews.delete(oldest);
+  unloadColdPreview(oldest);
+}
+
 async function mountColdVectorImg(
   canvasId: string,
   node: SvgArtboardNode,
   coldImg: HTMLImageElement,
   host: HTMLElement,
-  artboardEl: HTMLElement
+  artboardEl: HTMLElement,
+  key: string
 ) {
-  const token = Symbol();
-  coldTokens.set(coldImg, token);
+  if (pendingColdPreviews.get(coldImg)?.key === key) return;
+  const pending = { key };
+  pendingColdPreviews.set(coldImg, pending);
+  const current = () =>
+    artboardEl.isConnected &&
+    state.doc?.id === canvasId &&
+    pendingColdPreviews.get(coldImg) === pending &&
+    artboardEl.dataset.lod === 'cold-img';
+  const nextImg = coldImg.cloneNode() as HTMLImageElement;
+  unloadColdPreview(nextImg);
+  const finish = beginCanvasPerformance('解码 SVG 预览', node.title);
   try {
-    artboardEl.dataset.loading = 'true';
-    const cached = await fetchInlineArtboardSvg(canvasId, node);
-    if (
-      !artboardEl.isConnected ||
-      state.doc?.id !== canvasId ||
-      coldTokens.get(coldImg) !== token ||
-      artboardEl.dataset.lod !== 'cold-img'
-    ) {
-      return;
+    const animated =
+      node.capabilities?.hasAnimation ||
+      node.spec?.timeline ||
+      declaredMotionDuration(node.spec) > 0;
+    let ready = false;
+    if (animated) {
+      const at = node.coverTimeMs ?? 'auto';
+      nextImg.src =
+        rawSvgUrl(canvasId, node).replace('/svg?v=', '/cover.png?v=') +
+        '&at=' +
+        encodeURIComponent(at);
+      ready = await decodeColdImageSafely(nextImg, 12_000);
+      if (!current()) return finish?.('cancelled');
     }
-    const blobSig = `${cached.contentHash}:${cached.specSig.length}`;
-    const url = getOrCreateVectorBlobUrl(node.id, blobSig, cached.svg);
-    let ready = coldImg.getAttribute('src') === url && coldImg.dataset.decodedUrl === url;
     if (!ready) {
-      delete coldImg.dataset.decodedUrl;
-      coldImg.src = url;
-      ready = await decodeColdImageSafely(coldImg);
+      const cached = await fetchInlineArtboardSvg(canvasId, node);
+      if (!current()) return finish?.('cancelled');
+      nextImg.src = getOrCreateVectorBlobUrl(node.id, key, cached.svg);
+      ready = await decodeColdImageSafely(nextImg);
+      if (!current()) return finish?.('cancelled');
     }
-    if (
-      !artboardEl.isConnected ||
-      state.doc?.id !== canvasId ||
-      coldTokens.get(coldImg) !== token ||
-      artboardEl.dataset.lod !== 'cold-img'
-    ) {
-      return;
-    }
-    delete artboardEl.dataset.loading;
-    if (!ready) {
-      artboardEl.dataset.loadError = 'true';
-      return;
-    }
-    coldImg.dataset.decodedUrl = url;
-    delete artboardEl.dataset.loadError;
-    coldImg.hidden = false;
+    if (!ready) throw new Error('SVG preview could not be decoded');
+    nextImg.dataset.previewKey = key;
+    nextImg.hidden = false;
+    coldImg.replaceWith(nextImg);
     disposeLiveArtboard(node.id, host);
     host.hidden = true;
     delete artboardEl.dataset.mountedHash;
     delete artboardEl.dataset.mountedSpecSig;
+    artboardEl.removeAttribute('data-awaiting-generated-preview');
+    syncArtboardFeedback(
+      artboardEl,
+      state.doc?.nodes.find((current) => current.id === node.id) ?? node
+    );
     applyNodeQaVisuals(node);
+    finish?.();
   } catch {
-    if (coldTokens.get(coldImg) === token) delete artboardEl.dataset.loading;
+    finish?.('failed');
+    if (current()) {
+      previewErrors.set(artboardEl, key);
+      syncArtboardFeedback(
+        artboardEl,
+        state.doc?.nodes.find((current) => current.id === node.id) ?? node,
+        'failed'
+      );
+    }
+  } finally {
+    if (pendingColdPreviews.get(coldImg) === pending) pendingColdPreviews.delete(coldImg);
   }
 }
 
@@ -214,33 +368,52 @@ async function mountInlineSvg(
   node: SvgArtboardNode,
   host: HTMLElement,
   coldImg: HTMLImageElement,
-  artboardEl: HTMLElement
+  artboardEl: HTMLElement,
+  key: string
 ) {
+  if (pendingLivePreviews.get(host)?.key === key) return;
+  const token = Symbol();
+  const pending = { key, token };
+  pendingLivePreviews.set(host, pending);
+  mounts.set(host, token);
+  const current = () =>
+    host.isConnected &&
+    state.doc?.id === canvasId &&
+    mounts.get(host) === token &&
+    pendingLivePreviews.get(host) === pending &&
+    artboardEl.dataset.lod === 'hot-live';
+  let finish: ReturnType<typeof beginCanvasPerformance>;
   try {
-    const token = Symbol();
-    mounts.set(host, token);
     const cached = await fetchInlineArtboardSvg(canvasId, node);
-    if (
-      !host.isConnected ||
-      state.doc?.id !== canvasId ||
-      mounts.get(host) !== token ||
-      artboardEl.dataset.lod !== 'hot-live'
-    ) {
-      return;
-    }
+    if (!current()) return;
+    finish = beginCanvasPerformance('挂载 SVG 动效', node.title);
     const adopted = installShadowSvg(host, cached.svg);
-    if (!adopted) return;
+    if (!adopted) throw new Error('Invalid inline SVG');
     adopted.setAttribute('data-rendered-content-hash', cached.contentHash);
+    // CSS animations do not exist while the host is display:none.
+    host.hidden = false;
     const runtime = buildArtboardRuntime(adopted, node);
     runtimes.set(node.id, runtime);
     timelinePlayers.get(node.id)?.dispose();
-    const player = new NativeTimelinePlayer(adopted, node.spec?.timeline);
+    const player = new NativeTimelinePlayer(
+      adopted,
+      node.spec?.timeline,
+      node.coverTimeMs,
+      declaredMotionDuration(node.spec)
+    );
+    player.onSeek = (time) => {
+      const current = state.doc?.nodes.find((entry) => entry.id === node.id);
+      if (current && state.doc?.id === canvasId) seekDeclarativeMotion(current, time);
+    };
     timelinePlayers.set(node.id, player);
     artboardEl.dataset.mountedHash = cached.contentHash;
     artboardEl.dataset.mountedSpecSig = cached.specSig;
-    delete artboardEl.dataset.loading;
-    host.hidden = false;
+    artboardEl.removeAttribute('data-awaiting-generated-preview');
     coldImg.hidden = true;
+    syncArtboardFeedback(
+      artboardEl,
+      state.doc?.nodes.find((current) => current.id === node.id) ?? node
+    );
     applyNodeQaVisuals(node);
     syncAnimationSelection();
     const qa = getQaState(node.id);
@@ -250,20 +423,31 @@ async function mountInlineSvg(
     }
     syncSelectedLayerHighlight(node);
     if (state.selectedId === node.id && !inspectorPanel.hidden) renderInspector();
+    finish?.();
   } catch {
-    delete artboardEl.dataset.loading;
+    finish?.('failed');
+    if (current()) {
+      previewErrors.set(artboardEl, key);
+      syncArtboardFeedback(
+        artboardEl,
+        state.doc?.nodes.find((current) => current.id === node.id) ?? node,
+        'failed'
+      );
+    }
+  } finally {
+    if (pendingLivePreviews.get(host) === pending) pendingLivePreviews.delete(host);
   }
 }
 
 export function reconcileArtboardLod() {
   if (!state.doc) return;
   const nodes = state.doc.nodes;
-  const viewportWorld = getViewportWorldRect(VIEWPORT_OVERSCAN_PX);
+  const moving = canvas.hasAttribute('data-camera-interacting');
   const plan = computeArtboardLodPlan({
     nodes,
-    viewportWorld,
+    viewportWorld: getViewportWorldRect(VIEWPORT_OVERSCAN_PX),
     selectedIds,
-    hoveredId: state.hoveredArtboard,
+    hoveredId: moving ? undefined : state.hoveredArtboard,
     editingAssemblyId: state.editingAssemblyId,
     hotLruIds: state.hotLruIds,
     globalMotion: state.globalMotion,
@@ -273,40 +457,39 @@ export function reconcileArtboardLod() {
   for (const node of nodes) {
     const el = world.querySelector<HTMLElement>(`.artboard[data-node-id="${node.id}"]`);
     if (!el) continue;
-    const tier = plan.tiers.get(node.id) ?? 'cold-img';
-    el.dataset.lod = tier;
+    const previousTier = el.dataset.lod;
+    let tier = plan.tiers.get(node.id) ?? 'cold-img';
+    if (moving) {
+      if (previousTier === 'hot-live') tier = previousTier;
+      else if (tier === 'hot-live') tier = 'cold-img';
+    }
+    if (previousTier !== tier) el.dataset.lod = tier;
     const coldImg = el.querySelector<HTMLImageElement>('.artboard-cold-img');
     const host = el.querySelector<HTMLElement>('.artboard-svg-host');
     if (!coldImg || !host) continue;
+    if (tier !== 'culled') retainedColdPreviews.delete(coldImg);
 
-    if (isBlankArtboardPlaceholder(node)) {
-      disposeLiveArtboard(node.id, host);
+    const blank = isBlankArtboardPlaceholder(node);
+    if (node.generationPending || blank || tier === 'culled') {
+      pendingColdPreviews.delete(coldImg);
+      if (!host.hidden || pendingLivePreviews.has(host)) disposeLiveArtboard(node.id, host);
+      delete el.dataset.mountedHash;
+      delete el.dataset.mountedSpecSig;
       coldImg.hidden = true;
       host.hidden = true;
+      if (node.generationPending) el.setAttribute('data-awaiting-generated-preview', '');
+      else if (blank) el.removeAttribute('data-awaiting-generated-preview');
+      if (tier === 'culled' && previousTier !== tier) retainColdPreview(coldImg);
+      syncArtboardFeedback(el, node);
       continue;
     }
 
     const specSig = nodeSpecSignature(node);
-    if (tier === 'culled') {
-      coldTokens.delete(coldImg);
-      disposeLiveArtboard(node.id, host);
-      delete el.dataset.mountedHash;
-      delete el.dataset.mountedSpecSig;
-      coldImg.hidden = true;
-      coldImg.removeAttribute('src');
-      delete coldImg.dataset.decodedUrl;
-      host.hidden = true;
-      continue;
-    }
-
+    const key = JSON.stringify([node.contentHash, specSig, node.coverTimeMs ?? null]);
     if (tier === 'cold-img') {
-      const cached = inlineCache.get(node.id);
-      if (cached && cached.contentHash === node.contentHash && cached.specSig === specSig) {
-        const blobSig = `${cached.contentHash}:${cached.specSig.length}`;
-        const url = getOrCreateVectorBlobUrl(node.id, blobSig, cached.svg);
-        if (coldImg.getAttribute('src') !== url || coldImg.dataset.decodedUrl !== url) {
-          void mountColdVectorImg(state.doc.id, node, coldImg, host, el);
-        } else {
+      pendingLivePreviews.delete(host);
+      if (coldImg.dataset.previewKey === key) {
+        if (coldImg.hidden || !host.hidden) {
           coldImg.hidden = false;
           disposeLiveArtboard(node.id, host);
           host.hidden = true;
@@ -315,29 +498,39 @@ export function reconcileArtboardLod() {
           applyNodeQaVisuals(node);
         }
       } else {
-        void mountColdVectorImg(state.doc.id, node, coldImg, host, el);
+        const failed = previewErrors.get(el) === key;
+        syncArtboardFeedback(el, node, failed ? 'failed' : 'loading');
+        if (!failed) void mountColdVectorImg(state.doc.id, node, coldImg, host, el, key);
+        continue;
       }
-      continue;
-    }
-
-    // Tier 2: hot-live (capped at MAX_HOT_ARTBOARDS = 3 via LRU, or 12 in globalMotion)
-    if (
-      runtimes.has(node.id) &&
-      el.dataset.mountedHash === node.contentHash &&
-      el.dataset.mountedSpecSig === specSig
-    ) {
-      host.hidden = false;
-      coldImg.hidden = true;
-      applyNodeQaVisuals(node);
     } else {
-      void mountInlineSvg(state.doc.id, node, host, coldImg, el);
+      pendingColdPreviews.delete(coldImg);
+      if (
+        runtimes.has(node.id) &&
+        el.dataset.mountedHash === node.contentHash &&
+        el.dataset.mountedSpecSig === specSig
+      ) {
+        timelinePlayers.get(node.id)?.setCoverTime(node.coverTimeMs);
+        if (host.hidden || !coldImg.hidden) {
+          host.hidden = false;
+          coldImg.hidden = true;
+          applyNodeQaVisuals(node);
+        }
+      } else {
+        const failed = previewErrors.get(el) === key;
+        syncArtboardFeedback(el, node, failed ? 'failed' : 'loading');
+        if (!failed) void mountInlineSvg(state.doc.id, node, host, coldImg, el, key);
+        continue;
+      }
     }
+    el.removeAttribute('data-awaiting-generated-preview');
+    syncArtboardFeedback(el, node);
   }
 }
 
 export function scheduleLodReconcile() {
   if (state.lodTimer !== undefined) return;
-  const delay = state.interaction?.kind === 'pan' || state.wheelFrozen ? 56 : 16;
+  const delay = canvas.hasAttribute('data-camera-interacting') ? 96 : 16;
   state.lodTimer = window.setTimeout(() => {
     state.lodTimer = undefined;
     reconcileArtboardLod();
@@ -345,7 +538,12 @@ export function scheduleLodReconcile() {
 }
 
 export function startInlineArtboardRename(node: SvgArtboardNode, titleEl: HTMLElement) {
-  if (node.locked) {
+  const canvasId = state.doc?.id;
+  const findCurrent = () =>
+    state.doc?.id === canvasId ? state.doc?.nodes.find((entry) => entry.id === node.id) : undefined;
+  const current = findCurrent();
+  if (!current) return;
+  if (current.locked) {
     showToast('画板已锁定，请先解锁后再重命名');
     return;
   }
@@ -353,7 +551,7 @@ export function startInlineArtboardRename(node: SvgArtboardNode, titleEl: HTMLEl
   const input = document.createElement('input');
   input.type = 'text';
   input.className = 'artboard-title-input';
-  input.value = node.title;
+  input.value = current.title;
   input.addEventListener('pointerdown', (ev) => ev.stopPropagation());
   input.addEventListener('click', (ev) => ev.stopPropagation());
   input.addEventListener('dblclick', (ev) => ev.stopPropagation());
@@ -364,13 +562,15 @@ export function startInlineArtboardRename(node: SvgArtboardNode, titleEl: HTMLEl
   const commit = () => {
     if (done) return;
     done = true;
-    const next = input.value.trim() || node.title;
-    if (next !== node.title) {
+    const latest = findCurrent();
+    if (!latest) return;
+    const next = input.value.trim() || latest.title;
+    if (!latest.locked && next !== latest.title) {
       pushUndoSnapshot();
-      node.title = next;
+      latest.title = next;
       queueSave();
     }
-    titleEl.textContent = node.title;
+    titleEl.textContent = latest.title;
     renderAll();
   };
   input.addEventListener('blur', commit);
@@ -383,7 +583,7 @@ export function startInlineArtboardRename(node: SvgArtboardNode, titleEl: HTMLEl
       ke.preventDefault();
       done = true;
       input.blur();
-      titleEl.textContent = node.title;
+      titleEl.textContent = findCurrent()?.title ?? current.title;
       renderAll();
     }
   });
@@ -445,6 +645,8 @@ export function renderArtboards() {
       releaseVectorBlobUrl(id);
       inlineCache.delete(id);
       qaStates.delete(id);
+      if (state.doc) setArtboardNotice(state.doc.id, id);
+      artboardFeedback.get(existing)?.dispose();
       existing.remove();
       if (state.hoveredArtboard === id) state.hoveredArtboard = undefined;
     }
@@ -508,6 +710,7 @@ export function renderArtboards() {
       host.className = 'artboard-svg-host';
       host.hidden = true;
       frame.append(placeholder, coldImg, host);
+      artboardFeedback.set(el, createCardFeedback(frame));
       el.append(head, frame);
 
       for (const corner of ['nw', 'ne', 'sw', 'se']) {
@@ -567,7 +770,10 @@ export function renderArtboards() {
         : node.svgPath;
 
     const placeholder = el.querySelector<HTMLElement>('.artboard-placeholder')!;
-    if (isBlankArtboardPlaceholder(node)) {
+    el.toggleAttribute('data-generation-pending', Boolean(node.generationPending));
+    if (node.generationPending || node.workStatus) {
+      placeholder.hidden = true;
+    } else if (isBlankArtboardPlaceholder(node)) {
       placeholder.hidden = false;
       placeholder.textContent = `空白 SVG · ${formatViewBox(node)}`;
     } else {

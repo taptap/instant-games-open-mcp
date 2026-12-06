@@ -1,6 +1,7 @@
 import {
   canvas,
   canvasMenu,
+  canvasSettingsPanel,
   composePanel,
   confirmBackdrop,
   deliverPanel,
@@ -20,9 +21,17 @@ import {
   state,
 } from './editorState.js';
 import { hideTooltip } from './editorInput.js';
-import { cancelCameraAnimation, clientToWorld, updateView, zoomBy } from './camera.js';
+import {
+  cancelCameraAnimation,
+  clientToWorld,
+  finishCameraGesture,
+  scheduleCameraView,
+  startCameraGesture,
+  zoomBy,
+} from './camera.js';
 import { syncAnimationSelection } from './controlsRuntime.js';
 import { setCanvasMenuOpen } from './canvasMenu.js';
+import { setCanvasSettingsOpen } from './canvasSettings.js';
 import { setImportOpen } from './importExport.js';
 import {
   exitAssemblyEditMode,
@@ -49,6 +58,7 @@ import {
   positionSelectionBar,
   pushUndoSnapshot,
   renderGroupOutlines,
+  snapResizeAndDrawGuides,
 } from './canvasSelection.js';
 import { showToast } from './api.js';
 import type { SvgEdgeSide } from '../model.js';
@@ -84,6 +94,10 @@ function endInteraction(event: PointerEvent) {
   canvas.toggleAttribute('data-panning', false);
   clearGuides();
 
+  if (finished.kind === 'pan') {
+    finishCameraGesture();
+    return;
+  }
   if (finished.kind === 'marquee') {
     marqueeBox.hidden = true;
     positionSelectionBar();
@@ -195,7 +209,7 @@ export function bindInteractions() {
       if (!target) return;
       if (
         target.closest(
-          '.chrome, .modal-backdrop, .modal-card, .custom-select-popover, .context-menu'
+          '.chrome, .modal-backdrop, .modal-card, .custom-select-popover, .context-menu, .canvas-ruler, .canvas-ruler-guide'
         )
       ) {
         return;
@@ -217,6 +231,7 @@ export function bindInteractions() {
         clientY: event.clientY,
       };
       canvas.toggleAttribute('data-panning', true);
+      startCameraGesture();
       try {
         canvas.setPointerCapture(event.pointerId);
       } catch {
@@ -243,14 +258,17 @@ export function bindInteractions() {
         return;
       }
       event.preventDefault();
-      hideTooltip();
-      cancelCameraAnimation();
-      const bounds = canvas.getBoundingClientRect();
-      state.wheelFrozen = true;
-      syncAnimationSelection();
+      if (!state.wheelFrozen) {
+        hideTooltip();
+        cancelCameraAnimation();
+        state.wheelFrozen = true;
+        startCameraGesture();
+        syncAnimationSelection();
+      }
       window.clearTimeout(state.wheelTimer);
       state.wheelTimer = window.setTimeout(() => {
         state.wheelFrozen = false;
+        finishCameraGesture();
         syncAnimationSelection();
       }, 160);
       const mode = classifyWheel(event);
@@ -260,12 +278,15 @@ export function bindInteractions() {
         const dy = event.shiftKey && event.deltaX === 0 ? 0 : event.deltaY * unit;
         camera.left -= dx;
         camera.top -= dy;
-        updateView();
+        scheduleCameraView();
       } else {
+        const bounds = canvas.getBoundingClientRect();
         zoomBy(
           computeWheelZoomFactor(event),
           event.clientX - bounds.left,
-          event.clientY - bounds.top
+          event.clientY - bounds.top,
+          false,
+          true
         );
       }
     },
@@ -357,6 +378,7 @@ export function bindInteractions() {
     if (!deliverPanel.hidden) deliverPanel.hidden = true;
     if (!composePanel.hidden) setComposeOpen(false);
     if (!shortcutsPanel.hidden) setShortcutsOpen(false);
+    if (!canvasSettingsPanel.hidden) setCanvasSettingsOpen(false);
 
     // Direct On-Canvas Assembly Part & Group Editing Mode
     if (state.editingAssemblyId && state.doc) {
@@ -780,11 +802,12 @@ export function bindInteractions() {
   window.addEventListener('pointermove', (event) => {
     if (!state.interaction || state.interaction.pointerId !== event.pointerId) return;
     if (state.interaction.kind === 'pan') {
+      startCameraGesture();
       camera.left += event.clientX - state.interaction.clientX;
       camera.top += event.clientY - state.interaction.clientY;
       state.interaction.clientX = event.clientX;
       state.interaction.clientY = event.clientY;
-      updateView();
+      scheduleCameraView();
       return;
     }
     if (!state.doc) return;
@@ -1062,6 +1085,7 @@ export function bindInteractions() {
           positionSelectionBar();
         }
       }
+      if (!current.moved) return;
       const aspect = current.startW / Math.max(1, current.startH);
       const itemType =
         current.targetKind === 'item'
@@ -1097,14 +1121,30 @@ export function bindInteractions() {
           nextW = Math.max(minW, Math.min(4096, nextH * aspect));
         }
       }
-      nextW = Math.round(nextW);
-      nextH = Math.round(nextH);
-      const nextX = Math.round(
-        current.startX + (current.startW - nextW) * (event.altKey ? 0.5 : dirX < 0 ? 1 : 0)
+      const snapped = snapResizeAndDrawGuides(
+        {
+          start: {
+            x: current.startX,
+            y: current.startY,
+            width: current.startW,
+            height: current.startH,
+          },
+          rawWidth: nextW,
+          rawHeight: nextH,
+          corner: current.corner,
+          centered: event.altKey,
+          keepAspect,
+          minWidth: minW,
+          minHeight: minH,
+          maxWidth: 4096,
+          maxHeight: 4096,
+        },
+        new Set([current.targetId])
       );
-      const nextY = Math.round(
-        current.startY + (current.startH - nextH) * (event.altKey ? 0.5 : dirY < 0 ? 1 : 0)
-      );
+      const nextX = Math.round(snapped.x);
+      const nextY = Math.round(snapped.y);
+      nextW = Math.round(snapped.x + snapped.width) - nextX;
+      nextH = Math.round(snapped.y + snapped.height) - nextY;
 
       if (current.targetKind === 'node') {
         const node = state.doc.nodes.find((item) => item.id === current.targetId);
@@ -1181,13 +1221,32 @@ export function bindInteractions() {
           Math.min(4096 / Math.max(1, e.width), 4096 / Math.max(1, e.height))
         )
       );
-      const scale = Math.max(minAllowedScale, Math.min(maxAllowedScale, rawScale));
+      const clampedScale = Math.max(minAllowedScale, Math.min(maxAllowedScale, rawScale));
+      const boundsWidth = cur.boxMaxX - cur.boxMinX;
+      const boundsHeight = cur.boxMaxY - cur.boxMinY;
+      const snapped = snapResizeAndDrawGuides(
+        {
+          start: { x: cur.boxMinX, y: cur.boxMinY, width: boundsWidth, height: boundsHeight },
+          rawWidth: boundsWidth * clampedScale,
+          rawHeight: boundsHeight * clampedScale,
+          corner: cur.corner,
+          keepAspect: true,
+          minWidth: boundsWidth * minAllowedScale,
+          minHeight: boundsHeight * minAllowedScale,
+          maxWidth: boundsWidth * maxAllowedScale,
+          maxHeight: boundsHeight * maxAllowedScale,
+        },
+        selectedIds
+      );
+      const scale = snapped.width / boundsWidth;
 
       for (const entry of cur.entries) {
         const nextX = Math.round(anchorX + (entry.startX - anchorX) * scale);
         const nextY = Math.round(anchorY + (entry.startY - anchorY) * scale);
-        const nextW = Math.max(32, Math.round(entry.width * scale));
-        const nextH = Math.max(32, Math.round(entry.height * scale));
+        const nextRight = Math.round(anchorX + (entry.startX + entry.width - anchorX) * scale);
+        const nextBottom = Math.round(anchorY + (entry.startY + entry.height - anchorY) * scale);
+        const nextW = Math.max(32, nextRight - nextX);
+        const nextH = Math.max(32, nextBottom - nextY);
         if (entry.kind === 'node') {
           const node = state.doc.nodes.find((n) => n.id === entry.id);
           if (node) {

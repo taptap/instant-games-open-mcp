@@ -94,7 +94,7 @@ test('replays the same segment each time and freezes without resetting the reque
       segments: [{ id: 'idle', label: '循环', startMs: 400, endMs: 1200, loop: true }],
     });
     expect(svg.getAnimations).toHaveBeenCalledWith({ subtree: true });
-    expect(animation.currentTime).toBe(400);
+    expect(animation.currentTime).toBe(1000);
     expect(animation.pause).toHaveBeenCalledTimes(1);
     player.setActivity(true, false);
     player.seek(840);
@@ -111,7 +111,11 @@ test('replays the same segment each time and freezes without resetting the reque
     expect(animation.currentTime).toBe(500);
     expect(player.playing).toBe(true);
     player.setActivity(false, false);
-    expect(animation.currentTime).toBe(400);
+    expect(animation.currentTime).toBe(1000);
+    player.setCoverTime(0);
+    expect(animation.currentTime).toBe(0);
+    player.setCoverTime(null);
+    expect(animation.currentTime).toBe(1000);
     player.setActivity(true, false);
     expect(animation.currentTime).toBe(500);
     player.dispose();
@@ -1768,6 +1772,7 @@ test('T8: pluginHost enforces per-document MessageChannel handshake and revokes 
         el.children = items;
       }),
       append: jest.fn(),
+      prepend: jest.fn(),
       querySelector: jest.fn(() => makeMockEl('div')),
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
     };
@@ -1807,6 +1812,7 @@ test('T8: pluginHost enforces per-document MessageChannel handshake and revokes 
     documentElement: { dataset: { theme: 'dark' } },
     activeElement: null,
     createElement: (tag: string) => makeMockEl(tag),
+    createElementNS: (_namespace: string, tag: string) => makeMockEl(tag),
     addEventListener: (type: string, fn: Listener) => {
       const list = docListeners.get(type) ?? [];
       list.push(fn);
@@ -2995,25 +3001,35 @@ test('qaPromptBuilder produces human-friendly diagnostics and complete AI repair
   expect(humanHidden.why).toContain('12 个');
 
   const humanAnim = describeQaIssueForHuman(node.qa!.issues[1], node);
-  expect(humanAnim.why).toContain('动画丢了');
+  expect(humanAnim.title).toContain('时间轴分段');
+  expect(humanAnim.why).toContain('timeline.segments');
 
   const prompt = buildQaRepairPrompt({
     canvasId: 'canvas-123',
     canvasTitle: '角色画布',
+    projectKey: 'Maker-Q-Shoot',
     node,
     issues: node.qa!.issues,
   });
 
-  // Includes location, tool/doc pointers, ALL 12 hidden IDs (not truncated at 8), grouping hint, and animation explanation
-  expect(prompt).toContain('canvas-123');
-  expect(prompt).toContain('node-goumang');
+  // Uses exact snake_case MCP args, project target_dir, millisecond timeline fields, 48-control limit, and ALL 12 hidden IDs
+  expect(prompt).toContain('canvas_id: "canvas-123"');
+  expect(prompt).toContain('node_id: "node-goumang"');
+  expect(prompt).toContain('include_svg: true');
+  expect(prompt).toContain('target_dir');
+  expect(prompt).not.toContain('includeSvg:');
   expect(prompt).toContain('maker_svg_canvas');
+  expect(prompt).toContain('taptap-maker svg capabilities --json');
   expect(prompt).toContain('docs/MAKER_SVG_EDITOR.md');
   expect(prompt).toContain('taptap-maker svg guides --id svg-character-rig-studio --json');
+  expect(prompt).toContain('同一画板的 `SvgAssetSpec` 与右侧「验收」');
+  expect(prompt).toContain('repair: "begin"');
   for (const id of hiddenIds) {
     expect(prompt).toContain(`\`${id}\``);
   }
   expect(prompt).toContain('`mouth-*`');
-  expect(prompt).toContain('timeline.segments');
-  expect(prompt).toContain('全局动效');
+  expect(prompt).toContain('durationMs');
+  expect(prompt).toContain('startMs');
+  expect(prompt).toContain('endMs');
+  expect(prompt).toContain('48');
 });

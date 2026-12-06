@@ -3,6 +3,8 @@ import {
   assemblyEditLabel,
   canvas,
   composeHeightInput,
+  canvasSettingsBtn,
+  canvasSettingsPanel,
   composeHint,
   composePanel,
   composePartsList,
@@ -59,6 +61,7 @@ import {
   syncAssemblyBaselinesFromDoc,
 } from './canvasPersistence.js';
 import { mountCustomSelect } from './customSelect.js';
+import { getArtboardNotice, setArtboardNotice, type ArtboardNotice } from './artboardFeedback.js';
 import { formatViewBox, rawSvgUrl } from './artboardView.js';
 
 export function setComposeOpen(open: boolean) {
@@ -68,6 +71,8 @@ export function setComposeOpen(open: boolean) {
     importPanel.hidden = true;
     deliverPanel.hidden = true;
     shortcutsPanel.hidden = true;
+    canvasSettingsPanel.hidden = true;
+    canvasSettingsBtn.setAttribute('aria-expanded', 'false');
     setCanvasMenuOpen(false);
   }
   positionSelectionBar();
@@ -316,6 +321,39 @@ async function commitAssemblyConfig(
   nextAssembly: SvgAssemblyConfig,
   options: { pushUndo?: boolean; toastMsg?: string; editGen?: number; initSeq?: number } = {}
 ): Promise<boolean> {
+  const pending: ArtboardNotice = { feedback: { label: '更新组合中…', tone: 'active' } };
+  if (state.doc?.id === canvasId) {
+    setArtboardNotice(canvasId, nodeId, pending);
+    renderAll();
+  }
+  const settle = (notice?: ArtboardNotice) => {
+    if (state.doc?.id !== canvasId || getArtboardNotice(canvasId, nodeId) !== pending) return;
+    setArtboardNotice(canvasId, nodeId, notice);
+    renderAll();
+  };
+  const fail = (detail: string) =>
+    settle({
+      feedback: {
+        label: '组合更新失败',
+        tone: 'error',
+        detail,
+        action: {
+          label: '重试',
+          run: () => {
+            const live =
+              state.doc?.id === canvasId && state.doc.nodes.find((entry) => entry.id === nodeId);
+            if (!live || !live.assembly) return;
+            const editGen = assemblyEditGenByNode.get(nodeId);
+            const latest = assemblyDraftNodes.has(nodeId) ? live.assembly : nextAssembly;
+            void commitAssemblyConfig(canvasId, nodeId, structuredClone(latest), {
+              ...options,
+              editGen,
+            });
+          },
+        },
+      },
+      highlight: 'failed',
+    });
   let committedBaseline: SvgAssemblyConfig | undefined;
   try {
     const ok = await runSerializedMutation(canvasId, '更新组合…', async () => {
@@ -372,6 +410,8 @@ async function commitAssemblyConfig(
       if (options.toastMsg) showToast(options.toastMsg);
       return true;
     });
+    if (ok) settle({ feedback: { label: '组合已更新' }, highlight: 'done', waitsForPreview: true });
+    else settle();
     return ok === true;
   } catch (error) {
     const err = error as Error & { status?: number; code?: string };
@@ -404,6 +444,7 @@ async function commitAssemblyConfig(
         dirtyCanvasAssemblyDraftNodes.set(canvasId, new Set(assemblyDraftNodes));
         renderAll();
       }
+      fail('远端版本已更新，组合草稿已保留');
       setStatus('远端版本已更新 · 已保留组合草稿，可再次保存', 'error');
       showToast('画布有远端更新，已基于最新版本保留你的组合草稿，请再次保存。', 'error');
       return false;
@@ -425,6 +466,7 @@ async function commitAssemblyConfig(
         }
       }
     }
+    fail(err.message || '更新组合装配失败');
     setStatus('组合更新失败', 'error');
     showToast(err.message || '更新组合装配失败。', 'error');
     return false;
@@ -589,7 +631,6 @@ export function renderAssemblyCard(node: SvgArtboardNode) {
   syncBtn.dataset.tooltip = '重新同步各源部件最新 SVG';
   syncBtn.addEventListener('click', () => {
     scheduleAssemblySave(node.id, assembly, true);
-    showToast('已同步最新部件 SVG');
   });
 
   headRight.append(groupBtn, directBtn, syncBtn);
@@ -1262,6 +1303,11 @@ export async function submitCompose() {
       );
       if (state.doc?.id !== canvasId) return;
       mergeServerCanvasResponse(result.canvas, { addedNodeIds: [result.node.id] });
+      setArtboardNotice(canvasId, result.node.id, {
+        feedback: { label: '组合已创建' },
+        highlight: 'done',
+        waitsForPreview: true,
+      });
       setComposeOpen(false);
       setInspectorOpen(true, 'qa');
       // Immediately enter direct on-canvas part editing so user can drag/scale parts visually!

@@ -36,6 +36,7 @@ import { copySelected, duplicateSelected, pasteCanvasClipboard } from './clipboa
 import { spawnCanvasItemAt } from './canvasItems.js';
 import { setInspectorOpen } from './inspector.js';
 import { startInlineArtboardRename } from './artboardView.js';
+import { systemCopyAction } from './systemClipboard.js';
 
 export function hideTooltip() {
   window.clearTimeout(state.tooltipTimer);
@@ -144,6 +145,20 @@ export function bindEditorInput() {
     };
 
     const [wx, wy] = clientToWorld(event.clientX, event.clientY);
+    const doc = state.doc;
+    const hitNode = doc?.nodes.find((node) => node.id === hitId);
+    const systemCopy = hitId ? systemCopyAction(hitId) : undefined;
+    if (systemCopy) {
+      addItem(
+        systemCopy.label,
+        selectedIds.size === 1 ? '⌘C' : undefined,
+        () => void systemCopy.run()
+      );
+    }
+    if (doc && hitNode) {
+      addItem('复制透明 PNG', undefined, () => void copySelectedArtboardPng(doc.id, hitNode));
+    }
+    if (systemCopy) addSep();
 
     if (!hitId) {
       addItem('新建 iframe 验收台', 'G', () => void createSandboxStageAt(wx, wy));
@@ -170,7 +185,7 @@ export function bindEditorInput() {
         addItem('取消打组', '⌘⇧G', () => ungroupSelected());
       }
       addItem(allLocked ? '解锁选中对象' : '锁定选中对象', '⇧L', () => toggleLockSelected());
-      addItem('复制', '⌘C', () => copySelected());
+      addItem('复制选中画布对象', '⌘C', () => copySelected());
       addItem('创建副本', '⌘D', () => duplicateSelected());
       addSep();
       addItem('置于顶层', ']', () => reorderSelectedZ('front'));
@@ -207,7 +222,6 @@ export function bindEditorInput() {
         }
         addItem(node.locked ? '解锁画板' : '锁定画板', '⇧L', () => toggleLockSelected());
         addSep();
-        addItem('复制', '⌘C', () => copySelected());
         addItem('创建副本', '⌘D', () => duplicateSelected());
         if (node.groupId) {
           addItem('取消打组', '⌘⇧G', () => ungroupSelected());
@@ -215,9 +229,8 @@ export function bindEditorInput() {
         addItem('置于顶层', ']', () => reorderSelectedZ('front'));
         addItem('置于底层', '[', () => reorderSelectedZ('back'));
         addSep();
-        addItem('交付到项目', undefined, () => openDeliverPanel());
-        addItem('复制透明 PNG', undefined, () => void copySelectedArtboardPng());
         addItem('下载 SVG', undefined, () => void downloadSelectedSvg());
+        addItem('交付到项目', undefined, () => openDeliverPanel());
         if (!node.locked) {
           addSep();
           addItem('删除画板', 'Del', () => deleteSelectedArtboard(), true);
@@ -228,7 +241,7 @@ export function bindEditorInput() {
           addSep();
         }
         addItem(item.locked ? '解锁对象' : '锁定对象', '⇧L', () => toggleLockSelected());
-        addItem('复制', '⌘C', () => copySelected());
+        if (!systemCopy) addItem('复制', '⌘C', () => copySelected());
         addItem('创建副本', '⌘D', () => duplicateSelected());
         if (item.groupId) {
           addItem('取消打组', '⌘⇧G', () => ungroupSelected());

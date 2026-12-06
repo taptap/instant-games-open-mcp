@@ -92,6 +92,42 @@ describe('SVG canvas plugin storage and portable bundles', () => {
     fs.rmSync(workspace, { recursive: true, force: true });
   });
 
+  it('removes a deleted stage’s last bound plugin and restores it with a session undo', async () => {
+    const canvas = await store.create('Stage deletion');
+    await store.savePlugin(canvas.id, PLUGIN, { bindStage: {} });
+    await store.savePlugin(canvas.id, { ...PLUGIN, id: 'independent' });
+    const current = await store.get(canvas.id);
+    const first = current.items![0];
+    const second = { ...first, id: 'stage-copy' };
+    const withShared = await store.save(canvas.id, {
+      revision: current.revision,
+      nodes: [],
+      items: [first, second],
+    });
+    await expect(
+      store.deletePlugin(canvas.id, PLUGIN.id, withShared.revision, true)
+    ).rejects.toMatchObject({ code: 'PLUGIN_IN_USE' });
+    const one = await store.save(canvas.id, {
+      revision: withShared.revision,
+      nodes: [],
+      items: [second],
+    });
+    expect((await store.listPlugins(canvas.id)).map((entry) => entry.id)).toContain(PLUGIN.id);
+    const empty = await store.save(canvas.id, { revision: one.revision, nodes: [], items: [] });
+    expect((await store.listPlugins(canvas.id)).map((entry) => entry.id)).toEqual(['independent']);
+    await expect(store.readPluginFile(canvas.id, PLUGIN.id)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(Object.keys((await store.exportCanvasBundle(canvas.id)).plugins)).toEqual([
+      'independent',
+    ]);
+    await store.save(canvas.id, { revision: empty.revision, nodes: [], items: [second] });
+    expect((await store.listPlugins(canvas.id)).map((entry) => entry.id)).toContain(PLUGIN.id);
+    expect((await store.readPluginFile(canvas.id, PLUGIN.id)).content.toString()).toBe(
+      PLUGIN.files['ui/workbench.html']
+    );
+  });
+
   it('imports the built-in tutorial with SVGs, readable WebP references and only the active plugins', async () => {
     expect(await store.list()).toEqual([]);
     const result = await openOrRestoreTutorialCanvas(store);

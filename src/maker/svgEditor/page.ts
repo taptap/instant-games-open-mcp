@@ -5,6 +5,13 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as nodeUtil from 'node:util';
 import { svgCanvasStyles } from './styles.js';
+import { selectionIcons } from './selectionIcons.js';
+import {
+  CANVAS_BG_SWATCHES,
+  DEFAULT_CANVAS_BG,
+  DEFAULT_CANVAS_BG_COLORS,
+  type CanvasBackgroundPreferences,
+} from './canvasBackgroundPreferences.js';
 
 declare const __MAKER_SVG_EDITOR_SCRIPT__: string | undefined;
 let sourceClientBundle: string | undefined;
@@ -38,6 +45,7 @@ function getClientBundle() {
 }
 
 const icons = {
+  ...selectionIcons,
   vector:
     '<path d="M5 18C5 8 9 6 19 6M5 6h14"/><rect x="3" y="16" width="4" height="4" rx=".6"/><rect x="3" y="4" width="4" height="4" rx=".6"/><rect x="17" y="4" width="4" height="4" rx=".6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
@@ -45,6 +53,8 @@ const icons = {
   hand: '<path d="M8 13V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6a6 6 0 0 1-6 6h-2a6 6 0 0 1-4.8-2.4l-3-4a1.6 1.6 0 0 1 2.5-2l1.3 1.4"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>',
   sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/>',
+  settings:
+    '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>',
   minus: '<path d="M6 12h12"/>',
   plus: '<path d="M6 12h12M12 6v12"/>',
   filePlus:
@@ -53,7 +63,6 @@ const icons = {
   download:
     '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/>',
   send: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
-  trash: '<path d="M3 6h18M8 6V4h8v2m-9 0 1 14a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2l1-14"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>',
   compose:
@@ -77,10 +86,8 @@ const icons = {
   moveParts: '<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>',
   gamepad:
     '<rect x="2" y="6" width="20" height="12" rx="5"/><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01"/>',
-  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
-  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   map: '<polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/>',
 };
 
@@ -90,7 +97,9 @@ function icon(name: keyof typeof icons, className?: string): string {
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 }
 
-export function getSvgEditorPageHtml(): string {
+export function getSvgEditorPageHtml(
+  background: CanvasBackgroundPreferences | null = null
+): string {
   const script = [
     consoleThemeScript,
     '(() => {\n' + markdownReaderScript + '\nwindow.__makerSvgMarkdown = markdownNodes;\n})();',
@@ -109,8 +118,12 @@ export function getSvgEditorPageHtml(): string {
   </head>
   <body>
     <main id="svg-canvas" class="canvas" tabindex="0" aria-label="SVG 画布"
-      aria-describedby="canvas-help" data-tool="select">
+      aria-describedby="canvas-help" data-tool="select" data-canvas-bg="${background?.preset ?? DEFAULT_CANVAS_BG}"${background ? ` data-saved-studio-color="${background.colors.studio}" data-saved-blueprint-color="${background.colors.blueprint}"` : ''}>
       <div class="canvas-grid" aria-hidden="true"></div>
+      <div class="canvas-ruler-guides" id="canvas-ruler-guides"></div>
+      <div class="canvas-ruler-corner" aria-hidden="true"></div>
+      <canvas class="canvas-ruler canvas-ruler-top" id="canvas-ruler-top" aria-label="水平标尺，从这里拖出水平参考线"></canvas>
+      <canvas class="canvas-ruler canvas-ruler-left" id="canvas-ruler-left" aria-label="垂直标尺，从这里拖出垂直参考线"></canvas>
       <div id="canvas-world" class="canvas-world">
         <svg id="guides-layer" class="guides-layer" aria-hidden="true"></svg>
       </div>
@@ -133,12 +146,12 @@ export function getSvgEditorPageHtml(): string {
             aria-label="快速搜索与跳转" data-tooltip="搜索跳转" data-tooltip-key="⌘K">${icon('search')}</button>
           <span class="separator" aria-hidden="true"></span>
           <button type="button" id="open-sdk-guide-btn" class="header-guide-btn"
-            data-tooltip="AI 手册：分层 SVG、骨骼与验收工作流">基座指南</button>
+            data-tooltip="技术规范、资产制作与合成联调">AI 手册</button>
           <button type="button" id="global-motion-btn" class="header-guide-btn motion-switch"
             role="switch" aria-checked="false"
             data-tooltip="开启或暂停画布内全部画板的动画预演">全局动效</button>
-          <span id="save-status" class="status-dot" role="status" aria-live="polite"
-            aria-label="加载中" data-state="idle" data-tooltip="加载中…"></span>
+          <span id="save-status" class="canvas-feedback-status" data-state="idle" aria-label="就绪"></span>
+          <span id="sync-status" class="canvas-feedback-status" data-state="idle" aria-label="画布同步"></span>
         </div>
         <div id="canvas-menu" class="chrome canvas-menu" role="menu" aria-label="画布菜单" hidden>
           <div class="menu-section-label">画布列表</div>
@@ -158,7 +171,7 @@ export function getSvgEditorPageHtml(): string {
           </button>
           <div class="menu-divider"></div>
           <button type="button" id="menu-sdk-guide-btn" class="menu-item" role="menuitem">
-            <span class="menu-item-left">${icon('note')}<span class="menu-item-name">iframe拓展指南（AI手册）</span></span>
+            <span class="menu-item-left">${icon('note')}<span class="menu-item-name">iframe 验收台协议</span></span>
           </button>
           <div id="storage-footnote" class="menu-footnote">.maker/svg-canvases</div>
         </div>
@@ -182,7 +195,7 @@ export function getSvgEditorPageHtml(): string {
           <button type="button" id="empty-import-svg" class="pill-btn">${icon('upload')}<span>导入 SVG</span></button>
           <button type="button" id="empty-import-bundle-btn" class="pill-btn">${icon('download')}<span>导入画布包</span></button>
           <button type="button" id="empty-tutorial-canvas-btn" class="pill-btn">${icon('note')}<span>打开默认教程画布</span></button>
-          <button type="button" id="empty-sdk-guide-btn" class="pill-btn">${icon('note')}<span>基座指南</span></button>
+          <button type="button" id="empty-sdk-guide-btn" class="pill-btn">${icon('note')}<span>AI 手册</span></button>
         </div>
       </section>
 
@@ -205,9 +218,9 @@ export function getSvgEditorPageHtml(): string {
         <div id="selection-bar-single" class="selection-bar-single">
           <button type="button" id="edit-assembly-btn" class="qb-btn primary" hidden>${icon('moveParts')}<span>编辑部件</span></button>
           <button type="button" id="inspect-artboard-btn" class="qb-btn">${icon('sliders')}<span>详细</span></button>
-          <button type="button" id="duplicate-artboard-btn" class="qb-btn" data-tooltip="复制副本" data-tooltip-key="⌘D">${icon('copy')}<span>复制</span></button>
-          <button type="button" id="deliver-svg-btn" class="qb-btn primary" hidden>${icon('send')}<span>交付</span></button>
+          <button type="button" id="duplicate-artboard-btn" class="qb-btn icon-only" aria-label="复制画板" data-tooltip="复制副本" data-tooltip-key="⌘D">${icon('copy')}</button>
           <button type="button" id="download-svg-btn" class="qb-btn">${icon('download')}<span>下载</span></button>
+          <button type="button" id="deliver-svg-btn" class="qb-btn primary" hidden>${icon('send')}<span>交付</span></button>
           <span class="separator" aria-hidden="true"></span>
           <button type="button" id="lock-artboard-btn" class="qb-btn icon-only"
             aria-label="锁定画板" aria-pressed="false" data-tooltip="锁定 / 解锁" data-tooltip-key="⇧L">${icon('lock')}</button>
@@ -308,6 +321,108 @@ export function getSvgEditorPageHtml(): string {
         </div>
       </section>
 
+      <section id="canvas-settings-panel" class="chrome popover canvas-settings-popover" aria-label="画布设置" hidden>
+        <div class="popover-head">
+          <h2>画布设置</h2>
+          <button type="button" id="close-canvas-settings-panel" class="mini-icon-btn" aria-label="关闭">${icon('close')}</button>
+        </div>
+        <div class="popover-body canvas-settings-body">
+          <div class="canvas-settings-section">
+            <span class="canvas-settings-label">画布背景</span>
+            <div class="bg-preset-grid" role="radiogroup" aria-label="画布背景">
+              <button type="button" class="bg-preset-card" role="radio" data-canvas-bg="dots" aria-checked="true" aria-pressed="true">
+                <span class="bg-preset-thumb" data-preview="dots" aria-hidden="true">
+                  <span class="bg-preview-card"></span>
+                  <span class="bg-preset-check"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3 5 8.8 9.5 3.6"/></svg></span>
+                </span>
+                <span class="bg-preset-name">默认点阵</span>
+              </button>
+              <button type="button" class="bg-preset-card" role="radio" data-canvas-bg="studio" aria-checked="false" aria-pressed="false" tabindex="-1">
+                <span class="bg-preset-thumb" data-preview="studio" aria-hidden="true">
+                  <span class="bg-preview-card"></span>
+                  <span class="bg-preset-check"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3 5 8.8 9.5 3.6"/></svg></span>
+                </span>
+                <span class="bg-preset-name">柔光工坊</span>
+              </button>
+              <button type="button" class="bg-preset-card" role="radio" data-canvas-bg="blueprint" aria-checked="false" aria-pressed="false" tabindex="-1">
+                <span class="bg-preset-thumb" data-preview="blueprint" aria-hidden="true">
+                  <span class="bg-preview-card"></span>
+                  <span class="bg-preset-check"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3 5 8.8 9.5 3.6"/></svg></span>
+                </span>
+                <span class="bg-preset-name">精密方格</span>
+              </button>
+            </div>
+          </div>
+          <div id="canvas-bg-color-row" class="bg-color-section" hidden>
+            <div class="bg-color-head">
+              <span class="canvas-settings-label">背景色调</span>
+              <div class="bg-color-meta">
+                <span id="canvas-bg-color-hex" class="bg-color-hex">${DEFAULT_CANVAS_BG_COLORS.studio.toUpperCase()}</span>
+                <button type="button" id="canvas-bg-color-reset" class="bg-color-reset" hidden>重置</button>
+              </div>
+            </div>
+            <div class="bg-swatch-row" role="group" aria-label="自定义画布色调">
+              ${CANVAS_BG_SWATCHES.map(({ hex, label }) => `<button type="button" class="bg-swatch-btn" data-bg-swatch="${hex}" aria-label="${label}" aria-pressed="false" title="${label}" style="--swatch:${hex}"></button>`).join('')}
+              <label class="bg-color-picker" title="自定义任意颜色" data-custom-active="false">
+                <span id="canvas-bg-color-dot" class="bg-color-picker-dot" aria-hidden="true"></span>
+                <input type="color" id="canvas-bg-color-input" aria-label="自定义背景颜色" value="${DEFAULT_CANVAS_BG_COLORS.studio}">
+              </label>
+            </div>
+          </div>
+          <label class="canvas-performance-option">
+            <span class="canvas-performance-option-label">性能监控 <small>Debug</small></span>
+            <span class="perf-switch">
+              <input type="checkbox" id="canvas-performance-toggle" role="switch" aria-controls="canvas-performance-panel">
+              <span class="perf-switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section id="canvas-performance-panel" class="chrome canvas-performance-panel" aria-labelledby="canvas-performance-title" data-health="idle" data-compact="false" hidden>
+        <header class="perf-head" title="拖动移动位置，双击收起 / 展开">
+          <span class="perf-head-left">
+            <span class="perf-dot" aria-hidden="true"></span>
+            <h2 id="canvas-performance-title">性能监控</h2>
+            <span id="canvas-performance-state" class="perf-state-pill">采样中</span>
+            <span id="canvas-performance-frames" class="perf-compact-readout">等待采样</span>
+          </span>
+          <span class="perf-head-actions">
+            <button type="button" id="canvas-performance-collapse" class="perf-icon-btn" aria-label="收起性能监控" aria-pressed="false" title="收起为迷你条">${icon('minus')}</button>
+            <button type="button" id="canvas-performance-export" class="perf-icon-btn" aria-label="导出性能报告" title="导出性能报告">${icon('download')}</button>
+            <button type="button" id="canvas-performance-clear" class="perf-icon-btn" aria-label="清空性能记录" title="清空记录">${icon('refresh')}</button>
+            <button type="button" id="canvas-performance-close" class="perf-icon-btn" aria-label="关闭性能监控" title="关闭">${icon('close')}</button>
+          </span>
+        </header>
+        <div class="perf-body">
+          <div class="perf-hero">
+            <div class="perf-fps-block">
+              <div class="perf-fps-line">
+                <span id="canvas-performance-fps" class="perf-fps-num">--</span>
+                <span class="perf-fps-unit">FPS</span>
+              </div>
+              <div id="canvas-performance-spark" class="perf-spark" aria-hidden="true"></div>
+            </div>
+            <div class="perf-stats-grid">
+              <div class="perf-stat-cell">
+                <span class="perf-stat-key">P95</span>
+                <span id="canvas-performance-p95" class="perf-stat-val">--</span>
+              </div>
+              <div class="perf-stat-cell">
+                <span class="perf-stat-key">峰值</span>
+                <span id="canvas-performance-worst" class="perf-stat-val">--</span>
+              </div>
+            </div>
+          </div>
+          <div id="canvas-performance-iframe" class="perf-iframe-pill" hidden></div>
+          <div class="perf-section-head">
+            <span>最近操作</span>
+            <span class="perf-section-unit">耗时</span>
+          </div>
+          <div id="canvas-performance-activities" class="canvas-performance-activities" tabindex="0" aria-label="操作耗时"></div>
+        </div>
+      </section>
+
       <div id="tools-dock" class="chrome tools" data-dock="bottom" role="group" aria-label="画布工具">
         <div id="tool-indicator" class="tool-indicator" aria-hidden="true"></div>
         <button type="button" id="dock-grip" class="dock-grip" aria-label="拖动停靠工具栏"
@@ -349,6 +464,8 @@ export function getSvgEditorPageHtml(): string {
           aria-pressed="false" aria-keyshortcuts="M" data-tooltip="微缩导航图" data-tooltip-key="M">${icon('map')}</button>
         <button type="button" id="shortcuts-btn" class="icon-button" aria-label="快捷键"
           aria-keyshortcuts="?" data-tooltip="快捷键" data-tooltip-key="?">${icon('keyboard')}</button>
+        <button type="button" id="canvas-settings-btn" class="icon-button" aria-label="画布设置"
+          aria-expanded="false" aria-controls="canvas-settings-panel" data-tooltip="画布设置">${icon('settings')}</button>
         <span class="separator" aria-hidden="true"></span>
         <button type="button" id="zoom-out" class="icon-button" aria-label="缩小" data-tooltip="缩小" data-tooltip-key="⌘-">${icon('minus')}</button>
         <button type="button" id="reset-view" class="zoom-readout" aria-label="适应画布" data-tooltip="适应画布" data-tooltip-key="⌘0"><output id="zoom-value">100%</output></button>
@@ -373,20 +490,30 @@ export function getSvgEditorPageHtml(): string {
 
       <div id="spec-doc-backdrop" class="modal-backdrop" hidden>
         <section id="spec-doc-modal" class="modal-card spec-doc-popover" role="dialog" aria-modal="true" aria-labelledby="spec-doc-title">
-          <div class="popover-head">
-            <h2 id="spec-doc-title">基座指南与资产规范</h2>
-            <button type="button" id="spec-doc-close-btn" class="mini-icon-btn" aria-label="关闭">${icon('close')}</button>
-          </div>
-          <div class="popover-body">
-            <div id="spec-doc-tabs" class="spec-doc-tabs"></div>
-            <p id="spec-doc-desc" class="spec-doc-desc"></p>
-            <textarea id="spec-doc-code" class="spec-doc-code" readonly spellcheck="false"></textarea>
-            <article id="spec-doc-reader" class="spec-doc-code spec-doc-reader" tabindex="0" aria-label="指南正文" hidden></article>
-            <div class="popover-footer">
-              <span id="spec-doc-path" class="spec-doc-path"></span>
-              <div class="confirm-footer">
-                <button type="button" id="spec-doc-copy-btn" class="pill-btn">复制 JSON</button>
-                <button type="button" id="spec-doc-download-btn" class="pill-btn primary">${icon('download')}<span>下载文件</span></button>
+          <div class="spec-doc-shell">
+            <aside class="spec-doc-sidebar" aria-label="文档目录">
+              <div class="spec-doc-sidebar-head">
+                <h2 id="spec-doc-title">内置规范与 AI 手册</h2>
+              </div>
+              <nav id="spec-doc-tabs" class="spec-doc-tabs" role="tablist" aria-orientation="vertical"></nav>
+            </aside>
+            <div class="spec-doc-main">
+              <header class="spec-doc-topbar">
+                <div class="spec-doc-meta">
+                  <span id="spec-doc-category" class="spec-doc-category-pill" hidden></span>
+                  <p id="spec-doc-desc" class="spec-doc-desc"></p>
+                </div>
+                <div class="spec-doc-topbar-actions">
+                  <button type="button" id="spec-doc-copy-btn" class="pill-btn">复制全文交给 AI</button>
+                  <button type="button" id="spec-doc-download-btn" class="pill-btn primary">${icon('download')}<span>下载</span></button>
+                  <span class="stage-head-sep" aria-hidden="true"></span>
+                  <button type="button" id="spec-doc-maximize-btn" class="stage-window-btn stage-window-icon" aria-label="最大化" title="最大化" aria-pressed="false">${icon('rectangle')}</button>
+                  <button type="button" id="spec-doc-close-btn" class="stage-window-btn stage-window-icon stage-window-close" aria-label="关闭" title="关闭">${icon('close')}</button>
+                </div>
+              </header>
+              <div class="spec-doc-content">
+                <textarea id="spec-doc-code" class="spec-doc-code" readonly spellcheck="false"></textarea>
+                <article id="spec-doc-reader" class="spec-doc-reader" tabindex="0" aria-label="指南正文" hidden></article>
               </div>
             </div>
           </div>
@@ -396,20 +523,35 @@ export function getSvgEditorPageHtml(): string {
       <div id="stage-modal-backdrop" class="modal-backdrop stage-modal-backdrop" hidden>
         <section id="stage-modal" class="modal-card stage-modal" role="dialog" aria-labelledby="stage-modal-title" tabindex="-1">
           <header class="stage-modal-head">
-            <h2 id="stage-modal-title">项目验收台</h2>
+            <div class="stage-modal-title-group">
+              <span class="stage-modal-dot" aria-hidden="true"></span>
+              <h2 id="stage-modal-title">项目验收台</h2>
+            </div>
             <div class="stage-window-actions">
-              <button type="button" id="stage-modal-info-btn" class="stage-window-btn" aria-label="页面与背景设置" title="页面与背景设置" aria-controls="stage-modal-inspector" aria-pressed="false">${icon('sliders')}</button>
+              <button type="button" id="stage-modal-info-btn" class="stage-window-btn" aria-label="页面与背景设置" title="页面与背景设置" aria-controls="stage-modal-inspector" aria-pressed="false">${icon('sliders')}<span>设置</span></button>
+              <button type="button" id="stage-modal-log-btn" class="stage-window-btn" aria-controls="stage-modal-logs" aria-expanded="false"><span class="stage-log-icon" aria-hidden="true">›_</span>日志</button>
               <button type="button" id="stage-modal-refresh-btn" class="stage-window-btn" title="刷新页面">刷新</button>
-              <button type="button" id="stage-modal-guide-btn" class="stage-window-btn">AI 接入指引</button>
-              <button type="button" id="stage-modal-minimize-btn" class="stage-window-btn" aria-label="最小化" title="最小化">${icon('minus')}</button>
-              <button type="button" id="stage-modal-maximize-btn" class="stage-window-btn" aria-label="最大化" title="最大化" aria-pressed="false">${icon('rectangle')}</button>
-              <button type="button" id="stage-modal-close-btn" class="stage-window-btn stage-window-close" aria-label="关闭" title="关闭">${icon('close')}</button>
+              <button type="button" id="stage-modal-guide-btn" class="stage-window-btn">接入指引</button>
+              <span class="stage-head-sep" aria-hidden="true"></span>
+              <button type="button" id="stage-modal-minimize-btn" class="stage-window-btn stage-window-icon" aria-label="最小化" title="最小化">${icon('minus')}</button>
+              <button type="button" id="stage-modal-maximize-btn" class="stage-window-btn stage-window-icon" aria-label="最大化" title="最大化" aria-pressed="false">${icon('rectangle')}</button>
+              <button type="button" id="stage-modal-close-btn" class="stage-window-btn stage-window-icon stage-window-close" aria-label="关闭" title="关闭">${icon('close')}</button>
             </div>
           </header>
           <div class="stage-modal-body">
             <div id="stage-modal-web" class="stage-modal-web"></div>
             <aside id="stage-modal-inspector" class="stage-modal-inspector" aria-label="验收台设置" hidden></aside>
           </div>
+          <section id="stage-modal-logs" class="stage-modal-logs" aria-labelledby="stage-log-title" hidden>
+            <header>
+              <h3 id="stage-log-title">验收台日志</h3>
+              <div class="stage-log-actions">
+                <button type="button" id="stage-log-copy" class="stage-window-btn">复制</button>
+                <button type="button" id="stage-log-export" class="stage-window-btn">导出</button>
+              </div>
+            </header>
+            <div id="stage-log-output" class="stage-log-output" role="log" aria-labelledby="stage-log-title" tabindex="0"></div>
+          </section>
         </section>
       </div>
       <div id="stage-minimized-dock" class="stage-minimized-dock chrome" hidden>

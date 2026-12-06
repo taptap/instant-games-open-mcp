@@ -245,6 +245,44 @@ export interface SvgCanvasSelectionState {
   viewport?: SvgWorldRect;
 }
 
+export const SVG_REPAIR_PHASES = ['begin', 'complete', 'cancel', 'fail'] as const;
+
+export type SvgArtboardWorkStatus = 'repairing' | 'review' | 'failed';
+
+export interface SvgArtboardRepairTask {
+  id: string;
+  baseContentHash: string;
+  /** A layer patch changed the baseline after the repair began. */
+  requiresBaseConfirmation?: true;
+  previousStatus?: 'review' | 'failed';
+  summary?: string;
+}
+
+export interface SvgArtboardRepairRequest {
+  phase: (typeof SVG_REPAIR_PHASES)[number];
+  baseContentHash?: string;
+  taskId?: string;
+  summary?: string;
+}
+
+export type SvgArtboardActivityKind =
+  | 'generate'
+  | 'repair'
+  | 'patch_layer'
+  | 'update_spec'
+  | 'compose'
+  | 'deliver'
+  | 'import';
+
+export interface SvgArtboardActivity {
+  kind: SvgArtboardActivityKind;
+  label: string;
+  status: 'done' | 'failed' | 'cancelled';
+  at: string;
+  revision: number;
+  detail?: string;
+}
+
 export interface SvgArtboardNode {
   id: string;
   type: 'svg';
@@ -259,6 +297,13 @@ export interface SvgArtboardNode {
   viewBox: SvgViewBox;
   byteSize: number;
   contentHash: string;
+  /** The board is reserved for a pending SVG generation. Cleared by completion or cancellation. */
+  generationPending?: true;
+  workStatus?: SvgArtboardWorkStatus;
+  repairTask?: SvgArtboardRepairTask;
+  lastActivity?: SvgArtboardActivity;
+  /** Milliseconds on the animation timeline, or automatic when unset. */
+  coverTimeMs?: number | null;
   layers?: SvgLayerSummary[];
   capabilities?: SvgCapabilities;
   qa?: SvgQaSummary;
@@ -274,6 +319,12 @@ export interface SvgCanvasCamera {
   scale: number;
 }
 
+export interface SvgCanvasGuide {
+  id: string;
+  axis: 'x' | 'y';
+  position: number;
+}
+
 export interface SvgCanvasDocument {
   schema: 1;
   id: string;
@@ -285,6 +336,7 @@ export interface SvgCanvasDocument {
   items?: SvgCanvasItem[];
   groups?: SvgCanvasGroup[];
   edges?: SvgCanvasEdge[];
+  guides?: SvgCanvasGuide[];
   /** Unified bottom-to-top visual stacking order across SVG artboards and non-frame canvas items. */
   zOrder?: string[];
 }

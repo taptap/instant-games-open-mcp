@@ -1,3 +1,5 @@
+import { isCanvasPerformanceEnabled, recordCanvasPerformance } from './performanceMetrics.js';
+
 /**
  * Single unified requestAnimationFrame metronome for the entire SVG canvas.
  * Ensures all timeline players, declarative sway animations, and spring camera transitions
@@ -42,8 +44,24 @@ function runFrame(now: number) {
 
   running = true;
   try {
-    for (const fn of Array.from(subscribers.values())) {
-      fn(now, dtMs);
+    if (isCanvasPerformanceEnabled()) {
+      let timelineTime = 0;
+      let hasTimeline = false;
+      for (const [key, fn] of Array.from(subscribers.entries())) {
+        if (key === 'canvas-performance') continue;
+        const start = performance.now();
+        fn(now, dtMs);
+        if (key.startsWith('tl:')) {
+          timelineTime += performance.now() - start;
+          hasTimeline = true;
+        } else if (key === 'declarative-anim') {
+          recordCanvasPerformance('SVG 声明式动效 / 帧', '', performance.now() - start);
+        }
+      }
+      if (hasTimeline) recordCanvasPerformance('SVG 时间轴 / 帧', '', timelineTime);
+      subscribers.get('canvas-performance')?.(now, dtMs);
+    } else {
+      for (const fn of Array.from(subscribers.values())) fn(now, dtMs);
     }
   } finally {
     running = false;

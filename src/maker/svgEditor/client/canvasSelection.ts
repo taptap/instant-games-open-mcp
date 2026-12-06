@@ -5,6 +5,7 @@ import type {
   SvgCanvasEdge,
   SvgCanvasGroup,
   SvgCanvasItem,
+  SvgTextItem,
 } from '../model.js';
 import type { SvgAssetSpec } from '../controls.js';
 import {
@@ -32,6 +33,7 @@ import {
   guidesLayer,
   importPanel,
   lockArtboardBtn,
+  makeSvgIcon,
   redoBtn,
   selectionBar,
   selectionBarDynamic,
@@ -46,10 +48,11 @@ import { showToast } from './api.js';
 import { exitAssemblyEditMode, openComposePanel } from './assembly.js';
 import { setInspectorOpen } from './inspector.js';
 import { pluginHost } from './stage.js';
-import { openSpecDocModal } from './dialogs.js';
+import { askConfirm, openSpecDocModal } from './dialogs.js';
 import { duplicateSelected } from './clipboardActions.js';
 import { appendArrowStyles } from './toolbar.js';
 import { originX, originY } from './camera.js';
+import { alignmentAnchors, closestAlignment, snapResize } from './resizeSnap.js';
 
 interface CanvasBoxRef {
   id: string;
@@ -213,6 +216,7 @@ function captureLayoutSnapshot(
     groups: JSON.parse(JSON.stringify(doc.groups || [])) as SvgCanvasGroup[],
     edges: JSON.parse(JSON.stringify(doc.edges || [])) as SvgCanvasEdge[],
     zOrder: computeUnifiedZOrder(doc),
+    guides: structuredClone(doc.guides ?? []),
   };
 }
 
@@ -312,6 +316,7 @@ function applyLayoutSnapshotLocally(snap: Extract<HistorySnapshot, { kind: 'layo
     groups: JSON.parse(JSON.stringify(snap.groups || [])) as SvgCanvasGroup[],
     edges: JSON.parse(JSON.stringify(snap.edges || [])) as SvgCanvasEdge[],
     zOrder: snap.zOrder ? [...snap.zOrder] : [],
+    guides: structuredClone(snap.guides ?? []),
   };
   const valid = new Set<string>([
     ...state.doc.nodes.map((n) => n.id),
@@ -425,6 +430,50 @@ export function clearGuides() {
   guidesLayer.replaceChildren();
 }
 
+function drawGuide(x1: number, y1: number, x2: number, y2: number) {
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  line.setAttribute('class', 'guide-line');
+  line.setAttribute('x1', String(x1));
+  line.setAttribute('y1', String(y1));
+  line.setAttribute('x2', String(x2));
+  line.setAttribute('y2', String(y2));
+  guidesLayer.append(line);
+}
+
+export function snapResizeAndDrawGuides(
+  options: Omit<Parameters<typeof snapResize>[0], 'threshold'>,
+  resizingIds: ReadonlySet<string>
+) {
+  clearGuides();
+  const rect = snapResize(
+    { ...options, threshold: 6 / camera.scale },
+    getAllBoxes().filter((box) => !resizingIds.has(box.id)),
+    state.doc?.guides
+  );
+  const pad = 20 / camera.scale;
+  const vertical = rect.guides.x;
+  if (vertical) {
+    const { position, target } = vertical;
+    drawGuide(
+      position,
+      Math.min(rect.y, target?.y ?? rect.y) - pad,
+      position,
+      Math.max(rect.y + rect.height, target ? target.y + target.height : rect.y) + pad
+    );
+  }
+  const horizontal = rect.guides.y;
+  if (horizontal) {
+    const { position, target } = horizontal;
+    drawGuide(
+      Math.min(rect.x, target?.x ?? rect.x) - pad,
+      position,
+      Math.max(rect.x + rect.width, target ? target.x + target.width : rect.x) + pad,
+      position
+    );
+  }
+  return rect;
+}
+
 export function dragLockedAxis(dx: number, dy: number, constrain: boolean): 'x' | 'y' | undefined {
   return constrain ? (Math.abs(dx) >= Math.abs(dy) ? 'y' : 'x') : undefined;
 }
@@ -442,10 +491,9 @@ export function computeSnapAndDrawGuides(
   if (bypass || !state.doc) return { snapDx: 0, snapDy: 0 };
   const threshold = 6 / camera.scale;
   const others = getAllBoxes().filter((b) => !movingIds.has(b.id));
-  if (others.length === 0) return { snapDx: 0, snapDy: 0 };
 
-  const dragXs = [rawMinX, (rawMinX + rawMaxX) / 2, rawMaxX];
-  const dragYs = [rawMinY, (rawMinY + rawMaxY) / 2, rawMaxY];
+  const dragXs = alignmentAnchors(rawMinX, rawMaxX - rawMinX);
+  const dragYs = alignmentAnchors(rawMinY, rawMaxY - rawMinY);
 
   let bestDx = 0;
   let bestDistX = threshold + 0.001;
@@ -454,10 +502,32 @@ export function computeSnapAndDrawGuides(
   let bestDy = 0;
   let bestDistY = threshold + 0.001;
   let guideY: { y: number; x1: number; x2: number } | null = null;
+  const rulerGuides = state.doc.guides ?? [];
+  const pad = 20 / camera.scale;
+  const xSnap = closestAlignment(
+    dragXs,
+    rulerGuides.filter((guide) => guide.axis === 'x').map((guide) => guide.position),
+    threshold
+  );
+  if (xSnap) {
+    bestDx = xSnap.delta;
+    bestDistX = Math.abs(bestDx);
+    guideX = { x: xSnap.position, y1: rawMinY - pad, y2: rawMaxY + pad };
+  }
+  const ySnap = closestAlignment(
+    dragYs,
+    rulerGuides.filter((guide) => guide.axis === 'y').map((guide) => guide.position),
+    threshold
+  );
+  if (ySnap) {
+    bestDy = ySnap.delta;
+    bestDistY = Math.abs(bestDy);
+    guideY = { y: ySnap.position, x1: rawMinX - pad, x2: rawMaxX + pad };
+  }
 
   for (const o of others) {
-    const oXs = [o.x, o.x + o.width / 2, o.x + o.width];
-    const oYs = [o.y, o.y + o.height / 2, o.y + o.height];
+    const oXs = alignmentAnchors(o.x, o.width);
+    const oYs = alignmentAnchors(o.y, o.height);
     for (const dxVal of dragXs) {
       for (const ox of oXs) {
         const d = Math.abs(ox - dxVal);
@@ -488,24 +558,11 @@ export function computeSnapAndDrawGuides(
     }
   }
 
-  const ns = 'http://www.w3.org/2000/svg';
   if (guideX && lockedAxis !== 'x') {
-    const line = document.createElementNS(ns, 'line');
-    line.setAttribute('class', 'guide-line');
-    line.setAttribute('x1', String(guideX.x));
-    line.setAttribute('y1', String(guideX.y1 + bestDy));
-    line.setAttribute('x2', String(guideX.x));
-    line.setAttribute('y2', String(guideX.y2 + bestDy));
-    guidesLayer.append(line);
+    drawGuide(guideX.x, guideX.y1 + bestDy, guideX.x, guideX.y2 + bestDy);
   }
   if (guideY && lockedAxis !== 'y') {
-    const line = document.createElementNS(ns, 'line');
-    line.setAttribute('class', 'guide-line');
-    line.setAttribute('x1', String(guideY.x1 + bestDx));
-    line.setAttribute('y1', String(guideY.y));
-    line.setAttribute('x2', String(guideY.x2 + bestDx));
-    line.setAttribute('y2', String(guideY.y));
-    guidesLayer.append(line);
+    drawGuide(guideY.x1 + bestDx, guideY.y, guideY.x2 + bestDx, guideY.y);
   }
   return { snapDx: lockedAxis === 'x' ? 0 : bestDx, snapDy: lockedAxis === 'y' ? 0 : bestDy };
 }
@@ -788,9 +845,34 @@ export function reorderSelectedZ(direction: 'front' | 'back') {
   showToast(direction === 'front' ? '已置于顶层' : '已置于底层');
 }
 
-export function deleteSelected() {
+export async function deleteSelected() {
   if (!state.doc || selectedIds.size === 0) return;
-  const boxes = getSelectedBoxes();
+  const canvasId = state.doc.id;
+  const requestedIds = new Set(selectedIds);
+  const stages = getSelectedBoxes().filter(
+    (box) => box.item?.type === 'sandbox' && !isBoxLocked(box)
+  );
+  if (stages.length) {
+    const confirmed = await askConfirm({
+      title: '删除验收台',
+      message:
+        (stages.length === 1 && stages[0].item?.type === 'sandbox'
+          ? `确定删除「${stages[0].item.spec.title || '项目验收台'}」？`
+          : `确定删除选中的 ${stages.length} 个验收台？`) +
+        ' 当前会话可撤销，重新打开编辑器后无法找回。',
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    canvas.focus({ preventScroll: true });
+    if (!confirmed || state.doc?.id !== canvasId) return;
+  }
+  const boxes = getAllBoxes().filter(
+    (box) =>
+      requestedIds.has(box.id) &&
+      (!stages.length ||
+        box.item?.type !== 'sandbox' ||
+        stages.some((stage) => stage.id === box.id))
+  );
   const lockedCount = boxes.filter(isBoxLocked).length;
   const unlockedIds = new Set(boxes.filter((b) => !isBoxLocked(b)).map((b) => b.id));
   if (unlockedIds.size === 0) {
@@ -836,8 +918,71 @@ export function deleteSelected() {
   }
 }
 
+let singleItemToolbarKey: string | undefined;
+
+function changeSelectedItem<Type extends SvgCanvasItem['type']>(
+  canvasId: string,
+  itemId: string,
+  type: Type,
+  patch: (
+    item: Extract<SvgCanvasItem, { type: Type }>
+  ) => Partial<Extract<SvgCanvasItem, { type: Type }>>
+) {
+  const doc = state.doc;
+  if (!doc || doc.id !== canvasId || selectedIds.size !== 1 || !selectedIds.has(itemId)) return;
+  const item = doc.items?.find(
+    (candidate): candidate is Extract<SvgCanvasItem, { type: Type }> =>
+      candidate.id === itemId && candidate.type === type
+  );
+  if (!item || item.locked) return;
+  const updates = patch(item);
+  if (!Object.entries(updates).some(([key, value]) => item[key as keyof typeof item] !== value))
+    return;
+  pushUndoSnapshot();
+  Object.assign(item, updates);
+  renderAll();
+  queueSave();
+}
+
+function adjustTextSize(item: SvgTextItem, amount: number): Partial<SvgTextItem> {
+  const previousSize = item.fontSize || 18;
+  const fontSize = Math.min(72, Math.max(12, previousSize + amount));
+  if (fontSize === previousSize) return {};
+  const display = world.querySelector<HTMLElement>(
+    `.canvas-item[data-item-id="${CSS.escape(item.id)}"] .item-text-display`
+  );
+  const contentHeight = (size: number) => {
+    if (!display) return Math.ceil(item.text.split('\n').length * size * 1.38) + 8;
+    const { height, fontSize } = display.style;
+    display.style.height = 'auto';
+    display.style.fontSize = size + 'px';
+    const measured = display.scrollHeight + 8;
+    display.style.height = height;
+    display.style.fontSize = fontSize;
+    return measured;
+  };
+  const nextHeight = contentHeight(fontSize);
+  const extraRoom = Math.max(0, item.height - contentHeight(previousSize));
+  return { fontSize, height: Math.min(4096, nextHeight + extraRoom) };
+}
+
 function renderSelectionBar() {
   const boxes = getSelectedBoxes();
+  const selectedItem =
+    boxes.length === 1 && state.editingAssemblyId === null ? boxes[0].item : undefined;
+  const key = selectedItem
+    ? JSON.stringify([
+        state.doc?.id,
+        selectedItem.id,
+        selectedItem.type,
+        selectedItem.locked,
+        selectedItem.color,
+        selectedItem.type === 'image' && selectedItem.opacity,
+        selectedItem.type === 'arrow' && selectedItem.style,
+      ])
+    : undefined;
+  if (key !== undefined && key === singleItemToolbarKey) return;
+  singleItemToolbarKey = key;
   selectionBarDynamic.replaceChildren();
   if (boxes.length === 0) return;
 
@@ -871,7 +1016,12 @@ function renderSelectionBar() {
     editAssemblyBtn.hidden = !node.assembly || isLocked;
     deliverSvgBtn.hidden = state.editorInfo.mode !== 'project';
     lockArtboardBtn.setAttribute('aria-pressed', String(isLocked));
-    lockArtboardBtn.dataset.tooltip = isLocked ? '解锁画板' : '锁定画板';
+    const lockLabel = isLocked ? '解锁画板' : '锁定画板';
+    if (lockArtboardBtn.dataset.tooltip !== lockLabel) {
+      lockArtboardBtn.dataset.tooltip = lockLabel;
+      lockArtboardBtn.setAttribute('aria-label', lockLabel);
+      lockArtboardBtn.replaceChildren(makeSvgIcon(isLocked ? 'unlock' : 'lock'));
+    }
     deleteArtboardBtn.disabled = isLocked;
     return;
   }
@@ -879,39 +1029,70 @@ function renderSelectionBar() {
   selectionBarSingle.hidden = true;
   selectionBarDynamic.hidden = false;
 
-  const addBtn = (label: string, title: string, onClick: () => void, primary = false) => {
+  const addBtn = (
+    label: string,
+    title: string,
+    onClick: () => void,
+    primary = false,
+    disabled = false
+  ) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = primary ? 'qb-btn primary' : 'qb-btn';
     btn.textContent = label;
     btn.dataset.tooltip = title;
+    btn.disabled = disabled;
     btn.addEventListener('click', onClick);
     selectionBarDynamic.append(btn);
   };
   const addSep = () => {
     const s = document.createElement('span');
     s.className = 'separator';
+    s.setAttribute('aria-hidden', 'true');
     selectionBarDynamic.append(s);
+  };
+  const addIconBtn = (
+    icon: Parameters<typeof makeSvgIcon>[0],
+    label: string,
+    onClick: () => void,
+    key?: string
+  ) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'qb-btn icon-only';
+    btn.dataset.tooltip = label;
+    if (key) btn.dataset.tooltipKey = key;
+    btn.setAttribute('aria-label', label);
+    btn.append(makeSvgIcon(icon));
+    btn.addEventListener('click', onClick);
+    selectionBarDynamic.append(btn);
+    return btn;
+  };
+  const addSelectionActions = (locked: boolean, copyLabel = '复制', deleteLabel = '删除') => {
+    addSep();
+    const lock = addIconBtn(
+      locked ? 'unlock' : 'lock',
+      locked ? '解锁' : '锁定',
+      toggleLockSelected,
+      '⇧L'
+    );
+    lock.setAttribute('aria-pressed', String(locked));
+    addIconBtn('copy', copyLabel, duplicateSelected, '⌘D');
+    addIconBtn('trash', deleteLabel, () => deleteSelected(), 'Del').disabled = locked;
   };
 
   if (boxes.length === 1 && boxes[0].item) {
     const item = boxes[0].item;
+    const { id, type } = item;
+    const canvasId = state.doc!.id;
     if (item.type === 'sandbox') {
-      addBtn('打开验收台', '弹出项目 iframe 验收窗', () => pluginHost.openModal(item.id), true);
+      addBtn('打开验收台', '弹出项目 iframe 验收窗', () => pluginHost.openModal(id), true);
       addBtn(
         'AI 接入指引',
         '查看 iframe 接入协议',
         () => void openSpecDocModal('iframe-plugin-sdk')
       );
-      addSep();
-      addBtn(
-        item.locked ? '已锁定' : '锁定',
-        '锁定 / 解锁 (⇧L)',
-        () => toggleLockSelected(),
-        Boolean(item.locked)
-      );
-      addBtn('复制', '复制验收台卡片 (⌘D)', () => duplicateSelected());
-      if (!item.locked) addBtn('删除', '删除 (Del)', () => deleteSelected());
+      addSelectionActions(Boolean(item.locked), '复制验收台卡片');
       return;
     }
     if (item.type === 'image') {
@@ -919,24 +1100,15 @@ function renderSelectionBar() {
         addBtn(
           `${Math.round(op * 100)}%`,
           `参考图不透明度 ${Math.round(op * 100)}%`,
-          () => {
-            pushUndoSnapshot();
-            item.opacity = op === 1 ? undefined : op;
-            renderAll();
-            queueSave();
-          },
-          (item.opacity ?? 1) === op
+          () =>
+            changeSelectedItem(canvasId, id, 'image', () => ({
+              opacity: op === 1 ? undefined : op,
+            })),
+          (item.opacity ?? 1) === op,
+          item.locked
         );
       }
-      addSep();
-      addBtn(
-        item.locked ? '已锁定' : '锁定',
-        '锁定 / 解锁 (⇧L)',
-        () => toggleLockSelected(),
-        Boolean(item.locked)
-      );
-      addBtn('复制', '复制 (⌘D)', () => duplicateSelected());
-      if (!item.locked) addBtn('删除', '删除 (Del)', () => deleteSelected());
+      addSelectionActions(Boolean(item.locked));
       return;
     }
     const palette =
@@ -957,101 +1129,88 @@ function renderSelectionBar() {
       const currentColor =
         item.color ?? (item.type === 'note' || item.type === 'frame' ? palette[0] : undefined);
       dot.setAttribute('aria-pressed', String(currentColor === hex));
-      dot.addEventListener('click', () => {
-        pushUndoSnapshot();
-        item.color = hex;
-        renderAll();
-        queueSave();
-      });
+      dot.disabled = Boolean(item.locked);
+      dot.addEventListener('click', () =>
+        changeSelectedItem(canvasId, id, type, () => ({ color: hex }))
+      );
       selectionBarDynamic.append(dot);
     }
     if (item.type === 'text') {
       addSep();
-      addBtn('A-', '缩小字号', () => {
-        pushUndoSnapshot();
-        item.fontSize = Math.max(12, (item.fontSize || 18) - 4);
-        renderAll();
-        queueSave();
-      });
-      addBtn('A+', '增大字号', () => {
-        pushUndoSnapshot();
-        item.fontSize = Math.min(72, (item.fontSize || 18) + 4);
-        renderAll();
-        queueSave();
-      });
+      addBtn(
+        'A-',
+        '缩小字号',
+        () => changeSelectedItem(canvasId, id, 'text', (current) => adjustTextSize(current, -4)),
+        false,
+        item.locked
+      );
+      addBtn(
+        'A+',
+        '增大字号',
+        () => changeSelectedItem(canvasId, id, 'text', (current) => adjustTextSize(current, 4)),
+        false,
+        item.locked
+      );
     } else if (item.type === 'stamp') {
       addSep();
       for (const sp of STAMP_PRESETS.slice(0, 4)) {
-        addBtn(sp.label, sp.label, () => {
-          pushUndoSnapshot();
-          item.stampId = sp.id;
-          item.label = sp.label;
-          item.color = sp.color;
-          renderAll();
-          queueSave();
-        });
+        addBtn(
+          sp.label,
+          sp.label,
+          () =>
+            changeSelectedItem(canvasId, id, 'stamp', () => ({
+              stampId: sp.id,
+              label: sp.label,
+              color: sp.color,
+            })),
+          false,
+          item.locked
+        );
       }
     }
     if (item.type === 'arrow') {
       addSep();
-      appendArrowStyles(selectionBarDynamic, item.style ?? 'open', (style) => {
-        pushUndoSnapshot();
-        item.style = style;
-        renderAll();
-        queueSave();
-      });
+      appendArrowStyles(
+        selectionBarDynamic,
+        item.style ?? 'open',
+        (style) =>
+          changeSelectedItem(canvasId, id, 'arrow', (current) =>
+            (current.style ?? 'open') === style ? {} : { style }
+          ),
+        item.locked
+      );
     }
-    addSep();
-    addBtn(
-      item.locked ? '已锁定' : '锁定',
-      '锁定 / 解锁 (⇧L)',
-      () => toggleLockSelected(),
-      Boolean(item.locked)
-    );
-    addBtn('复制', '复制 (⌘D)', () => duplicateSelected());
-    if (!item.locked) addBtn('删除', '删除 (Del)', () => deleteSelected());
+    addSelectionActions(Boolean(item.locked));
     return;
   }
 
   // Multi-selection alignment, grouping & composition bar
-  addBtn('⫷', '左对齐', () => alignSelected('left'));
-  addBtn('⫼', '水平居中', () => alignSelected('centerX'));
-  addBtn('⫸', '右对齐', () => alignSelected('right'));
+  addIconBtn('alignLeft', '左对齐', () => alignSelected('left'));
+  addIconBtn('alignCenterX', '水平居中', () => alignSelected('centerX'));
+  addIconBtn('alignRight', '右对齐', () => alignSelected('right'));
   addSep();
-  addBtn('⊤', '顶对齐', () => alignSelected('top'));
-  addBtn('⊟', '垂直居中', () => alignSelected('centerY'));
-  addBtn('⊥', '底对齐', () => alignSelected('bottom'));
+  addIconBtn('alignTop', '顶对齐', () => alignSelected('top'));
+  addIconBtn('alignCenterY', '垂直居中', () => alignSelected('centerY'));
+  addIconBtn('alignBottom', '底对齐', () => alignSelected('bottom'));
   if (boxes.length >= 3) {
     addSep();
-    addBtn('⇄', '水平等距分布', () => distributeSelected('horizontal'));
-    addBtn('⇅', '垂直等距分布', () => distributeSelected('vertical'));
+    addIconBtn('distributeX', '水平等距分布', () => distributeSelected('horizontal'));
+    addIconBtn('distributeY', '垂直等距分布', () => distributeSelected('vertical'));
   }
   addSep();
-  addBtn('网格', '整齐网格排列', () => tidySelectedGrid());
+  addIconBtn('grid', '整齐网格排列', () => tidySelectedGrid());
   const anyGrouped = boxes.some((b) => Boolean(getBoxGroupId(b)));
-  addBtn('打组', '编组一起迁移 (⌘G)', () => groupSelected());
+  addIconBtn('group', '打组', () => groupSelected(), '⌘G');
   if (anyGrouped) {
-    addBtn('解组', '取消打组 (⌘⇧G)', () => ungroupSelected());
+    addIconBtn('ungroup', '解组', () => ungroupSelected(), '⌘⇧G');
   }
   const selectedSvgs = boxes.filter((b) => b.kind === 'node');
   if (selectedSvgs.length >= 2) {
-    addBtn(
-      '合成',
-      '将选中 SVG 组合成装配画板',
-      () => openComposePanel(selectedSvgs.map((b) => b.id)),
-      true
+    addIconBtn('compose', '将选中 SVG 组合成装配画板', () =>
+      openComposePanel(selectedSvgs.map((b) => b.id))
     );
   }
-  const allLocked = boxes.every(isBoxLocked);
-  addSep();
-  addBtn(
-    allLocked ? '已锁定' : '锁定',
-    '锁定 / 解锁全部选中 (⇧L)',
-    () => toggleLockSelected(),
-    allLocked
-  );
-  addBtn('复制', '复制选中 (⌘D)', () => duplicateSelected());
-  if (!allLocked) addBtn('删除', '删除全部选中 (Del)', () => deleteSelected());
+  addSelectionActions(boxes.every(isBoxLocked), '复制选中', '删除选中');
 }
 
 export function positionSelectionBar() {

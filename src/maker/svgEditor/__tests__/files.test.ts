@@ -8,11 +8,13 @@ import { execFileSync, spawn } from 'node:child_process';
 import { extractInlineSvgSpec, validateSvgAssetSpec, type SvgAssetSpec } from '../controls.js';
 import { SvgCanvasFiles } from '../files.js';
 import {
+  getAiPluginStarterPrompt,
   getCanvasGuideDocById,
   getCanvasGuideDocs,
   SVG_CHARACTER_RIG_STUDIO_GUIDE_ID,
 } from '../pluginSdkDocs.js';
 import { runSvgCli } from '../cli.js';
+import { runMakerCli } from '../../cli/commands.js';
 import * as svgRender from '../render.js';
 import { handleStandaloneSvgEditorRoute } from '../routes.js';
 import {
@@ -300,10 +302,14 @@ async function cliCall(
   args: Record<string, string | boolean>,
   operands: string[] = []
 ) {
+  return captureCli(() => runSvgCli(action, { ...args, json: true }, operands));
+}
+
+async function captureCli(operation: () => Promise<void>) {
   const previousCode = process.exitCode;
   const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
   try {
-    await runSvgCli(action, { ...args, json: true }, operands);
+    await operation();
     return JSON.parse(stdout.mock.calls.map(([chunk]) => String(chunk)).join(''));
   } finally {
     stdout.mockRestore();
@@ -366,7 +372,7 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       'auto-blink',
       'closed-eyes',
     ]);
-    expect(face.qa.issues.map(({ code }) => code)).toContain('UNREACHABLE_HIDDEN_LAYER');
+    expect(face.qa.issues).toEqual([]);
 
     const badSvg =
       '<svg viewBox="0 0 64 64"><g id="head--bad"><image href="x.png" width="10" height="10"/></g></svg>';
@@ -375,6 +381,45 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
     expect(audited.qa.issues.map((i) => i.code)).toEqual(
       expect.arrayContaining(['DOUBLE_DASH_ID', 'EMBEDDED_RASTER'])
     );
+  });
+
+  test('counts built-in expression and blink controls toward hidden-layer reachability', () => {
+    const additionalExpressionLayers = [
+      'mouth-focus',
+      'mouth-excited',
+      'mouth-shy',
+      'mouth-hit',
+      'mouth-sleepy',
+      'near-star',
+      'far-star',
+      'cheek-hatch',
+      'near-tear',
+      'far-tear',
+    ].map((id) => `<g id="${id}" display="none"><path d="M0 0 L1 1"/></g>`);
+    const source = FACE_SVG.replace('</svg>', [...additionalExpressionLayers, '</svg>'].join('\n'));
+    const face = inspectSvgContent(source);
+    expect(face.capabilities).toMatchObject({ hiddenLayerCount: 12, specOrigin: 'auto' });
+    expect(face.qa.issues).toEqual([]);
+
+    const withExtra = inspectSvgContent(
+      source.replace('</svg>', '<g id="extra-hidden" display="none"/></svg>')
+    );
+    expect(withExtra.capabilities.hiddenLayerCount).toBe(13);
+    expect(withExtra.qa.issues).toEqual([
+      expect.objectContaining({
+        code: 'UNREACHABLE_HIDDEN_LAYER',
+        targetId: 'extra-hidden',
+        message: '1 个初始隐藏图层缺少显式或内联显隐控件：extra-hidden。',
+      }),
+    ]);
+
+    const withExplicitOverride = inspectSvgContent(source, validateSvgAssetSpec({ controls: [] }));
+    expect(withExplicitOverride.qa.issues).toEqual([
+      expect.objectContaining({
+        code: 'UNREACHABLE_HIDDEN_LAYER',
+        message: expect.stringMatching(/^12 个初始隐藏图层/),
+      }),
+    ]);
   });
 
   test('validateSvgAssetSpec accepts custom controls and rejects invalid specs', () => {
@@ -506,6 +551,14 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
 
     const delivered = await store.deliverArtboard(created.id, imported.node.id);
     expect(delivered.assetPath).toBe('assets/svg/example-face.svg');
+    expect((await store.get(created.id)).nodes[0].lastActivity).toEqual({
+      kind: 'deliver',
+      label: '已交付 · assets/svg/example-face.svg',
+      detail: 'assets/svg/example-face.svg',
+      status: 'done',
+      revision: delivered.document.revision,
+      at: delivered.document.updatedAt,
+    });
     expect(
       fs.readFileSync(path.join(projectRoot, 'assets', 'svg', 'example-face.svg'), 'utf8')
     ).toBe(FACE_SVG);
@@ -578,6 +631,12 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       partCount: 2,
       hasControls: false,
       hasAutoControls: true,
+    });
+    expect(composed.node.lastActivity).toMatchObject({
+      kind: 'compose',
+      label: '已更新组合装配',
+      status: 'done',
+      revision: composed.document.revision,
     });
     expect(composed.node.assembly?.parts).toHaveLength(2);
     expect(composed.node.spec?.controls.map((c) => c.id)).toEqual(
@@ -1077,7 +1136,7 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       const sidecar = path.join(home, 'asset.spec.json');
       fs.writeFileSync(
         file,
-        '<svg viewBox="0 0 32 32"><metadata id="maker-spec">{"schema":1,"title":"Inline","controls":[]}</metadata><g id="arm" data-pivot="5,6"/></svg>'
+        '<svg viewBox="0 0 32 32"><metadata id="maker-spec">{"schema":1,"title":"Inline","controls":[]}</metadata><g id="arm" data-pivot="5,6"><circle cx="5" cy="6" r="4"/></g></svg>'
       );
       fs.writeFileSync(sidecar, JSON.stringify({ schema: 1, title: 'Companion', controls: [] }));
       expect(await cliCall('list', {})).toMatchObject({ code: 'MISSING_SCOPE' });
@@ -1101,11 +1160,15 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       const pushed = await cliCall('push', {
         ...opts,
         file,
+        source: 'import',
         create_canvas: true,
         x: '10',
         y: '20',
       });
-      expect(pushed).toMatchObject({ ok: true, node: { spec: { title: 'Companion' } } });
+      expect(pushed).toMatchObject({
+        ok: true,
+        node: { spec: { title: 'Companion' }, lastActivity: { kind: 'import', status: 'done' } },
+      });
       const id = pushed.canvasId as string;
       const nodeId = pushed.node.id as string;
       const store = new SvgCanvasFiles({
@@ -1177,9 +1240,36 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       expect(
         await cliCall('update', { ...target, file, expected_revision: String(doc.revision) })
       ).toMatchObject({ code: 'REVISION_CONFLICT' });
-      const updated = await cliCall('update', { ...target, file });
+      const denied = await cliCall('update', { ...target, file });
+      expect(denied).toMatchObject({
+        code: 'REPAIR_BEGIN_REQUIRED',
+        base_content_hash: pushed.node.contentHash,
+        nextAction: { command: expect.stringContaining('--repair begin') },
+      });
+      const started = await captureCli(() =>
+        runMakerCli([...denied.nextAction.args, '--summary', '补齐发丝摆动'])
+      );
+      expect(started).toMatchObject({
+        ok: true,
+        node: { id: nodeId, workStatus: 'repairing', repairTask: { summary: '补齐发丝摆动' } },
+        nextAction: { command: expect.stringContaining('--repair complete') },
+        failAction: { command: expect.stringContaining('--repair fail') },
+        cancelAction: { command: expect.stringContaining('--repair cancel') },
+        nextSteps: expect.arrayContaining([expect.stringContaining('--repair complete')]),
+      });
+      const updated = await captureCli(() =>
+        runMakerCli(started.nextAction.args.map((arg: string) => (arg === 'PATH' ? file : arg)))
+      );
       expect(updated).toMatchObject({
-        node: { spec: { title: 'Companion' } },
+        node: {
+          spec: { title: 'Companion' },
+          lastActivity: {
+            kind: 'repair',
+            label: '返修完成 · 补齐发丝摆动',
+            at: expect.any(String),
+            revision: updated.revision,
+          },
+        },
         linkedAnnotations: [
           { itemId: 'note_a', summary: 'Check outline', targetNodeId: nodeId },
           { itemId: 'arrow_a', distancePx: 0, targetNodeId: nodeId },
@@ -1188,6 +1278,7 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       });
       expect(await cliCall('update', { ...target, clear_spec: true })).toMatchObject({
         specSummary: { origin: 'inline' },
+        node: { lastActivity: { kind: 'update_spec', label: '已更新验收参数' } },
       });
       const inspected = await cliCall('inspect', target);
       expect(inspected.canvas.items[2]).toMatchObject({
@@ -1418,7 +1509,6 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
         baseDir: path.join(home, 'svg-canvases'),
       });
       const canvas = await store.create();
-      const { node, document } = await store.importSvgContent(canvas.id, { content: SAMPLE_SVG });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       const address = server.address();
       if (!address || typeof address === 'string')
@@ -1431,6 +1521,15 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
             ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
             : {}),
         });
+      const imported = await call('/import', 'POST', { content: SAMPLE_SVG });
+      expect(imported.status).toBe(201);
+      const { node, canvas: document } = await imported.json();
+      expect(node.lastActivity).toMatchObject({
+        kind: 'import',
+        status: 'done',
+        revision: document.revision,
+        at: document.updatedAt,
+      });
       const edge = { id: 'edge-1', fromId: node.id, toId: 'note_1' };
       const items = [
         {
@@ -1469,12 +1568,14 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       const patched = await (
         await call(board + '/layers/shorts', 'PATCH', {
           label: 'Updated',
+          summary: '改短裤标签',
           force: true,
           expectedRevision: result.canvas.revision,
         })
       ).json();
       expect(patched).toMatchObject({
         node: {
+          lastActivity: { kind: 'patch_layer', label: '改短裤标签', status: 'done' },
           layers: expect.arrayContaining([
             expect.objectContaining({ id: 'shorts', label: 'Updated' }),
           ]),
@@ -1762,7 +1863,13 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
           '{animation:change 900ms linear both}</style>' +
           '<rect id="panel" x="5" y="4" width="14" height="18" fill="#ff0000"/></svg>';
         fs.writeFileSync(file, animation('#absent'), 'utf8');
-        const push = { standalone: true, create_canvas: true, file, profile: 'animated' };
+        const push = {
+          standalone: true,
+          create_canvas: true,
+          file,
+          source: 'import',
+          profile: 'animated',
+        };
         const rejected = await cliCall('push', push);
         expect(rejected).toMatchObject({
           ok: false,
@@ -1807,15 +1914,24 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
         expect(pixel(96, 32)[3]).toBeGreaterThan(0);
         expect(pixel(4, 68)[3]).toBeGreaterThan(0);
         fs.writeFileSync(file, animation('#absent'), 'utf8');
+        const repair = await cliCall('update', {
+          standalone: true,
+          canvas_id: mounted.canvasId,
+          node_id: mounted.node.id,
+          repair: 'begin',
+          base_content_hash: mounted.node.contentHash,
+        });
         const updated = await cliCall('update', {
           standalone: true,
           canvas_id: mounted.canvasId,
           node_id: mounted.node.id,
           file,
+          repair: 'complete',
+          task_id: repair.node.repairTask.id,
           profile: 'animated',
         });
         expect(updated).toMatchObject({ code: 'DEAD_ANIMATION_ZERO_MOTION' });
-        expect((await store.get(mounted.canvasId)).revision).toBe(mounted.revision);
+        expect((await store.get(mounted.canvasId)).revision).toBe(repair.revision);
       } finally {
         if (previous === undefined) delete process.env.TAPTAP_MAKER_HOME;
         else process.env.TAPTAP_MAKER_HOME = previous;
@@ -1825,37 +1941,151 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
     30_000
   );
 
-  test('exposes built-in svg-character-rig-studio manual in canvas guides and CLI', async () => {
+  test('CLI placeholder receipts round-trip through the argument parser', async () => {
+    const home = makeTempDir('svg-cli-placeholders-');
+    const previous = process.env.TAPTAP_MAKER_HOME;
+    process.env.TAPTAP_MAKER_HOME = home;
+    try {
+      const store = new SvgCanvasFiles({
+        mode: 'standalone',
+        baseDir: path.join(home, 'svg-canvases'),
+      });
+      const canvas = await store.create();
+      const prefix = ['svg', 'push', '--standalone', '--canvas-id', canvas.id, '--json'];
+      const file = path.join(home, 'existing art.svg');
+      fs.writeFileSync(file, SAMPLE_SVG);
+      const denied = await captureCli(() =>
+        runMakerCli([...prefix, '--file', file, '--title', '预留 草稿'])
+      );
+      expect(denied).toMatchObject({
+        code: 'PLACEHOLDER_REQUIRED',
+        nextAction: { command: expect.stringContaining('--placeholder') },
+      });
+      expect((await store.get(canvas.id)).revision).toBe(canvas.revision);
+      const reserved = await captureCli(() => runMakerCli(denied.nextAction.args));
+      expect(reserved).toMatchObject({
+        ok: true,
+        node: { title: '预留 草稿', generationPending: true },
+        cancelAction: { command: expect.stringContaining('--cancel-placeholder') },
+      });
+      const finished = await captureCli(() =>
+        runMakerCli(reserved.nextAction.args.map((arg: string) => (arg === 'PATH' ? file : arg)))
+      );
+      expect(finished).toMatchObject({
+        ok: true,
+        node: { id: reserved.node.id, lastActivity: { kind: 'generate', status: 'done' } },
+      });
+      const reserveAgain = await captureCli(() => runMakerCli([...prefix, '--placeholder']));
+      const cancelled = await captureCli(() => runMakerCli(reserveAgain.cancelAction.args));
+      expect(cancelled).toMatchObject({
+        ok: true,
+        node: { id: reserveAgain.node.id, lastActivity: { kind: 'generate', status: 'cancelled' } },
+      });
+      const imported = await captureCli(() =>
+        runMakerCli([...prefix, '--file', file, '--source', 'import'])
+      );
+      expect(imported).toMatchObject({
+        ok: true,
+        node: { lastActivity: { kind: 'import', status: 'done' } },
+      });
+    } finally {
+      if (previous === undefined) delete process.env.TAPTAP_MAKER_HOME;
+      else process.env.TAPTAP_MAKER_HOME = previous;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('exposes categorized built-in AI skill guides in canvas guides and CLI', async () => {
     const docs = getCanvasGuideDocs();
     expect(docs.map((doc) => doc.id)).toEqual([
       'canvas-handbook',
+      'iframe-plugin-sdk',
+      'svg-asset-foundation',
       SVG_CHARACTER_RIG_STUDIO_GUIDE_ID,
+      'svg-prop-weapon-studio',
+      'svg-scene-environment-studio',
+      'svg-ui-interface-studio',
+      'svg-stage-composition-guide',
+    ]);
+    expect(docs.every((doc) => doc.category && doc.categoryLabel)).toBe(true);
+    expect(docs.filter((doc) => doc.category === 'tech').map((doc) => doc.id)).toEqual([
+      'canvas-handbook',
       'iframe-plugin-sdk',
     ]);
+    expect(docs.filter((doc) => doc.category === 'production').map((doc) => doc.id)).toEqual([
+      'svg-asset-foundation',
+      SVG_CHARACTER_RIG_STUDIO_GUIDE_ID,
+      'svg-prop-weapon-studio',
+      'svg-scene-environment-studio',
+      'svg-ui-interface-studio',
+    ]);
+    expect(docs.filter((doc) => doc.category === 'integration').map((doc) => doc.id)).toEqual([
+      'svg-stage-composition-guide',
+    ]);
+
     const studioDoc = getCanvasGuideDocById(SVG_CHARACTER_RIG_STUDIO_GUIDE_ID);
     expect(studioDoc).toBeDefined();
+    expect(studioDoc?.category).toBe('production');
+    expect(studioDoc?.categoryLabel).toBe('资产制作');
     expect(studioDoc?.content).toContain('Stage 0');
     expect(studioDoc?.content).toContain('Stage 7');
     expect(studioDoc?.content).toContain('data-pivot');
     expect(studioDoc?.content).toContain('data-seal');
-
-    const chunks: string[] = [];
-    const writeSpy = jest.spyOn(process.stdout, 'write').mockImplementation(((chunk: string) => {
-      chunks.push(String(chunk));
-      return true;
-    }) as typeof process.stdout.write);
-    try {
-      await runSvgCli('guides', { id: SVG_CHARACTER_RIG_STUDIO_GUIDE_ID, json: true }, []);
-    } finally {
-      writeSpy.mockRestore();
+    for (const binding of [
+      'pivot-sway',
+      'transform',
+      'affine-clip',
+      'auto-pulse',
+      'targetSegmentId',
+    ]) {
+      expect(studioDoc?.content).toContain(binding);
     }
-    const parsed = JSON.parse(chunks.join('')) as {
+    expect(getCanvasGuideDocById('canvas-handbook')?.content).toContain('先做原生验收');
+    expect(getAiPluginStarterPrompt({ kind: 'character' })).toContain(
+      '同一 SVG 画板的 SvgAssetSpec'
+    );
+
+    const captureGuides = async (opts: Record<string, string | boolean>) => {
+      const chunks: string[] = [];
+      const writeSpy = jest.spyOn(process.stdout, 'write').mockImplementation(((chunk: string) => {
+        chunks.push(String(chunk));
+        return true;
+      }) as typeof process.stdout.write);
+      try {
+        await runSvgCli('guides', opts, []);
+      } finally {
+        writeSpy.mockRestore();
+      }
+      return JSON.parse(chunks.join(''));
+    };
+
+    const parsed = (await captureGuides({
+      id: SVG_CHARACTER_RIG_STUDIO_GUIDE_ID,
+      json: true,
+    })) as {
       ok: boolean;
-      guide: { id: string; content: string };
+      guide: { id: string; category: string; categoryLabel: string; content: string };
     };
     expect(parsed.ok).toBe(true);
     expect(parsed.guide.id).toBe(SVG_CHARACTER_RIG_STUDIO_GUIDE_ID);
+    expect(parsed.guide.category).toBe('production');
     expect(parsed.guide.content).toContain('SVG Character Rig Studio');
+
+    const prodOnly = (await captureGuides({
+      category: 'production',
+      json: true,
+    })) as {
+      ok: boolean;
+      guides: Array<{ id: string; category: string }>;
+    };
+    expect(prodOnly.ok).toBe(true);
+    expect(prodOnly.guides.map((g) => g.id)).toEqual([
+      'svg-asset-foundation',
+      SVG_CHARACTER_RIG_STUDIO_GUIDE_ID,
+      'svg-prop-weapon-studio',
+      'svg-scene-environment-studio',
+      'svg-ui-interface-studio',
+    ]);
   });
 
   test('enforces unlock persistence, locked node/item protection, and assembly reference guards in save()', async () => {

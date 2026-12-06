@@ -2,6 +2,7 @@ import {
   camera,
   type InspectorTab,
   type NodeQaState,
+  projectKey,
   selectedIds,
   selectedNode,
   setSingleSelection,
@@ -36,7 +37,13 @@ import { openSpecDocModal } from './dialogs.js';
 import { showToast } from './api.js';
 import { buildQaRepairPrompt, describeQaIssueForHuman } from './qaPromptBuilder.js';
 import { syncSelectionDom } from './editorView.js';
-import { getGroupMemberIds, toggleLockSelected, ungroupSelected } from './canvasSelection.js';
+import {
+  getGroupMemberIds,
+  pushUndoSnapshot,
+  toggleLockSelected,
+  ungroupSelected,
+} from './canvasSelection.js';
+import { markLayoutEdited, queueSave } from './canvasPersistence.js';
 import { pluginHost, selectedSandboxItem } from './stage.js';
 import { renderLayersTab } from './layers.js';
 import { removeCanvasEdge } from './wires.js';
@@ -213,7 +220,27 @@ function renderQaTab(node: SvgArtboardNode) {
   const qa = node.qa;
   const spec = node.spec;
   const controls = spec?.controls || [];
-  releaseTimeline = renderNativeTimeline(inspectorBody, timelinePlayers.get(node.id));
+  const player = timelinePlayers.get(node.id);
+  if (player?.available) {
+    const canvasId = state.doc?.id;
+    releaseTimeline = renderNativeTimeline(inspectorBody, player, {
+      locked: Boolean(node.locked),
+      icon: makeSvgIcon('coverFrame'),
+      save: (time) => {
+        if (state.doc?.id !== canvasId || timelinePlayers.get(node.id) !== player) return;
+        const current = state.doc?.nodes.find((entry) => entry.id === node.id);
+        if (!current || current.locked || (current.coverTimeMs ?? null) === time) return;
+        pushUndoSnapshot();
+        markLayoutEdited();
+        current.coverTimeMs = time;
+        player.setCoverTime(time);
+        void queueSave().then((saved) => {
+          if (saved && state.doc?.id === canvasId)
+            showToast(time === null ? '已恢复自动封面' : '已设为画板封面');
+        });
+      },
+    });
+  }
   // 1. Compact 1-line summary header (zero nested boxes!)
   const summary = document.createElement('div');
   summary.className = 'qa-summary-strip';
@@ -233,111 +260,137 @@ function renderQaTab(node: SvgArtboardNode) {
     );
     if (artTitle) startInlineArtboardRename(node, artTitle);
   });
-  const copyPromptIconBtn = document.createElement('button');
-  copyPromptIconBtn.type = 'button';
-  copyPromptIconBtn.className = 'svg-icon-btn';
-  copyPromptIconBtn.setAttribute('aria-label', '复制 AI 诊断与返修提示词');
-  copyPromptIconBtn.dataset.tooltip = qa?.issues.length
-    ? '复制给 AI 的返修提示词'
-    : '复制给 AI 的画板诊断/排查提示词';
-  copyPromptIconBtn.append(makeSvgIcon('copy'));
-  copyPromptIconBtn.addEventListener('click', () => {
-    const prompt = buildQaRepairPrompt({
-      canvasId: state.doc?.id,
-      canvasTitle: state.doc?.title,
-      node,
-      issues: qa?.issues ?? [],
+  const hasIssues = Boolean(qa && qa.issues.length > 0);
+  sumLeft.append(titleSpan, renameBtn);
+  if (!hasIssues) {
+    const copyPromptIconBtn = document.createElement('button');
+    copyPromptIconBtn.type = 'button';
+    copyPromptIconBtn.className = 'svg-icon-btn';
+    copyPromptIconBtn.setAttribute('aria-label', '复制画板 AI 排查提示词');
+    copyPromptIconBtn.dataset.tooltip = '复制给 AI 的画板排查提示词';
+    copyPromptIconBtn.append(makeSvgIcon('copy'));
+    copyPromptIconBtn.addEventListener('click', () => {
+      const prompt = buildQaRepairPrompt({
+        canvasId: state.doc?.id,
+        canvasTitle: state.doc?.title,
+        projectKey: projectKey || undefined,
+        node,
+        issues: [],
+      });
+      copyAiRepairPrompt(prompt, undefined, '已复制画板 AI 排查提示词，可直接粘贴发给 AI');
     });
-    copyAiRepairPrompt(
-      prompt,
-      undefined,
-      qa?.issues.length
-        ? '已复制 AI 返修提示词，可直接粘贴发给 AI'
-        : '已复制画板 AI 排查提示词，可直接粘贴发给 AI'
-    );
-  });
-  sumLeft.append(titleSpan, renameBtn, copyPromptIconBtn);
+    sumLeft.append(copyPromptIconBtn);
+  }
 
   const badge = document.createElement('span');
   badge.className = 'qa-summary-badge';
-  badge.dataset.tone = qa?.status === 'fail' ? 'fail' : qa?.status === 'warn' ? 'warn' : 'ok';
-  badge.textContent =
-    qa?.status === 'fail'
-      ? `${qa.errorCount} 错误`
-      : qa?.status === 'warn'
-        ? `${qa.warnCount} 提示`
-        : `${node.layers?.length ?? 0} 层 · 纯矢量`;
+  badge.dataset.tone = hasIssues ? 'muted' : 'ok';
+  badge.textContent = hasIssues
+    ? `${node.layers?.length ?? 0} 层`
+    : `${node.layers?.length ?? 0} 层 · 纯矢量`;
   summary.append(sumLeft, badge);
   inspectorBody.append(summary);
 
   if (qa && qa.issues.length > 0) {
-    const issueSec = document.createElement('div');
-    issueSec.className = 'qa-section';
+    const diag = document.createElement('details');
+    diag.className = 'qa-diag';
 
-    const issueBar = document.createElement('div');
-    issueBar.className = 'qa-issue-bar';
-    const barTitle = document.createElement('span');
-    barTitle.className = 'qa-issue-bar-title';
-    barTitle.textContent = `检测到 ${qa.issues.length} 项待修`;
+    const diagSummary = document.createElement('summary');
+    diagSummary.className = 'qa-diag-summary';
+
+    const meta = document.createElement('span');
+    meta.className = 'qa-diag-meta';
+    const chev = makeSvgIcon('chevron');
+    chev.classList.add('qa-diag-chevron');
+    const dot = document.createElement('span');
+    dot.className = 'qa-diag-dot';
+    dot.dataset.tone = qa.errorCount > 0 ? 'fail' : 'warn';
+    const countLabel = document.createElement('span');
+    countLabel.className = 'qa-diag-count';
+    if (qa.errorCount > 0 && qa.warnCount > 0) {
+      countLabel.textContent = `${qa.errorCount} 错误 · ${qa.warnCount} 提示`;
+    } else if (qa.errorCount > 0) {
+      countLabel.textContent = `${qa.errorCount} 项错误`;
+    } else {
+      countLabel.textContent = `${qa.warnCount} 项提示`;
+    }
+    meta.append(chev, dot, countLabel);
+    if (qa.issues.length === 1) {
+      const preview = document.createElement('span');
+      preview.className = 'qa-diag-preview';
+      preview.textContent = describeQaIssueForHuman(qa.issues[0], node).title;
+      meta.append(preview);
+    }
+
     const copyAllBtn = document.createElement('button');
     copyAllBtn.type = 'button';
     copyAllBtn.className = 'qa-prompt-copy-btn';
     const copyAllLabel = document.createElement('span');
-    copyAllLabel.textContent = '复制 AI 返修提示词';
+    copyAllLabel.textContent = '复制返修词';
     copyAllBtn.append(makeSvgIcon('copy'), copyAllLabel);
-    copyAllBtn.addEventListener('click', () => {
+    copyAllBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
       const prompt = buildQaRepairPrompt({
         canvasId: state.doc?.id,
         canvasTitle: state.doc?.title,
+        projectKey: projectKey || undefined,
         node,
         issues: qa.issues,
       });
       copyAiRepairPrompt(prompt, copyAllLabel);
     });
-    issueBar.append(barTitle, copyAllBtn);
-    issueSec.append(issueBar);
 
-    for (const issue of qa.issues.slice(0, 6)) {
+    diagSummary.append(meta, copyAllBtn);
+    diag.append(diagSummary);
+
+    const list = document.createElement('div');
+    list.className = 'qa-diag-list';
+    for (const issue of qa.issues) {
       const human = describeQaIssueForHuman(issue, node);
       const row = document.createElement('div');
-      row.className = 'qa-issue';
+      row.className = 'qa-diag-item';
       row.dataset.level = issue.level;
 
       const head = document.createElement('div');
-      head.className = 'qa-issue-head';
-      const titleEl = document.createElement('strong');
-      titleEl.className = 'qa-issue-title';
+      head.className = 'qa-diag-item-head';
+      const itemDot = document.createElement('span');
+      itemDot.className = 'qa-diag-dot';
+      itemDot.dataset.tone = issue.level === 'error' ? 'fail' : 'warn';
+      const titleEl = document.createElement('span');
+      titleEl.className = 'qa-diag-item-title';
       titleEl.textContent = human.title;
-      head.append(titleEl);
+      head.append(itemDot, titleEl);
+
       if (qa.issues.length > 1) {
         const singleCopyBtn = document.createElement('button');
         singleCopyBtn.type = 'button';
-        singleCopyBtn.className = 'qa-issue-copy-btn';
-        singleCopyBtn.textContent = '复制这项';
+        singleCopyBtn.className = 'qa-diag-item-copy';
+        singleCopyBtn.setAttribute('aria-label', `复制「${human.title}」的 AI 返修提示词`);
+        singleCopyBtn.dataset.tooltip = '复制此项返修词';
+        singleCopyBtn.append(makeSvgIcon('copy'));
         singleCopyBtn.addEventListener('click', () => {
           const prompt = buildQaRepairPrompt({
             canvasId: state.doc?.id,
             canvasTitle: state.doc?.title,
+            projectKey: projectKey || undefined,
             node,
             issues: [issue],
           });
-          copyAiRepairPrompt(prompt, singleCopyBtn);
+          copyAiRepairPrompt(prompt);
         });
         head.append(singleCopyBtn);
       }
 
       const whyEl = document.createElement('div');
-      whyEl.className = 'qa-issue-why';
+      whyEl.className = 'qa-diag-item-why';
       whyEl.textContent = human.why;
 
-      const detailEl = document.createElement('div');
-      detailEl.className = 'qa-issue-detail';
-      detailEl.textContent = issue.message;
-
-      row.append(head, whyEl, detailEl);
-      issueSec.append(row);
+      row.append(head, whyEl);
+      list.append(row);
     }
-    inspectorBody.append(issueSec);
+    diag.append(list);
+    inspectorBody.append(diag);
   }
 
   // 4. Dynamic Declarative Controls (prominently placed ABOVE view/appearance!)
@@ -823,11 +876,12 @@ function renderQaTab(node: SvgArtboardNode) {
 
 function renderBoardsTab() {
   const nodes = state.doc?.nodes ?? [];
+  const stages = state.doc?.items?.filter((item) => item.type === 'sandbox') ?? [];
   const groups = state.doc?.groups ?? [];
-  if (nodes.length === 0) {
+  if (nodes.length === 0 && stages.length === 0) {
     const p = document.createElement('p');
     p.className = 'layer-empty';
-    p.textContent = '当前画布暂无 SVG 画板';
+    p.textContent = '当前画布暂无 SVG 画板或验收台';
     inspectorBody.append(p);
     return;
   }
@@ -899,6 +953,31 @@ function renderBoardsTab() {
   for (const node of nodes) {
     if (renderedNodeIds.has(node.id)) continue;
     renderNodeRow(node, false);
+  }
+  if (!stages.length) return;
+  const stageHeader = document.createElement('div');
+  stageHeader.className = 'artboard-group-header';
+  stageHeader.textContent = `验收台 (${stages.length})`;
+  inspectorBody.append(stageHeader);
+  for (const stage of stages) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'layer-row artboard-group-child';
+    row.dataset.selected = String(selectedIds.has(stage.id));
+    row.dataset.stageId = stage.id;
+    const name = document.createElement('span');
+    name.className = 'layer-row-name';
+    name.textContent = stage.spec.title || '项目验收台';
+    const kind = document.createElement('span');
+    kind.className = 'artboard-kind';
+    kind.textContent = 'iframe';
+    row.append(name, kind);
+    row.addEventListener('click', () => {
+      setSingleSelection(stage.id);
+      fitWorldRectInCanvas(stage);
+      syncSelectionDom();
+    });
+    inspectorBody.append(row);
   }
 }
 

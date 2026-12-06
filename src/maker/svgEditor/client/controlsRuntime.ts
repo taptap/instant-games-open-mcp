@@ -21,7 +21,7 @@ import type {
   SvgTransformBinding,
 } from '../controls.js';
 import { pulseWeight } from './controlState.js';
-import { world } from './editorDom.js';
+import { canvas, world } from './editorDom.js';
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
 import { decodeCssEscapes, rewriteInlineCssDeclarations } from '../cssScope.js';
 
@@ -1078,7 +1078,12 @@ function motionActive(id: string) {
 }
 
 function motionFrozen() {
-  return Boolean(state.interaction) || state.wheelFrozen || document.hidden;
+  return (
+    Boolean(state.interaction) ||
+    state.wheelFrozen ||
+    document.hidden ||
+    Boolean(canvas?.hasAttribute?.('data-stage-active'))
+  );
 }
 
 export function syncAnimationSelection() {
@@ -1121,6 +1126,77 @@ function ensureAnimationLoop() {
   }
 }
 
+export function seekDeclarativeMotion(node: SvgArtboardNode, time: number) {
+  const runtime = runtimes.get(node.id);
+  const st = qaStates.get(node.id);
+  if (!runtime || !st || st.soloLayerId) return;
+  const bindings = activeAnimatedBindings(node, st);
+  if (!bindings.sway.length && !bindings.pulses.length) return;
+  animatedArtboards.set(node.id, time / (st.playbackSpeed || 1));
+  applyDeclarativePose(node, runtime, st, bindings, time / 1000);
+}
+
+function applyDeclarativePose(
+  node: SvgArtboardNode,
+  runtime: ArtboardRuntime,
+  st: NodeQaState,
+  { sway, pulses }: ReturnType<typeof activeAnimatedBindings>,
+  tSec: number
+) {
+  const pulseOverrides: Record<string, number> = {};
+  for (const p of pulses) {
+    const target = node.spec?.controls.find(
+      (c): c is SvgSliderControl => c.type === 'slider' && c.id === p.targetControlId
+    );
+    if (!target) continue;
+    const cycle = tSec % p.intervalSec;
+    const threshold = Math.max(0, p.intervalSec - p.pulseSec);
+    if (cycle > threshold) {
+      const wave = Math.sin(((cycle - threshold) / p.pulseSec) * Math.PI);
+      const val = target.min + wave * (target.max - target.min);
+      pulseOverrides[target.id] = Math.max(pulseOverrides[target.id] ?? target.min, val);
+    }
+  }
+
+  applyControls(node, runtime, st, pulseOverrides);
+
+  let linkedSwayApplied = false;
+  for (const s of sway) {
+    let matchSet: Set<Element> | null = null;
+    if (s.targetSelector && s.targetSelector !== '[data-pivot]') {
+      matchSet = new Set<Element>();
+      for (const rawPart of s.targetSelector.split(',')) {
+        const part = rawPart.trim();
+        if (!part) continue;
+        if (/^#[A-Za-z_][\w:-]*$/.test(part)) {
+          const found = queryByOrigId(runtime.svg, part.slice(1));
+          if (found) matchSet.add(found);
+        } else {
+          try {
+            for (const el of Array.from(runtime.svg.querySelectorAll(part))) {
+              matchSet.add(el);
+            }
+          } catch {
+            /* ignore invalid selector */
+          }
+        }
+      }
+    }
+    const drivers = matchSet ? runtime.pivotDrivers : runtime.defaultSwayDrivers;
+    if (!matchSet && !linkedSwayApplied && runtime.linkedSway) {
+      runtime.linkedSway.apply(tSec * s.speed);
+      linkedSwayApplied = true;
+    }
+    for (const p of drivers) {
+      if (matchSet && !matchSet.has(p.el)) continue;
+      const angle = Math.sin(tSec * s.speed + p.phase) * s.amplitude * p.ampScale;
+      const rot = `rotate(${angle.toFixed(2)} ${p.px} ${p.py})`;
+      const current = p.el.getAttribute('transform') || '';
+      p.el.setAttribute('transform', current ? `${current} ${rot}` : rot);
+    }
+  }
+}
+
 function tickDeclarativeAnimation(now: number) {
   if (!state.doc || motionFrozen()) {
     unsubscribeFrame(DECLARATIVE_TICKER_KEY);
@@ -1139,6 +1215,11 @@ function tickDeclarativeAnimation(now: number) {
     const { sway, pulses } = activeAnimatedBindings(node, st);
     const actions = actionPulses.get(node.id);
     if (!sway.length && !pulses.length && !actions?.size) continue;
+    const player = timelinePlayers.get(node.id);
+    if (player?.available && !player.playing && !actions?.size) {
+      needsNextFrame = true;
+      continue;
+    }
     const time = (animatedArtboards.get(node.id) || 0) + elapsed;
     animatedArtboards.set(node.id, time);
     const tSec = (time / 1000) * (st.playbackSpeed || 1);
@@ -1149,58 +1230,7 @@ function tickDeclarativeAnimation(now: number) {
     if (actions && !actions.size) actionPulses.delete(node.id);
     needsNextFrame ||= Boolean(sway.length || pulses.length || actions?.size);
 
-    const pulseOverrides: Record<string, number> = {};
-    for (const p of pulses) {
-      const target = node.spec?.controls.find(
-        (c): c is SvgSliderControl => c.type === 'slider' && c.id === p.targetControlId
-      );
-      if (!target) continue;
-      const cycle = tSec % p.intervalSec;
-      const threshold = Math.max(0, p.intervalSec - p.pulseSec);
-      if (cycle > threshold) {
-        const wave = Math.sin(((cycle - threshold) / p.pulseSec) * Math.PI);
-        const val = target.min + wave * (target.max - target.min);
-        pulseOverrides[target.id] = Math.max(pulseOverrides[target.id] ?? target.min, val);
-      }
-    }
-
-    applyControls(node, runtime, st, pulseOverrides);
-
-    let linkedSwayApplied = false;
-    for (const s of sway) {
-      let matchSet: Set<Element> | null = null;
-      if (s.targetSelector && s.targetSelector !== '[data-pivot]') {
-        matchSet = new Set<Element>();
-        for (const rawPart of s.targetSelector.split(',')) {
-          const part = rawPart.trim();
-          if (!part) continue;
-          if (/^#[A-Za-z_][\w:-]*$/.test(part)) {
-            const found = queryByOrigId(runtime.svg, part.slice(1));
-            if (found) matchSet.add(found);
-          } else {
-            try {
-              for (const el of Array.from(runtime.svg.querySelectorAll(part))) {
-                matchSet.add(el);
-              }
-            } catch {
-              /* ignore invalid selector */
-            }
-          }
-        }
-      }
-      const drivers = matchSet ? runtime.pivotDrivers : runtime.defaultSwayDrivers;
-      if (!matchSet && !linkedSwayApplied && runtime.linkedSway) {
-        runtime.linkedSway.apply(tSec * s.speed);
-        linkedSwayApplied = true;
-      }
-      for (const p of drivers) {
-        if (matchSet && !matchSet.has(p.el)) continue;
-        const angle = Math.sin(tSec * s.speed + p.phase) * s.amplitude * p.ampScale;
-        const rot = `rotate(${angle.toFixed(2)} ${p.px} ${p.py})`;
-        const current = p.el.getAttribute('transform') || '';
-        p.el.setAttribute('transform', current ? `${current} ${rot}` : rot);
-      }
-    }
+    applyDeclarativePose(node, runtime, st, { sway, pulses }, tSec);
   }
   if (!needsNextFrame) {
     unsubscribeFrame(DECLARATIVE_TICKER_KEY);

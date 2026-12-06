@@ -11,7 +11,8 @@ import {
 import { world } from './editorDom.js';
 import { getVisualZIndex, pushUndoSnapshot } from './canvasSelection.js';
 import { ensureCanvas, queueSave } from './canvasPersistence.js';
-import { renderImageCard } from './imageCard.js';
+import { canvasImageUrl, disposeImageCard, renderImageCard } from './imageCard.js';
+import { importImageFile } from './importExport.js';
 import { pluginHost } from './stage.js';
 import type { SvgCanvasItem } from '../model.js';
 import { setTool } from './toolbar.js';
@@ -77,10 +78,15 @@ function smoothStrokePath(points: Array<[number, number]>): string {
 }
 
 export function renderCanvasItems() {
+  const canvasId = state.doc?.id;
   const items = state.doc?.items ?? [];
   const validIds = new Set(items.map((item) => item.id));
   for (const existing of Array.from(world.querySelectorAll<HTMLElement>('.canvas-item'))) {
-    if (!validIds.has(existing.dataset.itemId || '')) existing.remove();
+    if (validIds.has(existing.dataset.itemId || '')) continue;
+    const box = existing.querySelector<HTMLElement>('.item-box');
+    if (box?.classList.contains('item-image-box')) disposeImageCard(box);
+    if (box?.classList.contains('item-iframe-stage')) pluginHost.disposeCover(box);
+    existing.remove();
   }
   const ns = 'http://www.w3.org/2000/svg';
 
@@ -173,12 +179,19 @@ export function renderCanvasItems() {
       display.textContent = item.text || '双击输入文本';
       box.append(display);
 
+      const currentTextItem = () => {
+        const doc = state.doc;
+        if (!doc || doc.id !== canvasId) return;
+        const current = doc.items?.find((candidate) => candidate.id === item.id);
+        if (current?.type === 'text' && !current.locked) return current;
+      };
       const openTextEditor = () => {
-        if (item.locked) return;
-        if (box.querySelector('.item-text-editor')) return;
+        const current = currentTextItem();
+        if (!current || box.querySelector('.item-text-editor')) return;
+        const initialText = current.text;
         const ta = document.createElement('textarea');
         ta.className = 'item-text-editor';
-        ta.value = item.text;
+        ta.value = initialText;
         ta.placeholder = '输入文本…';
         ta.addEventListener('pointerdown', (ev) => ev.stopPropagation());
         ta.addEventListener('click', (ev) => ev.stopPropagation());
@@ -186,13 +199,15 @@ export function renderCanvasItems() {
         const commit = () => {
           if (committed) return;
           committed = true;
+          // Saving or refreshing the canvas may replace item objects while the editor has focus.
+          const current = currentTextItem();
           const next = ta.value;
-          if (next !== item.text) {
+          if (current && next !== initialText && next !== current.text) {
             pushUndoSnapshot();
-            item.text = next;
+            current.text = next;
             const lines = Math.max(1, next.split('\n').length);
-            const lineH = Math.round((item.fontSize || 18) * 1.45);
-            item.height = Math.max(item.height, lines * lineH + 12);
+            const lineH = Math.round((current.fontSize || 18) * 1.45);
+            current.height = Math.max(current.height, lines * lineH + 12);
             queueSave();
           }
           renderCanvasItems();
@@ -313,13 +328,10 @@ export function renderCanvasItems() {
       box.className = 'item-box item-image-box';
       box.style.transform = '';
       box.style.opacity = String(item.opacity ?? 1);
-      const url =
-        apiBase +
-        '/canvases/' +
-        encodeURIComponent(state.doc!.id) +
-        '/images/' +
-        encodeURIComponent(item.imagePath);
-      renderImageCard(box, url, item.name || '参考图');
+      const url = canvasImageUrl(apiBase, state.doc!.id, item.imagePath);
+      renderImageCard(box, url, item.name || '参考图', (file) =>
+        importImageFile(file, file.name, undefined, undefined, item.id)
+      );
     } else if (item.type === 'sandbox') {
       pluginHost.renderCover(box, item);
     }

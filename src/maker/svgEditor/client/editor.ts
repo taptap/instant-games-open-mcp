@@ -3,6 +3,7 @@ import {
   type InspectorTab,
   params,
   selectedNode,
+  stageCoverId,
   setSingleSelection,
   state,
 } from './editorState.js';
@@ -71,6 +72,8 @@ import {
   specDocCode,
   specDocCopyBtn,
   specDocDownloadBtn,
+  specDocMaximizeBtn,
+  specDocModal,
   tools,
   undoBtn,
   zoomIn,
@@ -78,12 +81,13 @@ import {
 } from './editorDom.js';
 import { closeSpecDocModal, openSpecDocModal, settleConfirm } from './dialogs.js';
 import { apiJson, setStatus, showToast } from './api.js';
+import { createCardFeedback } from './cardFeedback.js';
 import { bindEditorInput, hideTooltip, showTooltipFor } from './editorInput.js';
 import { applyDockEdge, setShortcutsOpen, setTool, updateToolIndicator } from './toolbar.js';
 import { setInspectorOpen } from './inspector.js';
 import { setCanvasMenuOpen } from './canvasMenu.js';
 import { positionSelectionBar, redo, toggleLockSelected, undo } from './canvasSelection.js';
-import { fitAllNodes, focusNodeAt, updateView, zoomBy } from './camera.js';
+import { clientToWorld, fitAllNodes, focusNodeAt, updateView, zoomBy } from './camera.js';
 import { notifyVisibilityChanged } from './frameTicker.js';
 import { openSearchPalette, toggleMinimap } from './navigation.js';
 import { reconcileArtboardLod } from './artboardView.js';
@@ -92,6 +96,7 @@ import {
   loadCanvas,
   openTutorialCanvas,
   pollExternalUpdates,
+  pollExternalUpdatesIfNeeded,
 } from './canvasPersistence.js';
 import {
   confirmDeliver,
@@ -100,7 +105,8 @@ import {
   downloadSelectedSvg,
   exportCurrentCanvasBundleAction,
   importCanvasBundleFile,
-  importLocalFile,
+  importLocalFiles,
+  isCanvasImportFile,
   openDeliverPanel,
   openImportPanel,
   refreshProjectSvgs,
@@ -116,12 +122,15 @@ import {
   submitCompose,
 } from './assembly.js';
 import { duplicateSelected } from './clipboardActions.js';
-import { createSandboxStageAt } from './stage.js';
+import { createSandboxStageAt, pluginHost } from './stage.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
 import { syncAnimationSelection } from './controlsRuntime.js';
 import type { SvgCanvasSummary } from '../model.js';
 import { bindInteractions } from './interactions.js';
+import { bindRulers } from './rulers.js';
 import { bindEditorShortcuts } from './editorShortcuts.js';
+import { initCanvasSettings } from './canvasSettings.js';
+import { beginCanvasPerformance } from './performanceMetrics.js';
 
 function pickDockEdge(clientX: number, clientY: number): 'bottom' | 'left' | 'right' | 'top' {
   const rect = canvas.getBoundingClientRect();
@@ -170,6 +179,11 @@ async function init() {
   }
   updateToolIndicator();
   updateView();
+  const opening = document.createElement('div');
+  opening.className = 'canvas-opening-feedback';
+  canvas.append(opening);
+  const feedback = createCardFeedback(opening);
+  feedback.show({ label: '正在打开画布', tone: 'active' });
   try {
     const [info, list] = await Promise.all([
       apiJson<EditorInfo>('/info'),
@@ -194,6 +208,9 @@ async function init() {
     renderAll();
     setStatus('加载失败', 'error');
     showToast((error as Error).message || '初始化 SVG 画布失败。', 'error');
+  } finally {
+    feedback.dispose();
+    opening.remove();
   }
   document.addEventListener('visibilitychange', () => {
     notifyVisibilityChanged();
@@ -201,17 +218,33 @@ async function init() {
     if (!document.hidden) void pollExternalUpdates();
   });
   window.setInterval(() => {
-    if (
-      !state.eventStream ||
-      state.eventStream.readyState !== EventSource.OPEN ||
-      state.pendingRemoteRevision
-    ) {
-      void pollExternalUpdates();
-    }
+    void pollExternalUpdatesIfNeeded();
   }, 1500);
 }
 
 export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFragment) {
+  const coverCanvasId = params.get('canvasId');
+  if (stageCoverId && coverCanvasId) {
+    canvas.dataset.renderStageCover = 'true';
+    void apiJson<{ canvas: NonNullable<typeof state.doc> }>(
+      '/canvases/' + encodeURIComponent(coverCanvasId)
+    )
+      .then(({ canvas: document }) => {
+        const stage = document.items?.find(
+          (item) => item.id === stageCoverId && item.type === 'sandbox'
+        );
+        if (
+          stage?.type !== 'sandbox' ||
+          stage.spec.sceneType !== 'plugin-iframe' ||
+          !stage.spec.pluginId
+        )
+          return;
+        state.doc = document;
+        pluginHost.openModal(stage.id);
+      })
+      .catch(() => {});
+    return;
+  }
   state.markdownNodes = markdownNodes;
 
   document.addEventListener('pointerdown', (ev) => {
@@ -241,6 +274,65 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
   });
 
   specDocCloseBtn.addEventListener('click', () => closeSpecDocModal());
+
+  const toggleSpecDocMaximize = () => {
+    const maximized = specDocModal.dataset.maximized !== 'true';
+    specDocModal.dataset.maximized = String(maximized);
+    specDocMaximizeBtn.setAttribute('aria-pressed', String(maximized));
+    specDocMaximizeBtn.setAttribute('aria-label', maximized ? '还原' : '最大化');
+    specDocMaximizeBtn.title = maximized ? '还原' : '最大化';
+  };
+  specDocMaximizeBtn.addEventListener('click', toggleSpecDocMaximize);
+
+  let specDocDrag: { pointerId: number; dx: number; dy: number } | undefined;
+  for (const grip of Array.from(
+    specDocModal.querySelectorAll<HTMLElement>('.spec-doc-topbar, .spec-doc-sidebar-head')
+  )) {
+    grip.addEventListener('dblclick', (ev: MouseEvent) => {
+      if ((ev.target as Element).closest('button')) return;
+      toggleSpecDocMaximize();
+    });
+    grip.addEventListener('pointerdown', (ev: PointerEvent) => {
+      if (
+        ev.button !== 0 ||
+        (ev.target as Element).closest('button') ||
+        specDocModal.dataset.maximized === 'true'
+      ) {
+        return;
+      }
+      const rect = specDocModal.getBoundingClientRect();
+      specDocModal.dataset.positioned = 'true';
+      specDocModal.style.left = `${rect.left}px`;
+      specDocModal.style.top = `${rect.top}px`;
+      specDocDrag = {
+        pointerId: ev.pointerId,
+        dx: ev.clientX - rect.left,
+        dy: ev.clientY - rect.top,
+      };
+      grip.setPointerCapture(ev.pointerId);
+    });
+    grip.addEventListener('pointermove', (ev: PointerEvent) => {
+      const activeDrag = specDocDrag;
+      if (!activeDrag || activeDrag.pointerId !== ev.pointerId) return;
+      const left = Math.max(
+        0,
+        Math.min(window.innerWidth - specDocModal.offsetWidth, ev.clientX - activeDrag.dx)
+      );
+      const top = Math.max(
+        0,
+        Math.min(window.innerHeight - specDocModal.offsetHeight, ev.clientY - activeDrag.dy)
+      );
+      specDocModal.style.left = `${left}px`;
+      specDocModal.style.top = `${top}px`;
+    });
+    const endSpecDocDrag = (ev: PointerEvent) => {
+      if (specDocDrag?.pointerId !== ev.pointerId) return;
+      specDocDrag = undefined;
+      if (grip.hasPointerCapture(ev.pointerId)) grip.releasePointerCapture(ev.pointerId);
+    };
+    grip.addEventListener('pointerup', endSpecDocDrag);
+    grip.addEventListener('pointercancel', endSpecDocDrag);
+  }
 
   specDocBackdrop.addEventListener('pointerdown', (ev) => {
     if (ev.target === specDocBackdrop) closeSpecDocModal();
@@ -484,8 +576,37 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
   localSvgInput.addEventListener('change', () => {
     const files = Array.from(localSvgInput.files || []);
     localSvgInput.value = '';
-    for (const file of files) void importLocalFile(file);
+    void importLocalFiles(files);
   });
+
+  canvas.addEventListener(
+    'drop',
+    (event) => {
+      const files = Array.from(event.dataTransfer?.files || []).filter(isCanvasImportFile);
+      if (!files.length) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      delete canvas.dataset.dropActive;
+      const [x, y] = clientToWorld(event.clientX, event.clientY);
+      void importLocalFiles(files, x, y);
+    },
+    true
+  );
+  window.addEventListener(
+    'paste',
+    (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('input, textarea, [contenteditable="true"]')) return;
+      const data = event.clipboardData;
+      if (!data || data.getData('text/plain').trim().startsWith('__MAKER_SVG_CLIPBOARD__:')) return;
+      const files = Array.from(data.files).filter(isCanvasImportFile);
+      if (files.length < 2) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void importLocalFiles(files);
+    },
+    true
+  );
 
   deliverSvgBtn.addEventListener('click', () => openDeliverPanel());
 
@@ -514,8 +635,10 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
     if (!artboardEl || !state.doc) return;
     const node = state.doc.nodes.find((item) => item.id === artboardEl.dataset.nodeId);
     if (!node) return;
+    const finish = beginCanvasPerformance('打开 SVG 验收', node.title);
     if (node.assembly) {
       enterAssemblyEditMode(node.id);
+      finish?.();
       return;
     }
     setSingleSelection(node.id);
@@ -525,6 +648,7 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
       node.spec?.viewPresets?.find((p) => typeof p.zoom === 'number')?.zoom ??
       (node.capabilities?.hasAffineClip ? 2.2 : 1.6);
     focusNodeAt(node, defaultZoom);
+    finish?.();
   });
 
   globalMotionBtn.addEventListener('click', () => {
@@ -534,9 +658,12 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
     syncAnimationSelection();
   });
 
+  initCanvasSettings();
+
   bindEditorInput();
 
   bindInteractions();
+  bindRulers();
 
   bindEditorShortcuts();
 

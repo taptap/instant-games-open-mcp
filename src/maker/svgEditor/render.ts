@@ -8,8 +8,9 @@ import WebSocket from 'ws';
 // @ts-expect-error pngjs does not ship declarations.
 import pngjs from 'pngjs';
 import type { SvgAssetSpec, SvgControlSpec } from './controls.js';
-import { SvgStoreError } from './model.js';
+import { SvgStoreError, type SvgArtboardNode } from './model.js';
 import { inspectSvgContent, sanitizeAndScopeSvg, type ParsedSvgInfo } from './svgInfo.js';
+import { declaredMotionDuration, nativeMotionDuration } from './animationDuration.js';
 
 type ControlValue = string | number | boolean;
 type Background = 'transparent' | 'dark' | 'light' | 'checker';
@@ -148,13 +149,18 @@ interface FrameOptions {
   width: number;
   height: number;
   timeMs: number;
+  coverFraction?: number;
+  coverDuration?: number;
   background: Background;
   controls: SvgControlSpec[];
   values: ControlValues;
 }
 
 // This function runs in the isolated browser target. Keep it self-contained.
-async function prepareFrame(options: FrameOptions): Promise<void> {
+async function prepareFrame(
+  options: FrameOptions,
+  nativeDuration: typeof nativeMotionDuration
+): Promise<void> {
   const ns = 'http://www.w3.org/2000/svg';
   const markup = options.svg.replace(/<svg\b[^>]*>/i, (open) =>
     /\sxmlns\s*=/.test(open) ? open : open.replace('<svg', '<svg xmlns="' + ns + '"')
@@ -162,6 +168,12 @@ async function prepareFrame(options: FrameOptions): Promise<void> {
   const svgDoc = new DOMParser().parseFromString(markup, 'image/svg+xml');
   if (svgDoc.documentElement.localName !== 'svg') throw new Error('SVG XML 无效。');
   const svg = document.importNode(svgDoc.documentElement, true) as unknown as SVGSVGElement;
+  document.body.replaceChildren(svg);
+  if (options.coverFraction !== undefined) {
+    const animations = svg.getAnimations({ subtree: true });
+    const duration = options.coverDuration || nativeDuration(svg, animations) || 1000;
+    options.timeMs = duration * options.coverFraction;
+  }
   const byId = new Map<string, SVGElement>();
   for (const el of [svg, ...Array.from(svg.querySelectorAll<SVGElement>('[data-orig-id]'))]) {
     const id = el.getAttribute('data-orig-id');
@@ -287,7 +299,6 @@ async function prepareFrame(options: FrameOptions): Promise<void> {
     checker: 'conic-gradient(#dcdce4 25%, #f7f7fa 0 50%, #dcdce4 0 75%, #f7f7fa 0) 0 0 / 24px 24px',
   };
   document.documentElement.style.background = backgrounds[options.background];
-  document.body.replaceChildren(svg);
 
   for (const control of options.controls) {
     if (control.type === 'select') continue;
@@ -529,12 +540,9 @@ class Cdp {
   }
 }
 
-async function capture(
-  browser: string,
-  workspace: string,
-  options: FrameOptions,
-  timestamps: number[]
-): Promise<Buffer[]> {
+async function withCaptureBrowser<T>(run: (cdp: Cdp) => Promise<T>): Promise<T> {
+  const browser = browserExecutable();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-svg-render-'));
   let failure: Error | undefined;
   const child: ChildProcess = spawn(
     browser,
@@ -584,15 +592,39 @@ async function capture(
       socket!.on('error', reject);
     });
     cdp = new Cdp(socket);
-    const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', {
-      url: 'about:blank',
-    });
+    return await run(cdp);
+  } finally {
+    if (cdp && socket?.readyState === WebSocket.OPEN) {
+      const closing = cdp.call('Browser.close').catch(() => {});
+      await Promise.race([closing, delay(500)]);
+    }
+    socket?.terminate();
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      closed,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 500);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await closed;
+    }
+    fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  }
+}
+
+async function capture(cdp: Cdp, options: FrameOptions, timestamps: number[]): Promise<Buffer[]> {
+  const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', {
+    url: 'about:blank',
+  });
+  try {
     const { sessionId } = await cdp.call<{ sessionId: string }>('Target.attachToTarget', {
       targetId,
       flatten: true,
     });
-    const call = <T>(method: string, params: object = {}) =>
-      cdp!.call<T>(method, params, sessionId);
+    const call = <T>(method: string, params: object = {}) => cdp.call<T>(method, params, sessionId);
     await call('Emulation.setDeviceMetricsOverride', {
       width: options.width,
       height: options.height,
@@ -615,7 +647,13 @@ async function capture(
         exceptionDetails?: { text: string; exception?: { description?: string } };
       }>('Runtime.evaluate', {
         expression:
-          '(' + prepareFrame.toString() + ')(' + JSON.stringify({ ...options, timeMs }) + ')',
+          '(' +
+          prepareFrame.toString() +
+          ')(' +
+          JSON.stringify({ ...options, timeMs }) +
+          ', ' +
+          nativeMotionDuration.toString() +
+          ')',
         awaitPromise: true,
       });
       if (evaluated.exceptionDetails) {
@@ -634,23 +672,7 @@ async function capture(
     }
     return frames;
   } finally {
-    if (cdp && socket?.readyState === WebSocket.OPEN) {
-      const closing = cdp.call('Browser.close').catch(() => {});
-      await Promise.race([closing, delay(500)]);
-    }
-    socket?.terminate();
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      closed,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 500);
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill();
-      await closed;
-    }
+    await cdp.call('Target.closeTarget', { targetId }).catch(() => {});
   }
 }
 
@@ -665,26 +687,146 @@ const PNG = pngjs.PNG as {
   sync: { read(bytes: Buffer): RgbaImage; write(image: RgbaImage): Buffer };
 };
 
+interface CoverJob {
+  node: SvgArtboardNode;
+  source: string;
+  resolve: (cover: Buffer) => void;
+  reject: (error: unknown) => void;
+}
+
+const pendingCovers: CoverJob[] = [];
+let coverBatch: Promise<void> | undefined;
+
+async function captureCover(cdp: Cdp, { node, source }: CoverJob): Promise<Buffer> {
+  const size = 768 / Math.max(node.viewBox.width, node.viewBox.height);
+  const options: FrameOptions = {
+    svg: sanitizeAndScopeSvg(source, 'snapshot'),
+    width: Math.max(1, Math.round(node.viewBox.width * size)),
+    height: Math.max(1, Math.round(node.viewBox.height * size)),
+    timeMs: node.coverTimeMs ?? 0,
+    background: 'transparent',
+    controls: node.spec?.controls ?? [],
+    values: controlSettings(undefined, node.spec).values,
+  };
+  if (node.coverTimeMs != null) return (await capture(cdp, options, [options.timeMs]))[0];
+
+  options.coverDuration = declaredMotionDuration(node.spec);
+  let middle: Buffer | undefined;
+  for (const fraction of [0.5, 0.75, 0.25, 0.95, 0]) {
+    const [image] = await capture(cdp, { ...options, coverFraction: fraction }, [0]);
+    middle ??= image;
+    const { data } = PNG.sync.read(image);
+    if (data.some((channel, index) => index % 4 === 3 && channel !== 0)) return image;
+  }
+  return middle!;
+}
+
+function startCoverBatch() {
+  if (coverBatch) return;
+  coverBatch = withCaptureBrowser(async (cdp) => {
+    while (pendingCovers.length > 0) {
+      const job = pendingCovers.shift();
+      if (!job) return;
+      try {
+        job.resolve(await captureCover(cdp, job));
+      } catch (error) {
+        job.reject(error);
+      }
+      if (pendingCovers.length === 0) await delay(150);
+    }
+  })
+    .catch((error: unknown) => {
+      for (const job of pendingCovers.splice(0)) job.reject(error);
+    })
+    .finally(() => {
+      coverBatch = undefined;
+      if (pendingCovers.length > 0) startCoverBatch();
+    });
+}
+
+export function renderArtboardCover(node: SvgArtboardNode, source: string): Promise<Buffer> {
+  if (pendingCovers.length >= 32) {
+    return Promise.reject(new SvgStoreError('封面渲染队列已满。', 503, 'RENDER_BUSY'));
+  }
+  return new Promise((resolve, reject) => {
+    pendingCovers.push({ node, source, resolve, reject });
+    startCoverBatch();
+  });
+}
+
+let stageCoverQueue = Promise.resolve();
+let queuedStageCovers = 0;
+
+export function renderStageCover(url: string, width: number, height: number): Promise<Buffer> {
+  if (queuedStageCovers >= 12) {
+    return Promise.reject(new SvgStoreError('验收台封面渲染队列已满。', 503, 'RENDER_BUSY'));
+  }
+  queuedStageCovers += 1;
+  const task = stageCoverQueue
+    .then(() =>
+      withCaptureBrowser(async (cdp) => {
+        const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', {
+          url: 'about:blank',
+        });
+        const { sessionId } = await cdp.call<{ sessionId: string }>('Target.attachToTarget', {
+          targetId,
+          flatten: true,
+        });
+        const call = <T>(method: string, params: object = {}) =>
+          cdp.call<T>(method, params, sessionId);
+        await call('Emulation.setDeviceMetricsOverride', {
+          width,
+          height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await call('Page.bringToFront');
+        await call('Page.navigate', { url });
+        const deadline = Date.now() + 5500;
+        let ready = false;
+        while (!ready && Date.now() < deadline) {
+          await delay(100);
+          const sample = await call<{ result: { value?: boolean } }>('Runtime.evaluate', {
+            expression:
+              "Boolean(document.querySelector('#stage-modal-web[data-stage-cover-ready] iframe'))",
+            returnByValue: true,
+          }).catch(() => undefined);
+          ready = sample?.result?.value === true;
+        }
+        if (!ready) throw new SvgStoreError('验收台封面等待插件初始化超时。', 503, 'RENDER_FAILED');
+        await delay(900);
+        const { data } = await call<{ data: string }>('Page.captureScreenshot', {
+          format: 'png',
+          fromSurface: true,
+        });
+        return Buffer.from(data, 'base64');
+      })
+    )
+    .finally(() => {
+      queuedStageCovers -= 1;
+    });
+  stageCoverQueue = task.then(
+    () => {},
+    () => {}
+  );
+  return task;
+}
+
 async function captureFrames(
   svg: string,
   options: Omit<FrameOptions, 'svg'>,
   timestamps: number[]
 ) {
-  const browser = browserExecutable();
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-svg-render-'));
-  try {
-    return await capture(
-      browser,
-      workspace,
+  return withCaptureBrowser((cdp) =>
+    capture(
+      cdp,
       {
         ...options,
         svg: sanitizeAndScopeSvg(svg, 'snapshot'),
       },
       timestamps
-    );
-  } finally {
-    fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
-  }
+    )
+  );
 }
 
 function timelineDuration(info: ParsedSvgInfo): number | undefined {

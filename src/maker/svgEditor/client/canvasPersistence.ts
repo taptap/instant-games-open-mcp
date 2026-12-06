@@ -3,6 +3,7 @@ import type {
   SvgCanvasDocument,
   SvgCanvasEdge,
   SvgCanvasGroup,
+  SvgCanvasGuide,
   SvgCanvasItem,
   SvgCanvasSummary,
 } from '../model.js';
@@ -29,6 +30,7 @@ import {
   timelinePlayers,
   undoStack,
 } from './editorState.js';
+import { captureRemoteArtboardFeedback, clearArtboardNotices } from './artboardFeedback.js';
 import { apiJson, setStatus, showToast } from './api.js';
 import { renderCanvasMenu, setCanvasMenuOpen } from './canvasMenu.js';
 import { pluginHost } from './stage.js';
@@ -38,6 +40,8 @@ import { syncUndoButtons } from './canvasSelection.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
 import { clearVectorBlobPool } from './vectorLod.js';
 import { resetArtboardLodState } from './artboardView.js';
+import { beginCanvasPerformance } from './performanceMetrics.js';
+import { publishActiveCanvasView, startActiveCanvasView } from './activeCanvasView.js';
 
 export interface MergeServerCanvasOptions {
   baseDoc?: SvgCanvasDocument;
@@ -101,7 +105,10 @@ function mergePlainObjectFields<T extends object>(
 const NODE_LAYOUT_KEYS = ['title', 'x', 'y', 'width', 'height', 'locked', 'groupId'] as const;
 
 function nodeLayoutFieldsEqual(a: SvgArtboardNode, b: SvgArtboardNode): boolean {
-  return NODE_LAYOUT_KEYS.every((k) => deepEqual(a[k], b[k]));
+  return (
+    NODE_LAYOUT_KEYS.every((k) => deepEqual(a[k], b[k])) &&
+    (a.coverTimeMs ?? null) === (b.coverTimeMs ?? null)
+  );
 }
 
 function mergeArtboardNodeThreeWay(
@@ -122,6 +129,10 @@ function mergeArtboardNodeThreeWay(
       baseNode && deepEqual(localNode.height, baseNode.height)
         ? remoteNode.height
         : localNode.height,
+    coverTimeMs:
+      baseNode && (localNode.coverTimeMs ?? null) === (baseNode.coverTimeMs ?? null)
+        ? (remoteNode.coverTimeMs ?? null)
+        : (localNode.coverTimeMs ?? null),
     locked:
       baseNode && deepEqual(Boolean(localNode.locked), Boolean(baseNode.locked))
         ? Boolean(remoteNode.locked)
@@ -341,6 +352,18 @@ export function mergeServerCanvasDoc(
 
   const mergedTitle =
     baseDoc && deepEqual(localDoc.title, baseDoc.title) ? serverDoc.title : localDoc.title;
+  const mergedGuides = mergeCollectionById<SvgCanvasGuide>(
+    baseDoc ? (baseDoc.guides ?? []) : undefined,
+    localDoc.guides ?? [],
+    serverDoc.guides ?? [],
+    {
+      entityType: 'guide',
+      mergePair: (base, local, remote) => mergePlainObjectFields(base, local, remote),
+      isLocallyUnchanged: deepEqual,
+      isRemotelyUnchanged: deepEqual,
+      conflictsOut,
+    }
+  );
 
   const validZIds = new Set<string>([
     ...mergedNodes.map((n) => n.id),
@@ -372,6 +395,7 @@ export function mergeServerCanvasDoc(
     revision: serverDoc.revision,
     updatedAt: serverDoc.updatedAt,
     nodes: mergedNodes,
+    guides: mergedGuides,
     ...(mergedItems.length > 0 || localDoc.items !== undefined || serverDoc.items !== undefined
       ? { items: mergedItems }
       : {}),
@@ -462,10 +486,11 @@ export function queueSave(): Promise<boolean> {
       const snapshot = state.doc;
       const genAtSend = state.layoutEditGen;
       const nodesForPut = snapshot.nodes.map((node) => {
+        const withCover = { ...node, coverTimeMs: node.coverTimeMs ?? null };
         if (assemblyDraftNodes.has(node.id) && assemblyBaseByNode.has(node.id)) {
-          return { ...node, assembly: assemblyBaseByNode.get(node.id)! };
+          return { ...withCover, assembly: assemblyBaseByNode.get(node.id)! };
         }
-        return node;
+        return withCover;
       });
       // Capture the exact payload sent in this PUT so in-flight edits (e.g. undoing a deletion before
       // the PUT resolves) diff against what was actually sent rather than an older server baseline!
@@ -476,6 +501,7 @@ export function queueSave(): Promise<boolean> {
         groups: snapshot.groups || [],
         edges: snapshot.edges || [],
         zOrder: snapshot.zOrder ?? [],
+        guides: snapshot.guides ?? [],
       });
       const result = await apiJson<{ canvas: SvgCanvasDocument }>(
         '/canvases/' + encodeURIComponent(snapshot.id),
@@ -490,6 +516,7 @@ export function queueSave(): Promise<boolean> {
             groups: sentDoc.groups,
             edges: sentDoc.edges,
             zOrder: sentDoc.zOrder,
+            guides: sentDoc.guides,
           }),
         }
       );
@@ -508,6 +535,7 @@ export function queueSave(): Promise<boolean> {
         state.doc.groups = merged.groups;
         state.doc.edges = merged.edges;
         state.doc.zOrder = merged.zOrder;
+        state.doc.guides = merged.guides;
         state.layoutDirty = false;
         const hasPendingAssembly = assemblyDraftNodes.size > 0;
         state.hasDirtyLocalEdits = hasPendingAssembly;
@@ -550,6 +578,7 @@ export function queueSave(): Promise<boolean> {
             '/canvases/' + encodeURIComponent(canvasId)
           );
           if (state.doc?.id === canvasId && latest.revision > state.doc.revision) {
+            captureRemoteArtboardFeedback(state.doc, latest);
             syncAssemblyBaselinesFromDoc(latest);
             const conflictList: CanvasMergeConflict[] = [];
             state.doc = mergeServerCanvasDoc(state.doc, latest, true, {
@@ -570,7 +599,13 @@ export function queueSave(): Promise<boolean> {
               conflictList.length > 0
                 ? `远端版本已更新 · 发现 ${conflictList.length} 项删除/编辑冲突，请核对后保存`
                 : '远端版本已更新 · 已合并本地草稿，可继续保存',
-              'error'
+              'error',
+              {
+                label: '保存合并稿',
+                run: () => {
+                  if (state.doc?.id === canvasId) void queueSave();
+                },
+              }
             );
             showToast(
               conflictList.length > 0
@@ -590,7 +625,12 @@ export function queueSave(): Promise<boolean> {
           dirtyCanvasAssemblyDraftNodes.set(canvasId, new Set(assemblyDraftNodes));
         }
       }
-      setStatus('保存失败 · 已保留本地草稿', 'error');
+      setStatus('保存失败 · 已保留本地草稿', 'error', {
+        label: '重试保存',
+        run: () => {
+          if (state.doc?.id === canvasId) void queueSave();
+        },
+      });
       showToast(error.message || '保存画布失败，已保留本地草稿。', 'error');
     })
     .finally(() => {
@@ -675,18 +715,43 @@ export async function ensureCanvas(): Promise<SvgCanvasDocument> {
 }
 
 export async function loadCanvas(canvasId: string, fit = false) {
+  let targetTitle = state.summaries?.find((summary) => summary.id === canvasId)?.title;
+  const finish = beginCanvasPerformance('打开画布', targetTitle);
   const navGen = ++state.canvasNavGen;
-  setStatus('加载中…', 'saving');
-  const ok = await flushPendingSavesBeforeSwitch(navGen);
-  if (!ok) return;
-  const result = await apiJson<{ canvas: SvgCanvasDocument }>(
-    '/canvases/' + encodeURIComponent(canvasId)
-  );
-  if (navGen !== state.canvasNavGen) return;
-  // Final flush + snapshot right at the activation boundary so edits made during the target GET are never lost!
-  const finalOk = await flushPendingSavesBeforeSwitch(navGen);
-  if (!finalOk) return;
-  activateCanvas(result.canvas, fit);
+  setStatus('正在切换画布…', 'saving');
+  try {
+    if (!(await flushPendingSavesBeforeSwitch(navGen))) {
+      if (navGen === state.canvasNavGen && !state.layoutDirty && !state.hasDirtyLocalEdits)
+        setStatus('已取消切换画布');
+      return finish?.('cancelled');
+    }
+    const fetched = beginCanvasPerformance('读取画布');
+    let result: { canvas: SvgCanvasDocument };
+    try {
+      result = await apiJson<{ canvas: SvgCanvasDocument }>(
+        '/canvases/' + encodeURIComponent(canvasId)
+      );
+      targetTitle = result.canvas.title;
+      fetched?.('done', targetTitle);
+    } catch (error) {
+      fetched?.('failed', targetTitle);
+      throw error;
+    }
+    if (navGen !== state.canvasNavGen) return finish?.('cancelled', targetTitle);
+    // Final flush + snapshot right at the activation boundary so edits made during the target GET are never lost!
+    if (!(await flushPendingSavesBeforeSwitch(navGen))) return finish?.('cancelled', targetTitle);
+    activateCanvas(result.canvas, fit);
+    finish?.('done', targetTitle);
+  } catch (error) {
+    finish?.('failed', targetTitle);
+    if (navGen === state.canvasNavGen) {
+      setStatus('画布读取失败', 'error', {
+        label: '重试',
+        run: () => void loadCanvas(canvasId, fit).catch(() => {}),
+      });
+    }
+    throw error;
+  }
 }
 
 export function beginCanvasNavigation(): number {
@@ -700,7 +765,11 @@ export async function flushCanvasBeforeNavigation(navGen: number): Promise<boole
 export function activateCanvas(next: SvgCanvasDocument, fit: boolean) {
   pluginHost.closeModal(false);
   if (state.doc?.id !== next.id) {
+    if (state.doc) clearArtboardNotices(state.doc.id);
     stashActiveDirtyDraftIfNeeded();
+    globalThis.document
+      ?.querySelectorAll?.('.batch-import-report')
+      .forEach((report) => report.remove());
     cancelCameraAnimation();
     resetArtboardLodState();
     clearVectorBlobPool();
@@ -724,7 +793,9 @@ export function activateCanvas(next: SvgCanvasDocument, fit: boolean) {
     state.priorWorkCamera = null;
     state.lastSelectionSignature = '';
     for (const element of Array.from(
-      world.querySelectorAll('.artboard, .canvas-item, #wires-layer, #wires-ui')
+      world.querySelectorAll(
+        '.artboard, .canvas-item, .canvas-import-preview, .image-upload-preview, #wires-layer, #wires-ui'
+      )
     ))
       element.remove();
   }
@@ -866,6 +937,7 @@ export function scheduleCameraSave() {
 }
 
 export function scheduleSelectionSave() {
+  publishActiveCanvasView();
   if (!state.doc) return;
   const canvasId = state.doc.id;
   const doc = state.doc;
@@ -921,24 +993,50 @@ export function scheduleSelectionSave() {
   }, 180);
 }
 
-export function subscribeToCanvas() {
+export function subscribeToCanvas(reconnect = false) {
+  if (state.doc) startActiveCanvasView();
+  publishActiveCanvasView();
   const id = state.doc?.id;
-  if (state.eventCanvasId === id) return;
+  const sameCanvas = state.eventCanvasId === id;
+  if (sameCanvas && !reconnect) return;
   state.eventStream?.close();
+  state.eventStream = undefined;
   state.eventCanvasId = id;
-  state.pendingRemoteRevision = 0;
+  if (!sameCanvas) {
+    state.pendingRemoteRevision = 0;
+    failedSyncRevision = 0;
+  }
+  setStatus('', 'idle', undefined, 'sync');
   if (!id || typeof EventSource === 'undefined') return;
-  state.eventStream = new EventSource(apiBase + '/canvases/' + encodeURIComponent(id) + '/events');
-  state.eventStream.addEventListener('open', () => {
+  const stream = new EventSource(apiBase + '/canvases/' + encodeURIComponent(id) + '/events');
+  state.eventStream = stream;
+  setStatus('连接画布中…', 'saving', undefined, 'sync');
+  stream.addEventListener('open', () => {
+    if (state.eventStream !== stream) return;
+    if (failedSyncRevision) setStatus('同步拉取失败', 'error', syncAction(id), 'sync');
+    else setStatus('', 'idle', undefined, 'sync');
     void pollExternalUpdates();
   });
-  state.eventStream.addEventListener('canvas-updated', (event) => {
+  stream.addEventListener('error', () => {
+    if (state.eventStream !== stream) return;
+    if (stream.readyState === EventSource.CLOSED) {
+      setStatus('画布实时连接中断', 'error', syncAction(id), 'sync');
+    } else {
+      setStatus('画布连接中断 · 正在重连…', 'saving', syncAction(id), 'sync');
+    }
+  });
+  stream.addEventListener('canvas-updated', (event) => {
     try {
       const change = JSON.parse((event as MessageEvent<string>).data) as {
         canvasId: string;
         revision: number;
       };
-      if (state.doc?.id !== id || change.canvasId !== id || change.revision <= state.doc.revision)
+      if (
+        state.doc?.id !== id ||
+        change.canvasId !== id ||
+        !Number.isSafeInteger(change.revision) ||
+        change.revision <= state.doc.revision
+      )
         return;
       state.pendingRemoteRevision = Math.max(change.revision, state.pendingRemoteRevision);
       void refreshCanvasRevision();
@@ -948,70 +1046,142 @@ export function subscribeToCanvas() {
   });
 }
 
+let failedSyncRevision = 0;
+
+function syncAction(canvasId: string) {
+  return {
+    label: '立即同步',
+    run: () => {
+      if (state.doc?.id !== canvasId) return;
+      failedSyncRevision = 0;
+      if (state.eventStream && state.eventStream.readyState !== EventSource.OPEN)
+        subscribeToCanvas(true);
+      if (state.pendingRemoteRevision > state.doc.revision) void refreshCanvasRevision();
+      else void pollExternalUpdates(true);
+    },
+  };
+}
+
+function canApplyExternalRevision() {
+  return (
+    !state.savingCount &&
+    !state.layoutDirty &&
+    !state.hasDirtyLocalEdits &&
+    assemblyDraftNodes.size === 0 &&
+    !state.interaction &&
+    !state.wheelFrozen &&
+    !globalThis.document?.activeElement?.matches(
+      '.item-note-editor, .item-text-editor, .item-frame-input, .artboard-title-input, .part-name-input'
+    )
+  );
+}
+
 export async function refreshCanvasRevision() {
+  const id = state.doc?.id;
   if (
+    !id ||
     !state.doc ||
     state.refreshingCanvas ||
-    state.savingCount ||
-    state.layoutDirty ||
-    state.hasDirtyLocalEdits ||
-    assemblyDraftNodes.size > 0 ||
-    state.interaction ||
-    state.pendingRemoteRevision <= state.doc.revision
+    state.pendingRemoteRevision <= Math.max(state.doc.revision, failedSyncRevision)
   )
     return;
-  const current = state.doc;
+  if (!canApplyExternalRevision()) {
+    setStatus('有远端更新 · 等待本地编辑结束', 'idle', syncAction(id), 'sync');
+    return;
+  }
   const navGen = state.canvasNavGen;
+  failedSyncRevision = 0;
   state.refreshingCanvas = true;
+  setStatus('同步远端更新…', 'saving', undefined, 'sync');
   try {
-    const { canvas: next } = await apiJson<{ canvas: SvgCanvasDocument }>(
-      '/canvases/' + encodeURIComponent(current.id)
-    );
-    if (
-      navGen !== state.canvasNavGen ||
-      state.doc !== current ||
-      state.savingCount ||
-      state.layoutDirty ||
-      state.hasDirtyLocalEdits ||
-      assemblyDraftNodes.size > 0 ||
-      state.interaction ||
-      next.revision <= current.revision
-    )
-      return;
-    const previousIds = new Set(current.nodes.map((node) => node.id));
-    state.doc = next;
-    dirtyCanvasBaselines.set(next.id, structuredClone(next));
-    syncAssemblyBaselinesFromDoc(next);
-    // External revision changes invalidate stale full-document undo snapshots
-    undoStack.length = 0;
-    redoStack.length = 0;
-    syncUndoButtons();
-    syncSummaryFromDoc(next);
-    const allIds = new Set([...next.nodes, ...(next.items ?? [])].map((item) => item.id));
-    for (const id of selectedIds) if (!allIds.has(id)) selectedIds.delete(id);
-    const newNode = next.nodes.filter((node) => !previousIds.has(node.id)).pop();
-    if (newNode && !selectedIds.size) setSingleSelection(newNode.id);
-    else syncPrimarySelectedId();
-    renderAll();
-    syncSelectionDom();
-    pluginHost.broadcast();
-    setStatus('已实时同步', 'saved');
+    while (
+      navGen === state.canvasNavGen &&
+      state.doc?.id === id &&
+      state.pendingRemoteRevision > state.doc.revision &&
+      canApplyExternalRevision()
+    ) {
+      const current: SvgCanvasDocument = state.doc;
+      const { canvas: next }: { canvas: SvgCanvasDocument } = await apiJson<{
+        canvas: SvgCanvasDocument;
+      }>('/canvases/' + encodeURIComponent(id));
+      if (
+        navGen !== state.canvasNavGen ||
+        state.doc !== current ||
+        !canApplyExternalRevision() ||
+        next.id !== id ||
+        next.revision <= current.revision
+      )
+        return;
+      const previousIds = new Set(current.nodes.map((node) => node.id));
+      captureRemoteArtboardFeedback(current, next);
+      state.doc = next;
+      dirtyCanvasBaselines.set(next.id, structuredClone(next));
+      syncAssemblyBaselinesFromDoc(next);
+      // External revision changes invalidate stale full-document undo snapshots.
+      undoStack.length = 0;
+      redoStack.length = 0;
+      syncUndoButtons();
+      syncSummaryFromDoc(next);
+      const allIds = new Set([...next.nodes, ...(next.items ?? [])].map((item) => item.id));
+      for (const id of selectedIds) if (!allIds.has(id)) selectedIds.delete(id);
+      const newNode = next.nodes.filter((node) => !previousIds.has(node.id)).pop();
+      if (newNode && !selectedIds.size) setSingleSelection(newNode.id);
+      else syncPrimarySelectedId();
+      renderAll();
+      syncSelectionDom();
+      pluginHost.broadcast();
+      setStatus('已实时同步', 'saved', undefined, 'sync');
+    }
   } catch {
-    // The visibility check or a later event can retry an interrupted read.
+    if (navGen === state.canvasNavGen && state.doc?.id === id) {
+      failedSyncRevision = state.pendingRemoteRevision;
+      setStatus('同步拉取失败', 'error', syncAction(id), 'sync');
+    }
   } finally {
     state.refreshingCanvas = false;
-    if (state.doc?.id === current.id && state.pendingRemoteRevision <= state.doc.revision)
-      state.pendingRemoteRevision = 0;
+    if (state.doc?.id === id && navGen === state.canvasNavGen && failedSyncRevision === 0) {
+      if (state.pendingRemoteRevision <= state.doc.revision) {
+        state.pendingRemoteRevision = 0;
+        setStatus('已实时同步', 'saved', undefined, 'sync');
+      } else {
+        setStatus('有远端更新 · 等待同步', 'idle', syncAction(id), 'sync');
+      }
+    }
   }
 }
 
-export async function pollExternalUpdates() {
+const LIVE_REVISION_CHECK_MS = 12_000;
+
+export async function pollExternalUpdatesIfNeeded() {
+  if (document.hidden) return;
+  const live = state.eventStream?.readyState === 1;
+  if (live && performance.now() - state.lastExternalPollAt < LIVE_REVISION_CHECK_MS) {
+    if (state.pendingRemoteRevision) await refreshCanvasRevision();
+    return;
+  }
+  await pollExternalUpdates();
+}
+
+export async function pollExternalUpdates(manual = false) {
   if (state.polling || document.hidden) return;
+  const navGen = state.canvasNavGen;
   state.polling = true;
+  state.lastExternalPollAt = performance.now();
+  const canvasId = state.doc?.id;
+  if (manual) setStatus('查询画布更新…', 'saving', undefined, 'sync');
   try {
     const list = await apiJson<{ canvases: SvgCanvasSummary[] }>('/canvases');
-    state.summaries = list.canvases;
-    if (!state.doc && !state.unavailableCanvasLink && list.canvases.length) {
+    if (navGen !== state.canvasNavGen || document.hidden) return;
+    const known = new Map(state.summaries.map((summary) => [summary.id, summary]));
+    const summaries = list.canvases.map((summary) => {
+      const prior = known.get(summary.id);
+      return prior && prior.revision > summary.revision ? prior : summary;
+    });
+    if (!deepEqual(state.summaries, summaries)) {
+      state.summaries = summaries;
+      renderCanvasMenu();
+    }
+    if (!state.doc && !state.savingCount && !state.unavailableCanvasLink && list.canvases.length) {
       await loadCanvas(list.canvases[0].id, true);
       return;
     }
@@ -1019,10 +1189,18 @@ export async function pollExternalUpdates() {
     if (latest) {
       state.pendingRemoteRevision = Math.max(state.pendingRemoteRevision, latest.revision);
       await refreshCanvasRevision();
+      if (manual && canvasId && state.doc?.id === canvasId && state.pendingRemoteRevision === 0) {
+        setStatus('已同步到最新版本', 'saved', undefined, 'sync');
+      }
     }
-    renderCanvasMenu();
   } catch {
-    // A later visibility change can retry an interrupted read.
+    if (
+      canvasId &&
+      navGen === state.canvasNavGen &&
+      (manual || state.eventStream?.readyState !== 1)
+    ) {
+      setStatus('同步拉取失败', 'error', syncAction(canvasId), 'sync');
+    }
   } finally {
     state.polling = false;
   }

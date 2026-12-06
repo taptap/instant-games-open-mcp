@@ -267,6 +267,8 @@ WorkBuddy 旧独立 MCP 的迁移使用 `--client workbuddy`，只把旧注册�
 
 ## 🛠️ TapTap Maker 本地开发（CLI-first）
 
+在 Maker 对话中可以直接说「用 SVG 编辑器画一个」「修这张画板」或「基于这张再做一版对比」。可用的 Agent 会先识别当前打开的画布，然后先占位、原地返修，或建立带连线的对比稿。入口、选区确认与 CLI 回退见 [Maker SVG 编辑器](docs/MAKER_SVG_EDITOR.md#2-ai-协作-cli-命令参考)。
+
 本地 `run-lua-validate` Skill 可通过 `preview validate` 调用已有 Runtime 的报告、日志、
 截图和断言能力，复用本地预览的项目准备与资源加载。验证流程和游戏结论仍由 Skill/Agent
 执行，不修改引擎。参数、运行条件与失败处理见 [本地验证说明](docs/MAKER_LOCAL_PREVIEW.md#run-lua-validate-本地接入)。

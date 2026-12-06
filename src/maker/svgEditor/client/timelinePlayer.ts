@@ -1,4 +1,5 @@
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
+import { nativeMotionDuration } from '../animationDuration.js';
 
 export interface TimelineSegment {
   id: string;
@@ -36,7 +37,6 @@ export class NativeTimelinePlayer {
   readonly fps: number;
   readonly available: boolean;
   readonly duration: number;
-  readonly coverTime: number;
   readonly smil: boolean;
   readonly animations: Animation[];
   readonly naturalLoop: boolean;
@@ -49,55 +49,61 @@ export class NativeTimelinePlayer {
   private startedAt: number | undefined;
   private readonly tickerKey = `tl:${++nextPlayerInstanceId}`;
   private listeners = new Set<() => void>();
+  private customCoverTime?: number | null;
+  onSeek?: (time: number) => void;
 
   constructor(
     private readonly svg: SVGSVGElement,
-    spec?: TimelineSpec
+    spec?: TimelineSpec,
+    coverTime?: number | null,
+    declaredDuration = 0
   ) {
     this.animations = svg.getAnimations?.({ subtree: true }) ?? [];
     const smilElements = Array.from(
       svg.querySelectorAll('animate, animateTransform, animateMotion, set')
     );
     this.smil = smilElements.length > 0 && typeof svg.setCurrentTime === 'function';
-    this.available = Boolean(spec || this.animations.length || this.smil);
+    this.available = Boolean(spec || this.animations.length || this.smil || declaredDuration > 0);
     this.fps = spec?.fps && spec.fps > 0 ? spec.fps : 60;
     this.segments =
       spec?.segments?.filter((seg) => seg.startMs >= 0 && seg.endMs > seg.startMs) ?? [];
     this.segment = this.segments.find((seg) => seg.id === spec?.defaultSegmentId);
-    this.coverTime = this.segment?.startMs ?? 0;
-    this.time = this.coverTime;
-    this.displayTime = this.coverTime;
+    this.customCoverTime = coverTime;
+    this.time = this.start;
+    this.displayTime = this.start;
 
     const timings = this.animations.map((animation) => animation.effect?.getComputedTiming());
-    const smilDurations = smilElements.map((el) => {
-      const dur = el.getAttribute('dur') ?? '';
-      const match = /^(\d*\.?\d+)(ms|s)?$/.exec(dur);
-      const duration = match ? Number(match[1]) * (match[2] === 'ms' ? 1 : 1000) : 0;
-      return duration * (Number(el.getAttribute('repeatCount')) || 1);
-    });
-    const nativeDuration = Math.max(
-      0,
-      ...smilDurations,
-      ...timings.map((timing) => {
-        const end = timing?.endTime;
-        return typeof end === 'number' && Number.isFinite(end)
-          ? end
-          : Number(timing?.duration) || 0;
-      })
-    );
     this.duration = Math.max(
-      spec?.durationMs || nativeDuration || DEFAULT_DURATION,
+      spec?.durationMs ||
+        declaredDuration ||
+        nativeMotionDuration(svg, this.animations) ||
+        DEFAULT_DURATION,
       ...this.segments.map((seg) => seg.endMs)
     );
     this.naturalLoop =
       !spec?.durationMs &&
       (timings.some((timing) => timing?.iterations === Infinity) ||
-        smilElements.some((el) => el.getAttribute('repeatCount') === 'indefinite'));
+        smilElements.some((el) => el.getAttribute('repeatCount') === 'indefinite') ||
+        (!this.animations.length && !this.smil && declaredDuration > 0));
     if (this.available) this.syncMedia(this.coverTime);
   }
 
   get start() {
     return this.segment?.startMs ?? 0;
+  }
+  get coverTime() {
+    return this.customCoverTime ?? this.duration / 2;
+  }
+
+  get hasCustomCover() {
+    return this.customCoverTime != null;
+  }
+
+  setCoverTime(time?: number | null) {
+    if ((this.customCoverTime ?? null) === (time ?? null)) return;
+    this.customCoverTime = time;
+    if (!this.active && this.available) this.syncMedia(this.coverTime);
+    for (const listener of this.listeners) listener();
   }
   get end() {
     return this.segment?.endMs ?? this.duration;
@@ -148,6 +154,7 @@ export class NativeTimelinePlayer {
     this.playing = false;
     this.time = Math.max(this.start, Math.min(this.end, time));
     this.reconcile();
+    this.onSeek?.(this.time);
   }
 
   dispose() {
@@ -247,7 +254,11 @@ export class NativeTimelinePlayer {
   displayTime = 0;
 }
 
-export function renderNativeTimeline(host: HTMLElement, player?: NativeTimelinePlayer) {
+export function renderNativeTimeline(
+  host: HTMLElement,
+  player?: NativeTimelinePlayer,
+  cover?: { locked: boolean; icon: SVGSVGElement; save: (time: number | null) => void }
+) {
   if (!player?.available) return;
   const panel = document.createElement('section');
   panel.className = 'qa-section native-timeline';
@@ -292,6 +303,23 @@ export function renderNativeTimeline(host: HTMLElement, player?: NativeTimelineP
   scrub.setAttribute('aria-label', '动效进度');
   scrub.addEventListener('input', () => player.seek(scrub.valueAsNumber));
   const readout = document.createElement('output');
+  const coverActions = document.createElement('div');
+  coverActions.className = 'timeline-cover-actions';
+  const coverStatus = document.createElement('span');
+  const saveCover = makeButton(
+    '设当前帧为封面',
+    () => {
+      const current = player.displayTime;
+      player.seek(current);
+      cover?.save(current);
+    },
+    'action-btn compact'
+  );
+  if (cover) saveCover.prepend(cover.icon);
+  saveCover.disabled = Boolean(cover?.locked);
+  const clearCover = makeButton('恢复自动', () => cover?.save(null), 'action-btn compact');
+  clearCover.disabled = Boolean(cover?.locked);
+  coverActions.append(saveCover, clearCover, coverStatus);
   const segmentList = document.createElement('div');
   segmentList.className = 'chip-grid';
   const segments = player.segments.map((seg) => {
@@ -322,6 +350,7 @@ export function renderNativeTimeline(host: HTMLElement, player?: NativeTimelineP
   });
   segmentList.append(...segments);
   panel.append(transport, scrub, readout);
+  if (cover) panel.append(coverActions);
   if (segments.length) panel.append(segmentList);
   host.append(panel);
   const draw = () => {
@@ -343,6 +372,10 @@ export function renderNativeTimeline(host: HTMLElement, player?: NativeTimelineP
     scrub.max = String(player.end);
     scrub.value = String(player.displayTime);
     readout.value = `F ${timelineFrame(player.displayTime, player.fps)} / ${timelineFrame(player.end, player.fps)} · ${Math.round(player.displayTime)}ms`;
+    clearCover.hidden = !player.hasCustomCover;
+    coverStatus.textContent = player.hasCustomCover
+      ? `封面 ${Math.round(player.coverTime)} ms`
+      : '封面 · 自动取中间帧';
   };
   const unsubscribe = player.subscribe(draw);
   draw();

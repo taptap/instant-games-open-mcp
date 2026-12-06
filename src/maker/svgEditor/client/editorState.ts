@@ -7,6 +7,7 @@ import type {
   SvgCanvasDocument,
   SvgCanvasEdge,
   SvgCanvasGroup,
+  SvgCanvasGuide,
   SvgCanvasItem,
   SvgCanvasSummary,
   SvgEdgeSide,
@@ -93,8 +94,9 @@ export interface ArtboardRuntime {
 }
 
 export const params = new URLSearchParams(window.location.search);
+export const stageCoverId = params.get('renderStageCover');
 
-const projectKey = params.get('project') || '';
+export const projectKey = params.get('project') || '';
 
 export const apiBase = projectKey
   ? '/api/projects/' + encodeURIComponent(projectKey) + '/svg-editor'
@@ -161,6 +163,7 @@ export type HistorySnapshot =
       groups: SvgCanvasGroup[];
       edges?: SvgCanvasEdge[];
       zOrder?: string[];
+      guides?: SvgCanvasGuide[];
     }
   | {
       kind: 'svg-content';
@@ -190,7 +193,7 @@ export const inlineCache = new Map<string, { contentHash: string; specSig: strin
 export const rawSvgCache = new Map<string, { contentHash: string; xml: string }>();
 
 export interface CanvasMergeConflict {
-  entityType: 'node' | 'item' | 'group' | 'edge';
+  entityType: 'node' | 'item' | 'group' | 'edge' | 'guide';
   id: string;
   kind: 'local-delete-vs-remote-edit' | 'remote-delete-vs-local-edit';
   localIntent: 'delete' | 'edit';
@@ -411,6 +414,7 @@ export const state = {
   pendingAssemblyFlush: null as (() => void) | null,
   commitPendingAssemblyDrafts: null as (() => Promise<boolean>) | null,
   polling: false,
+  lastExternalPollAt: Number.NEGATIVE_INFINITY,
   eventStream: undefined as EventSource | undefined,
   eventCanvasId: undefined as string | undefined,
   pendingRemoteRevision: 0,

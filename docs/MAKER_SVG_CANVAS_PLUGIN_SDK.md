@@ -1,12 +1,14 @@
 # Maker SVG Canvas iframe SDK
 
-编辑器内置三份独立的 Markdown AI 手册，可阅读、复制原文或下载：
+编辑器顶栏「AI 手册」可阅读、复制原文或下载。与本协议配套的条目包括：
 
-- 顶栏「基座指南」（`canvas-handbook`）：给 AI 的资产分层、骨架、动作验收与交付总览。
-- 画布菜单「角色骨骼 Studio（AI手册）」（`svg-character-rig-studio`）：2D 分层纯矢量角色 8 阶段编排、头身比、表情眨眼、独立衣层、次级弹簧、步态、多 Agent 分工与验收门禁。
-- 画布菜单「iframe拓展指南（AI手册）」（`iframe-plugin-sdk`）：安装请求、舞台绑定、消息契约、静止封面、状态写回、最小 HTML 入口和 `.smc` 验收清单。
+- 「基座工作流与 CLI」（`canvas-handbook`）：资产分层、原生验收和交付流程。
+- 「角色与骨骼绑定」（`svg-character-rig-studio`）：分层角色、表情眨眼、轻摆及按需物理求解。
+- 「iframe 验收台协议」（`iframe-plugin-sdk`）：安装、舞台绑定、消息契约、封面和分享包验收。
 
-三份正文的唯一维护入口是 [pluginSdkDocs.ts](../src/maker/svgEditor/pluginSdkDocs.ts)。AI 可通过 CLI `taptap-maker svg guides [--id <id>] --json` 或本机控制台 `GET /api/svg-editor/guides`（项目模式：`GET /api/projects/:projectId/svg-editor/guides`）提取 `docs[].content` 原始 Markdown。协议类型见 [pluginProtocol.ts](../src/maker/svgEditor/pluginProtocol.ts)，资产和命令见 [MAKER_SVG_EDITOR.md](MAKER_SVG_EDITOR.md)。
+AI 可通过 CLI `taptap-maker svg guides [--id <id>] --json` 或本机控制台 `GET /api/svg-editor/guides`（项目模式为 `GET /api/projects/:projectId/svg-editor/guides`）提取 Markdown。协议类型见 [pluginProtocol.ts](../src/maker/svgEditor/pluginProtocol.ts)，资产和命令见 [MAKER_SVG_EDITOR.md](MAKER_SVG_EDITOR.md)。
+
+显隐、表情预设、轻摆、眼球位置、眨眼和短片段，用同一画板的 `SvgAssetSpec` 与右侧「验收」。多源声明式联动优先 `svg compose`。用户指定 iframe 时可按本协议安装。否则先确认并说明原生和组合缺少的能力，例如连续指针或键盘输入、实时 IK 或物理求解、独立跨资产状态。
 
 SDK 按画布安装；插件文件、素材和参数可随 `.smc` 导出，不需要源游戏项目目录。已有项目示例不作为基座模板；新建画布不会载入示例数据。仅打开可信插件与画布包。
 

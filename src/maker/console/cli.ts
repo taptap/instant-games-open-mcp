@@ -7,6 +7,7 @@ import { getMakerHome } from '../storage.js';
 import {
   getMakerProjectRegistryPath,
   getLegacyMakerProjectRegistryPath,
+  makerProjectKey,
 } from '../projectRegistry.js';
 import { writePrivateJson } from '../system/privateJson.js';
 import { processPresence } from '../system/processPresence.js';
@@ -567,6 +568,39 @@ export async function canvasConsoleConnection(projectPath: string) {
         body
       ),
   };
+}
+
+function svgCanvasUrl(origin: string, canvasId: string, projectKey?: string) {
+  const url = new URL('/svg-editor/', origin);
+  if (projectKey) url.searchParams.set('project', projectKey);
+  url.searchParams.set('canvasId', canvasId);
+  return url.toString();
+}
+
+export async function svgEditorContext(projectPath?: string) {
+  const session = await activeSession({ timeoutMs: 2500 });
+  if (!session || session.draining) return { status: 'offline' as const };
+  const projectKey = projectPath ? makerProjectKey(fs.realpathSync.native(projectPath)) : undefined;
+  const base = projectKey ? '/api/projects/' + projectKey + '/svg-editor' : '/api/svg-editor';
+  const context = await request(session, base + '/active-views', undefined, 2500);
+  return {
+    ...context,
+    origin: session.origin,
+    ...(projectKey ? { projectKey } : {}),
+    ...(context.status === 'active' && typeof context.canvasId === 'string'
+      ? { url: svgCanvasUrl(session.origin, context.canvasId, projectKey) }
+      : {}),
+  };
+}
+
+export async function openSvgEditorConsole(canvasId: string, projectPath?: string, noOpen = false) {
+  const session = await ensureSession();
+  const project = projectPath
+    ? await request(session, '/api/projects', { path: projectPath })
+    : undefined;
+  const url = svgCanvasUrl(session.origin, canvasId, project?.key);
+  if (!noOpen) openBrowser(url);
+  return { url, ...(project ? { projectKey: project.key as string } : {}) };
 }
 
 export async function uiEditorConsoleConnection(projectPath: string) {

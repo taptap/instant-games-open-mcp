@@ -6,9 +6,13 @@ import { scheduleLodReconcile } from './artboardView.js';
 import { renderMinimap } from './navigation.js';
 import { interpolateSpringProgress, prefersReducedMotion, sampleSpring } from './spring.js';
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
+import { beginCanvasPerformance } from './performanceMetrics.js';
+import { renderRulers } from './rulers.js';
 import type { SvgArtboardNode, SvgWorldRect } from '../model.js';
 
 const CAMERA_SPRING_KEY = 'camera-spring';
+const CAMERA_VIEW_KEY = 'camera-view';
+const grid = canvas.querySelector<HTMLElement>('.canvas-grid')!;
 
 export function originX() {
   return canvas.clientWidth / 2 + camera.left;
@@ -42,24 +46,57 @@ export function getViewportWorldRect(overscanPx = 0): SvgWorldRect | null {
 }
 
 export function updateView() {
+  unsubscribeFrame(CAMERA_VIEW_KEY);
+  const activity =
+    state.interaction?.kind === 'pan'
+      ? '画布拖拽平移 / 帧'
+      : state.wheelFrozen
+        ? '画布滚轮手势 / 帧'
+        : '更新画布视口';
+  const finish = beginCanvasPerformance(activity, state.doc?.title);
   const ox = originX();
   const oy = originY();
   const gap = 36 * camera.scale;
-  canvas.style.setProperty('--canvas-zoom', String(camera.scale));
-  canvas.dataset.compactLabels = String(camera.scale < 0.7);
-  canvas.style.setProperty('--grid-x', (ox % gap) + 'px');
-  canvas.style.setProperty('--grid-y', (oy % gap) + 'px');
-  canvas.style.setProperty('--grid-gap', gap + 'px');
-  // 2D translate + scale (no translate3d / will-change) keeps SVGs & text razor-sharp at every zoom
+  const moving = canvas.hasAttribute('data-camera-interacting');
+  if (!moving) {
+    world.style.setProperty('--canvas-zoom', String(camera.scale));
+    const compact = String(camera.scale < 0.7);
+    if (canvas.dataset.compactLabels !== compact) canvas.dataset.compactLabels = compact;
+    positionSelectionBar();
+  }
+  const dense = String(gap < 16);
+  if (canvas.dataset.denseGrid !== dense) canvas.dataset.denseGrid = dense;
+  grid.style.setProperty('--grid-x', (ox % (gap * 4)) + 'px');
+  grid.style.setProperty('--grid-y', (oy % (gap * 4)) + 'px');
+  grid.style.setProperty('--grid-gap', gap + 'px');
   world.style.transform = `translate(${Math.round(ox)}px, ${Math.round(oy)}px) scale(${camera.scale})`;
-  zoomValue.value = Math.round(camera.scale * 100) + '%';
-  zoomIn.disabled = camera.scale >= maxZoom;
-  zoomOut.disabled = camera.scale <= minZoom;
-  positionSelectionBar();
+  renderRulers(ox, oy, camera.scale);
+  const zoomLabel = Math.round(camera.scale * 100) + '%';
+  if (zoomValue.value !== zoomLabel) zoomValue.value = zoomLabel;
+  if (zoomIn.disabled !== camera.scale >= maxZoom) zoomIn.disabled = camera.scale >= maxZoom;
+  if (zoomOut.disabled !== camera.scale <= minZoom) zoomOut.disabled = camera.scale <= minZoom;
   renderMinimap();
   scheduleLodReconcile();
-  scheduleCameraSave();
-  scheduleSelectionSave();
+  if (!moving) {
+    scheduleCameraSave();
+    scheduleSelectionSave();
+  }
+  finish?.();
+}
+
+export function scheduleCameraView() {
+  subscribeFrame(CAMERA_VIEW_KEY, updateView);
+}
+
+export function startCameraGesture() {
+  canvas.toggleAttribute('data-camera-interacting', true);
+}
+
+export function finishCameraGesture() {
+  if (state.interaction?.kind === 'pan' || state.wheelFrozen) return;
+  if (!canvas.hasAttribute('data-camera-interacting')) return;
+  canvas.removeAttribute('data-camera-interacting');
+  updateView();
 }
 
 export function cancelCameraAnimation() {
@@ -118,7 +155,8 @@ export function zoomBy(
   factor: number,
   anchorX = canvas.clientWidth / 2,
   anchorY = canvas.clientHeight / 2,
-  animate = false
+  animate = false,
+  deferView = false
 ) {
   cancelCameraAnimation();
   const next = Math.min(maxZoom, Math.max(minZoom, camera.scale * factor));
@@ -133,7 +171,8 @@ export function zoomBy(
     camera.left = nextLeft;
     camera.top = nextTop;
     camera.scale = next;
-    updateView();
+    if (deferView) scheduleCameraView();
+    else updateView();
   }
 }
 

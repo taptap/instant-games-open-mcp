@@ -9,9 +9,12 @@ export interface HumanQaIssueSummary {
 export interface QaRepairPromptInput {
   canvasId?: string;
   canvasTitle?: string;
+  projectKey?: string;
   node: SvgArtboardNode;
   issues: SvgQaIssue[];
 }
+
+const MAX_EXPLICIT_CONTROLS = 48;
 
 const KIND_TEXT: Record<string, string> = {
   static: '静态矢量画板',
@@ -23,7 +26,7 @@ const KIND_TEXT: Record<string, string> = {
 const SPEC_ORIGIN_TEXT: Record<string, string> = {
   explicit: '显式 spec',
   inline: '内联 <metadata id="maker-spec">',
-  auto: '编辑器自动推断（未显式声明）',
+  auto: '内置预设 / 自动推断',
   none: '无（尚未声明控件/时间轴）',
 };
 
@@ -42,8 +45,10 @@ function collectUnreachableHiddenLayerIds(node: SvgArtboardNode): string[] {
       if (leaf) controlled.add(leaf);
     }
   };
-  if (deliberate && node.spec) {
+  if (node.spec) {
     for (const control of node.spec.controls ?? []) {
+      const isGenericFallbackToggle = !deliberate && control.group === '隐藏层快切';
+      if (isGenericFallbackToggle) continue;
       if (control.type === 'select') {
         for (const opt of control.options) {
           for (const id of opt.showIds ?? []) record(id);
@@ -78,7 +83,7 @@ function summarizeHiddenPrefixGroups(ids: string[]): string {
     }
   }
   if (!hints.length) {
-    return '按语义归类：互斥状态用 `select`（如表情/口型/姿势），可叠加特效用 `toggle`（如星星/光效/配件）。';
+    return '按语义归类：互斥状态用 `select`（如表情/口型/姿势），可叠加特效用 `toggle`（如光效/配件）。';
   }
   return `可参考按前缀归类：${hints.join('；')}；其余可独立叠显的图层用 \`toggle\` 开关控制。`;
 }
@@ -89,43 +94,52 @@ export function describeQaIssueForHuman(
 ): HumanQaIssueSummary {
   switch (issue.code) {
     case 'UNREACHABLE_HIDDEN_LAYER': {
-      const count = node ? collectUnreachableHiddenLayerIds(node).length : 0;
-      const prefix = count > 0 ? `${count} 个` : '部分';
+      const unreachable = node ? collectUnreachableHiddenLayerIds(node) : [];
+      if (node && unreachable.length === 0) {
+        return {
+          title: '隐藏图层由自动预设接管（未显式声明）',
+          why: '这些隐藏图层当前已被现有表情/预设控件覆盖，可以直接点下面控件切换；若需固定自定义交互再补显式 spec。',
+          outcome: '补充精简的显式或内联 spec（控件数不超过 48）后，提示会消除且保留原切换效果。',
+        };
+      }
+      const prefix = unreachable.length > 0 ? `${unreachable.length} 个` : '部分';
       return {
-        title: '隐藏图层缺少切换开关',
-        why: `画板里有 ${prefix} 初始隐藏图层，但没声明控制规则，验收面板里点不到也切不出来。`,
-        outcome: '修完后验收面板会自动出现对应的切换控件/开关，点一下就能在画布实时查看这些图层。',
+        title: '隐藏图层缺少切换控件',
+        why: `画板里有 ${prefix} 初始隐藏图层尚未被显式或预设控件覆盖，验收面板里可能切不出来。`,
+        outcome: '补齐对应 `select` / `toggle` 控件后，验收面板可直接切换这些隐藏图层。',
       };
     }
     case 'ANIMATED_SVG_NO_TIMELINE':
       return {
-        title: '检测到动画，但缺时间轴分段',
-        why: 'SVG 里有动画，但没声明 timeline.segments，验收面板不会出现播放条；且画布顶部“全局动效”默认关闭，看起来会像动画丢了。',
-        outcome: '补齐 timeline.segments 后，验收面板会出现原生播放/暂停、动作分段切换和进度条。',
+        title: '未声明原生命名时间轴分段',
+        why: '检测到 SVG 动画但未配 timeline.segments；若画板已有自定义播放控件可先直接切换播放，仅需原生分段跳转时再补充。',
+        outcome:
+          '补齐毫秒制 timeline.segments 后，验收面板会显示命名分段播放条，并确保不与已有自定义播放控件冲突。',
       };
     case 'UNSAFE_MARKUP':
       return {
         title: '脚本或外部嵌入内容已被安全拦截',
-        why: '画布预览会自动剥离 <script>、on* 事件和 <foreignObject>，靠 JS 驱动的动画或交互会直接失效（看起来像动画丢了）。',
+        why: '画布预览会自动剥离 <script>、on* 事件和 <foreignObject>，依赖 JS 驱动的动画或交互会失效。',
         outcome:
-          '改用纯 CSS @keyframes / SMIL 动画和声明式 spec 后，动效与交互都能在画布稳定运行。',
+          '改用纯 CSS @keyframes / SMIL 动画和声明式 spec 后，动效与交互都会在画布稳定生效。',
       };
     case 'MAIN_THREAD_CSS_ANIMATION':
       return {
-        title: 'CSS 动画使用了主线程/受限语法',
-        why: '@property 或 :has() 动画容易掉帧或在部分预览环境里不生效。',
-        outcome: '改为可合成的 transform / opacity @keyframes 动画后，播放更流畅且跨端一致。',
+        title: 'CSS 含 :has() 或 @property（兼容性提醒）',
+        why: '检测到 :has() 或 @property 语法（仅静态扫描，不代表一定卡顿）；请先在画布实测流畅度，有卡顿或兼容问题再优化。',
+        outcome:
+          '实测确认无卡顿可保留原效果；若需减负，可逐步迁移为声明式控件或 transform/opacity 动画。',
       };
     case 'HEAVY_SVG_EFFECT':
       return {
         title: '动画叠加了重滤镜或过多遮罩',
-        why: '动画 SVG 中包含高斯模糊、复杂滤镜或超过 6 个遮罩，画布缩放和播放容易卡顿。',
-        outcome: '精简滤镜与遮罩层级后，画布预览与导出动画会更轻快。',
+        why: '动画 SVG 中包含高斯模糊、复杂滤镜或超过 6 个遮罩，缩放与连续播放时渲染开销偏高。',
+        outcome: '精简模糊/滤镜/遮罩数量后，画布播放和缩放会更轻快。',
       };
     case 'SUSPECTED_AUTO_TRACE':
       return {
         title: '路径过于琐碎，疑似自动描摹',
-        why: '单条路径过长或碎片过多，后续很难按部位拆层、绑关节和做骨骼动画。',
+        why: '单条路径过长或碎路径过多，后续很难按部位拆层、绑关节和做骨骼动画。',
         outcome: '按语义部件精简重绘后，图层树清晰、体积更小，可直接做分层与骨骼控制。',
       };
     case 'DISLOCATED_PIVOT':
@@ -168,7 +182,7 @@ export function describeQaIssueForHuman(
       return {
         title: '检测到资产规范问题',
         why: issue.message,
-        outcome: '按提示修复并重新推送画板后，验收面板中的提示会自动消除。',
+        outcome: '按提示核对并修复后，验收面板中的提示会自动消除。',
       };
   }
 }
@@ -178,7 +192,7 @@ function buildIssueFixBlock(issue: SvgQaIssue, node: SvgArtboardNode, index: num
   const lines: string[] = [
     `### ${index + 1}. ${human.title}（\`${issue.code}\` · ${issue.level === 'error' ? '错误' : '提示'}）`,
     `- **系统检测原文**：${issue.message}`,
-    `- **缺什么 / 为什么会出问题**：${human.why}`,
+    `- **原因与影响**：${human.why}`,
   ];
 
   switch (issue.code) {
@@ -186,40 +200,45 @@ function buildIssueFixBlock(issue: SvgQaIssue, node: SvgArtboardNode, index: num
       const missingIds = collectUnreachableHiddenLayerIds(node);
       if (missingIds.length) {
         lines.push(
-          `- **全部缺失控件的初始隐藏图层（共 ${missingIds.length} 个）**：${missingIds.map((id) => `\`${id}\``).join('、')}`
+          `- **未覆盖的初始隐藏图层（共 ${missingIds.length} 个）**：${missingIds.map((id) => `\`${id}\``).join('、')}`
         );
         lines.push(`- **分组建议**：${summarizeHiddenPrefixGroups(missingIds)}`);
+      } else {
+        lines.push(
+          '- **核对提示**：这些隐藏层可能已由当前内置表情/眨眼预设覆盖；请先用 `inspect` 查看现有 `spec.controls`，避免把互斥的表情、闭眼和口型拆成互相冲突的独立开关。'
+        );
       }
       lines.push(
-        '- **具体怎么修**：不要删除这些有用的表情/状态图层；请通过 `spec.controls`（或内联 `<metadata id="maker-spec">`）为每个初始隐藏图层补齐显式控制：',
-        '  - 互斥切换（如多种口型/表情/姿态）用 `{ id, label, group, type: "select", defaultValue, options: [{ value, label, showIds: [...], hideIds: [...] }] }`；',
-        '  - 独立开关（如星星/特效/配饰）用 `{ id, label, group, type: "toggle", defaultValue: false, bindings: [{ kind: "visibility", targetIds: ["图层id"] }] }`；',
-        '  - 注意：编辑器只有识别到**显式或内联** `spec.controls` 覆盖了这些图层 ID 后，才会消除该提示（自动推断控件不算）。'
+        `- **具体怎么修**：不要删除有用的表情/状态图层；如需显式声明，请通过 \`spec.controls\`（或内联 \`<metadata id="maker-spec">\`）覆盖目标图层，且显式 \`spec.controls\` 总数不得超过 **${MAX_EXPLICIT_CONTROLS}** 个（不要把几十个自动关节滑块原样全塞进显式控件）：`,
+        '  - 互斥切换用 `{ id, label, group, type: "select", defaultValue, options: [{ value, label, showIds: [...] }] }`；',
+        '  - 独立叠显用 `{ id, label, group, type: "toggle", defaultValue: false, bindings: [{ kind: "visibility", targetIds: ["图层id"] }] }`。'
       );
       break;
     }
     case 'ANIMATED_SVG_NO_TIMELINE':
       lines.push(
-        '- **具体怎么修**：保留 SVG 内的 CSS `@keyframes` 或 SMIL 动画，并在 `spec.timeline`（或内联 `<metadata id="maker-spec">`）中补充时间轴分段定义：',
-        '  - 格式：`timeline: { duration: <总时长秒>, fps: 60, defaultSegmentId: "<默认段id>", segments: [{ id: "idle", label: "待机", start: 0, end: <结束秒>, loop: true }] }`；',
-        '  - 如需动作连播，可在非循环段加 `nextSegmentId`；如果动画本应靠按钮触发，请同步补齐 `spec.controls` 中的 `action` / `select` 控件。'
+        '- **具体怎么修**：先用 `inspect` 检查当前画板是否已有自定义播放控件（如“播放控制 / 播放模式”）；如果只是未切到播放态，先验证现有控件是否正常。',
+        '- 确实需要原生命名分段验收时，再在 `spec.timeline` 中按**毫秒制**声明（注意：必须是 `durationMs` / `startMs` / `endMs`，不是秒制 `duration/start/end`）：',
+        '  - 示例：`timeline: { durationMs: 4000, fps: 60, defaultSegmentId: "idle", segments: [{ id: "idle", label: "待机", startMs: 0, endMs: 4000, loop: true }] }`；',
+        '  - 如需动作连播，可在非循环段加 `nextSegmentId`；同时核对新时间轴与原有自定义播放模式不争抢同一批动画状态。'
       );
       break;
     case 'UNSAFE_MARKUP':
       lines.push(
-        '- **具体怎么修**：移除所有 `<script>`、`on*` 事件属性、`<foreignObject>` 和 `javascript:` 链接；',
-        '  - 如果原本用 JS 做动画（导致预览时“动画丢了”），请改写为纯 CSS `@keyframes`（仅动 `transform` / `opacity`）或 SVG SMIL 动画，并补齐 `spec.timeline.segments`；',
-        '  - 如果原本用 JS 做交互切换，请改写为声明式 `spec.controls`（`select` / `toggle` / `slider` / `action`）。'
+        '- **具体怎么修**：移除 `<script>`、`on*` 事件属性、`<foreignObject>` 和 `javascript:` 链接；',
+        '  - 若原本用 JS 做动画，请改写为纯 CSS `@keyframes`（优先动 `transform` / `opacity`）或 SVG SMIL 动画，按需补齐毫秒制 `spec.timeline.segments`；',
+        '  - 若原本用 JS 做交互切换，请改写为声明式 `spec.controls`。'
       );
       break;
     case 'MAIN_THREAD_CSS_ANIMATION':
       lines.push(
-        '- **具体怎么修**：移除 `<style>` 中的 `@property` 与 `:has()`，改用纯 `transform` / `opacity` 的 `@keyframes` 动画，并在需要切换状态时通过 `spec.controls` 控制图层显隐或变换。'
+        '- **具体怎么修**：先在画布实测播放是否流畅，不要为了消警告盲目删掉依赖 `:has()` 的有效状态切换。',
+        '- 如实测确实掉帧或有跨端兼容需求，再逐步把对应状态切换迁到声明式 `spec.controls` / 原生时间轴，并将动画改用 `transform` / `opacity`。'
       );
       break;
     case 'HEAVY_SVG_EFFECT':
       lines.push(
-        '- **具体怎么修**：减少动画 SVG 里的 `<feGaussianBlur>`、超过 3 个原语的复杂 `<filter>` 或超过 6 个 `<mask>`，改用轻量渐变、叠加半透明矢量层或更简洁的裁剪路径。'
+        '- **具体怎么修**：先评估实际播放帧率；如确有开销问题，精简动画 SVG 里的 `<feGaussianBlur>`、超过 3 个原语的复杂 `<filter>` 或超过 6 个 `<mask>`，改用轻量渐变或简洁矢量层。'
       );
       break;
     case 'SUSPECTED_AUTO_TRACE':
@@ -229,17 +248,17 @@ function buildIssueFixBlock(issue: SvgQaIssue, node: SvgArtboardNode, index: num
       break;
     case 'DISLOCATED_PIVOT':
       lines.push(
-        `- **具体怎么修**：检查图层 \`${issue.targetId || '(见原文)'}\` 的 \`data-pivot="x y"\`，把坐标修正到该部件真实的关节连接中心（可参考系统建议的中心坐标，再微调到肩/肘/颈等实际旋转轴点）。`
+        `- **具体怎么修**：检查图层 \`${issue.targetId || '(见原文)'}\` 的 \`data-pivot="x y"\`，把坐标修正到该部件真实的关节连接中心（可参考系统建议的中心坐标，再微调到实际旋转轴点）。`
       );
       break;
     case 'INVALID_PIVOT':
       lines.push(
-        `- **具体怎么修**：修正图层 \`${issue.targetId || '(见原文)'}\` 的 \`data-pivot\` 属性，改为两个有限数字（例如 \`data-pivot="128 96"\`），确保落在对应关节旋转中心。`
+        `- **具体怎么修**：修正图层 \`${issue.targetId || '(见原文)'}\` 的 \`data-pivot\` 属性，改为两个有限数字（例如 \`data-pivot="128 96"\`）。`
       );
       break;
     case 'INVALID_SEAL':
       lines.push(
-        `- **具体怎么修**：修正图层 \`${issue.targetId || '(见原文)'}\` 的 \`data-seal\` 属性，改为合法的数值坐标序列（例如 \`data-seal="x1 y1 x2 y2 ..."\`），使裁剪/眨眼联动能正常解析。`
+        `- **具体怎么修**：修正图层 \`${issue.targetId || '(见原文)'}\` 的 \`data-seal\` 属性，改为合法的数值坐标序列（例如 \`data-seal="x1 y1 x2 y2 ..."\`）。`
       );
       break;
     case 'DOUBLE_DASH_ID':
@@ -259,17 +278,17 @@ function buildIssueFixBlock(issue: SvgQaIssue, node: SvgArtboardNode, index: num
       break;
     default:
       lines.push(
-        '- **具体怎么修**：请先用 `inspect` 读取该画板的完整 SVG 与 `spec`，针对上述检测信息修正 SVG 结构或补齐声明式 `spec` 后写回原画板。'
+        '- **具体怎么修**：先用 `inspect` 读取该画板的完整 SVG 与 `spec`，针对上述检测信息核对后最小化修复并写回原画板。'
       );
       break;
   }
 
-  lines.push(`- **修完后预期结果**：${human.outcome}`);
+  lines.push(`- **预期结果**：${human.outcome}`);
   return lines.join('\n');
 }
 
 export function buildQaRepairPrompt(input: QaRepairPromptInput): string {
-  const { canvasId, canvasTitle, node, issues } = input;
+  const { canvasId, canvasTitle, projectKey, node, issues } = input;
   const caps = node.capabilities;
   const viewBox = node.viewBox
     ? `${node.viewBox.minX} ${node.viewBox.minY} ${node.viewBox.width} ${node.viewBox.height}`
@@ -277,51 +296,61 @@ export function buildQaRepairPrompt(input: QaRepairPromptInput): string {
   const kindLabel = KIND_TEXT[caps?.kind ?? ''] || caps?.kind || '未知';
   const specOriginLabel = SPEC_ORIGIN_TEXT[caps?.specOrigin ?? 'none'] || caps?.specOrigin || '无';
   const segmentCount = node.spec?.timeline?.segments?.length ?? 0;
+  const controlCount = caps?.controlCount ?? node.spec?.controls?.length ?? 0;
   const hasAnim = Boolean(caps?.hasAnimation);
   const animSummary = hasAnim
     ? segmentCount > 0
-      ? `检测到动画（${caps?.animationCount ?? 1} 处），已声明 ${segmentCount} 个时间轴分段`
-      : `检测到动画（${caps?.animationCount ?? 1} 处），但**未声明 timeline.segments**（画布顶部“全局动效”默认关闭，缺少分段时面板无播放条，用户会误以为动画丢了）`
-    : '未检测到内置 CSS/SMIL 动画（如果原本期望带动画，请检查是否误用了会被安全剥离的 `<script>` 动画，或尚未写入 `@keyframes`/SMIL 动效与 `spec.timeline.segments`）';
+      ? `检测到动画（${caps?.animationCount ?? 1} 处），已声明 ${segmentCount} 个原生命名分段`
+      : `检测到动画（${caps?.animationCount ?? 1} 处），未声明原生命名分段 \`timeline.segments\`（前端仍支持无分段播放条或画板既有自定义播放控件，按需决定是否补原生分段）`
+    : '未检测到内置 CSS/SMIL 动画（如期望带动画，请检查是否误用了会被安全剥离的 `<script>`，或尚未写入 `@keyframes`/SMIL 动效）';
+
+  const targetDirArg = projectKey ? `, target_dir: "<当前项目根目录（项目画布必填）>"` : '';
+  const scopeNote = projectKey
+    ? `项目画布（project: \`${projectKey}\`，调用 \`maker_svg_canvas\` 时需传对应的 \`target_dir\` 项目根目录）`
+    : '独立画布（调用 `maker_svg_canvas` 时省略 `target_dir`）';
 
   const headerLines = [
     issues.length > 0
-      ? `请帮我修复 Maker SVG 编辑器中画板「${node.title}」检测到的 ${issues.length} 项问题，并直接写回原画板（不要另建新画板）。`
+      ? `请帮我核对并按需修复 Maker SVG 编辑器中画板「${node.title}」的 ${issues.length} 项体检提示，直接更新原画板（不要另建新画板）。`
       : `请帮我检查并完善 Maker SVG 编辑器中的画板「${node.title}」（直接更新原画板，不要另建新画板）。`,
     '',
-    '## 一、画板定位与当前体检快照（系统已自动检测）',
-    `- **画布**：${canvasTitle || '当前画布'}${canvasId ? `（\`canvasId\`: \`${canvasId}\`）` : ''}`,
-    `- **画板**：${node.title}（\`nodeId\`: \`${node.id}\`）`,
+    '## 一、画板定位与当前体检快照',
+    `- **存储作用域**：${scopeNote}`,
+    `- **画布**：${canvasTitle || '当前画布'}${canvasId ? `（\`canvas_id\`: \`${canvasId}\`）` : ''}`,
+    `- **画板**：${node.title}（\`node_id\`: \`${node.id}\`）`,
     `- **资产类型**：${kindLabel} · \`viewBox\`: \`${viewBox}\``,
-    `- **结构概况**：${node.layers?.length ?? 0} 个识别图层 · ${caps?.hiddenLayerCount ?? 0} 个初始隐藏图层 · ${caps?.pivotCount ?? 0} 个枢轴 · ${caps?.controlCount ?? node.spec?.controls?.length ?? 0} 个控件`,
+    `- **结构概况**：${node.layers?.length ?? 0} 个识别图层 · ${caps?.hiddenLayerCount ?? 0} 个初始隐藏图层 · ${caps?.pivotCount ?? 0} 个枢轴 · ${controlCount} 个当前有效控件`,
     `- **规格来源**：${specOriginLabel}`,
     `- **动画状态**：${animSummary}`,
     '',
-    '## 二、动手前请先用工具核对源码与规范',
-    `1. 调用 MCP 工具 \`maker_svg_canvas\`：先用 \`action: "capabilities"\` 确认最新字段约束，再用 \`action: "inspect"\`（\`canvasId: "${canvasId || '<当前画布ID>'}"\`, \`nodeId: "${node.id}"\`, \`includeSvg: true\`）读取完整 SVG 与现有 \`spec\`。`,
-    '2. 如需核对分层 SVG、骨骼枢轴、声明式控件或时间轴写法，可运行 `taptap-maker svg guides --id svg-character-rig-studio --json` 或查阅仓库文档 `docs/MAKER_SVG_EDITOR.md`。',
+    '## 二、动手前请先用正确参数读取源码与完整契约',
+    `1. 调用 MCP 工具 \`maker_svg_canvas\`（**参数名一律使用 snake_case**）：`,
+    `   - 读取源码与有效 \`spec\`：\`{ action: "inspect", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", include_svg: true${targetDirArg} }\``,
+    '   - 核对动作与基础契约：`{ action: "capabilities" }`',
+    `2. 如需完整 \`spec\` JSON Schema（注意：显式 \`spec.controls\` 上限 **${MAX_EXPLICIT_CONTROLS}** 个，\`timeline\` 使用毫秒制 \`durationMs / startMs / endMs\`），请运行 \`taptap-maker svg capabilities --json\`、\`taptap-maker svg guides --json\`（按品类查阅通用/道具/场景/UI/合成规范，角色骨骼见 \`taptap-maker svg guides --id svg-character-rig-studio --json\`）或阅读 \`docs/MAKER_SVG_EDITOR.md\`。`,
+    '3. 显隐、预设、头发轻摆、眼球位置、眨眼和短片段优先用同一画板的 `SvgAssetSpec` 与右侧「验收」。多个部件能声明式联动时用 `svg compose`。仅在用户明确要求或确认原生/组合缺少连续外部输入、实时求解或独立跨资产状态时做 iframe，并先说明缺口。',
     '',
   ];
 
   if (issues.length > 0) {
-    headerLines.push('## 三、待修复问题与预期结果');
+    headerLines.push('## 三、待核对/修复问题与预期结果');
     issues.forEach((issue, index) => {
       headerLines.push(buildIssueFixBlock(issue, node, index), '');
     });
   } else {
     headerLines.push(
       '## 三、重点排查方向（当前无自动告警）',
-      '- 如用户反馈“动画丢了/没在动”：请核对 SVG 内是否有纯 CSS `@keyframes`（transform/opacity）或 SMIL 动效（注意 `<script>` 会被安全沙箱剥离），并补齐 `spec.timeline.segments` 让验收面板出现播放条。',
-      '- 如用户反馈“图层切不出来/控件缺失”：请核对初始隐藏图层是否都在显式或内联 `spec.controls` 中绑定了 `select` / `toggle`。',
+      '- 如用户反馈“动画没在动”：先确认是否需要切画板自带的播放控件或开启画布顶栏「全局动效」；再检查 SVG 是否误用了会被剥离的 `<script>` 动效，或按需补充毫秒制 `spec.timeline.segments`。',
+      '- 如用户反馈“图层切不出来”：检查初始隐藏图层是否已绑定到 `spec.controls` 中的 `select` / `toggle`（显式控件上限 48）。',
       ''
     );
   }
 
   headerLines.push(
-    '## 四、修复完成后的交付与自检要求',
-    `1. 调用 \`maker_svg_canvas\` 的 \`action: "push"\` 更新原 \`nodeId: "${node.id}"\`（保留未涉及的现有视觉造型、图层与既有控件，不要无故覆盖或删图层）。`,
-    `2. 写回后再调用 \`action: "inspect"\`（\`nodeId: "${node.id}"\`）确认 \`qa.issues\` 已归零（或说明保留原因）。`,
-    `3. 最后调用 \`action: "render"\` 截图目视复核，并向我用大白话回报：改了什么、新增了哪些可点控件/动画分段、我现在在画布里应该点哪里看效果。`
+    '## 四、修改后的交付与自检要求',
+    `1. 需要替换 SVG 正文时，先用 \`maker_svg_canvas\` 调用 \`{ action: "push", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", repair: "begin", base_content_hash: "<inspect 返回的 node.contentHash>", summary: "<要修的内容>"${targetDirArg} }\`。直接替换会收到 \`REPAIR_BEGIN_REQUIRED\`。完成时照用 \`nextAction.arguments\` 并补 SVG 与需更新的 \`spec\`，失败或取消分别照用 \`failAction\` 或 \`cancelAction\`。使用 CLI 时运行 \`svg update --repair begin --json\` 并按回执操作。只更新 \`spec\` 时可直接在同板保存。`,
+    `2. 写回后调用 \`{ action: "inspect", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}"${targetDirArg} }\` 核对 \`qa.issues\` 状态。`,
+    `3. 调用 \`{ action: "render", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", out_path: "<本地验收 PNG 路径>"${targetDirArg} }\` 截图复核。回报选哪张画板、怎样打开右侧「验收与图层面板」里的「验收」、点哪个实际控件以及看到什么。`
   );
 
   return headerLines.join('\n');

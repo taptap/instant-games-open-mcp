@@ -17,6 +17,7 @@ import { renderCanvasItems } from './canvasItems.js';
 import { updateView } from './camera.js';
 import { renderWires } from './wires.js';
 import { renderMinimap } from './navigation.js';
+import { beginCanvasPerformance } from './performanceMetrics.js';
 
 export function syncSelectionDom() {
   syncPrimarySelectedId();
@@ -47,6 +48,7 @@ export function syncSelectionDom() {
 }
 
 export function renderAll() {
+  const finish = beginCanvasPerformance('画布重绘', state.doc?.title);
   subscribeToCanvas();
   renderCanvasMenu();
   if (state.selectedId) touchHotArtboard(state.selectedId);
@@ -58,4 +60,5 @@ export function renderAll() {
   pluginHost.syncWindow();
   syncAnimationSelection();
   updateView();
+  finish?.();
 }

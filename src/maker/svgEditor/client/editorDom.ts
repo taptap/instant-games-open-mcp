@@ -109,7 +109,11 @@ export const confirmOkBtn = canvas.querySelector<HTMLButtonElement>('#confirm-ok
 
 export const specDocBackdrop = canvas.querySelector<HTMLElement>('#spec-doc-backdrop')!;
 
+export const specDocModal = canvas.querySelector<HTMLElement>('#spec-doc-modal')!;
+
 export const specDocTabs = canvas.querySelector<HTMLElement>('#spec-doc-tabs')!;
+
+export const specDocCategory = canvas.querySelector<HTMLElement>('#spec-doc-category');
 
 export const specDocDesc = canvas.querySelector<HTMLElement>('#spec-doc-desc')!;
 
@@ -117,7 +121,8 @@ export const specDocCode = canvas.querySelector<HTMLTextAreaElement>('#spec-doc-
 
 export const specDocReader = canvas.querySelector<HTMLElement>('#spec-doc-reader')!;
 
-export const specDocPath = canvas.querySelector<HTMLElement>('#spec-doc-path')!;
+export const specDocMaximizeBtn =
+  canvas.querySelector<HTMLButtonElement>('#spec-doc-maximize-btn')!;
 
 export const specDocCloseBtn = canvas.querySelector<HTMLButtonElement>('#spec-doc-close-btn')!;
 
@@ -133,6 +138,8 @@ export const stageWindow = canvas.querySelector<HTMLElement>('#stage-modal')!;
 export const minimapToggleBtn = canvas.querySelector<HTMLButtonElement>('#minimap-toggle-btn')!;
 
 export const shortcutsBtn = canvas.querySelector<HTMLButtonElement>('#shortcuts-btn')!;
+
+export const canvasSettingsBtn = canvas.querySelector<HTMLButtonElement>('#canvas-settings-btn')!;
 
 export const zoomIn = canvas.querySelector<HTMLButtonElement>('#zoom-in')!;
 
@@ -225,13 +232,20 @@ export const shortcutsPanel = canvas.querySelector<HTMLElement>('#shortcuts-pane
 export const closeShortcutsPanelBtn =
   canvas.querySelector<HTMLButtonElement>('#close-shortcuts-panel')!;
 
+export const canvasSettingsPanel = canvas.querySelector<HTMLElement>('#canvas-settings-panel')!;
+
+export const closeCanvasSettingsPanelBtn = canvas.querySelector<HTMLButtonElement>(
+  '#close-canvas-settings-panel'
+)!;
+
 export const contextMenuEl = canvas.querySelector<HTMLElement>('#context-menu')!;
 
 export const tooltipEl = canvas.querySelector<HTMLElement>('#canvas-tooltip')!;
 
 export const globalMotionBtn = canvas.querySelector<HTMLButtonElement>('#global-motion-btn')!;
 
-const UI_ICON_PATHS: Record<string, string> = {
+const UI_ICON_PATHS = {
+  ...selectionIcons,
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
   eyeOff:
     '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/>',
@@ -242,13 +256,27 @@ const UI_ICON_PATHS: Record<string, string> = {
   flip: '<path d="M8 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h3M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3M12 20v2M12 14v2M12 8v2M12 2v2"/>',
   up: '<path d="m18 15-6-6-6 6"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
-  trash: '<path d="M3 6h18M8 6V4h8v2m-9 0 1 14a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2l1-14"/>',
   pencil: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
   folder:
     '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>',
-  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
-  unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/>',
-  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  alignLeft: '<path d="M4 3v18M8 8h10M8 16h6"/>',
+  alignCenterX: '<path d="M12 3v18M5 8h14M8 16h8"/>',
+  alignRight: '<path d="M20 3v18M6 8h10m-6 8h6"/>',
+  alignTop: '<path d="M3 4h18M8 8v10M16 8v6"/>',
+  alignCenterY: '<path d="M3 12h18M8 5v14m8-11v8"/>',
+  alignBottom: '<path d="M3 20h18M8 6v10m8-6v6"/>',
+  distributeX: '<path d="M3 4v16m18-16v16M7 12h10m-7-3-3 3 3 3m4-6 3 3-3 3"/>',
+  distributeY: '<path d="M4 3h16M4 21h16M12 7v10m-3-7 3-3 3 3m-6 4 3 3 3-3"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  group:
+    '<rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/><path d="M8 8h3v3H8zm5 5h3v3h-3z"/>',
+  compose:
+    '<rect x="3" y="3" width="8" height="8" rx="1.8"/><rect x="13" y="13" width="8" height="8" rx="1.8"/><path d="M13 7h4a2 2 0 0 1 2 2v2M11 17H7a2 2 0 0 1-2-2v-2"/>',
+  strokeThin: '<path d="M4 12h16" stroke-width="1.75"/>',
+  strokeMedium: '<path d="M4 12h16" stroke-width="3.25"/>',
+  strokeThick: '<path d="M4 12h16" stroke-width="5.5"/>',
+  coverFrame:
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m5 18 5-5 3 3 3-4 4 5"/>',
   ungroup:
     '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M14 5h5v5M10 19H5v-5"/>',
   shape: '<path d="M12 3 20 8.5v7L12 21 4 15.5v-7L12 3Z"/>',
@@ -270,3 +298,4 @@ export function makeSvgIcon(name: keyof typeof UI_ICON_PATHS): SVGSVGElement {
   svg.innerHTML = UI_ICON_PATHS[name] || '';
   return svg;
 }
+import { selectionIcons } from '../selectionIcons.js';
