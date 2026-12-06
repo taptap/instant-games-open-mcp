@@ -8,7 +8,11 @@ import { SvgCanvasFiles } from './files.js';
 import type { BakeSvgOptions, ReparentLayerRequest, SetPivotEdit } from './tracksContract.js';
 import { TIMELINE_TRACKS_CAPABILITY, TRACK_LIMITS } from './tracksContract.js';
 import { branchReviewLabel, pendingReviewSummaries, reviewText } from './reviews.js';
-import { svgCompletionGuidance, svgQualityChecklist } from './workflowGuidance.js';
+import {
+  buildArtboardWorkflowHint,
+  svgCompletionGuidance,
+  svgQualityChecklist,
+} from './workflowGuidance.js';
 import {
   SvgStoreError,
   SVG_EDGE_SIDES,
@@ -75,7 +79,7 @@ const commands = {
   create: scope + ' [--title TEXT]' + revision,
   inspect:
     readCanvas +
-    ' (--node-id ID [--include-geometry=true] [--layer-ids ID,ID] [--neighbors=true] [--max-depth N] | [--frame-id ID] [--region X,Y,W,H] [--limit N] [--cursor CURSOR]) [--raw-items]',
+    ' (--node-id ID [--geometry=true | --include-geometry=true] [--layer-ids ID,ID] [--neighbors=true] [--max-depth N] | [--frame-id ID] [--region X,Y,W,H] [--limit N] [--cursor CURSOR]) [--raw-items]',
   selection: readCanvas,
   link:
     canvas +
@@ -104,6 +108,7 @@ const commands = {
     node +
     ' [--file PATH] [--title TEXT] [--spec JSON_PATH_OR_OBJECT | --clear-spec] [--force]' +
     ' [--complete-placeholder | --cancel-placeholder]' +
+    ' [--freeze-base=true | --unfreeze-base=true] [--allow-frozen-base-overwrite=true]' +
     ' [--repair begin|complete|cancel|fail] [--base-content-hash HASH] [--task-id ID] [--review-id ID] [--summary TEXT]' +
     profileFlag +
     revision,
@@ -191,6 +196,13 @@ const capabilities = {
       'Context and inspect expose pendingReviews. Start with --review-id and its nextAction. Branch reservations create a link; completion marks revised for human approval.',
     assetKinds: SVG_ASSET_KINDS,
     qualityReceipts: ['qualityChecklist', 'qualityHints', 'verifyAction'],
+    frozenBaseProtection: {
+      error: 'BASE_FROZEN',
+      freeze: '--freeze-base=true',
+      unfreeze: '--unfreeze-base=true',
+      override: '--allow-frozen-base-overwrite=true',
+    },
+    workflowHint: true,
     newSvg: 'Reserve with svg push --placeholder or receive PLACEHOLDER_REQUIRED.',
     existingSvgImport:
       'Use svg push --file PATH --source import, or an existing project assets/ path.',
@@ -919,6 +931,8 @@ export async function runSvgCli(
     }
 
     const store = createStore(targetDir, standalone);
+    const workflowHint = (node: SvgArtboardNode, canvasId: string) =>
+      buildArtboardWorkflowHint(node, { canvasId, targetDir: store.projectRoot });
     const receipt = (action: 'push' | 'update' | 'render', flags: string[], requires?: string) => {
       const scopeArgs = store.projectRoot ? ['--target-dir', store.projectRoot] : ['--standalone'];
       const args = ['svg', action, ...scopeArgs, ...flags, '--json'];
@@ -1073,6 +1087,8 @@ export async function runSvgCli(
       const neighbors = options.neighbors === true || options.neighbors === 'true';
       const maxDepth = num('max_depth');
       const includeGeometry =
+        options.geometry === true ||
+        options.geometry === 'true' ||
         options.include_geometry === true ||
         options.include_geometry === 'true' ||
         layerIds !== undefined ||
@@ -1138,7 +1154,12 @@ export async function runSvgCli(
             : {}),
         },
         ...summary,
-        ...(selected ? { deliveryReadiness: svgDeliveryReadiness(selected, true) } : {}),
+        ...(selected
+          ? {
+              deliveryReadiness: svgDeliveryReadiness(selected, true),
+              workflowHint: workflowHint(selected, doc.id),
+            }
+          : {}),
         ...(filtered ? inspectNodeEdges(doc, filtered.id) : {}),
         ...(filtered ? { node: nodes[0] } : {}),
         ...(inspected ? { geometry: inspected.geometry } : {}),
@@ -1227,6 +1248,7 @@ export async function runSvgCli(
         canvasId: document.id,
         revision: document.revision,
         node,
+        workflowHint: workflowHint(node, document.id),
         ...(edge ? { edge } : {}),
         ...actions,
         ...(phase === 'complete'
@@ -1498,6 +1520,8 @@ export async function runSvgCli(
         canvasId: id,
         revision: result.document.revision,
         node: result.node,
+        baseFrozenDrift: result.baseFrozenDrift,
+        workflowHint: workflowHint(result.node, result.document.id),
         deliveryReadiness: svgDeliveryReadiness(result.node, true),
         undoPath: result.undoPath,
         undoRecordPath: result.undoRecordPath,
@@ -1535,7 +1559,13 @@ export async function runSvgCli(
               })()
             );
       const { document, ...receipt } = result;
-      print({ ok: true, canvasId: document.id, revision: document.revision, ...receipt });
+      print({
+        ok: true,
+        canvasId: document.id,
+        revision: document.revision,
+        ...receipt,
+        workflowHint: workflowHint(receipt.node, document.id),
+      });
       return;
     }
     if (action === 'update') {
@@ -1550,6 +1580,27 @@ export async function runSvgCli(
       const summary = str('summary');
       const reviewId = options.review_id === undefined ? undefined : requireOption('review_id');
       const taskId = str('task_id');
+      const frozenFlag = (key: string) => {
+        const raw = options[key];
+        if (raw === undefined) return undefined;
+        if (raw === true || raw === 'true') return true;
+        if (raw === false || raw === 'false') return false;
+        throw new SvgStoreError(
+          '--' + key.replace(/_/g, '-') + ' 只接受 true 或 false。',
+          400,
+          'INVALID_ARGS'
+        );
+      };
+      const freeze = frozenFlag('freeze_base');
+      const unfreeze = frozenFlag('unfreeze_base');
+      if (freeze !== undefined && unfreeze !== undefined)
+        throw new SvgStoreError(
+          '--freeze-base 与 --unfreeze-base 只能选一个。',
+          400,
+          'INVALID_ARGS'
+        );
+      const freezeBase = unfreeze ? false : freeze;
+      const allowFrozenBaseOverwrite = frozenFlag('allow_frozen_base_overwrite');
       if (
         (options.repair !== undefined && !repairPhase) ||
         (!repairPhase &&
@@ -1575,20 +1626,33 @@ export async function runSvgCli(
       }
       if (specPath && clearSpec)
         throw new SvgStoreError('--spec 与 --clear-spec 只能选一个。', 400, 'INVALID_ARGS');
-      if (!file && !specPath && !title && !clearSpec && !cancel && !complete && !repairPhase)
+      if (
+        !file &&
+        !specPath &&
+        !title &&
+        !clearSpec &&
+        !cancel &&
+        !complete &&
+        !repairPhase &&
+        freezeBase === undefined
+      )
         throw new SvgStoreError(
-          'update 需要 --file、--spec、--clear-spec 或 --title。',
+          'update 需要内容、Spec、标题、任务阶段或冻结状态参数。',
           400,
           'INVALID_ARGS'
         );
-      if (file && !complete && !(repairPhase === 'complete' && taskId)) {
-        const node = await store.artboardRepairTarget(id, nodeId, expectedRevision);
-        throw new SvgStoreError(
-          '替换 SVG 内容前请先开始返修，再使用原画板的任务回执提交。',
-          409,
-          'REPAIR_BEGIN_REQUIRED',
-          {
-            base_content_hash: node.contentHash,
+      const spec = clearSpec ? null : readSpec(specPath, file);
+      printNode(
+        await store.updateArtboardSvg(id, nodeId, {
+          title,
+          content: file ? readText(file, MAX_SVG_BYTES) : undefined,
+          spec,
+          companionSpec: Boolean(spec && !specPath),
+          expectedRevision,
+          force: options.force === true,
+          freezeBase,
+          allowFrozenBaseOverwrite,
+          repairRequiredDetails: (node) => ({
             nextAction: receipt('update', [
               '--canvas-id',
               id,
@@ -1602,18 +1666,7 @@ export async function runSvgCli(
                 ? []
                 : ['--expected-revision', String(expectedRevision)]),
             ]),
-          }
-        );
-      }
-      const spec = clearSpec ? null : readSpec(specPath, file);
-      printNode(
-        await store.updateArtboardSvg(id, nodeId, {
-          title,
-          content: file ? readText(file, MAX_SVG_BYTES) : undefined,
-          spec,
-          companionSpec: Boolean(spec && !specPath),
-          expectedRevision,
-          force: options.force === true,
+          }),
           preflight,
           ...(complete || cancel ? { generation: complete ? 'complete' : 'cancel' } : {}),
           ...(complete ? { reviewId, summary } : {}),

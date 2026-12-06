@@ -245,6 +245,9 @@ export function createTrackRuntimeAdapter(
 
   const lastAffineValues: Record<string, number> = {};
   let disposed = false;
+  let mutedTrackIds = new Set<string>();
+  let soloTrackId: string | null = null;
+  let activeCompiled = compiled;
 
   const invalidateCache = () => {
     for (const handle of baselines.values()) clearHandleCache(handle);
@@ -253,7 +256,7 @@ export function createTrackRuntimeAdapter(
 
   const applyAt = (timeMs: number) => {
     if (disposed) return;
-    const sample = sampleCompiledTracks(compiled, timeMs);
+    const sample = sampleCompiledTracks(activeCompiled, timeMs);
 
     // Apply affineClip slider overrides FIRST (controls -> tracks order), since applyControls resets baseline transforms.
     const affineIds = Object.keys(sample.affineClipValues);
@@ -382,6 +385,28 @@ export function createTrackRuntimeAdapter(
     resolvedRefIds.clear();
   };
 
+  const setTrackMuteSolo = (muted: ReadonlySet<string>, nextSolo: string | null) => {
+    const hadAffine = Object.keys(lastAffineValues).length > 0;
+    mutedTrackIds = new Set(muted);
+    soloTrackId = nextSolo;
+    activeCompiled = soloTrackId
+      ? compiled.filter((c) => c.track.id === soloTrackId)
+      : mutedTrackIds.size > 0
+        ? compiled.filter((c) => !mutedTrackIds.has(c.track.id))
+        : compiled;
+    restoreBase();
+    invalidateCache();
+    if (hadAffine && options.onAffineClipOverrides) {
+      options.onAffineClipOverrides({});
+      for (const handle of baselines.values()) clearHandleCache(handle);
+    }
+  };
+
+  const getTrackMuteSolo = () => ({
+    muted: mutedTrackIds as ReadonlySet<string>,
+    soloTrackId,
+  });
+
   return {
     trackCount: compiled.length,
     conflictCount,
@@ -389,6 +414,8 @@ export function createTrackRuntimeAdapter(
     applyAt,
     invalidateCache,
     restoreBase,
+    setTrackMuteSolo,
+    getTrackMuteSolo,
     dispose,
   };
 }

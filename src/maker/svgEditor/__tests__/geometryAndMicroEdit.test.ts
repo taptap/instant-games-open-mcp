@@ -15,6 +15,7 @@ import {
 import { SvgCanvasFiles } from '../files.js';
 import { handleMakerSvgCanvasTool } from '../mcpTools.js';
 import { handleStandaloneSvgEditorRoute } from '../routes.js';
+import { canvasHandbook } from '../guideDocsContent.js';
 import {
   batchSetSvgPivots,
   inspectSvgGeometryAnchors,
@@ -226,6 +227,306 @@ describe('geometry micro-edit transactions', () => {
       spec: { schema: 1, controls: [] },
     });
   }
+
+  test('freezes existing SVG bytes while permitting metadata, track and guarded repair updates', async () => {
+    const { document, node } = await createFixture();
+    const update = (options: Parameters<SvgCanvasFiles['updateArtboardSvg']>[2]) =>
+      store.updateArtboardSvg(document.id, node.id, options);
+    const frozen = await update({ freezeBase: true });
+    expect(frozen.node.baseFrozenHash).toBe(node.contentHash);
+    const changed = fixture.replace('</svg>', '<rect width="4" height="4"/></svg>');
+    const blocked = {
+      code: 'BASE_FROZEN',
+      status: 409,
+      details: {
+        baseFrozenHash: node.contentHash,
+        contentHash: node.contentHash,
+        recommendedActions: expect.arrayContaining([
+          'patch_layer',
+          'push(spec only without content)',
+        ]),
+        hint: expect.stringContaining('spec.timeline.tracks'),
+      },
+    };
+    await expect(update({ content: changed })).rejects.toMatchObject(blocked);
+    await expect(
+      update({ content: changed, force: true, freezeBase: false })
+    ).rejects.toMatchObject(blocked);
+    const afterRejection = await store.inspectNodeSnapshot(document.id, node.id);
+    expect(afterRejection.content.toString('utf8')).toBe(fixture);
+    expect(afterRejection.document.revision).toBe(frozen.document.revision);
+
+    const spec = {
+      schema: 1,
+      timeline: {
+        durationMs: 100,
+        tracks: [
+          {
+            id: 'move',
+            kind: 'transform',
+            property: 'pose',
+            targetId: 'gear-child',
+            keys: [
+              { atMs: 0, value: {} },
+              { atMs: 100, value: { translate: [2, 0] } },
+            ],
+          },
+        ],
+      },
+    };
+    const edited = await update({ spec });
+    expect(edited.node).toMatchObject({
+      contentHash: node.contentHash,
+      baseFrozenHash: node.contentHash,
+      spec: { timeline: { tracks: spec.timeline.tracks } },
+    });
+    await expect(
+      update({ content: fixture, title: 'Named', coverTimeMs: 50 })
+    ).resolves.toMatchObject({
+      node: { title: 'Named', coverTimeMs: 50, baseFrozenHash: node.contentHash },
+    });
+    const started = await update({ repair: { phase: 'begin', baseContentHash: node.contentHash } });
+    const repair = { phase: 'complete' as const, taskId: started.node.repairTask?.id };
+    await expect(update({ content: changed, repair, preflight: jest.fn() })).rejects.toMatchObject(
+      blocked
+    );
+    expect((await store.get(document.id)).revision).toBe(started.document.revision);
+    expect((await store.get(document.id)).nodes[0].repairTask).toEqual(started.node.repairTask);
+    const finished = await update({ content: changed, repair, allowFrozenBaseOverwrite: true });
+    expect(finished.node.baseFrozenHash).toBe(node.contentHash);
+    expect(finished.node.contentHash).not.toBe(node.contentHash);
+    const synced = await update({ freezeBase: true });
+    expect(synced.node.baseFrozenHash).toBe(finished.node.contentHash);
+    expect((await update({ freezeBase: false })).node.baseFrozenHash).toBeNull();
+  });
+
+  test('MCP replies guide reserve, completion, frozen inspect and micro-edits', async () => {
+    const canvas = await store.create();
+    const canvas_id = canvas.id;
+    const reserved = await handleMakerSvgCanvasTool({
+      action: 'push',
+      canvas_id,
+      generation: 'reserve',
+    });
+    expect(reserved).toMatchObject({
+      success: true,
+      workflowHint: { stage: 'reserved' },
+      nextAction: expect.any(Object),
+    });
+    const node_id = (await store.get(canvas.id)).nodes[0].id;
+    const args = { canvas_id, node_id };
+    const push = (options: Record<string, unknown>) =>
+      handleMakerSvgCanvasTool({ ...args, action: 'push', ...options });
+    await expect(
+      push({
+        generation: 'complete',
+        svg_content: fixture,
+        spec: { schema: 1, controls: [] },
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      verifyAction: expect.any(Object),
+      workflowHint: { stage: 'foundation', summary: expect.any(String) },
+    });
+    const frozen = await push({ freeze_base: true });
+    expect(frozen).toMatchObject({
+      success: true,
+      workflowHint: {
+        stage: 'frozen',
+        recommendedActions: expect.arrayContaining(['patch_layer']),
+      },
+    });
+    await expect(push({ svg_content: fixture + '\n' })).resolves.toMatchObject({
+      success: false,
+      code: 'BASE_FROZEN',
+      details: { recommendedActions: expect.arrayContaining(['set_pivots']) },
+    });
+    await expect(push({ svg_content: fixture })).resolves.toMatchObject({ success: true });
+    await expect(
+      handleMakerSvgCanvasTool({ ...args, action: 'inspect', include_geometry: true })
+    ).resolves.toMatchObject({
+      success: true,
+      workflowHint: {
+        stage: 'frozen',
+        nextCommands: expect.arrayContaining([
+          expect.objectContaining({
+            mcp: {
+              tool: 'maker_svg_canvas',
+              arguments: { action: 'bake', profile: 'web-css', ...args },
+            },
+          }),
+        ]),
+      },
+    });
+    await expect(
+      handleMakerSvgCanvasTool({
+        ...args,
+        action: 'patch_layer',
+        layer_id: 'gear-child',
+        label: 'Gear',
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      baseFrozenDrift: true,
+      workflowHint: { stage: 'drifted' },
+    });
+    await expect(
+      handleMakerSvgCanvasTool({
+        ...args,
+        action: 'set_pivots',
+        edits: [{ layerId: 'gear-child', point: [2, 3] }],
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      baseFrozenDrift: true,
+      workflowHint: { stage: 'drifted' },
+    });
+    await expect(
+      handleMakerSvgCanvasTool({
+        ...args,
+        action: 'reparent_layer',
+        layer_id: 'gear-child',
+        parent_id: 'torso',
+        dry_run: true,
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      dryRun: true,
+      baseFrozenDrift: true,
+      workflowHint: { stage: 'drifted' },
+    });
+  });
+
+  test('root XML replacement cannot bypass frozen-base protection through layer patches', async () => {
+    const canvas = await store.create();
+    const content =
+      '<svg id="root" viewBox="0 0 20 20"><rect id="chip" width="4" height="4"/></svg>';
+    const { node } = await store.importSvgContent(canvas.id, { content });
+    const frozen = await store.updateArtboardSvg(canvas.id, node.id, { freezeBase: true });
+    const replaceRoot = () =>
+      store.patchArtboardLayer(canvas.id, node.id, {
+        layerId: 'root',
+        replaceXml: '<svg viewBox="0 0 20 20"><circle r="2"/></svg>',
+      });
+    await expect(replaceRoot()).rejects.toMatchObject({
+      code: 'BASE_FROZEN',
+      status: 409,
+      details: { contentHash: node.contentHash, baseFrozenHash: node.contentHash },
+    });
+    const current = await store.inspectNodeSnapshot(canvas.id, node.id);
+    expect(current.content.toString('utf8')).toBe(content);
+    expect(current.document.revision).toBe(frozen.document.revision);
+    expect(fs.existsSync(path.join(home, 'svg-canvases', canvas.id, 'undo'))).toBe(false);
+
+    const child = await store.patchArtboardLayer(canvas.id, node.id, {
+      layerId: 'chip',
+      replaceXml: '<circle r="3"/>',
+    });
+    expect(child).toMatchObject({
+      baseFrozenDrift: true,
+      node: { baseFrozenHash: node.contentHash },
+    });
+    const rootAttrs = await store.patchArtboardLayer(canvas.id, node.id, {
+      layerId: 'root',
+      label: 'Artboard',
+    });
+    expect(rootAttrs).toMatchObject({
+      baseFrozenDrift: true,
+      node: { baseFrozenHash: node.contentHash },
+    });
+    expect((await store.inspectNodeSnapshot(canvas.id, node.id)).content.toString('utf8')).toBe(
+      '<svg id="root" viewBox="0 0 20 20" data-label="Artboard"><circle r="3" id="chip"/></svg>'
+    );
+    await store.updateArtboardSvg(canvas.id, node.id, { freezeBase: false });
+    await expect(replaceRoot()).rejects.toMatchObject({
+      status: 409,
+      code: 'ROOT_REPLACE_REQUIRES_UPDATE',
+    });
+  });
+
+  test('CLI freeze flags and geometry aliases work through the command parser', async () => {
+    const { document, node } = await createFixture();
+    const flags = ['--standalone', '--canvas-id', document.id, '--node-id', node.id, '--json'];
+    const previousCode = process.exitCode;
+    const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const run = async (action: string, ...options: string[]) => {
+      stdout.mockClear();
+      await runMakerCli(['svg', action, ...flags, ...options]);
+      return JSON.parse(stdout.mock.calls.map(([line]) => String(line)).join(''));
+    };
+    try {
+      expect(await run('update', '--freeze-base=true')).toMatchObject({
+        ok: true,
+        node: { baseFrozenHash: node.contentHash },
+        workflowHint: { stage: 'frozen' },
+      });
+      expect(await run('inspect', '--geometry=true')).toMatchObject({
+        ok: true,
+        geometry: expect.any(Array),
+        workflowHint: { stage: 'frozen' },
+      });
+      const replacement = path.join(home, 'replacement.svg');
+      fs.writeFileSync(replacement, fixture + '\n');
+      expect(await run('update', '--file', replacement)).toMatchObject({
+        ok: false,
+        code: 'BASE_FROZEN',
+        recommendedActions: expect.any(Array),
+      });
+      const started = await run(
+        'update',
+        '--repair',
+        'begin',
+        '--base-content-hash',
+        node.contentHash
+      );
+      expect(started).toMatchObject({ ok: true });
+      expect(
+        await run(
+          'update',
+          '--repair',
+          'complete',
+          '--task-id',
+          started.node.repairTask.id,
+          '--file',
+          replacement,
+          '--allow-frozen-base-overwrite=true'
+        )
+      ).toMatchObject({
+        ok: true,
+        workflowHint: { stage: 'drifted' },
+      });
+      expect(await run('update', '--unfreeze-base=true')).toMatchObject({
+        ok: true,
+        node: { baseFrozenHash: null },
+      });
+    } finally {
+      process.exitCode = previousCode;
+      stdout.mockRestore();
+    }
+  });
+
+  test('handbook and agent skill describe the V2 editing and delivery paths', () => {
+    const skill = fs.readFileSync(
+      path.resolve('.agents/skills/taptap-maker-svg-canvas/SKILL.md'),
+      'utf8'
+    );
+    for (const term of [
+      'BASE_FROZEN',
+      'include_geometry=true',
+      'set_pivots',
+      'reparent_layer',
+      'patch_layer',
+      'timeline.tracks',
+      'freeze_base',
+      'allow_frozen_base_overwrite',
+      'web-css',
+      'export_urhox_sprite',
+      'workflowHint',
+    ]) {
+      expect(canvasHandbook).toContain(term);
+      expect(skill).toContain(term);
+    }
+  });
 
   test('ambiguous patch performs no canvas, SVG, or undo write', async () => {
     const canvas = await store.create();
@@ -480,14 +781,14 @@ describe('geometry micro-edit transactions', () => {
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Loopback server missing');
-      const route =
+      const boardRoute =
         'http://127.0.0.1:' +
         address.port +
         '/api/svg-editor/canvases/' +
         document.id +
         '/artboards/' +
-        node.id +
-        '/layers/';
+        node.id;
+      const route = boardRoute + '/layers/';
       const res = await fetch(route + 'geometry?layerIds=gear-child');
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({
@@ -505,6 +806,30 @@ describe('geometry micro-edit transactions', () => {
       });
       expect(edited.status).toBe(200);
       expect(await edited.json()).toMatchObject({ changes: [{ nextLocal: [1, 1] }] });
+      const put = (body: Record<string, unknown>) =>
+        fetch(boardRoute, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      const frozen = await put({ freezeBase: true });
+      expect(frozen.status).toBe(200);
+      const current = await store.inspectNodeSnapshot(document.id, node.id);
+      const denied = await put({ content: fixture, expectedRevision: current.document.revision });
+      expect(denied.status).toBe(409);
+      expect(await denied.json()).toMatchObject({
+        code: 'BASE_FROZEN',
+        baseFrozenHash: current.node.contentHash,
+        contentHash: current.node.contentHash,
+      });
+      expect((await store.get(document.id)).revision).toBe(current.document.revision);
+      const override = await put({
+        content: fixture,
+        allowFrozenBaseOverwrite: true,
+        freezeBase: false,
+      });
+      expect(override.status).toBe(200);
+      expect(await override.json()).toMatchObject({ node: { baseFrozenHash: null } });
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

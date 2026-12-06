@@ -5,6 +5,7 @@ import { getAllBoxes, pushUndoSnapshot } from './canvasSelection.js';
 import { canvas } from './editorDom.js';
 import { camera, state } from './editorState.js';
 import { alignmentAnchors, closestAlignment } from './resizeSnap.js';
+import { getStudioViewportInsets } from './workbenchShell.js';
 
 const RULER_SIZE = 20;
 type Axis = SvgCanvasGuide['axis'];
@@ -132,11 +133,13 @@ function positionLine(
   position: number,
   ox: number,
   oy: number,
-  scale: number
+  scale: number,
+  topInset = 0
 ) {
   if (el.dataset.axis !== axis) el.dataset.axis = axis;
   const origin = Math.round(axis === 'x' ? ox : oy);
-  const offset = Math.round(origin + position * scale) - RULER_SIZE;
+  const layerOrigin = axis === 'x' ? RULER_SIZE : topInset + RULER_SIZE;
+  const offset = Math.round(origin + position * scale) - layerOrigin;
   el.style.transform = axis === 'x' ? `translateX(${offset}px)` : `translateY(${offset}px)`;
 }
 
@@ -149,6 +152,7 @@ export function renderRulers(
 ) {
   if (!rulers) return;
   const { top, left, layer, preview, lines } = rulers;
+  const insets = getStudioViewportInsets();
   const guides = state.doc?.guides ?? [];
   const currentDrag = drag?.canvasId === state.doc?.id ? drag : undefined;
   const live = new Set<string>();
@@ -166,7 +170,7 @@ export function renderRulers(
     const label = `${guide.axis === 'x' ? '垂直' : '水平'}参考线 ${guide.position}`;
     if (line.getAttribute('aria-label') !== label) line.setAttribute('aria-label', label);
     line.hidden = currentDrag?.guideId === guide.id;
-    positionLine(line, guide.axis, guide.position, ox, oy, scale);
+    positionLine(line, guide.axis, guide.position, ox, oy, scale, insets.top);
   }
   for (const [id, line] of lines) {
     if (live.has(id)) continue;
@@ -175,12 +179,24 @@ export function renderRulers(
   }
   preview.hidden = !currentDrag?.show;
   if (currentDrag?.show) {
-    positionLine(preview, currentDrag.axis, currentDrag.position, ox, oy, scale);
+    positionLine(preview, currentDrag.axis, currentDrag.position, ox, oy, scale, insets.top);
   }
   const cw = viewportW ?? canvas.clientWidth;
   const ch = viewportH ?? canvas.clientHeight;
-  paintRuler(top, Math.max(0, cw - RULER_SIZE), Math.round(ox) - RULER_SIZE, scale, false);
-  paintRuler(left, Math.max(0, ch - RULER_SIZE), Math.round(oy) - RULER_SIZE, scale, true);
+  paintRuler(
+    top,
+    Math.max(0, cw - RULER_SIZE - insets.right),
+    Math.round(ox) - RULER_SIZE,
+    scale,
+    false
+  );
+  paintRuler(
+    left,
+    Math.max(0, ch - RULER_SIZE - insets.top - insets.bottom),
+    Math.round(oy) - RULER_SIZE - insets.top,
+    scale,
+    true
+  );
 }
 
 export function bindRulers() {

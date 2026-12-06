@@ -294,6 +294,7 @@ async function persistArtboardRawSvgInQueue(
       body: JSON.stringify({
         content: nextXml,
         expectedRevision: state.doc.revision,
+        allowFrozenBaseOverwrite: true,
         ...(options.nextSpec !== undefined ? { spec: options.nextSpec } : {}),
       }),
     }

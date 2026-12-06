@@ -72,7 +72,7 @@ import {
   inspectSvgContent,
   MAX_SVG_BYTES,
   sanitizeAndScopeSvg,
-  patchSvgLayer,
+  patchSvgLayerWithTarget,
   batchSetSvgPivots,
   inspectSvgGeometryAnchors,
   reparentSvgLayer,
@@ -137,6 +137,10 @@ class CanvasSnapshotMismatch extends SvgStoreError {
 
 interface UpdateArtboardOptions extends CanvasRevisionOptions {
   content?: string;
+  baseFrozenHash?: string | null;
+  freezeBase?: boolean;
+  allowFrozenBaseOverwrite?: boolean;
+  coverTimeMs?: number | null;
   generation?: 'complete' | 'cancel';
   reviewId?: string;
   summary?: string;
@@ -147,6 +151,7 @@ interface UpdateArtboardOptions extends CanvasRevisionOptions {
   locked?: boolean;
   force?: boolean;
   preflight?: SvgPreflight;
+  repairRequiredDetails?: (node: SvgArtboardNode) => Record<string, unknown>;
 }
 
 type MicroEditOptions = CanvasRevisionOptions & {
@@ -165,6 +170,49 @@ interface MicroEditUndo {
 
 function microEditHash(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+function assertBaseWrite(
+  node: SvgArtboardNode,
+  options: UpdateArtboardOptions,
+  microEdit = false
+): boolean {
+  const contentChanged =
+    options.content !== undefined && microEditHash(options.content) !== node.contentHash;
+  if (!contentChanged || microEdit) return contentChanged;
+  if (node.baseFrozenHash && options.allowFrozenBaseOverwrite !== true) {
+    throw new SvgStoreError('底稿已冻结，无法整板替换 SVG。', 409, 'BASE_FROZEN', {
+      code: 'BASE_FROZEN',
+      baseFrozenHash: node.baseFrozenHash,
+      contentHash: node.contentHash,
+      recommendedActions: [
+        'inspect(include_geometry=true)',
+        'patch_layer',
+        'set_pivots',
+        'reparent_layer',
+        'push(spec only without content)',
+        'reserve(branch from node)',
+      ],
+      hint: '动效迭代用 push(spec only) 更新 spec.timeline.tracks；局部修图用 patch_layer / set_pivots / reparent_layer。需要整板重画时，新建关联的对照稿，或经用户确认后显式传 allowFrozenBaseOverwrite: true（MCP allow_frozen_base_overwrite）。',
+    });
+  }
+  if (
+    options.repairRequiredDetails &&
+    !options.generation &&
+    options.repair?.phase !== 'complete'
+  ) {
+    throw new SvgStoreError(
+      '替换 SVG 内容前请先开始返修，再使用原画板的任务回执提交。',
+      409,
+      'REPAIR_BEGIN_REQUIRED',
+      { base_content_hash: node.contentHash, ...options.repairRequiredDetails(node) }
+    );
+  }
+  return contentChanged;
+}
+
+function hasFrozenBaseDrift(node: SvgArtboardNode): boolean {
+  return Boolean(node.baseFrozenHash && node.baseFrozenHash !== node.contentHash);
 }
 
 function transactionTargetName(subdir: string, fileName: unknown): fileName is string {
@@ -3929,26 +3977,24 @@ export class SvgCanvasFiles {
     });
   }
 
-  /** Read the current board for a repair instruction while honoring write preconditions. */
-  async artboardRepairTarget(
-    canvasId: string,
-    nodeId: string,
-    expectedRevision?: number
-  ): Promise<SvgArtboardNode> {
-    const id = normalizeUuid(nodeId, '画板标识');
-    const document = await this.get(canvasId);
-    checkRevision(document, expectedRevision);
-    const node = document.nodes.find((entry) => entry.id === id);
-    if (!node) throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
-    assertEditable(node, {});
-    return node;
-  }
-
   async updateArtboardSvg(
     canvasId: string,
     nodeId: string,
     options: UpdateArtboardOptions
   ): Promise<{ document: SvgCanvasDocument; node: SvgArtboardNode }> {
+    if (
+      (options.freezeBase !== undefined && typeof options.freezeBase !== 'boolean') ||
+      (options.allowFrozenBaseOverwrite !== undefined &&
+        typeof options.allowFrozenBaseOverwrite !== 'boolean') ||
+      (options.baseFrozenHash != null &&
+        (typeof options.baseFrozenHash !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(options.baseFrozenHash))) ||
+      (options.baseFrozenHash !== undefined && options.freezeBase !== undefined) ||
+      (options.coverTimeMs != null &&
+        (!Number.isFinite(options.coverTimeMs) || options.coverTimeMs < 0))
+    ) {
+      throw new SvgStoreError('底稿冻结参数或封面时间无效。', 400, 'INVALID_ARGS');
+    }
     const repair = options.repair;
     if (
       repair &&
@@ -4012,6 +4058,7 @@ export class SvgCanvasFiles {
           assertEditable(prior, options);
           assertGenerationPending(prior, options.generation);
           assertRepairTarget(prior, repair);
+          assertBaseWrite(prior, options);
           const svgText =
             options.content ??
             this.readVerifiedSvg(prior.svgPath, prior.contentHash, prior.byteSize).content.toString(
@@ -4056,7 +4103,20 @@ export class SvgCanvasFiles {
       nodeId,
       options,
       async (document, node, previous, commit) => {
-        const content = patchSvgLayer(previous, options.layerId, options);
+        const { content, replacesRoot } = patchSvgLayerWithTarget(
+          previous,
+          options.layerId,
+          options
+        );
+        if (replacesRoot) {
+          assertBaseWrite(node, { content });
+          throw new SvgStoreError(
+            '替换根 SVG 属于整板更新，请使用画板更新或返修流程。',
+            409,
+            'ROOT_REPLACE_REQUIRES_UPDATE',
+            { nodeId: node.id, base_content_hash: node.contentHash }
+          );
+        }
         const layerLabel =
           options.label ||
           node.layers?.find(
@@ -4092,7 +4152,9 @@ export class SvgCanvasFiles {
       request,
       async (document, node, previous, commit) => {
         const { svg, ...result } = reparentSvgLayer(previous, request, node.spec);
-        const committed = result.dryRun ? { document, node } : await commit(svg, '已调整图层父级');
+        const committed = result.dryRun
+          ? { document, node, baseFrozenDrift: hasFrozenBaseDrift(node) }
+          : await commit(svg, '已调整图层父级');
         return {
           ...result,
           ...committed,
@@ -4160,6 +4222,7 @@ export class SvgCanvasFiles {
       ) => Promise<{
         document: SvgCanvasDocument;
         node: SvgArtboardNode;
+        baseFrozenDrift: boolean;
         undoPath: string;
         undoRecordPath: string;
       }>
@@ -4211,7 +4274,12 @@ export class SvgCanvasFiles {
           { force: options.force, locked: options.locked, content, spec },
           { path: undoPath, recordPath: undoRecordPath, content: previousContent, label }
         );
-        return { ...result, undoPath, undoRecordPath };
+        return {
+          ...result,
+          baseFrozenDrift: hasFrozenBaseDrift(result.node),
+          undoPath,
+          undoRecordPath,
+        };
       });
     });
   }
@@ -4234,6 +4302,7 @@ export class SvgCanvasFiles {
     assertEditable(prior, options);
     assertGenerationPending(prior, options.generation);
     assertRepairTarget(prior, options.repair);
+    const contentChanged = assertBaseWrite(prior, options, layerPatch !== undefined);
     const repair = options.repair;
     const completingRepair = repair?.phase === 'complete';
     const completingBranch = options.generation === 'complete';
@@ -4276,7 +4345,7 @@ export class SvgCanvasFiles {
         'REVIEW_LINK_MISMATCH'
       );
     }
-    if (prior.assembly && options.content !== undefined) {
+    if (prior.assembly && contentChanged) {
       throw new SvgStoreError(
         '组合装配画板的 SVG 由源部件自动生成，请通过组合接口或编辑源部件修改。',
         409,
@@ -4337,7 +4406,7 @@ export class SvgCanvasFiles {
       };
       changes.set(layerPatch.recordPath, JSON.stringify(record));
     }
-    if (options.content !== undefined) changes.set(fullSvg, options.content);
+    if (contentChanged && options.content !== undefined) changes.set(fullSvg, options.content);
 
     nextNode = {
       ...nextNode,
@@ -4348,7 +4417,14 @@ export class SvgCanvasFiles {
       capabilities,
       qa: info.qa,
     };
-    if (options.content !== undefined || options.generation === 'cancel') {
+    if (options.freezeBase !== undefined) {
+      nextNode.baseFrozenHash = options.freezeBase ? info.contentHash : null;
+    } else if (options.baseFrozenHash !== undefined) {
+      nextNode.baseFrozenHash = options.baseFrozenHash;
+    }
+    if (options.coverTimeMs === null) delete nextNode.coverTimeMs;
+    else if (options.coverTimeMs !== undefined) nextNode.coverTimeMs = options.coverTimeMs;
+    if (contentChanged || options.generation) {
       delete nextNode.generationPending;
       delete nextNode.pendingReviewId;
       delete nextNode.pendingReviewRound;
@@ -4407,11 +4483,7 @@ export class SvgCanvasFiles {
     nextNodes[index] = nextNode;
 
     // Auto-sync any assembly artboards in this canvas (multi-hop DAG topological order)
-    if (
-      options.content !== undefined ||
-      options.spec !== undefined ||
-      options.title !== undefined
-    ) {
+    if (contentChanged || options.spec !== undefined || options.title !== undefined) {
       this.propagateDependentAssemblies(nextNodes, [canonicalNodeId], changes, {
         force: options.force,
       });

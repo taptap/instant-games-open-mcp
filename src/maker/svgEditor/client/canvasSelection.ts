@@ -8,6 +8,7 @@ import type {
   SvgTextItem,
 } from '../model.js';
 import type { SvgAssetSpec } from '../controls.js';
+import { getStudioViewportInsets } from './workbenchShell.js';
 import {
   AUTO_DRAW_COLOR,
   camera,
@@ -174,7 +175,9 @@ type SvgContentCommitter = (
   spec: SvgAssetSpec | undefined,
   toastMsg: string
 ) => Promise<boolean>;
-let svgContentCommitter: SvgContentCommitter | null = null;
+// Omit `= null` initializers so esbuild circular module hoisting can never
+// clobber top-level register*UndoCommitter() calls made from layers.ts / assembly.ts.
+let svgContentCommitter: SvgContentCommitter | undefined;
 
 export function registerSvgUndoCommitter(committer: SvgContentCommitter) {
   svgContentCommitter = committer;
@@ -186,10 +189,22 @@ type AssemblyCommitter = (
   assembly: SvgAssemblyConfig,
   toastMsg: string
 ) => Promise<boolean>;
-let assemblyCommitter: AssemblyCommitter | null = null;
+let assemblyCommitter: AssemblyCommitter | undefined;
 
 export function registerAssemblyUndoCommitter(committer: AssemblyCommitter) {
   assemblyCommitter = committer;
+}
+
+type SpecCommitter = (
+  canvasId: string,
+  nodeId: string,
+  spec: SvgAssetSpec | undefined,
+  toastMsg: string
+) => Promise<boolean>;
+let specCommitter: SpecCommitter | undefined;
+
+export function registerSpecUndoCommitter(committer: SpecCommitter) {
+  specCommitter = committer;
 }
 
 function insertHistoryInOrder(entry: HistorySnapshot) {
@@ -271,6 +286,25 @@ export function pushAssemblyUndo(
     nodeId,
     beforeAssembly: structuredClone(beforeAssembly),
     afterAssembly: structuredClone(afterAssembly),
+  });
+}
+
+export function pushSpecUndo(
+  canvasId: string,
+  nodeId: string,
+  beforeSpec?: SvgAssetSpec,
+  afterSpec?: SvgAssetSpec,
+  initSeq?: number
+) {
+  if (!state.doc || state.doc.id !== canvasId) return;
+  if (JSON.stringify(beforeSpec ?? null) === JSON.stringify(afterSpec ?? null)) return;
+  insertHistoryInOrder({
+    kind: 'artboard-spec',
+    canvasId,
+    seq: initSeq ?? ++state.historySeq,
+    nodeId,
+    ...(beforeSpec ? { beforeSpec: structuredClone(beforeSpec) } : {}),
+    ...(afterSpec ? { afterSpec: structuredClone(afterSpec) } : {}),
   });
 }
 
@@ -372,6 +406,27 @@ function runHistoryStep(direction: 'undo' | 'redo') {
     const targetAssembly = direction === 'undo' ? entry.beforeAssembly : entry.afterAssembly;
     const msg = direction === 'undo' ? '已撤销组合修改' : '已重做组合修改';
     void assemblyCommitter(entry.canvasId, entry.nodeId, targetAssembly, msg)
+      .then((ok) => {
+        if (state.doc?.id !== activeCanvasId) return;
+        if (ok) targetStack.push(entry);
+        else sourceStack.push(entry);
+      })
+      .finally(() => {
+        state.undoInFlight = false;
+        syncUndoButtons();
+      });
+    return;
+  }
+  if (entry.kind === 'artboard-spec') {
+    if (!specCommitter) {
+      sourceStack.push(entry);
+      return;
+    }
+    state.undoInFlight = true;
+    syncUndoButtons();
+    const targetSpec = direction === 'undo' ? entry.beforeSpec : entry.afterSpec;
+    const msg = direction === 'undo' ? '已撤销轨道修改' : '已重做轨道修改';
+    void specCommitter(entry.canvasId, entry.nodeId, targetSpec, msg)
       .then((ok) => {
         if (state.doc?.id !== activeCanvasId) return;
         if (ok) targetStack.push(entry);
@@ -1262,12 +1317,13 @@ export function positionSelectionBar() {
   const nodeWidth = (maxX - minX) * camera.scale;
   const nodeHeight = (maxY - minY) * camera.scale;
 
+  const insets = getStudioViewportInsets();
   const barW = selectionBar.offsetWidth || 220;
   const barH = selectionBar.offsetHeight || 38;
-  const leftPad = state.dockEdge === 'left' ? 74 : 12;
-  const rightPad = state.dockEdge === 'right' ? 74 : 12;
-  const topPad = state.dockEdge === 'top' ? 84 : 68;
-  const bottomPad = state.dockEdge === 'bottom' ? 86 : 24;
+  const leftPad = (state.dockEdge === 'left' ? 74 : 24) + insets.left;
+  const rightPad = (state.dockEdge === 'right' ? 74 : 16) + insets.right;
+  const topPad = (state.dockEdge === 'top' ? 84 : 28) + insets.top;
+  const bottomPad = (state.dockEdge === 'bottom' ? 76 : 16) + insets.bottom;
   const centerX = nodeLeft + nodeWidth / 2;
   const clampedX = Math.max(
     leftPad + barW / 2,
@@ -1278,7 +1334,7 @@ export function positionSelectionBar() {
   if (top < topPad) {
     top = nodeTop + nodeHeight + 12;
   }
-  const maxBottom = canvas.clientHeight - bottomPad - barH;
+  const maxBottom = Math.max(topPad, canvas.clientHeight - bottomPad - barH);
   top = Math.max(topPad, Math.min(maxBottom, top));
 
   selectionBar.style.transform = `translate3d(${Math.round(clampedX - barW / 2)}px, ${Math.round(top)}px, 0)`;

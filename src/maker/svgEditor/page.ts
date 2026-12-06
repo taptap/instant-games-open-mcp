@@ -129,8 +129,8 @@ export function getSvgEditorPageHtml(
       </div>
       <div id="marquee-box" class="marquee-box" hidden aria-hidden="true"></div>
 
-      <div class="canvas-header">
-        <div class="chrome canvas-pill">
+      <header class="canvas-header studio-header-bar">
+        <div class="studio-header-left">
           <button type="button" id="canvas-menu-trigger" class="canvas-trigger"
             aria-haspopup="menu" aria-expanded="false" aria-controls="canvas-menu">
             ${icon('vector', 'brand-mark')}
@@ -144,18 +144,41 @@ export function getSvgEditorPageHtml(
             aria-label="重做" data-tooltip="重做" data-tooltip-key="⌘⇧Z">${icon('redo')}</button>
           <button type="button" id="search-jump-btn" class="mini-icon-btn"
             aria-label="快速搜索与跳转" data-tooltip="搜索跳转" data-tooltip-key="⌘K">${icon('search')}</button>
-          <span class="separator" aria-hidden="true"></span>
-          <button type="button" id="open-sdk-guide-btn" class="header-guide-btn"
-            data-tooltip="技术规范、资产制作与合成联调">AI 手册</button>
-          <button type="button" id="global-motion-btn" class="header-guide-btn motion-switch"
-            role="switch" aria-checked="false"
-            data-tooltip="开启或暂停画布内全部画板的动画预演">全局动效</button>
-          <button type="button" id="review-queue-btn" class="header-review-btn" hidden
-            aria-haspopup="menu" aria-expanded="false" aria-controls="review-queue-panel"
-            data-tooltip="查看画布待返修与待复审清单"></button>
           <span id="save-status" class="canvas-feedback-status" data-state="idle" aria-label="就绪"></span>
           <span id="sync-status" class="canvas-feedback-status" data-state="idle" aria-label="画布同步"></span>
         </div>
+
+        <div class="studio-header-center">
+          <div class="studio-mode-switch" role="radiogroup" aria-label="工作空间视图">
+            <button type="button" id="studio-mode-canvas" class="studio-mode-btn" role="radio"
+              aria-checked="false" aria-pressed="false"
+              data-tooltip="专注无限画布（收起侧栏与时间轴）">画布</button>
+            <button type="button" id="studio-mode-workbench" class="studio-mode-btn" role="radio"
+              aria-checked="true" aria-pressed="true"
+              data-tooltip="专业工作室（贴边检查器 + 多轨时间轴）">工作室</button>
+          </div>
+        </div>
+
+        <div class="studio-header-right">
+          <button type="button" id="global-motion-btn" class="header-guide-btn motion-switch"
+            role="switch" aria-checked="false"
+            data-tooltip="开启或暂停画布内全部画板的动画预演">全局动效</button>
+          <button type="button" id="open-sdk-guide-btn" class="header-guide-btn"
+            data-tooltip="技术规范、资产制作与合成联调">AI 手册</button>
+          <button type="button" id="review-queue-btn" class="header-review-btn" hidden
+            aria-haspopup="menu" aria-expanded="false" aria-controls="review-queue-panel"
+            data-tooltip="查看画布待返修与待复审清单"></button>
+          <span class="separator" aria-hidden="true"></span>
+          <button type="button" id="workbench-dock-toggle" class="mini-icon-btn studio-pane-btn"
+            aria-label="多轨时间轴工作台" aria-expanded="false" aria-pressed="false" aria-controls="workbench-dock"
+            data-tooltip="多轨时间轴" data-tooltip-key="⇧T">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 13h18M8 16h3M14 16h4"/></svg>
+          </button>
+          <button type="button" id="toggle-inspector" class="mini-icon-btn studio-pane-btn inspector-toggle"
+            aria-label="验收与图层面板" aria-expanded="false" aria-controls="inspector-panel"
+            data-tooltip="验收与图层" data-tooltip-key="I">${icon('sliders')}</button>
+        </div>
+
         <div id="review-queue-panel" class="chrome review-queue-panel" role="region" aria-label="画布评审清单" hidden></div>
         <div id="canvas-menu" class="chrome canvas-menu" role="menu" aria-label="画布菜单" hidden>
           <div class="menu-section-label">画布列表</div>
@@ -179,7 +202,7 @@ export function getSvgEditorPageHtml(
           </button>
           <div id="storage-footnote" class="menu-footnote">.maker/svg-canvases</div>
         </div>
-      </div>
+      </header>
 
       <div id="assembly-edit-banner" class="chrome assembly-edit-banner" hidden>
         <span id="assembly-edit-label">正在编辑组合内部部件 · 直接拖拽移动、角点缩放</span>
@@ -203,12 +226,9 @@ export function getSvgEditorPageHtml(
         </div>
       </section>
 
-      <div class="inspector-dock">
-        <button type="button" id="toggle-inspector" class="chrome icon-button inspector-toggle"
-          aria-label="验收与图层面板" aria-expanded="false" aria-controls="inspector-panel"
-          data-tooltip="验收与图层" data-tooltip-placement="left">${icon('sliders')}</button>
-        <section id="inspector-panel" class="chrome inspector-panel" aria-label="验收与图层面板" hidden>
-          <div class="inspector-tabs" role="tablist" aria-label="检视视图">
+      <div class="inspector-dock studio-inspector-dock">
+        <section id="inspector-panel" class="inspector-panel studio-inspector-panel" aria-label="验收与图层面板" hidden>
+          <div class="inspector-tabs studio-inspector-tabs" role="tablist" aria-label="检视视图">
             <button type="button" class="inspector-tab" role="tab" data-tab="qa" aria-selected="true">验收</button>
             <button type="button" class="inspector-tab" role="tab" data-tab="layers" aria-selected="false">图层</button>
             <button type="button" class="inspector-tab" role="tab" data-tab="boards" aria-selected="false">画板</button>
@@ -353,7 +373,8 @@ export function getSvgEditorPageHtml(
           <div class="shortcut-row"><span>复制 / 粘贴（支持 SVG 与图片）</span><span><kbd>⌘C</kbd> / <kbd>⌘V</kbd></span></div>
           <div class="shortcut-row"><span>打组 / 取消打组</span><span><kbd>⌘G</kbd> / <kbd>⌘⇧G</kbd></span></div>
           <div class="shortcut-row"><span>新建 SVG / 组合装配 / 试玩沙盒</span><span><kbd>N</kbd> / <kbd>C</kbd> / <kbd>G</kbd></span></div>
-          <div class="shortcut-row"><span>验收面板 / 图层树</span><span><kbd>I</kbd> / <kbd>L</kbd></span></div>
+          <div class="shortcut-row"><span>验收面板 / 图层树 / 多轨时间轴</span><span><kbd>I</kbd> / <kbd>L</kbd> / <kbd>⇧T</kbd></span></div>
+          <div class="shortcut-row"><span>播放暂停 / 逐帧步进 / 切换底稿</span><span><kbd>K</kbd> / <kbd>, .</kbd> / <kbd>⇧B</kbd></span></div>
           <div class="shortcut-row"><span>左右镜像 / 枢轴标尺</span><span><kbd>⇧H</kbd> / <kbd>O</kbd></span></div>
           <div class="shortcut-row"><span>微移 1px / 10px</span><span><kbd>↑↓←→</kbd> / <kbd>Shift</kbd></span></div>
           <div class="shortcut-row"><span>适应画布 / 100% / 缩放</span><span><kbd>⌘0</kbd> / <kbd>⌘1</kbd> / <kbd>⌘±</kbd></span></div>
@@ -496,21 +517,35 @@ export function getSvgEditorPageHtml(
           aria-keyshortcuts="G" data-tooltip="新建验收台" data-tooltip-key="G">${icon('gamepad')}</button>
       </div>
 
-      <button type="button" id="copy-canvas-id" class="chrome canvas-id-copy"
-        aria-label="复制画布 ID" hidden><span>画布 ID</span>${icon('copy')}</button>
+      <section id="workbench-dock" class="studio-workbench-dock" aria-label="多轨时间轴工作台" hidden>
+        <div id="workbench-dock-resize" class="studio-dock-resize" role="separator" aria-orientation="horizontal" aria-label="拖拽调整工作台高度"></div>
+        <div id="workbench-dock-body" class="studio-dock-body"></div>
+      </section>
 
-      <div class="chrome zoom" role="group" aria-label="画布视图">
-        <button type="button" id="minimap-toggle-btn" class="icon-button" aria-label="微缩导航图"
-          aria-pressed="false" aria-keyshortcuts="M" data-tooltip="微缩导航图" data-tooltip-key="M">${icon('map')}</button>
-        <button type="button" id="shortcuts-btn" class="icon-button" aria-label="快捷键"
-          aria-keyshortcuts="?" data-tooltip="快捷键" data-tooltip-key="?">${icon('keyboard')}</button>
-        <button type="button" id="canvas-settings-btn" class="icon-button" aria-label="画布设置"
-          aria-expanded="false" aria-controls="canvas-settings-panel" data-tooltip="画布设置">${icon('settings')}</button>
-        <span class="separator" aria-hidden="true"></span>
-        <button type="button" id="zoom-out" class="icon-button" aria-label="缩小" data-tooltip="缩小" data-tooltip-key="⌘-">${icon('minus')}</button>
-        <button type="button" id="reset-view" class="zoom-readout" aria-label="适应画布" data-tooltip="适应画布" data-tooltip-key="⌘0"><output id="zoom-value">100%</output></button>
-        <button type="button" id="zoom-in" class="icon-button" aria-label="放大" data-tooltip="放大" data-tooltip-key="⌘+">${icon('plus')}</button>
-      </div>
+      <footer id="studio-status-bar" class="studio-status-bar" aria-label="工作台状态栏">
+        <div class="studio-status-left">
+          <button type="button" id="copy-canvas-id" class="studio-status-btn canvas-id-copy"
+            aria-label="复制画布 ID" hidden><span>画布 ID</span>${icon('copy')}</button>
+          <span id="status-board-meta" class="studio-status-meta">就绪</span>
+        </div>
+        <div class="studio-status-right">
+          <button type="button" id="status-timeline-btn" class="studio-status-timeline-btn" hidden
+            aria-pressed="false">▴ 多轨时间轴</button>
+          <span class="separator" aria-hidden="true"></span>
+          <div class="zoom studio-status-zoom" role="group" aria-label="画布视图">
+            <button type="button" id="minimap-toggle-btn" class="studio-status-icon" aria-label="微缩导航图"
+              aria-pressed="false" aria-keyshortcuts="M" data-tooltip="微缩导航图" data-tooltip-key="M">${icon('map')}</button>
+            <button type="button" id="shortcuts-btn" class="studio-status-icon" aria-label="快捷键"
+              aria-keyshortcuts="?" data-tooltip="快捷键" data-tooltip-key="?">${icon('keyboard')}</button>
+            <button type="button" id="canvas-settings-btn" class="studio-status-icon" aria-label="画布设置"
+              aria-expanded="false" aria-controls="canvas-settings-panel" data-tooltip="画布设置">${icon('settings')}</button>
+            <span class="separator" aria-hidden="true"></span>
+            <button type="button" id="zoom-out" class="studio-status-icon" aria-label="缩小" data-tooltip="缩小" data-tooltip-key="⌘-">${icon('minus')}</button>
+            <button type="button" id="reset-view" class="zoom-readout" aria-label="适应画布" data-tooltip="适应画布" data-tooltip-key="⌘0"><output id="zoom-value">100%</output></button>
+            <button type="button" id="zoom-in" class="studio-status-icon" aria-label="放大" data-tooltip="放大" data-tooltip-key="⌘+">${icon('plus')}</button>
+          </div>
+        </div>
+      </footer>
 
       <div id="confirm-backdrop" class="modal-backdrop" hidden>
         <section id="confirm-modal" class="modal-card confirm-popover" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">

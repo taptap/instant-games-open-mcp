@@ -1,4 +1,13 @@
 import { evaluateAutoPulseNormalized, resolveSliderNormalizedValue } from '../controlEval.js';
+import { validateSvgAssetSpec } from '../controls.js';
+import { buildKeyframeRepairPrompt, buildReviewPrompt } from '../client/qaPromptBuilder.js';
+import {
+  chooseRulerStepMs,
+  EASE_OPTIONS,
+  easeToSelectValue,
+  formatEaseShort,
+  selectValueToTrackEase,
+} from '../client/timelineDockUtils.js';
 import { NativeTimelinePlayer } from '../client/timelinePlayer.js';
 import { createTrackRuntimeAdapter } from '../client/trackRuntime.js';
 import type { SvgArtboardNode } from '../model.js';
@@ -586,5 +595,184 @@ describe('SVG V2 frontend NativeTimelinePlayer runtime', () => {
         pulseNormalized: 0.75,
       })
     ).toBeCloseTo(0.75, 6);
+  });
+
+  test('timelineDock TrackEase presets validate against controls schema and preserve custom cubicBezier (S6 #1)', () => {
+    for (const opt of EASE_OPTIONS) {
+      const ease = selectValueToTrackEase(opt.value);
+      expect(ease).not.toBeNull();
+      expect(easeToSelectValue(ease!)).toBe(opt.value);
+      const checked = validateSvgAssetSpec({
+        schema: 1,
+        controls: [],
+        timeline: {
+          durationMs: 900,
+          fps: 30,
+          tracks: [
+            {
+              id: `tr-${opt.value}`,
+              kind: 'transform',
+              targetId: 'arm',
+              property: 'pose',
+              keys: [
+                { atMs: 0, value: { rotateDeg: 0 }, ease: ease! },
+                { atMs: 900, value: { rotateDeg: 15 } },
+              ],
+            },
+          ],
+        },
+      });
+      expect(checked.timeline?.tracks?.[0].keys[0]).toMatchObject({ ease: ease! });
+    }
+
+    const customEase = { cubicBezier: [0.22, 1, 0.36, 1] as const };
+    expect(easeToSelectValue(customEase)).toBe('custom');
+    expect(formatEaseShort(customEase)).toBe('bezier(0.22,1,0.36,1)');
+  });
+
+  test('chooseRulerStepMs stays bounded for long legal durations up to 24h (S6 #7)', () => {
+    const dayMs = 86_400_000;
+    const stepDay = chooseRulerStepMs(dayMs, 900);
+    expect(Math.floor(dayMs / stepDay) + 1).toBeLessThanOrEqual(40);
+
+    const stepZoomed = chooseRulerStepMs(dayMs, 3600);
+    expect(Math.floor(dayMs / stepZoomed) + 1).toBeLessThanOrEqual(60);
+
+    const stepShort = chooseRulerStepMs(900, 800);
+    expect(stepShort).toBeGreaterThanOrEqual(50);
+    expect(Math.floor(900 / stepShort) + 1).toBeLessThanOrEqual(20);
+  });
+
+  test('muting an affineClip track clears stale override callback cleanly (S6 #10)', () => {
+    const root = makeMockEl();
+    const node: SvgArtboardNode = {
+      id: 'node-affine-mute',
+      type: 'svg',
+      title: 'Affine Mute',
+      svgPath: 'am.svg',
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 200,
+      viewBox: { minX: 0, minY: 0, width: 200, height: 200 },
+      byteSize: 300,
+      contentHash: 'hash-am',
+      spec: {
+        schema: 1,
+        controls: [
+          {
+            id: 'blink',
+            type: 'slider',
+            label: '眼睑',
+            min: 0,
+            max: 1,
+            defaultValue: 0,
+            bindings: [{ kind: 'affine-clip', targetSelector: '#lid' }],
+          },
+        ],
+        timeline: {
+          fps: 30,
+          durationMs: 600,
+          tracks: [
+            {
+              id: 'lid-track',
+              kind: 'clipMask',
+              controlId: 'blink',
+              property: 'affineClip',
+              keys: [
+                { atMs: 0, value: 0 },
+                { atMs: 300, value: 1 },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    const overrideHistory: Array<Record<string, number>> = [];
+    const adapter = createTrackRuntimeAdapter(root as unknown as SVGSVGElement, node, {
+      onAffineClipOverrides: (ov) => overrideHistory.push({ ...ov }),
+    })!;
+
+    adapter.applyAt(300);
+    expect(overrideHistory[overrideHistory.length - 1]).toEqual({ blink: 1 });
+
+    adapter.setTrackMuteSolo?.(new Set(['lid-track']), null);
+    expect(overrideHistory[overrideHistory.length - 1]).toEqual({});
+
+    adapter.dispose();
+  });
+
+  test('qaPromptBuilder emits valid ease/svg/out_path and mutually exclusive frozen-board review paths (S6 #1 & #6)', () => {
+    const track: SvgTimelineTrack = {
+      id: 'arm-recoil',
+      kind: 'transform',
+      targetId: 'arm',
+      property: 'pose',
+      keys: [
+        { atMs: 0, value: { rotateDeg: 0 }, ease: { cubicBezier: [0, 0, 0.2, 1] } },
+        { atMs: 400, value: { rotateDeg: -12 } },
+      ],
+    };
+    const frozenNode: SvgArtboardNode = {
+      id: 'node-frozen',
+      type: 'svg',
+      title: 'Frozen Sword',
+      svgPath: 'sword.svg',
+      x: 0,
+      y: 0,
+      width: 320,
+      height: 200,
+      viewBox: { minX: 0, minY: 0, width: 320, height: 200 },
+      byteSize: 800,
+      contentHash: 'hash-live',
+      baseFrozenHash: 'hash-frozen',
+      spec: {
+        schema: 1,
+        controls: [],
+        timeline: { durationMs: 900, fps: 30, tracks: [track] },
+      },
+    };
+
+    const kfPrompt = buildKeyframeRepairPrompt({
+      canvasId: 'canvas-1',
+      canvasTitle: 'Weapons',
+      node: frozenNode,
+      track,
+      keyIndex: 0,
+      atMs: 0,
+    });
+    expect(kfPrompt).toContain('ease: {"cubicBezier":[0,0,0.2,1]}');
+    expect(kfPrompt).not.toContain('easing:');
+    expect(kfPrompt).toContain('不要传 `svg`');
+    expect(kfPrompt).not.toContain('不要传 `content`');
+    expect(kfPrompt).toContain('out_path:');
+
+    const reviewPrompt = buildReviewPrompt({
+      canvasId: 'canvas-1',
+      canvasTitle: 'Weapons',
+      node: frozenNode,
+      stamp: {
+        id: 'st-1',
+        type: 'stamp',
+        label: '需修改',
+        stampId: 'revise',
+        x: 10,
+        y: 10,
+        width: 24,
+        height: 24,
+      },
+      review: {
+        targetNodeId: frozenNode.id,
+        status: 'open',
+        mode: 'in-place',
+        round: 1,
+        comment: '抬手节奏太慢',
+      },
+    });
+    expect(reviewPrompt).toContain('路径 A');
+    expect(reviewPrompt).toContain('路径 B');
+    expect(reviewPrompt).toContain('不要调用整板 `repair: "begin"`');
+    expect(reviewPrompt).not.toContain('2. **先在原板启动返修**');
   });
 });

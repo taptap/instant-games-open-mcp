@@ -458,6 +458,14 @@ function stripInlineStyleDisplay(style: string): string | undefined {
 }
 
 export function patchSvgLayer(svg: string, layerId: string, patch: SvgLayerPatch): string {
+  return patchSvgLayerWithTarget(svg, layerId, patch).content;
+}
+
+export function patchSvgLayerWithTarget(
+  svg: string,
+  layerId: string,
+  patch: SvgLayerPatch
+): { content: string; replacesRoot: boolean } {
   const document = parseSvgXml(svg);
   const target = uniqueLayerTarget(layerIdentityIndex(document).byId, layerId);
   if (patch.clearPivot && patch.pivot !== undefined) {
@@ -564,7 +572,7 @@ export function patchSvgLayer(svg: string, layerId: string, patch: SvgLayerPatch
       throw new SvgStoreError('替换后 SVG 文档无效。', 400, 'INVALID_LAYER_XML');
     }
   }
-  return result;
+  return { content: result, replacesRoot: replacement !== undefined && target === document.root };
 }
 
 function analyzeStructure(

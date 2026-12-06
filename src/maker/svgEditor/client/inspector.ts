@@ -32,6 +32,7 @@ import {
   triggerAction,
 } from './controlsRuntime.js';
 import { renderNativeTimeline } from './timelinePlayer.js';
+import { isWorkbenchDockOpen, syncWorkbenchShell, toggleWorkbenchDock } from './workbenchShell.js';
 import { formatViewBox, renderArtboards, startInlineArtboardRename } from './artboardView.js';
 import { renderAssemblyCard } from './assembly.js';
 import { clearControlVisibilityOverrides, resetControls, toggleControl } from './controlState.js';
@@ -105,9 +106,11 @@ export function setInspectorOpen(open: boolean, tab?: InspectorTab) {
   if (tab) state.activeTab = tab;
   inspectorPanel.hidden = !open;
   inspectorToggle.setAttribute('aria-expanded', String(open));
+  inspectorToggle.setAttribute('aria-pressed', String(open));
   for (const btn of inspectorTabs) {
     btn.setAttribute('aria-selected', String(btn.dataset.tab === state.activeTab));
   }
+  syncWorkbenchShell();
   if (open) renderInspector();
   else releaseTimeline?.();
 }
@@ -223,27 +226,17 @@ function renderQaTab(node: SvgArtboardNode) {
   const spec = node.spec;
   const controls = spec?.controls || [];
   const player = timelinePlayers.get(node.id);
-  if (player?.available) {
-    const canvasId = state.doc?.id;
-    releaseTimeline = renderNativeTimeline(inspectorBody, player, {
-      locked: Boolean(node.locked),
-      icon: makeSvgIcon('coverFrame'),
-      save: (time) => {
-        if (state.doc?.id !== canvasId || timelinePlayers.get(node.id) !== player) return;
-        const current = state.doc?.nodes.find((entry) => entry.id === node.id);
-        if (!current || current.locked || (current.coverTimeMs ?? null) === time) return;
-        pushUndoSnapshot();
-        markLayoutEdited();
-        current.coverTimeMs = time;
-        player.setCoverTime(time);
-        void queueSave().then((saved) => {
-          if (saved && state.doc?.id === canvasId)
-            showToast(time === null ? '已恢复自动封面' : '已设为画板封面');
-        });
-      },
-    });
-  }
-  // 1. Compact 1-line summary header (zero nested boxes!)
+  const hasTracks = Boolean(spec?.timeline?.tracks?.length);
+  const hasFrozen = Boolean(node.baseFrozenHash);
+  const baseStale = Boolean(
+    hasFrozen && node.contentHash && node.baseFrozenHash !== node.contentHash
+  );
+  const runtime = runtimes.get(node.id);
+
+  // 1. Asset Identity Card — ALWAYS pinned at top of Inspector
+  const identityCard = document.createElement('div');
+  identityCard.className = 'qa-identity-card';
+
   const summary = document.createElement('div');
   summary.className = 'qa-summary-strip';
   const sumLeft = document.createElement('div');
@@ -299,14 +292,8 @@ function renderQaTab(node: SvgArtboardNode) {
     ? `${node.layers?.length ?? 0} 层`
     : `${node.layers?.length ?? 0} 层 · 纯矢量`;
   summary.append(sumLeft, badge);
-  inspectorBody.append(summary);
+  identityCard.append(summary);
 
-  const hasTracks = Boolean(spec?.timeline?.tracks?.length);
-  const hasFrozen = Boolean(node.baseFrozenHash);
-  const baseStale = Boolean(
-    hasFrozen && node.contentHash && node.baseFrozenHash !== node.contentHash
-  );
-  const runtime = runtimes.get(node.id);
   if (player?.available || hasTracks || hasFrozen) {
     const modeStrip = document.createElement('div');
     modeStrip.className = 'qa-track-mode-strip';
@@ -323,7 +310,7 @@ function renderQaTab(node: SvgArtboardNode) {
     baseBtn.setAttribute('aria-checked', String(st.basePreviewMode));
     baseBtn.setAttribute('aria-pressed', String(st.basePreviewMode));
     baseBtn.textContent = '底稿';
-    baseBtn.title = '查看静态基准底稿（不改变当前片段与时间位置）';
+    baseBtn.title = '查看静态基准底稿（快捷键 Shift+B）';
     baseBtn.addEventListener('click', () => {
       if (st.basePreviewMode) return;
       if (player) {
@@ -363,7 +350,7 @@ function renderQaTab(node: SvgArtboardNode) {
     freezeBtn.textContent = hasFrozen ? '解冻底稿' : '冻结底稿';
     freezeBtn.title = hasFrozen
       ? '解除底稿冻结标记（独立于整板锁定）'
-      : '标记底稿已冻结，后续动画迭代仅改轨道不改原画';
+      : '冻结底稿后，AI 仅改轨道不重写原画（防路径依赖护栏）';
     freezeBtn.addEventListener('click', () => {
       const canvasId = state.doc?.id;
       const current = state.doc?.nodes.find((entry) => entry.id === node.id);
@@ -381,7 +368,7 @@ function renderQaTab(node: SvgArtboardNode) {
     });
 
     modeStrip.append(modeGroup, freezeBtn);
-    inspectorBody.append(modeStrip);
+    identityCard.append(modeStrip);
 
     if (baseStale) {
       const drift = document.createElement('div');
@@ -423,7 +410,7 @@ function renderQaTab(node: SvgArtboardNode) {
       });
       driftActions.append(viewBaseBtn, syncBtn);
       drift.append(driftText, driftActions);
-      inspectorBody.append(drift);
+      identityCard.append(drift);
     }
 
     if (runtime?.trackAdapter && runtime.trackAdapter.warnings.length > 0) {
@@ -431,7 +418,62 @@ function renderQaTab(node: SvgArtboardNode) {
       warnBox.className = 'qa-track-warning-strip';
       warnBox.textContent = `轨道诊断：${runtime.trackAdapter.warnings[0]}${runtime.trackAdapter.warnings.length > 1 ? `（共 ${runtime.trackAdapter.warnings.length} 项）` : ''}`;
       warnBox.title = runtime.trackAdapter.warnings.join('\n');
-      inspectorBody.append(warnBox);
+      identityCard.append(warnBox);
+    }
+  }
+
+  inspectorBody.append(identityCard);
+
+  // 2. Timeline section — clean Dock status bridge when Dock is open, compact player when collapsed
+  if (player?.available) {
+    if (isWorkbenchDockOpen()) {
+      const dockBridge = document.createElement('div');
+      dockBridge.className = 'qa-dock-bridge';
+      const dockInfo = document.createElement('span');
+      dockInfo.className = 'qa-dock-bridge-label';
+      dockInfo.textContent = hasTracks
+        ? `多轨时间轴已在底部展开 · ${spec!.timeline!.tracks!.length} 轨`
+        : '时间轴已在底部工作台展开';
+      const collapseDockBtn = document.createElement('button');
+      collapseDockBtn.type = 'button';
+      collapseDockBtn.className = 'action-btn compact';
+      collapseDockBtn.textContent = '收起 ▾';
+      collapseDockBtn.addEventListener('click', () => {
+        toggleWorkbenchDock(false);
+        renderInspector();
+      });
+      dockBridge.append(dockInfo, collapseDockBtn);
+      inspectorBody.append(dockBridge);
+    } else {
+      const canvasId = state.doc?.id;
+      releaseTimeline = renderNativeTimeline(inspectorBody, player, {
+        locked: Boolean(node.locked),
+        icon: makeSvgIcon('coverFrame'),
+        save: (time) => {
+          if (state.doc?.id !== canvasId || timelinePlayers.get(node.id) !== player) return;
+          const current = state.doc?.nodes.find((entry) => entry.id === node.id);
+          if (!current || current.locked || (current.coverTimeMs ?? null) === time) return;
+          pushUndoSnapshot();
+          markLayoutEdited();
+          current.coverTimeMs = time;
+          player.setCoverTime(time);
+          void queueSave().then((saved) => {
+            if (saved && state.doc?.id === canvasId)
+              showToast(time === null ? '已恢复自动封面' : '已设为画板封面');
+          });
+        },
+      });
+      const openDockBtn = document.createElement('button');
+      openDockBtn.type = 'button';
+      openDockBtn.className = 'action-btn compact qa-open-dock-btn';
+      openDockBtn.textContent = hasTracks
+        ? `▴ 在底部展开多轨时间轴 (${spec!.timeline!.tracks!.length} 轨 · ⇧T)`
+        : '▴ 在底部展开时间轴工作台 (⇧T)';
+      openDockBtn.addEventListener('click', () => {
+        toggleWorkbenchDock(true);
+        renderInspector();
+      });
+      inspectorBody.append(openDockBtn);
     }
   }
 

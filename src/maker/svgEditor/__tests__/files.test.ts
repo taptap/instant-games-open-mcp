@@ -1240,6 +1240,7 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       expect(
         await cliCall('update', { ...target, file, expected_revision: String(doc.revision) })
       ).toMatchObject({ code: 'REVISION_CONFLICT' });
+      fs.appendFileSync(file, '\n');
       const denied = await cliCall('update', { ...target, file });
       expect(denied).toMatchObject({
         code: 'REPAIR_BEGIN_REQUIRED',

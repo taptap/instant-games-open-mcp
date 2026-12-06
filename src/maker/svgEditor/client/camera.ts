@@ -1,4 +1,4 @@
-import { canvas, inspectorPanel, world, zoomIn, zoomOut, zoomValue } from './editorDom.js';
+import { canvas, world, zoomIn, zoomOut, zoomValue } from './editorDom.js';
 import { camera, maxZoom, minZoom, state } from './editorState.js';
 import { getAllBoxes, positionSelectionBar } from './canvasSelection.js';
 import { scheduleCameraSave, scheduleSelectionSave } from './canvasPersistence.js';
@@ -10,6 +10,7 @@ import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
 import { beginCanvasPerformance } from './performanceMetrics.js';
 import { renderRulers } from './rulers.js';
 import { syncReviewPopover } from './reviewWorkflow.js';
+import { getStudioViewportInsets } from './workbenchShell.js';
 import type { SvgArtboardNode, SvgWorldRect } from '../model.js';
 
 const CAMERA_SPRING_KEY = 'camera-spring';
@@ -211,9 +212,11 @@ export function focusNodeAt(node: SvgArtboardNode, targetScale?: number, animate
       : camera.scale;
   const cx = node.x + node.width / 2;
   const cy = node.y + node.height / 2;
-  const rightOffset = !inspectorPanel.hidden ? 140 : 0;
+  const insets = getStudioViewportInsets();
+  const rightOffset = insets.right / 2;
+  const verticalOffset = (insets.top - insets.bottom) / 2;
   const nextLeft = -cx * nextScale - rightOffset;
-  const nextTop = -cy * nextScale;
+  const nextTop = -cy * nextScale + verticalOffset;
   animateCameraTo(nextLeft, nextTop, nextScale, animate ? 220 : 0);
 }
 
@@ -237,19 +240,21 @@ export function fitBoxes(
   }
   const contentW = Math.max(64, maxX - minX);
   const contentH = Math.max(64, maxY - minY);
-  const rightReserve = !inspectorPanel.hidden ? 300 : 0;
-  const padX = Math.max(140, canvas.clientWidth * 0.2) + rightReserve;
-  const padY = Math.max(170, canvas.clientHeight * 0.24);
-  const availW = Math.max(160, canvas.clientWidth - padX);
-  const availH = Math.max(160, canvas.clientHeight - padY);
+  const insets = getStudioViewportInsets();
+  const visibleW = Math.max(200, canvas.clientWidth - insets.right - insets.left);
+  const visibleH = Math.max(180, canvas.clientHeight - insets.top - insets.bottom);
+  const padX = Math.max(96, visibleW * 0.16);
+  const padY = Math.max(96, visibleH * 0.18);
+  const availW = Math.max(140, visibleW - padX);
+  const availH = Math.max(140, visibleH - padY);
   const nextScale = Math.min(
     1.85,
     Math.max(minZoom, Math.min(availW / contentW, availH / contentH))
   );
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const nextLeft = -cx * nextScale - rightReserve / 2;
-  const nextTop = -cy * nextScale;
+  const nextLeft = -cx * nextScale - insets.right / 2;
+  const nextTop = -cy * nextScale + (insets.top - insets.bottom) / 2;
   animateCameraTo(nextLeft, nextTop, nextScale, animate ? 240 : 0);
 }
 

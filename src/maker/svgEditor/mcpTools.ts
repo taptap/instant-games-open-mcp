@@ -8,7 +8,11 @@ import { SvgCanvasFiles } from './files.js';
 import type { ReparentLayerRequest, SetPivotEdit } from './tracksContract.js';
 import { TIMELINE_TRACKS_CAPABILITY, TRACK_LIMITS } from './tracksContract.js';
 import { branchReviewLabel, pendingReviewSummaries, reviewText } from './reviews.js';
-import { svgCompletionGuidance, svgQualityChecklist } from './workflowGuidance.js';
+import {
+  buildArtboardWorkflowHint,
+  svgCompletionGuidance,
+  svgQualityChecklist,
+} from './workflowGuidance.js';
 import {
   SVG_EDGE_SIDES,
   SVG_ASSET_KINDS,
@@ -51,6 +55,7 @@ export const MAKER_SVG_CANVAS_TOOL = {
     'Before replacing SVG content on an existing board, inspect it and push with repair="begin" and base_content_hash. An optional summary describes the repair on the board. Follow nextAction to complete on the same node, or failAction/cancelAction to keep the current art. Direct replacement returns REPAIR_BEGIN_REQUIRED. Title, lock and spec-only edits do not require a repair. Create a linked reservation using link_from only for explicit branching or comparison. ' +
     'Context and inspect report pendingReviews. Follow an open review’s nextAction with review_id. A branch reservation connects to the original automatically. Completion marks the review revised for human approval. Pass asset_kind on generation reserve for a qualityChecklist; follow verifyAction after completion. ' +
     'Inspect one artboard with include_geometry for compact rest-pose anchors. Use set_pivots for atomically editing local/root pivots and reparent_layer for guarded parent changes. Preview parent changes with dry_run. Supply expected_revision and base_content_hash to reject stale edits. ' +
+    'Follow workflowHint. After art approval, set freeze_base=true. Animate an existing board with a spec-only push, and use patch_layer for local art edits. Replacing frozen SVG bytes returns BASE_FROZEN. Use a linked branch for substantial redraws, or enable allow_frozen_base_overwrite only with explicit user confirmation. ' +
     'Side effects & safety: push, patch_layer, link, unlink, lock, and delete modify local canvas files (pass optional expected_revision to enforce optimistic concurrency); locked artboards are rejected unless force=true or action="lock" with locked=false; action="render" writes a PNG file at out_path, refuses symlinks, and refuses overwriting existing files unless overwrite=true. ' +
     'Bake an existing artboard to a self-contained web-css SVG or evaluate the conservative urhox-svg profile. export_urhox_sprite writes a UI.Sprite atlas into a confirmed project asset_dir and uses the official .meta generator by default. Existing outputs require explicit overwrite. ' +
     'Failure recovery: on REVISION_CONFLICT, re-read via action="inspect" and retry with the latest revision; on ARTBOARD_LOCKED, confirm with the user before unlocking or using force=true.',
@@ -217,6 +222,16 @@ export const MAKER_SVG_CANVAS_TOOL = {
         description:
           'SHA-256 from inspect. Required to begin a repair and to complete after incorporating a concurrent layer patch.',
       },
+      freeze_base: {
+        type: 'boolean',
+        description:
+          'Push to an existing board. True freezes or synchronizes the current SVG hash after user approval; false clears the frozen baseline.',
+      },
+      allow_frozen_base_overwrite: {
+        type: 'boolean',
+        description:
+          'Push only. Allow full replacement of frozen SVG bytes only after explicit user confirmation. Existing repair, lock and revision guards still apply.',
+      },
       summary: {
         type: 'string',
         description:
@@ -300,7 +315,8 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       replace_xml: {
         type: 'string',
-        description: 'Single valid SVG element XML replacing the target layer (for patch_layer).',
+        description:
+          'Single valid SVG element XML replacing a child layer (for patch_layer). Replacing the root SVG requires the full-board update workflow.',
       },
       from_id: {
         type: 'string',
@@ -514,6 +530,8 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'group_id',
     'spec',
     'link_from',
+    'freeze_base',
+    'allow_frozen_base_overwrite',
     'locked',
     'force',
     'expected_revision',
@@ -773,6 +791,8 @@ export async function handleMakerSvgCanvasTool(
       arguments: { ...scope, ...args },
       ...(requires ? { requires } : {}),
     });
+    const workflowHint = (node: SvgArtboardNode, canvasId: string) =>
+      buildArtboardWorkflowHint(node, { canvasId, targetDir: store.projectRoot });
     const reviews = (
       doc: SvgCanvasDocument,
       options?: { targetIds?: ReadonlySet<string>; includeAnnotations?: boolean }
@@ -835,6 +855,12 @@ export async function handleMakerSvgCanvasTool(
           ],
           optimisticConcurrency: true,
           lockProtection: true,
+          frozenBaseProtection: {
+            error: 'BASE_FROZEN',
+            freeze: 'freeze_base',
+            override: 'allow_frozen_base_overwrite',
+          },
+          workflowHint: true,
           atomicLinkFromOnPush: true,
           generationPlaceholder: ['reserve', 'complete', 'cancel'],
           liveCanvasContext: true,
@@ -931,6 +957,7 @@ export async function handleMakerSvgCanvasTool(
           canvasId: doc.id,
           revision: doc.revision,
           node,
+          workflowHint: workflowHint(node, doc.id),
           ...reviews(doc, { targetIds: new Set([node.id]), includeAnnotations: true }),
           ...(includeSvg && svg !== undefined ? { svg } : {}),
           ...(includeGeometry && svg !== undefined
@@ -1082,6 +1109,8 @@ export async function handleMakerSvgCanvasTool(
         canvasId: result.document.id,
         revision: result.document.revision,
         node: result.node,
+        baseFrozenDrift: result.baseFrozenDrift,
+        workflowHint: workflowHint(result.node, result.document.id),
         undoPath: result.undoPath,
         undoRecordPath: result.undoRecordPath,
         ...(result.geometry ? { geometry: result.geometry } : {}),
@@ -1117,6 +1146,7 @@ export async function handleMakerSvgCanvasTool(
         canvasId: document.id,
         revision: document.revision,
         ...receipt,
+        workflowHint: workflowHint(receipt.node, document.id),
       };
     }
     if (action === 'push') {
@@ -1191,6 +1221,10 @@ export async function handleMakerSvgCanvasTool(
       const title = optionalString(rawArgs, 'title');
       const lockedOpt = optionalBoolean(rawArgs, 'locked');
       const force = optionalBoolean(rawArgs, 'force') ?? false;
+      const freezeBase = optionalBoolean(rawArgs, 'freeze_base');
+      const allowFrozenBaseOverwrite = optionalBoolean(rawArgs, 'allow_frozen_base_overwrite');
+      if (!nodeId && (freezeBase !== undefined || allowFrozenBaseOverwrite !== undefined))
+        throw new SvgStoreError('底稿冻结参数需要既有画板 node_id。', 400, 'INVALID_ARGS');
       if (!nodeId && (rawArgs.locked !== undefined || rawArgs.force !== undefined)) {
         throw new SvgStoreError(
           '新建画板不支持 locked/force 参数；如需锁定请在创建后调用 action="lock"。',
@@ -1211,24 +1245,6 @@ export async function handleMakerSvgCanvasTool(
           { nextAction: receipt({ ...placement, generation: 'reserve' }) }
         );
       }
-      if (nodeId && hasSvg && generation !== 'complete' && !(repair === 'complete' && taskId)) {
-        const node = await store.artboardRepairTarget(canvasId, nodeId, expectedRevision);
-        throw new SvgStoreError(
-          '替换 SVG 内容前请先开始返修，再使用原画板的任务回执提交。',
-          409,
-          'REPAIR_BEGIN_REQUIRED',
-          {
-            base_content_hash: node.contentHash,
-            nextAction: receipt({
-              node_id: node.id,
-              repair: 'begin',
-              base_content_hash: node.contentHash,
-              ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
-            }),
-          }
-        );
-      }
-
       if (nodeId && source === 'import') {
         throw new SvgStoreError('原地返修无需声明导入。', 400, 'INVALID_ARGS');
       }
@@ -1263,6 +1279,16 @@ export async function handleMakerSvgCanvasTool(
           ...(rawArgs.spec !== undefined ? { spec: rawArgs.spec } : {}),
           locked: lockedOpt,
           force,
+          freezeBase,
+          allowFrozenBaseOverwrite,
+          repairRequiredDetails: (node) => ({
+            nextAction: receipt({
+              node_id: node.id,
+              repair: 'begin',
+              base_content_hash: node.contentHash,
+              ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+            }),
+          }),
           expectedRevision,
           generation: generation === 'reserve' ? undefined : generation,
           ...(generation === 'complete' ? { reviewId, summary } : {}),
@@ -1285,6 +1311,7 @@ export async function handleMakerSvgCanvasTool(
           canvasId: result.document.id,
           revision: result.document.revision,
           node: result.node,
+          workflowHint: workflowHint(result.node, result.document.id),
           ...(repair === 'complete' || generation === 'complete'
             ? svgCompletionGuidance(result.node, (timeMs) =>
                 toolAction(
@@ -1382,6 +1409,7 @@ export async function handleMakerSvgCanvasTool(
         canvasId: result.document.id,
         revision: result.document.revision,
         node: result.node,
+        workflowHint: workflowHint(result.node, result.document.id),
         ...(result.edge ? { edge: result.edge } : {}),
         ...(generation === 'reserve'
           ? {

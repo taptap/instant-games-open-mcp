@@ -5,6 +5,7 @@ import type {
   SvgStampItem,
   SvgStampReview,
 } from '../model.js';
+import type { SvgTimelineTrack } from '../tracksContract.js';
 
 export const UNIVERSAL_SVG_INTEGRITY_RULES: readonly string[] = [
   '被遮挡件完整绘制：任何会被移动、旋转、打开或分离的部件（四肢、鞋、武器、发射物、箱内物、展开面板），被遮挡区也必须画出完整闭合轮廓与填充，禁止只画静态露出的半截。',
@@ -407,11 +408,16 @@ export function buildQaRepairPrompt(input: QaRepairPromptInput): string {
     );
   }
 
+  const frozenNote = node.baseFrozenHash
+    ? `- **底稿已冻结（\`baseFrozenHash\`: \`${node.baseFrozenHash}\`）**：服务端已启用 \`409 BASE_FROZEN\` 保护。迭代动效请**仅更新 \`spec.timeline.tracks\`**（不传 \`content\`）；局部微调图层请用 \`patch_layer\` / \`set_pivots\` / \`reparent_layer\`；严禁未经用户确认盲传 \`allow_frozen_base_overwrite\` 重写整份 SVG。`
+    : '- **V2 优先路径**：动画迭代请优先走 `inspect(include_geometry=true)` + `set_pivots` + `spec.timeline.tracks`（5 类 11 属性）；局部微调优先用 `patch_layer`，导出 UrhoX 游戏动画走 `export_urhox_sprite`，Web 独立预览走 `bake(profile="web-css")`。';
+
   headerLines.push(
-    '## 四、修改后的交付与自检要求',
-    `1. 需要替换 SVG 正文时，先用 \`maker_svg_canvas\` 调用 \`{ action: "push", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", repair: "begin", base_content_hash: "<inspect 返回的 node.contentHash>", summary: "<要修的内容>"${targetDirArg} }\`。直接替换会收到 \`REPAIR_BEGIN_REQUIRED\`。完成时照用 \`nextAction.arguments\` 并补 SVG 与需更新的 \`spec\`，失败或取消分别照用 \`failAction\` 或 \`cancelAction\`。使用 CLI 时运行 \`svg update --repair begin --json\` 并按回执操作。只更新 \`spec\` 时可直接在同板保存。`,
-    `2. 写回后调用 \`{ action: "inspect", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}"${targetDirArg} }\` 核对 \`qa.issues\` 状态。`,
-    `3. 调用 \`{ action: "render", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", out_path: "<本地验收 PNG 路径>"${targetDirArg} }\` 截图复核。回报选哪张画板、怎样打开右侧「验收与图层面板」里的「验收」、点哪个实际控件以及看到什么。`
+    '## 四、修改后的交付与自检要求（V2 皮骨分离规范）',
+    frozenNote,
+    `1. 仅更新轨道/控件 \`spec\` 时直接同板保存；局部图层微创用 \`patch_layer\` / \`set_pivots\` / \`reparent_layer\`；仅在未冻结且确需替换 SVG 正文时，先调用 \`{ action: "push", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", repair: "begin", base_content_hash: "<inspect 返回的 node.contentHash>", summary: "<要修的内容>"${targetDirArg} }\`。`,
+    `2. 写回后调用 \`{ action: "inspect", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", include_geometry: true${targetDirArg} }\` 核对 \`qa.issues\` 与几何枢轴状态。`,
+    `3. 调用 \`{ action: "render", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", out_path: "<本地验收 PNG 路径>"${targetDirArg} }\` 截图复核（动效画板核对静止帧 + 极限帧）。回报选哪张画板、改了哪几条轨道或图层，以及底部多轨时间轴/右侧「验收」的核对方法。`
   );
 
   return headerLines.join('\n');
@@ -489,10 +495,18 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
     `1. **读取源码与评审上下文**：先调用 \`maker_svg_canvas\` \`{ action: "inspect", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", include_svg: true${targetDirArg} }\`（或 CLI \`taptap-maker svg inspect ${cliScope} --canvas-id ${canvasId || '<画布ID>'} --node-id ${node.id} --json\`），确认问题根因后再动工。`,
   ];
 
+  const hasFrozenBase = Boolean(node.baseFrozenHash);
   if (isBranch) {
     lines.push(
       `2. **先在画布占位并自动连线**：调用 \`maker_svg_canvas\` \`{ action: "push", canvas_id: "${canvasId || '<画布ID>'}", generation: "reserve", review_id: "${stamp.id}", title: "${node.title} · ${nextVersionLabel}", link_from: { from_id: "${node.id}", label: "${nextVersionLabel}" }${targetDirArg} }\`（CLI：\`taptap-maker svg push ${cliScope} --canvas-id ${canvasId || '<画布ID>'} --placeholder --review-id ${stamp.id} --link-from ${node.id} --title "${node.title} · ${nextVersionLabel}" --json\`）。`,
       `3. **按回执填回成稿**：制作并校验完 SVG 后，直接照用上一步回执的 \`nextAction\` 填入同一占位画板；提交后系统会自动把原评审标流转为「已修改 · 待复审」（请勿尝试改为通过）。`
+    );
+  } else if (hasFrozenBase) {
+    lines.push(
+      `2. **冻结底稿分流执行（按改动范围二选一，严禁冲突混用）**：`,
+      `   - **路径 A（默认首选 · 动效/枢轴/局部图层微创）**：底稿已冻结（\`baseFrozenHash: "${node.baseFrozenHash}"\`，受 \`409 BASE_FROZEN\` 保护）。**不要调用整板 \`repair: "begin"\` 重写 SVG**；改轨道/节奏直接调用 \`push\` 且仅传 \`spec\`（不传 \`svg\`），微调单层造型调用 \`patch_layer\`，调关节轴心调用 \`set_pivots\`，调层级调用 \`reparent_layer\`。`,
+      `   - **路径 B（仅在用户明确要求整板重画底稿时）**：优先新建关联对照分支画板保留冻结底稿；若确实需原地覆盖原画板，再调用 \`{ action: "push", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", repair: "begin", base_content_hash: "${node.contentHash}", review_id: "${stamp.id}", summary: "${summaryText}"${targetDirArg} }\` 并在完稿 \`finish\` 阶段经用户确认后显式传 \`allow_frozen_base_overwrite: true\`。`,
+      `3. **完成校验并保持评审状态**：按实际所走路径提交后，核对画板与评审意见已闭环（请勿私自把评审标改为通过）。`
     );
   } else {
     lines.push(
@@ -501,13 +515,71 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
     );
   }
 
+  const trackCount = node.spec?.timeline?.tracks?.length ?? 0;
+  const v2GuardLines: string[] = [
+    '',
+    '## 三点五、V2 皮骨分离与防重写规则（严禁无故整份重写 SVG）',
+    ...(hasFrozenBase
+      ? [
+          `- **底稿已冻结（\`baseFrozenHash\`: \`${node.baseFrozenHash}\`）**：服务端开启了 \`409 BASE_FROZEN\` 保护。仅调动效/节奏时只传 \`spec\` 更新 \`timeline.tracks\`（不要传 \`svg\`）；局部修图用 \`patch_layer\` / \`set_pivots\` / \`reparent_layer\`；严禁未经用户明确确认盲传 \`allow_frozen_base_overwrite\`。`,
+        ]
+      : [
+          '- **优先微创与轨道迭代**：修改动效请优先通过 `inspect(include_geometry=true)` + `set_pivots` + `spec.timeline.tracks`（5 类 11 属性）完成；小范围视觉修复优先用 `patch_layer`，仅大改风格/拓扑时才新开对照分支画板。',
+        ]),
+    ...(trackCount > 0
+      ? [
+          `- **当前画板含 ${trackCount} 条声明式轨道**：如需导出给 UrhoX 游戏运行请走 \`export_urhox_sprite\`，Web 独立预览走 \`bake(profile="web-css")\`。`,
+        ]
+      : []),
+  ];
+
   lines.push(
     `4. **双帧自检与验收回报**：提交后按 \`verifyAction\` 渲染静止态与极限动效/展开态核对，确认无穿帮后再向我回报：选哪张画板、改了哪几处、点右侧「验收」哪个控件查看效果。`,
+    ...v2GuardLines,
     '',
     '## 四、通用 SVG 质量底线（提交前逐条自查）',
     ...UNIVERSAL_SVG_INTEGRITY_RULES.map((rule, idx) => `${idx + 1}. ${rule}`)
   );
 
+  return lines.join('\n');
+}
+
+export interface KeyframeRepairPromptInput {
+  canvasId?: string;
+  canvasTitle?: string;
+  projectKey?: string;
+  node: SvgArtboardNode;
+  track: SvgTimelineTrack;
+  keyIndex: number;
+  atMs: number;
+  segmentLabel?: string;
+}
+
+export function buildKeyframeRepairPrompt(input: KeyframeRepairPromptInput): string {
+  const { canvasId, canvasTitle, projectKey, node, track, keyIndex, atMs, segmentLabel } = input;
+  const targetDirArg = projectKey ? `, target_dir: "<当前项目根目录（项目画布必填）>"` : '';
+  const targetRef = track.property === 'affineClip' ? track.controlId : track.targetId;
+  const keyObj = track.keys[keyIndex];
+  const hasFrozen = Boolean(node.baseFrozenHash);
+  const lines: string[] = [
+    `请帮我精修画板「${node.title}」在 **${Math.round(atMs)}ms** 处的动画关键帧（轨道 \`${track.id}\` · 目标 \`${targetRef}\` · 属性 \`${track.property}\`）。`,
+    '',
+    '## 一、精确定位上下文',
+    `- **画布**：${canvasTitle || '当前画布'}（\`canvas_id\`: \`${canvasId || '<画布ID>'}\`）`,
+    `- **画板**：${node.title}（\`node_id\`: \`${node.id}\`，\`contentHash\`: \`${node.contentHash}\`）`,
+    `- **底稿冻结状态**：${hasFrozen ? `已冻结（\`baseFrozenHash\`: \`${node.baseFrozenHash}\`，服务端受 \`409 BASE_FROZEN\` 保护）` : '未冻结'}`,
+    ...(segmentLabel ? [`- **所在片段**：${segmentLabel}`] : []),
+    `- **目标轨道**：\`trackId: "${track.id}"\` · \`target: "${targetRef}"\` · \`property: "${track.property}"\``,
+    `- **当前关键帧 #${keyIndex}**：\`atMs: ${Math.round(atMs)}\` · \`value: ${JSON.stringify(keyObj?.value)}\`${keyObj && 'ease' in keyObj && keyObj.ease ? ` · \`ease: ${JSON.stringify(keyObj.ease)}\`` : ''}`,
+    '',
+    '## 二、必须遵循的 V2 精修路径（严禁重画整份 SVG）',
+    `1. 先读几何与当前轨道：\`maker_svg_canvas\` \`{ action: "inspect", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", include_geometry: true${targetDirArg} }\`。`,
+    `2. **只更新轨道 \`spec.timeline.tracks\`**：调 \`push\` 时仅传入更新后的 \`spec\`（**不要传 \`svg\`**），避免覆盖已冻结底稿；如需调枢轴请调用 \`set_pivots\`，如需微调该图层造型请用 \`patch_layer\`。`,
+    `3. **双帧核验**：调用 \`maker_svg_canvas\` \`{ action: "render", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", out_path: "<本地验收 PNG 路径>", time_ms: 0${targetDirArg} }\` 与 \`time_ms: ${Math.round(atMs)}\` 分别截图核对姿态衔接、裁切与穿帮；如准备交付 UrhoX 游戏运行，请走 \`export_urhox_sprite\`。`,
+    '',
+    '## 三、我想改成的效果（请补充）',
+    '- （在这里写下希望在这一帧调整的幅度、节奏或缓动感觉）',
+  ];
   return lines.join('\n');
 }
 

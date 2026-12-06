@@ -95,6 +95,20 @@ import { createCardFeedback } from './cardFeedback.js';
 import { bindEditorInput, hideTooltip, showTooltipFor } from './editorInput.js';
 import { applyDockEdge, setShortcutsOpen, setTool, updateToolIndicator } from './toolbar.js';
 import { setInspectorOpen } from './inspector.js';
+import {
+  bindWorkbenchShell,
+  onWorkbenchLayoutChange,
+  registerWorkbenchDockModule,
+  setWorkbenchInspectorBridge,
+  syncWorkbenchShell,
+} from './workbenchShell.js';
+import { createSpecUndoCommitter, createSvgTimelineDockModule } from './timelineDock.js';
+import { getQaState } from './controlsRuntime.js';
+import { markLayoutEdited, queueSave } from './canvasPersistence.js';
+import { pushUndoSnapshot, registerSpecUndoCommitter } from './canvasSelection.js';
+import { timelinePlayers } from './editorState.js';
+import { renderInspector } from './inspector.js';
+import { renderArtboards } from './artboardView.js';
 import { setCanvasMenuOpen } from './canvasMenu.js';
 import { positionSelectionBar, redo, toggleLockSelected, undo } from './canvasSelection.js';
 import { clientToWorld, fitAllNodes, focusNodeAt, updateView, zoomBy } from './camera.js';
@@ -691,6 +705,50 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
     globalMotionBtn.setAttribute('aria-checked', String(state.globalMotion));
     reconcileArtboardLod();
     syncAnimationSelection();
+  });
+
+  setWorkbenchInspectorBridge((open) => setInspectorOpen(open));
+  registerSpecUndoCommitter(
+    createSpecUndoCommitter(() => {
+      renderArtboards();
+      reconcileArtboardLod();
+      syncWorkbenchShell();
+      renderInspector();
+    })
+  );
+  registerWorkbenchDockModule(
+    createSvgTimelineDockModule({
+      onCoverSave: (node, time) => {
+        const canvasId = state.doc?.id;
+        const current = state.doc?.nodes.find((entry) => entry.id === node.id);
+        const player = timelinePlayers.get(node.id);
+        if (!current || current.locked || (current.coverTimeMs ?? null) === time) return;
+        pushUndoSnapshot();
+        markLayoutEdited();
+        current.coverTimeMs = time;
+        player?.setCoverTime(time);
+        void queueSave().then((saved) => {
+          if (saved && state.doc?.id === canvasId) {
+            showToast(time === null ? '已恢复自动封面' : '已设为画板封面');
+          }
+        });
+      },
+      onSpecMutated: () => {
+        renderArtboards();
+        reconcileArtboardLod();
+        renderInspector();
+      },
+      onSelectLayerInInspector: (nodeId, origId) => {
+        const qa = getQaState(nodeId);
+        qa.selectedLayerOrigId = origId;
+        qa.selectedLayerPath = null;
+      },
+    })
+  );
+  bindWorkbenchShell();
+  onWorkbenchLayoutChange(() => {
+    updateView();
+    renderInspector();
   });
 
   initCanvasSettings();

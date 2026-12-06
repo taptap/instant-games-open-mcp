@@ -97,7 +97,7 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 - `svg lock --standalone --canvas-id ID --node-id ID` 锁定画板，加 `--unlock` 解锁。修改或删除锁定画板时，`--force` 允许本次操作。`--expected-revision N` 可保护协同写入。
 - `svg inspect --standalone --canvas-id ID --node-id ID --json` 显示 `upstreamEdges`、`downstreamEdges`、对端对象及 `deliveryReadiness`。读取分区时用 `--frame-id ID`，读取相交区域时用 `--region "x,y,width,height"`。可同时使用两个过滤条件。分页先返回画板，再返回其他元素，每页默认 100 项，支持 `--limit 1..100`。下一页保留相同过滤条件并传 `--cursor`。收到 `STALE_CURSOR` 后从第一页重查。
 
-`svg patch-layer` 根据 `--layer-id` 定位源 SVG 的一个元素。`--label=""` 或 `--transform=""` 清除属性，`--pivot "X Y"` 设置枢轴，`--clear-pivot` 清除枢轴，`--display` 接受 `none`、`inline`、`clear`。`--replace-file PATH` 读取一个完整 SVG 元素并保留原 ID。返回的 `undoPath` 指向该画板最近一次局部修改前的完整 SVG。
+`svg patch-layer` 根据 `--layer-id` 定位源 SVG 的一个元素。`--label=""` 或 `--transform=""` 清除属性，`--pivot "X Y"` 设置枢轴，`--clear-pivot` 清除枢轴，`--display` 接受 `none`、`inline`、`clear`。`--replace-file PATH` 读取一个完整 SVG 元素并保留原 ID。该参数用于子图层，替换根 SVG 请走整板更新或返修流程。返回的 `undoPath` 指向该画板最近一次局部修改前的完整 SVG。
 
 ### 2.2 校验档位与序列帧
 
@@ -386,19 +386,27 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 V2 保持 `SvgAssetSpec.schema: 1` 并通过能力位 `timelineTracksV1` 公告支持，兼容全部既有标准 SVG 与原生 CSS/SMIL 画板。
 
 ### 8.1 0→1 自由创稿与皮骨分离工作流
+
 - **0→1 首稿零束缚**：首次照参考图只生成标准 SVG，不强制预拆骨骼或写轨道；画板验收通过后可独立于整板锁定（`node.locked`）冻结底稿（`node.baseFrozenHash`），在卡片顶眉显示「底稿已冻结」（源字节变化时提示「底稿有新版本」），右侧「验收」支持无闪烁切换「底稿 / 动效」。
+- **1→N 动效与局部迭代**。读取 `inspect` 和 `workflowHint`，改动效只传保留原字段的完整 `spec`（编辑 `timeline.tracks` 或 `controls`，省略 `svg_content` / `file_path`），改局部外观用 `patch_layer`。透视、风格或拓扑大改用带 `link_from` 的占位创建对照稿。
 - **6 分量 2D 仿射几何与微创事务**：
   - `inspect` 支持 `include_geometry` / `layer_ids` / `neighbors` / `max_depth`，返回精确 6 分量 `localToParent/parentToRoot/localToRoot`、`bboxLocal/bboxRoot`、`pivotLocal/pivotRoot` 与邻层锚点；
   - `set_pivots`（CLI `svg set-pivots` / HTTP `POST /layers/set-pivots`）批量写入 `local`/`root` 空间 `data-pivot`；
   - `reparent_layer`（CLI `svg reparent-layer` / HTTP `POST /layers/reparent`）支持 `dryRun` 预演、默认静止姿态矩阵补偿 $A' = P_{\text{new}}^{-1} P_{\text{old}} A$，对不可逆/近似矩阵、环嵌套、跨 `<defs>/mask/clip` 或未授权破坏遮挡序返回 `REPARENT_UNSAFE`；
   - 所有微创写入共用画布锁 + `expectedRevision` + `baseContentHash` 校验与可验证撤销记录，且保留进行中的 `repairTask` 与 `reviewRound`。
 
+冻结操作使用 MCP `action="push"`、`node_id` 和 `freeze_base: true`，或 HTTP `PUT /canvases/:id/artboards/:nodeId` 的 `{ "freezeBase": true }`。CLI 为 `svg update SCOPE --canvas-id ID --node-id NODE --freeze-base=true --json`，解冻用 `--unfreeze-base=true`，MCP/HTTP 布尔值用 `false`。冻结写入画板当前内容哈希。已冻结画板的整份 SVG 字节变化会返回 `409 BASE_FROZEN`（含 `baseFrozenHash`、`contentHash`、`recommendedActions`、`hint`）；相同字节及 Spec、标题等更新正常放行，`force` 仅处理画板锁。若用户明确同意覆盖，则在返修完成请求中传 MCP `allow_frozen_base_overwrite: true`、CLI `--allow-frozen-base-overwrite=true` 或 HTTP `allowFrozenBaseOverwrite: true`。修改冻结状态与正文的同一请求仍按修改前的冻结状态校验。
+
+微创工具保留原冻结哈希，回执 `baseFrozenDrift` 表示当前源 SVG 是否偏离该哈希。漂移时先渲染静止与运动极限帧，用户确认后用 `freeze_base: true` 同步底稿。MCP 和 CLI 的单板检视、占位、提交、返修及微创回执返回 `workflowHint`，含 `stage`（`reserved`、`foundation`、`frozen`、`drifted`、`animated`）、`summary`、`recommendedActions`、`nextCommands`（各项含当前画布作用域下的 `mcp.tool` / `mcp.arguments`、`cli.args`，以及适用的 `requires` 参数说明）。独立画布需先确认绑定的项目目标才能交付 UrhoX。
+
 ### 8.2 五通道声明式轨道与统一采样
+
 - `timeline.tracks` 覆盖 5 大类（`transform.pose`、`appearance.visibility/opacity/frameSwap`、`trimPath.strokeProgress`、`paint.fill/stroke/glowIntensity`、`clipMask.clipPath/mask/affineClip`），由零 DOM 共享采样器 `trackSampler.ts`（含 De Casteljau 片段裁切）驱动前端热层（`NativeTimelinePlayer` Pose Sink + 预解析句柄）、无头 CDP 渲染（`render.ts`）与 SVG Baker；
 - 首批 AI 动效提示优先刚性姿态 + 显隐/透明度（建议单板 ≤6 个动层、2–4 键/段），同一元素同物理属性与既有 CSS/SMIL 冲突时显式报 `TRACK_PROPERTY_CONFLICT`；
 - 空闲、暂停、隐藏页及真实视口外热卡零新增采样，枢轴与骨骼父子连线 QA Overlay 默认关闭且零子 DOM。
 
 ### 8.3 三档导出与 UrhoX 优先交付
+
 - **UrhoX `UI.Sprite` 多动画精灵表**（CLI `svg export-urhox-sprite` / MCP `export_urhox_sprite` / HTTP `POST /export-urhox-sprite`）：直接复用无头透明 PNG 帧缓冲（不裁剪 `--strip` 验收图），按半开区间 `[start, end)` 与累计取整毫秒 `duration` 打包 `spritesheet.{json,png}`（多片段含 `sprite.json`），经 staging 原子发布并调用官方 `generate_resource_meta` 补齐 `.meta`（覆盖时保留已有合法 UUID）；
 - **标准单文件动画 SVG（Web CSS 烘焙）**（CLI `svg bake` / MCP `bake` / HTTP `POST /bake`，`profile: "web-css"`）：生成零 `<script>` 纯标准 CSS `@keyframes` 单文件 `.svg`，内联 `baked.compiledTrackIds` 防止重开双重动画；
 - **UrhoX 静态矢量预检（`profile: "urhox-svg"`）**：保守核对 UrhoX `UI.Svg` 边界（不支持浏览器 CSS 动画、`filter`/`mask`），命中不支持特性时诚实诊断并引导切换 `UI.Sprite` 精灵表；

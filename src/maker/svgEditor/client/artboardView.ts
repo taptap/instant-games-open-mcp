@@ -38,6 +38,7 @@ import { NativeTimelinePlayer } from './timelinePlayer.js';
 import { createTrackRuntimeAdapter } from './trackRuntime.js';
 import { findSvgPathByOrigId, syncSelectedLayerHighlight } from './layers.js';
 import { renderInspector, setInspectorOpen } from './inspector.js';
+import { syncWorkbenchShell } from './workbenchShell.js';
 import { getVisualZIndex, pushUndoSnapshot } from './canvasSelection.js';
 import { queueSave, syncSummaryFromDoc } from './canvasPersistence.js';
 import { renderAll } from './editorView.js';
@@ -613,7 +614,10 @@ async function mountInlineSvg(
       if (path) qa.selectedLayerPath = path;
     }
     syncSelectedLayerHighlight(node);
-    if (state.selectedId === node.id && !inspectorPanel.hidden) renderInspector();
+    if (state.selectedId === node.id) {
+      syncWorkbenchShell();
+      if (!inspectorPanel.hidden) renderInspector();
+    }
     finish?.();
   } catch {
     finish?.('failed');
@@ -875,6 +879,10 @@ export function renderArtboards() {
 
       const head = document.createElement('div');
       head.className = 'artboard-head';
+      const headLeft = document.createElement('div');
+      headLeft.className = 'artboard-head-left';
+      const headRight = document.createElement('div');
+      headRight.className = 'artboard-head-right';
       const lockBadge = document.createElement('span');
       lockBadge.className = 'artboard-lock-badge';
       lockBadge.title = '已锁定（Shift+L 解锁）';
@@ -896,7 +904,9 @@ export function renderArtboards() {
       reviewDot.className = 'artboard-review-dot';
       reviewDot.hidden = true;
       reviewDot.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-      head.append(lockBadge, titleEl, frozenBadge, reviewDot, metaEl, kindEl, qaDot);
+      headLeft.append(lockBadge, titleEl, metaEl);
+      headRight.append(frozenBadge, kindEl, reviewDot, qaDot);
+      head.append(headLeft, headRight);
 
       const frame = document.createElement('div');
       frame.className = 'artboard-frame';
@@ -947,7 +957,7 @@ export function renderArtboards() {
         const stale = Boolean(node.contentHash && node.baseFrozenHash !== node.contentHash);
         frozenBadge.hidden = false;
         frozenBadge.dataset.state = stale ? 'stale' : 'frozen';
-        frozenBadge.textContent = stale ? '底稿有新版本' : '底稿已冻结';
+        frozenBadge.textContent = stale ? '新底稿' : '已冻结';
         frozenBadge.title = stale
           ? '源 SVG 字节已变化，可在右侧「验收」对照或同步轨道底稿'
           : '皮骨分离模式：底稿已冻结，可独立编辑轨道而不改动原画';

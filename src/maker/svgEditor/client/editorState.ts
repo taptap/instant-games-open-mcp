@@ -88,6 +88,8 @@ export interface TrackRuntimeAdapter {
   applyAt(timeMs: number): void;
   invalidateCache(): void;
   restoreBase(): void;
+  setTrackMuteSolo?(muted: ReadonlySet<string>, soloTrackId: string | null): void;
+  getTrackMuteSolo?(): { muted: ReadonlySet<string>; soloTrackId: string | null };
   dispose(): void;
 }
 
@@ -194,6 +196,14 @@ export type HistorySnapshot =
       nodeId: string;
       beforeAssembly: SvgAssemblyConfig;
       afterAssembly: SvgAssemblyConfig;
+    }
+  | {
+      kind: 'artboard-spec';
+      canvasId: string;
+      seq?: number;
+      nodeId: string;
+      beforeSpec?: SvgAssetSpec;
+      afterSpec?: SvgAssetSpec;
     };
 
 export const undoStack: HistorySnapshot[] = [];

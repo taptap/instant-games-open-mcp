@@ -279,6 +279,24 @@ export const tooltipEl = canvas.querySelector<HTMLElement>('#canvas-tooltip')!;
 
 export const globalMotionBtn = canvas.querySelector<HTMLButtonElement>('#global-motion-btn')!;
 
+export const studioModeCanvasBtn = canvas.querySelector<HTMLButtonElement>('#studio-mode-canvas');
+
+export const studioModeWorkbenchBtn =
+  canvas.querySelector<HTMLButtonElement>('#studio-mode-workbench');
+
+export const workbenchDockToggleBtn =
+  canvas.querySelector<HTMLButtonElement>('#workbench-dock-toggle');
+
+export const workbenchDock = canvas.querySelector<HTMLElement>('#workbench-dock');
+
+export const workbenchDockResize = canvas.querySelector<HTMLElement>('#workbench-dock-resize');
+
+export const workbenchDockBody = canvas.querySelector<HTMLElement>('#workbench-dock-body');
+
+export const statusBoardMeta = canvas.querySelector<HTMLElement>('#status-board-meta');
+
+export const statusTimelineBtn = canvas.querySelector<HTMLButtonElement>('#status-timeline-btn');
+
 const UI_ICON_PATHS = {
   ...selectionIcons,
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',

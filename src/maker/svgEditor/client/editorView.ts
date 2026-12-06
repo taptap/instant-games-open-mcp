@@ -19,6 +19,7 @@ import { renderWires } from './wires.js';
 import { renderMinimap } from './navigation.js';
 import { beginCanvasPerformance } from './performanceMetrics.js';
 import { renderReviewQueue, syncReviewPopover } from './reviewWorkflow.js';
+import { getWorkspaceMode, syncWorkbenchShell } from './workbenchShell.js';
 
 export function syncSelectionDom() {
   syncPrimarySelectedId();
@@ -29,8 +30,9 @@ export function syncSelectionDom() {
   for (const el of Array.from(world.querySelectorAll<HTMLElement>('.canvas-item'))) {
     el.dataset.selected = String(selectedIds.has(el.dataset.itemId || ''));
   }
-  // Auto-open detail inspector when selecting an artboard or sandbox stage (unless user explicitly closed it!)
+  // Auto-open detail inspector in Studio mode when selecting an artboard or sandbox stage (unless user explicitly closed it!)
   if (
+    getWorkspaceMode() === 'studio' &&
     selectedIds.size > 0 &&
     !state.inspectorManuallyClosed &&
     inspectorPanel.hidden &&
@@ -38,6 +40,7 @@ export function syncSelectionDom() {
   ) {
     setInspectorOpen(true, state.activeTab === 'boards' ? 'qa' : state.activeTab);
   }
+  syncWorkbenchShell();
   reconcileArtboardLod();
   renderWires();
   renderGroupOutlines();
@@ -57,6 +60,7 @@ export function renderAll() {
   renderCanvasItems();
   renderWires();
   renderGroupOutlines();
+  syncWorkbenchShell();
   renderInspector();
   renderReviewQueue();
   syncReviewPopover();

@@ -583,6 +583,7 @@ async function dispatchSvgEditorRoute(options: {
       writeJson(response, 200, {
         canvas: result.document,
         node: result.node,
+        baseFrozenDrift: result.baseFrozenDrift,
         undoPath: result.undoPath,
         undoRecordPath: result.undoRecordPath,
         ...(result.geometry ? { geometry: result.geometry } : {}),
@@ -618,6 +619,10 @@ async function dispatchSvgEditorRoute(options: {
         title: typeof body.title === 'string' ? body.title : undefined,
         locked: body.locked as boolean | undefined,
         force: body.force === true,
+        baseFrozenHash: body.baseFrozenHash as string | null | undefined,
+        freezeBase: body.freezeBase as boolean | undefined,
+        allowFrozenBaseOverwrite: body.allowFrozenBaseOverwrite as boolean | undefined,
+        coverTimeMs: body.coverTimeMs as number | null | undefined,
         generation,
         ...(!phase
           ? { reviewId, summary: typeof body.summary === 'string' ? body.summary : undefined }

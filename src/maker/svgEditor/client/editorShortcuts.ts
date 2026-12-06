@@ -73,6 +73,7 @@ import {
 import { setCanvasMenuOpen } from './canvasMenu.js';
 import { applyNodeQaVisuals, getQaState } from './controlsRuntime.js';
 import { renderInspector, setInspectorOpen } from './inspector.js';
+import { toggleWorkbenchDock } from './workbenchShell.js';
 import {
   closeRegionOverview,
   closeSearchPalette,
@@ -412,7 +413,10 @@ export function bindEditorShortcuts() {
         void quickStampArtboard(node.id, 'revise');
       }
     } else if (key === 'r') setTool('rectangle');
-    else if (key === 't') setTool('text');
+    else if (key === 't' && event.shiftKey) {
+      event.preventDefault();
+      if (toggleWorkbenchDock()) renderInspector();
+    } else if (key === 't') setTool('text');
     else if (key === 's') setTool('note');
     else if (key === 'p') setTool('pen');
     else if (key === 'a') setTool('arrow');
