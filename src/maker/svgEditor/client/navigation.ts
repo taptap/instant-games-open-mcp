@@ -592,17 +592,32 @@ export function renderMinimap() {
 
   const boxes = getAllBoxes();
   const vp = getViewportWorldRect(0);
-  const allRects: SvgWorldRect[] = [...boxes, ...(vp ? [vp] : [])];
-  if (allRects.length === 0) {
+  if (boxes.length === 0 && !vp) {
     lastMinimapTf = null;
     return;
   }
 
   const pad = 80;
-  const minX = Math.min(...allRects.map((r) => r.x)) - pad;
-  const minY = Math.min(...allRects.map((r) => r.y)) - pad;
-  const maxX = Math.max(...allRects.map((r) => r.x + r.width)) + pad;
-  const maxY = Math.max(...allRects.map((r) => r.y + r.height)) + pad;
+  let rawMinX = Infinity;
+  let rawMinY = Infinity;
+  let rawMaxX = -Infinity;
+  let rawMaxY = -Infinity;
+  for (const r of boxes) {
+    if (r.x < rawMinX) rawMinX = r.x;
+    if (r.y < rawMinY) rawMinY = r.y;
+    if (r.x + r.width > rawMaxX) rawMaxX = r.x + r.width;
+    if (r.y + r.height > rawMaxY) rawMaxY = r.y + r.height;
+  }
+  if (vp) {
+    if (vp.x < rawMinX) rawMinX = vp.x;
+    if (vp.y < rawMinY) rawMinY = vp.y;
+    if (vp.x + vp.width > rawMaxX) rawMaxX = vp.x + vp.width;
+    if (vp.y + vp.height > rawMaxY) rawMaxY = vp.y + vp.height;
+  }
+  const minX = rawMinX - pad;
+  const minY = rawMinY - pad;
+  const maxX = rawMaxX + pad;
+  const maxY = rawMaxY + pad;
   const spanW = Math.max(200, maxX - minX);
   const spanH = Math.max(150, maxY - minY);
   const scale = Math.min((cssW - 12) / spanW, (cssH - 12) / spanH);

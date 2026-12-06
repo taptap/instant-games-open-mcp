@@ -10,11 +10,12 @@ import {
   getScopedOrigId,
   isSvgNamespaceElement,
   queryByOrigId,
+  refreshPivotBoneOverlay,
   resetRuntimeLayerVisibility,
   svgLocalName,
 } from './controlsRuntime.js';
 import { flipLayerVisibility, isLayerHiddenState } from './controlState.js';
-import { inlineCache, rawSvgCache, state, undoStack } from './editorState.js';
+import { inlineCache, rawSvgCache, runtimes, state, undoStack } from './editorState.js';
 import { apiJson, setStatus, showToast } from './api.js';
 import {
   mergeServerCanvasResponse,
@@ -148,6 +149,10 @@ export function syncSelectedLayerHighlight(node: SvgArtboardNode) {
     (st.selectedLayerOrigId ? queryByOrigId(svg, st.selectedLayerOrigId) : null);
   if (target) {
     target.setAttribute('data-layer-selected', 'true');
+  }
+  if (st.showOverlay) {
+    const runtime = runtimes.get(node.id);
+    if (runtime) refreshPivotBoneOverlay(runtime, node, st);
   }
   scheduleSelectionSave();
 }
@@ -613,13 +618,21 @@ export function renderLayersTab(node: SvgArtboardNode) {
   const pane = document.createElement('div');
   pane.className = 'layer-pane';
 
-  // Assembly notice if editing a composed assembly
-  if (node.assembly) {
+  const isAssembly = Boolean(node.assembly);
+  // Assembly notice if inspecting a composed assembly (source SVG is derived, read-only here)
+  if (isAssembly) {
     const note = document.createElement('div');
-    note.className = 'qa-issue';
-    note.dataset.level = 'warn';
-    note.textContent =
-      '当前为组合装配画板：调整部件位置/分组请用「验收 → 组合装配」，或直接在此编辑当前合成 SVG 结构。';
+    note.className = 'layers-assembly-readonly-banner';
+    const noteText = document.createElement('span');
+    noteText.textContent = '组合装配画板 · 此处仅支持图层检视与临时显隐，修改结构请前往组合编辑。';
+    const jumpBtn = document.createElement('button');
+    jumpBtn.type = 'button';
+    jumpBtn.className = 'action-btn compact';
+    jumpBtn.textContent = '前往组合配置';
+    jumpBtn.addEventListener('click', () => {
+      setInspectorOpen(true, 'qa');
+    });
+    note.append(noteText, jumpBtn);
     pane.append(note);
   }
 
@@ -647,14 +660,30 @@ export function renderLayersTab(node: SvgArtboardNode) {
   searchInput.placeholder = '搜索图层名称、标签或 #id…';
   searchInput.value = st.layerFilter;
   searchInput.setAttribute('aria-label', '过滤图层');
-  searchInput.addEventListener('input', () => {
+  let searchComposing = false;
+  const applySearchFilter = () => {
+    const selStart = searchInput.selectionStart ?? searchInput.value.length;
+    const selEnd = searchInput.selectionEnd ?? selStart;
     st.layerFilter = searchInput.value;
     renderInspector();
     const refreshed = inspectorBody.querySelector<HTMLInputElement>('.layer-search-input');
     if (refreshed) {
       refreshed.focus();
-      refreshed.setSelectionRange(refreshed.value.length, refreshed.value.length);
+      const clampedStart = Math.min(selStart, refreshed.value.length);
+      const clampedEnd = Math.min(selEnd, refreshed.value.length);
+      refreshed.setSelectionRange(clampedStart, clampedEnd);
     }
+  };
+  searchInput.addEventListener('compositionstart', () => {
+    searchComposing = true;
+  });
+  searchInput.addEventListener('compositionend', () => {
+    searchComposing = false;
+    applySearchFilter();
+  });
+  searchInput.addEventListener('input', () => {
+    if (searchComposing) return;
+    applySearchFilter();
   });
   pane.append(searchInput);
 
@@ -696,7 +725,7 @@ export function renderLayersTab(node: SvgArtboardNode) {
   newGroupBtn.className = 'action-btn compact';
   newGroupBtn.textContent = '+ 新建组';
   newGroupBtn.dataset.tooltip = '在当前选中位置新建 <g> 分组';
-  newGroupBtn.disabled = Boolean(node.locked || domOutOfSync);
+  newGroupBtn.disabled = Boolean(node.locked || domOutOfSync || isAssembly);
   newGroupBtn.addEventListener('click', () => {
     if (domOutOfSync) {
       showToast('图层正在同步最新 SVG，请稍候重试');
@@ -986,7 +1015,7 @@ export function renderLayersTab(node: SvgArtboardNode) {
       const row = document.createElement('div');
       row.className = 'layer-node';
       row.setAttribute('role', 'treeitem');
-      row.draggable = true;
+      row.draggable = !isAssembly && !node.locked;
       row.dataset.layerPath = entry.path;
       row.dataset.kind = entry.isGroup ? 'group' : 'shape';
       row.dataset.selected = String(isSelected);
@@ -1200,7 +1229,8 @@ export function renderLayersTab(node: SvgArtboardNode) {
         renderInspector();
       });
 
-      rightCol.append(miniOps, soloBtn, eyeBtn);
+      if (!isAssembly) rightCol.append(miniOps);
+      rightCol.append(soloBtn, eyeBtn);
 
       row.addEventListener('pointerenter', () => {
         entry.el.setAttribute('data-qa-highlight', 'true');
@@ -2009,12 +2039,14 @@ export function renderLayersTab(node: SvgArtboardNode) {
     stGrp.append(bmGrid);
 
     card.append(stGrp);
-    if (node.locked || domOutOfSync) {
+    if (node.locked || domOutOfSync || isAssembly) {
       const lockNotice = document.createElement('div');
       lockNotice.className = 'qa-hint';
-      lockNotice.textContent = node.locked
-        ? '画板已锁定 · 按 Shift+L 解锁后可修改图层属性'
-        : '图层正在同步最新 SVG，请稍候再编辑';
+      lockNotice.textContent = isAssembly
+        ? '组合画板源文件只读 · 请在「验收 → 组合装配」或源部件中修改'
+        : node.locked
+          ? '画板已锁定 · 按 Shift+L 解锁后可修改图层属性'
+          : '图层正在同步最新 SVG，请稍候再编辑';
       card.prepend(lockNotice);
       for (const ctrl of Array.from(
         card.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(

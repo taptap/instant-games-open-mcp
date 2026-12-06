@@ -7,9 +7,17 @@ import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 // @ts-expect-error pngjs does not ship declarations.
 import pngjs from 'pngjs';
+import { evaluateAutoPulseNormalized, resolveSliderNormalizedValue } from './controlEval.js';
 import type { SvgAssetSpec, SvgControlSpec } from './controls.js';
 import { SvgStoreError, type SvgArtboardNode } from './model.js';
 import { inspectSvgContent, sanitizeAndScopeSvg, type ParsedSvgInfo } from './svgInfo.js';
+import {
+  compileTimelineTracks,
+  formatTrackDeltaTransform,
+  sampleCompiledTracks,
+  validateTracksAgainstSvg,
+} from './trackSampler.js';
+import type { TrackSampleResult } from './tracksContract.js';
 import { declaredMotionDuration, nativeMotionDuration } from './animationDuration.js';
 
 type ControlValue = string | number | boolean;
@@ -144,38 +152,65 @@ function controlSettings(
   return { values, applied };
 }
 
-interface FrameOptions {
+interface CaptureOptions {
   svg: string;
   width: number;
   height: number;
-  timeMs: number;
-  coverFraction?: number;
   coverDuration?: number;
   background: Background;
   controls: SvgControlSpec[];
   values: ControlValues;
 }
 
+interface FrameOptions {
+  timeMs: number;
+  coverFraction?: number;
+  trackSample?: TrackSampleResult;
+  trackTransforms?: Record<string, string>;
+}
+
 // This function runs in the isolated browser target. Keep it self-contained.
-async function prepareFrame(
-  options: FrameOptions,
-  nativeDuration: typeof nativeMotionDuration
-): Promise<void> {
+function prepareFrame(
+  captureOptions: CaptureOptions,
+  nativeDuration: typeof nativeMotionDuration,
+  autoPulse: typeof evaluateAutoPulseNormalized,
+  normalizedSlider: typeof resolveSliderNormalizedValue
+) {
   const ns = 'http://www.w3.org/2000/svg';
-  const markup = options.svg.replace(/<svg\b[^>]*>/i, (open) =>
+  const markup = captureOptions.svg.replace(/<svg\b[^>]*>/i, (open) =>
     /\sxmlns\s*=/.test(open) ? open : open.replace('<svg', '<svg xmlns="' + ns + '"')
   );
   const svgDoc = new DOMParser().parseFromString(markup, 'image/svg+xml');
   if (svgDoc.documentElement.localName !== 'svg') throw new Error('SVG XML 无效。');
   const svg = document.importNode(svgDoc.documentElement, true) as unknown as SVGSVGElement;
   document.body.replaceChildren(svg);
-  if (options.coverFraction !== undefined) {
-    const animations = svg.getAnimations({ subtree: true });
-    const duration = options.coverDuration || nativeDuration(svg, animations) || 1000;
-    options.timeMs = duration * options.coverFraction;
-  }
+  const attributes = [
+    'transform',
+    'opacity',
+    'fill',
+    'stroke',
+    'filter',
+    'clip-path',
+    'mask',
+    'd',
+    'style',
+    'data-source-hidden',
+    'pathLength',
+  ];
+  const baseline = new Map<SVGElement, (string | null)[]>();
+  const snapshot = (el: SVGElement) => attributes.map((name) => el.getAttribute(name));
+  const changed = new Set<SVGElement>();
+  const generated: SVGElement[] = [];
+  const remember = (el: SVGElement) => {
+    if (!baseline.has(el)) baseline.set(el, snapshot(el));
+    changed.add(el);
+  };
   const byId = new Map<string, SVGElement>();
-  for (const el of [svg, ...Array.from(svg.querySelectorAll<SVGElement>('[data-orig-id]'))]) {
+  for (const el of [
+    svg,
+    ...Array.from(svg.querySelectorAll<SVGElement>('[data-orig-id], path[data-seal]')),
+  ]) {
+    baseline.set(el, snapshot(el));
     const id = el.getAttribute('data-orig-id');
     if (id && !byId.has(id)) byId.set(id, el);
   }
@@ -196,7 +231,7 @@ async function prepareFrame(
     }
     return null;
   };
-  const resolveTarget = (id: string): SVGElement | null => {
+  const findTarget = (id: string): SVGElement | null => {
     if (!id) return null;
     if (id.includes('::')) {
       const parts = id.split('::');
@@ -224,10 +259,18 @@ async function prepareFrame(
     }
     return byId.get(id) ?? null;
   };
+  const resolvedTargets = new Map<string, SVGElement | null>();
+  const resolveTarget = (id: string): SVGElement | null => {
+    if (!resolvedTargets.has(id)) resolvedTargets.set(id, findTarget(id));
+    return resolvedTargets.get(id) ?? null;
+  };
 
   const show = (id: string, visible: boolean) => {
     const el = resolveTarget(id);
-    if (el) el.style.display = visible ? 'inline' : 'none';
+    if (el) {
+      remember(el);
+      el.style.display = visible ? 'inline' : 'none';
+    }
   };
   const pair = (text: string | null, fallback: [number, number] = [0, 0]): [number, number] => {
     const value = text
@@ -237,18 +280,19 @@ async function prepareFrame(
     return value?.length === 2 && value.every(Number.isFinite) ? [value[0], value[1]] : fallback;
   };
   const appendTransform = (element: SVGElement, transform: string) => {
-    if (transform)
+    if (transform) {
+      remember(element);
       element.setAttribute(
         'transform',
         ((element.getAttribute('transform') ?? '') + ' ' + transform).trim()
       );
+    }
   };
   const selectOption = (control: SvgControlSpec | undefined) =>
     control?.type === 'select'
-      ? control.options.find((opt) => opt.value === options.values[control.id])
+      ? control.options.find((opt) => opt.value === captureOptions.values[control.id])
       : undefined;
-  const controls = new Map(options.controls.map((control) => [control.id, control]));
-  const pulseValues = new Map<string, number>();
+  const controls = new Map(captureOptions.controls.map((control) => [control.id, control]));
   const findMatches = (selector: string): SVGElement[] => {
     const originalIdSelector = selector.replace(
       /#([a-zA-Z0-9_-]+)/g,
@@ -257,244 +301,322 @@ async function prepareFrame(
     return Array.from(svg.querySelectorAll<SVGElement>(originalIdSelector));
   };
 
-  for (const control of options.controls) {
-    if (control.type === 'select') {
-      const active = selectOption(control);
-      const managed = new Set([
-        ...(control.managedIds ?? []),
-        ...control.options.flatMap((option) => [
-          ...(option.showIds ?? []),
-          ...(option.hideIds ?? []),
-        ]),
-      ]);
-      for (const id of managed) show(id, false);
-      for (const id of active?.showIds ?? []) show(id, true);
-      for (const id of active?.hideIds ?? []) show(id, false);
-      continue;
+  let coverDuration = captureOptions.coverDuration;
+  return async (frame: FrameOptions): Promise<number> => {
+    for (const el of generated.splice(0)) el.remove();
+    for (const el of changed) {
+      const values = baseline.get(el)!;
+      attributes.forEach((name, index) => {
+        const value = values[index];
+        if (el.getAttribute(name) === value) return;
+        if (value === null) el.removeAttribute(name);
+        else el.setAttribute(name, value);
+      });
     }
-    if (options.values[control.id] !== true) continue;
-    for (const binding of control.bindings ?? []) {
-      if (binding.kind !== 'auto-pulse') continue;
-      const slider = controls.get(binding.targetControlId);
-      if (slider?.type !== 'slider') continue;
-      const elapsed = (options.timeMs / 1000) % (binding.intervalSec ?? 3.4);
-      const remaining = 1 - elapsed / (binding.pulseSec ?? 0.28);
-      if (remaining > 0)
-        pulseValues.set(
-          slider.id,
-          slider.min + (slider.max - slider.min) * Math.sin(Math.PI * remaining)
-        );
+    changed.clear();
+    const options = { ...captureOptions, ...frame };
+    if (frame.coverFraction !== undefined) {
+      coverDuration ||= nativeDuration(svg, svg.getAnimations({ subtree: true })) || 1000;
+      options.timeMs = coverDuration * frame.coverFraction;
     }
-  }
-
-  svg.style.display = 'block';
-  svg.style.width = options.width + 'px';
-  svg.style.height = options.height + 'px';
-  document.body.style.margin = '0';
-  document.body.style.overflow = 'hidden';
-  const backgrounds = {
-    transparent: 'transparent',
-    light: '#fafafa',
-    dark: '#19191f',
-    checker: 'conic-gradient(#dcdce4 25%, #f7f7fa 0 50%, #dcdce4 0 75%, #f7f7fa 0) 0 0 / 24px 24px',
-  };
-  document.documentElement.style.background = backgrounds[options.background];
-
-  for (const control of options.controls) {
-    if (control.type === 'select') continue;
-    const value = options.values[control.id];
-    const active = value === true;
-    if (control.type === 'action' && !active) continue;
-    const t =
-      control.type === 'slider'
-        ? (Math.max(Number(value), pulseValues.get(control.id) ?? control.min) - control.min) /
-          (control.max - control.min)
-        : Number(active);
-    const lerp = (range: [number, number] | undefined, fallback: number) =>
-      range ? range[0] + (range[1] - range[0]) * t : fallback;
-    for (const binding of control.bindings ?? []) {
-      if (binding.kind === 'visibility') {
-        for (const id of binding.targetIds) show(id, Boolean(t) !== (binding.mode === 'hide'));
-      } else if (binding.kind === 'transform') {
-        for (const id of binding.targetIds) {
-          const el = resolveTarget(id);
-          if (!el) continue;
-          const [px, py] = binding.pivot ?? pair(el.getAttribute('data-pivot'));
-          const x = lerp(binding.translateX, 0),
-            y = lerp(binding.translateY, 0),
-            angle = lerp(binding.rotate, 0);
-          const sx = lerp(binding.scaleX, 1),
-            sy = lerp(binding.scaleY, 1);
-          const ops: string[] = [];
-          if (x || y) ops.push('translate(' + x + ' ' + y + ')');
-          if (angle) ops.push('rotate(' + angle + ' ' + px + ' ' + py + ')');
-          if (sx !== 1 || sy !== 1)
-            ops.push(
-              'translate(' +
-                px +
-                ' ' +
-                py +
-                ') scale(' +
-                sx +
-                ' ' +
-                sy +
-                ') translate(' +
-                -px +
-                ' ' +
-                -py +
-                ')'
-            );
-          appendTransform(el, ops.join(' '));
-          if (binding.opacity)
-            el.style.opacity = String(Math.max(0, Math.min(1, lerp(binding.opacity, 1))));
-        }
-      } else if (binding.kind === 'pivot-sway' && active) {
-        findMatches(binding.targetSelector ?? '[data-pivot]').forEach((el, index) => {
-          const [x, y] = pair(el.getAttribute('data-pivot'), [NaN, NaN]);
-          if (!Number.isFinite(x)) return;
-          const angle =
-            (binding.amplitude ?? 2) *
-            (0.8 + (index % 3) * 0.35) *
-            Math.sin((options.timeMs / 1000) * (binding.speed ?? 2.4) + index * 0.85);
-          appendTransform(el, 'rotate(' + angle + ' ' + x + ' ' + y + ')');
-        });
-      } else if (binding.kind === 'affine-clip') {
-        const selected = selectOption(controls.get(binding.linkedSelectId ?? ''));
-        const posedClosed = selected?.clipClosed === true;
-        const progress = posedClosed ? 0 : t;
-        const fadeStart = binding.crossfadeStart ?? 0.76;
-        const fadeEnd = binding.crossfadeEnd ?? 0.95;
-        const fade = Math.max(
-          0,
-          Math.min(1, (progress - fadeStart) / Math.max(0.01, fadeEnd - fadeStart))
+    const pulseValues = new Map<string, number>();
+    for (const control of options.controls) {
+      if (control.type === 'select') {
+        const active = selectOption(control);
+        const managed = new Set([
+          ...(control.managedIds ?? []),
+          ...control.options.flatMap((option) => [
+            ...(option.showIds ?? []),
+            ...(option.hideIds ?? []),
+          ]),
+        ]);
+        for (const id of managed) show(id, false);
+        for (const id of active?.showIds ?? []) show(id, true);
+        for (const id of active?.hideIds ?? []) show(id, false);
+        continue;
+      }
+      if (options.values[control.id] !== true) continue;
+      for (const binding of control.bindings ?? []) {
+        if (binding.kind !== 'auto-pulse') continue;
+        const slider = controls.get(binding.targetControlId);
+        if (slider?.type !== 'slider') continue;
+        const pulse = autoPulse(
+          options.timeMs / 1000,
+          binding.intervalSec ?? 3.4,
+          binding.pulseSec ?? 0.28
         );
-        const opacity = fade * fade * (3 - 2 * fade);
-        const closedGroup = resolveTarget(binding.crossfadeTargetGroup ?? '');
-        if (closedGroup) {
-          closedGroup.style.display = posedClosed || opacity > 0 ? 'inline' : 'none';
-          for (const child of Array.from(closedGroup.children) as SVGElement[]) {
-            const id = child.getAttribute('data-orig-id') ?? '';
-            const selectedChild =
-              posedClosed &&
-              (selected?.showIds?.some((sid) => sid === id || sid.endsWith('::' + id)) ?? false);
-            const fading =
-              !posedClosed &&
-              opacity > 0 &&
-              binding.crossfadeSuffix &&
-              id.endsWith(binding.crossfadeSuffix);
-            child.style.display = selectedChild || fading ? 'inline' : 'none';
-            child.style.opacity = selectedChild ? '1' : String(opacity);
-          }
-        }
-        const defs =
-          svg.querySelector('defs') ??
-          svg.insertBefore(document.createElementNS(ns, 'defs'), svg.firstChild);
-        findMatches(binding.targetSelector ?? 'path[data-seal]').forEach((white, index) => {
-          if (white.localName !== 'path' || !white.parentElement) return;
-          const parent = white.parentElement as unknown as SVGElement;
-          const d = white.getAttribute('d') ?? '';
-          const parts = d
-            .trim()
-            .replace(/^M/i, '')
-            .replace(/Z$/i, '')
-            .split(/C/i)
-            .map((segment) =>
-              segment
-                .trim()
-                .split(/[\s,]+/)
-                .map(Number)
-            );
-          const [leftSeal, rightSeal] = pair(white.getAttribute('data-seal'), [NaN, NaN]);
-          if (
-            parts.length < 5 ||
-            parts[0].length !== 2 ||
-            parts
-              .slice(1, 5)
-              .some(
-                (segment) => segment.length !== 6 || segment.some((n) => !Number.isFinite(n))
-              ) ||
-            !Number.isFinite(leftSeal)
-          )
-            return;
-          parent.style.opacity = posedClosed ? '0' : String(1 - opacity);
-          if (posedClosed || opacity >= 1) return;
-          const [x, y] = parts[0];
-          const slope = (rightSeal - leftSeal) / (parts[2][4] - x || 1);
-          const offset = leftSeal - slope * x;
-          const upper = Math.max(0.02, (selected?.clipOpenness ?? 1) * (1 - progress));
-          const lower = 1 - 0.18 * (1 - Math.min(1, upper));
-          const move = (x: number, y: number, scale: number) =>
-            scale * y + (1 - scale) * (slope * x + offset);
-          const startY = move(x, y, upper);
-          const pathData =
-            'M ' +
-            x +
-            ' ' +
-            startY +
-            parts
-              .slice(1, 5)
-              .map(([x1, y1, x2, y2, x3, y3], i) => {
-                const scale = i < 2 ? upper : lower;
-                return (
-                  ' C ' +
-                  [
-                    x1,
-                    move(x1, y1, scale),
-                    x2,
-                    move(x2, y2, scale),
-                    x3,
-                    i === 3 ? startY : move(x3, y3, scale),
-                  ].join(' ')
-                );
-              })
-              .join('') +
-            ' Z';
-          white.setAttribute('d', pathData);
-          const originalClip = Array.from(parent.querySelectorAll('clipPath use')).some(
-            (use) => use.getAttribute('href') === '#' + white.id
-          );
-          const iris =
-            parent.querySelector<SVGElement>('g[data-orig-id*="iris"]') ??
-            (Array.from(parent.children).find((child) => child.localName === 'g') as
-              | SVGElement
-              | undefined);
-          if (!originalClip && iris) {
-            const clip = document.createElementNS(ns, 'clipPath');
-            clip.id = 'maker_snapshot_clip_' + control.id + '_' + index;
-            const shape = document.createElementNS(ns, 'path');
-            shape.setAttribute('d', pathData);
-            clip.append(shape);
-            defs.append(clip);
-            iris.setAttribute('clip-path', 'url(#' + clip.id + ')');
-          }
-          const lash = parent.querySelector<SVGElement>('path[data-orig-id*="lash" i]');
-          if (lash) {
-            const transform =
-              'matrix(1 ' +
-              slope * (1 - upper) +
-              ' 0 ' +
-              upper +
-              ' 0 ' +
-              offset * (1 - upper) +
-              ')';
-            lash.setAttribute(
-              'transform',
-              transform + ' ' + (lash.getAttribute('transform') ?? '')
-            );
-          }
-        });
+        pulseValues.set(slider.id, Math.max(pulseValues.get(slider.id) ?? 0, pulse));
       }
     }
-  }
-  svg.pauseAnimations();
-  svg.setCurrentTime(options.timeMs / 1000);
-  document.body.getBoundingClientRect();
-  for (const animation of svg.getAnimations({ subtree: true })) {
-    animation.pause();
-    animation.currentTime = options.timeMs;
-  }
-  await document.fonts.ready;
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+    remember(svg);
+    svg.style.display = 'block';
+    svg.style.width = options.width + 'px';
+    svg.style.height = options.height + 'px';
+    document.body.style.margin = '0';
+    document.body.style.overflow = 'hidden';
+    const backgrounds = {
+      transparent: 'transparent',
+      light: '#fafafa',
+      dark: '#19191f',
+      checker:
+        'conic-gradient(#dcdce4 25%, #f7f7fa 0 50%, #dcdce4 0 75%, #f7f7fa 0) 0 0 / 24px 24px',
+    };
+    document.documentElement.style.background = backgrounds[options.background];
+
+    for (const control of options.controls) {
+      if (control.type === 'select') continue;
+      const value = options.values[control.id];
+      const active = value === true;
+      if (control.type === 'action' && !active) continue;
+      const tracked = options.trackSample?.affineClipValues[control.id];
+      const t =
+        control.type === 'slider'
+          ? normalizedSlider({
+              value: Number(value),
+              min: control.min,
+              max: control.max,
+              pulseNormalized: pulseValues.get(control.id),
+              trackNormalized: tracked,
+            })
+          : Number(active);
+      const lerp = (range: [number, number] | undefined, fallback: number) =>
+        range ? range[0] + (range[1] - range[0]) * t : fallback;
+      for (const binding of control.bindings ?? []) {
+        if (binding.kind === 'visibility') {
+          for (const id of binding.targetIds) show(id, Boolean(t) !== (binding.mode === 'hide'));
+        } else if (binding.kind === 'transform') {
+          for (const id of binding.targetIds) {
+            const el = resolveTarget(id);
+            if (!el) continue;
+            const [px, py] = binding.pivot ?? pair(el.getAttribute('data-pivot'));
+            const x = lerp(binding.translateX, 0),
+              y = lerp(binding.translateY, 0),
+              angle = lerp(binding.rotate, 0);
+            const sx = lerp(binding.scaleX, 1),
+              sy = lerp(binding.scaleY, 1);
+            const ops: string[] = [];
+            if (x || y) ops.push('translate(' + x + ' ' + y + ')');
+            if (angle) ops.push('rotate(' + angle + ' ' + px + ' ' + py + ')');
+            if (sx !== 1 || sy !== 1)
+              ops.push(
+                'translate(' +
+                  px +
+                  ' ' +
+                  py +
+                  ') scale(' +
+                  sx +
+                  ' ' +
+                  sy +
+                  ') translate(' +
+                  -px +
+                  ' ' +
+                  -py +
+                  ')'
+              );
+            appendTransform(el, ops.join(' '));
+            if (binding.opacity) {
+              remember(el);
+              el.style.opacity = String(Math.max(0, Math.min(1, lerp(binding.opacity, 1))));
+            }
+          }
+        } else if (binding.kind === 'pivot-sway' && active) {
+          findMatches(binding.targetSelector ?? '[data-pivot]').forEach((el, index) => {
+            const [x, y] = pair(el.getAttribute('data-pivot'), [NaN, NaN]);
+            if (!Number.isFinite(x)) return;
+            const angle =
+              (binding.amplitude ?? 2) *
+              (0.8 + (index % 3) * 0.35) *
+              Math.sin((options.timeMs / 1000) * (binding.speed ?? 2.4) + index * 0.85);
+            appendTransform(el, 'rotate(' + angle + ' ' + x + ' ' + y + ')');
+          });
+        } else if (binding.kind === 'affine-clip') {
+          const selected = selectOption(controls.get(binding.linkedSelectId ?? ''));
+          const posedClosed = selected?.clipClosed === true;
+          const progress = posedClosed ? 0 : t;
+          const fadeStart = binding.crossfadeStart ?? 0.76;
+          const fadeEnd = binding.crossfadeEnd ?? 0.95;
+          const fade = Math.max(
+            0,
+            Math.min(1, (progress - fadeStart) / Math.max(0.01, fadeEnd - fadeStart))
+          );
+          const opacity = fade * fade * (3 - 2 * fade);
+          const closedGroup = resolveTarget(binding.crossfadeTargetGroup ?? '');
+          if (closedGroup) {
+            remember(closedGroup);
+            closedGroup.style.display = posedClosed || opacity > 0 ? 'inline' : 'none';
+            for (const child of Array.from(closedGroup.children) as SVGElement[]) {
+              const id = child.getAttribute('data-orig-id') ?? '';
+              const selectedChild =
+                posedClosed &&
+                (selected?.showIds?.some((sid) => sid === id || sid.endsWith('::' + id)) ?? false);
+              const fading =
+                !posedClosed &&
+                opacity > 0 &&
+                binding.crossfadeSuffix &&
+                id.endsWith(binding.crossfadeSuffix);
+              remember(child);
+              child.style.display = selectedChild || fading ? 'inline' : 'none';
+              child.style.opacity = selectedChild ? '1' : String(opacity);
+            }
+          }
+          let defs = svg.querySelector('defs');
+          findMatches(binding.targetSelector ?? 'path[data-seal]').forEach((white, index) => {
+            if (white.localName !== 'path' || !white.parentElement) return;
+            const parent = white.parentElement as unknown as SVGElement;
+            const d = white.getAttribute('d') ?? '';
+            const parts = d
+              .trim()
+              .replace(/^M/i, '')
+              .replace(/Z$/i, '')
+              .split(/C/i)
+              .map((segment) =>
+                segment
+                  .trim()
+                  .split(/[\s,]+/)
+                  .map(Number)
+              );
+            const [leftSeal, rightSeal] = pair(white.getAttribute('data-seal'), [NaN, NaN]);
+            if (
+              parts.length < 5 ||
+              parts[0].length !== 2 ||
+              parts
+                .slice(1, 5)
+                .some(
+                  (segment) => segment.length !== 6 || segment.some((n) => !Number.isFinite(n))
+                ) ||
+              !Number.isFinite(leftSeal)
+            )
+              return;
+            remember(parent);
+            parent.style.opacity = posedClosed ? '0' : String(1 - opacity);
+            if (posedClosed || opacity >= 1) return;
+            const [x, y] = parts[0];
+            const slope = (rightSeal - leftSeal) / (parts[2][4] - x || 1);
+            const offset = leftSeal - slope * x;
+            const upper = Math.max(0.02, (selected?.clipOpenness ?? 1) * (1 - progress));
+            const lower = 1 - 0.18 * (1 - Math.min(1, upper));
+            const move = (x: number, y: number, scale: number) =>
+              scale * y + (1 - scale) * (slope * x + offset);
+            const startY = move(x, y, upper);
+            const pathData =
+              'M ' +
+              x +
+              ' ' +
+              startY +
+              parts
+                .slice(1, 5)
+                .map(([x1, y1, x2, y2, x3, y3], i) => {
+                  const scale = i < 2 ? upper : lower;
+                  return (
+                    ' C ' +
+                    [
+                      x1,
+                      move(x1, y1, scale),
+                      x2,
+                      move(x2, y2, scale),
+                      x3,
+                      i === 3 ? startY : move(x3, y3, scale),
+                    ].join(' ')
+                  );
+                })
+                .join('') +
+              ' Z';
+            remember(white);
+            white.setAttribute('d', pathData);
+            const originalClip = Array.from(parent.querySelectorAll('clipPath use')).some(
+              (use) => use.getAttribute('href') === '#' + white.id
+            );
+            const iris =
+              parent.querySelector<SVGElement>('g[data-orig-id*="iris"]') ??
+              (Array.from(parent.children).find((child) => child.localName === 'g') as
+                | SVGElement
+                | undefined);
+            if (!originalClip && iris) {
+              if (!defs) {
+                defs = svg.insertBefore(document.createElementNS(ns, 'defs'), svg.firstChild);
+                generated.push(defs);
+              }
+              const clip = document.createElementNS(ns, 'clipPath');
+              clip.id = 'maker_snapshot_clip_' + control.id + '_' + index;
+              const shape = document.createElementNS(ns, 'path');
+              shape.setAttribute('d', pathData);
+              clip.append(shape);
+              defs.append(clip);
+              generated.push(clip);
+              remember(iris);
+              iris.setAttribute('clip-path', 'url(#' + clip.id + ')');
+            }
+            const lash = parent.querySelector<SVGElement>('path[data-orig-id*="lash" i]');
+            if (lash) {
+              remember(lash);
+              const transform =
+                'matrix(1 ' +
+                slope * (1 - upper) +
+                ' 0 ' +
+                upper +
+                ' 0 ' +
+                offset * (1 - upper) +
+                ')';
+              lash.setAttribute(
+                'transform',
+                transform + ' ' + (lash.getAttribute('transform') ?? '')
+              );
+            }
+          });
+        }
+      }
+    }
+    if (options.trackSample) {
+      const sample = options.trackSample;
+      for (const pose of Object.values(sample.elements)) {
+        const el = resolveTarget(pose.targetId);
+        if (!el) continue;
+        remember(el);
+        const transform = options.trackTransforms?.[pose.targetId];
+        if (transform) appendTransform(el, transform);
+        if (pose.visibility !== undefined) show(pose.targetId, pose.visibility);
+        if (pose.opacity !== undefined) {
+          const base = Number(getComputedStyle(el).opacity);
+          el.style.opacity = String((Number.isFinite(base) ? base : 1) * pose.opacity);
+        }
+        if (pose.fill !== undefined) el.style.fill = pose.fill;
+        if (pose.stroke !== undefined) el.style.stroke = pose.stroke;
+        if (pose.strokeProgress !== undefined) {
+          el.setAttribute('pathLength', '1');
+          el.style.strokeDasharray = '1 1';
+          el.style.strokeDashoffset = String(1 - pose.strokeProgress);
+        }
+        for (const [key, value] of [
+          ['clip-path', pose.clipPath],
+          ['mask', pose.mask],
+        ] as const) {
+          if (value === undefined) continue;
+          const ref = value === null ? null : resolveTarget(value);
+          el.style.setProperty(key, ref?.id ? 'url("#' + ref.id + '")' : 'none');
+        }
+      }
+      for (const swap of Object.values(sample.frameSwaps))
+        for (const id of swap.frameIds) show(id, id === swap.activeFrameId);
+      for (const glow of Object.values(sample.glowIntensities)) {
+        const el = resolveTarget(glow.glowLayerId);
+        if (el) {
+          remember(el);
+          el.style.opacity = String(glow.intensity);
+        }
+      }
+    }
+    svg.pauseAnimations();
+    svg.setCurrentTime(options.timeMs / 1000);
+    document.body.getBoundingClientRect();
+    for (const animation of svg.getAnimations({ subtree: true })) {
+      animation.pause();
+      animation.currentTime = options.timeMs;
+    }
+    await document.fonts.ready;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    return options.timeMs;
+  };
 }
 
 interface CdpReply {
@@ -540,7 +662,30 @@ class Cdp {
   }
 }
 
-async function withCaptureBrowser<T>(run: (cdp: Cdp) => Promise<T>): Promise<T> {
+interface CaptureBrowser {
+  connect: () => Promise<Cdp>;
+  isOpen: () => boolean;
+  close: () => Promise<void>;
+  forceClose: () => void;
+}
+
+let keepAliveTtlMs = 0;
+let captureBrowser: { resource: CaptureBrowser; cdp?: Cdp } | undefined;
+let captureIdleTimer: NodeJS.Timeout | undefined;
+let captureQueue = Promise.resolve();
+let captureHooksRegistered = false;
+let captureShuttingDown = false;
+
+function enqueueCapture<T>(run: () => Promise<T>): Promise<T> {
+  const task = captureQueue.then(run);
+  captureQueue = task.then(
+    () => {},
+    () => {}
+  );
+  return task;
+}
+
+function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
   const browser = browserExecutable();
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-svg-render-'));
   let failure: Error | undefined;
@@ -564,13 +709,21 @@ async function withCaptureBrowser<T>(run: (cdp: Cdp) => Promise<T>): Promise<T> 
     failure = error;
   });
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+  child.once('exit', onDisconnect);
   let socket: WebSocket | undefined;
   let cdp: Cdp | undefined;
-  try {
+  let closing: Promise<void> | undefined;
+  async function connect(): Promise<Cdp> {
     const portFile = path.join(workspace, 'DevToolsActivePort');
     const deadline = Date.now() + 10_000;
     let endpoint: string | undefined;
-    while (Date.now() < deadline && !failure && child.exitCode === null) {
+    while (
+      Date.now() < deadline &&
+      !failure &&
+      !closing &&
+      child.exitCode === null &&
+      child.signalCode === null
+    ) {
       if (fs.existsSync(portFile)) {
         const [port, address] = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
         if (/^\d+$/.test(port) && /^\/devtools\/browser\/[a-f0-9-]+$/i.test(address ?? '')) {
@@ -591,31 +744,132 @@ async function withCaptureBrowser<T>(run: (cdp: Cdp) => Promise<T>): Promise<T> 
       socket!.once('open', resolve);
       socket!.on('error', reject);
     });
+    socket.once('close', onDisconnect);
     cdp = new Cdp(socket);
-    return await run(cdp);
-  } finally {
-    if (cdp && socket?.readyState === WebSocket.OPEN) {
-      const closing = cdp.call('Browser.close').catch(() => {});
-      await Promise.race([closing, delay(500)]);
+    return cdp;
+  }
+  const removeProfile = () =>
+    fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  async function dispose() {
+    const cancellation = new AbortController();
+    const timeout = () => delay(500, undefined, { signal: cancellation.signal }).catch(() => {});
+    try {
+      if (cdp && socket?.readyState === WebSocket.OPEN) {
+        await Promise.race([cdp.call('Browser.close').catch(() => {}), timeout()]);
+      }
+      socket?.terminate();
+      await Promise.race([closed, timeout()]);
+    } finally {
+      cancellation.abort();
     }
-    socket?.terminate();
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      closed,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 500);
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
     if (child.exitCode === null && child.signalCode === null) {
-      child.kill();
+      child.kill('SIGKILL');
       await closed;
     }
-    fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    removeProfile();
+  }
+  return {
+    connect,
+    isOpen: () =>
+      !closing &&
+      child.exitCode === null &&
+      child.signalCode === null &&
+      socket?.readyState === WebSocket.OPEN,
+    close: () => (closing ??= dispose()),
+    forceClose: () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      try {
+        removeProfile();
+      } catch {
+        // The child can still be releasing its profile during synchronous process exit.
+      }
+    },
+  };
+}
+
+async function dropCaptureBrowser(): Promise<void> {
+  clearTimeout(captureIdleTimer);
+  captureIdleTimer = undefined;
+  const browser = captureBrowser;
+  try {
+    await browser?.resource.close();
+  } finally {
+    if (captureBrowser === browser) captureBrowser = undefined;
   }
 }
 
-async function capture(cdp: Cdp, options: FrameOptions, timestamps: number[]): Promise<Buffer[]> {
+function registerCaptureExitHooks() {
+  if (captureHooksRegistered) return;
+  captureHooksRegistered = true;
+  process.once('exit', () => captureBrowser?.resource.forceClose());
+  for (const [signal, exitCode] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const) {
+    process.on(signal, () => {
+      const hasOwner = process.listenerCount(signal) > 1;
+      captureShuttingDown = true;
+      // Interrupt a long capture on shutdown without waiting for queued exports.
+      void dropCaptureBrowser()
+        .catch(() => {})
+        .finally(() => {
+          if (!hasOwner) process.exit(exitCode);
+        });
+    });
+  }
+}
+
+function scheduleCaptureIdleClose() {
+  clearTimeout(captureIdleTimer);
+  captureIdleTimer = setTimeout(() => {
+    void closeCaptureBrowser().catch(() => {});
+  }, keepAliveTtlMs);
+  captureIdleTimer.unref();
+}
+
+export function configureCaptureBrowserKeepAlive(ttlMs: number): void {
+  const next = Number.isFinite(ttlMs) ? Math.max(0, ttlMs) : 0;
+  if (keepAliveTtlMs === next) return;
+  keepAliveTtlMs = next;
+  if (captureIdleTimer) scheduleCaptureIdleClose();
+}
+
+export function closeCaptureBrowser(): Promise<void> {
+  return enqueueCapture(dropCaptureBrowser);
+}
+
+function withCaptureBrowser<T>(run: (cdp: Cdp) => Promise<T>): Promise<T> {
+  return enqueueCapture(async () => {
+    clearTimeout(captureIdleTimer);
+    captureIdleTimer = undefined;
+    if (captureShuttingDown) throw new SvgStoreError('渲染进程正在关闭。', 503, 'RENDER_FAILED');
+    try {
+      if (!captureBrowser?.resource.isOpen()) {
+        await dropCaptureBrowser();
+        if (captureShuttingDown)
+          throw new SvgStoreError('渲染进程正在关闭。', 503, 'RENDER_FAILED');
+        const resource = createCaptureBrowser(() => {
+          void enqueueCapture(async () => {
+            if (captureBrowser?.resource === resource) await dropCaptureBrowser();
+          }).catch(() => {});
+        });
+        const browser = { resource, cdp: undefined as Cdp | undefined };
+        captureBrowser = browser;
+        registerCaptureExitHooks();
+        browser.cdp = await resource.connect();
+      }
+      return await run(captureBrowser.cdp!);
+    } finally {
+      if (keepAliveTtlMs > 0 && captureBrowser?.resource.isOpen()) scheduleCaptureIdleClose();
+      else await dropCaptureBrowser();
+    }
+  });
+}
+
+type CaptureFrame = { png: Buffer; resolvedTimeMs: number };
+type TargetCall = <T>(method: string, params?: object) => Promise<T>;
+
+async function withCaptureTarget<T>(cdp: Cdp, run: (call: TargetCall) => Promise<T>): Promise<T> {
   const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', {
     url: 'about:blank',
   });
@@ -624,7 +878,26 @@ async function capture(cdp: Cdp, options: FrameOptions, timestamps: number[]): P
       targetId,
       flatten: true,
     });
-    const call = <T>(method: string, params: object = {}) => cdp.call<T>(method, params, sessionId);
+    return await run((method, params = {}) => cdp.call(method, params, sessionId));
+  } finally {
+    await cdp.call('Target.closeTarget', { targetId }).catch(() => {});
+  }
+}
+
+function tracksForFrame(source: string, spec?: SvgAssetSpec) {
+  return spec?.timeline?.tracks?.length
+    ? compileTimelineTracks(spec, validateTracksAgainstSvg(source, spec))
+    : [];
+}
+
+function capture(
+  cdp: Cdp,
+  options: CaptureOptions,
+  steps: readonly (number | { coverFraction: number })[],
+  compiled: ReturnType<typeof compileTimelineTracks> = [],
+  stopAt?: (image: CaptureFrame) => boolean
+): Promise<CaptureFrame[]> {
+  return withCaptureTarget(cdp, async (call) => {
     await call('Emulation.setDeviceMetricsOverride', {
       width: options.width,
       height: options.height,
@@ -641,21 +914,11 @@ async function capture(cdp: Cdp, options: FrameOptions, timestamps: number[]): P
       frameId: frameTree.frame.id,
       html: '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:"><body></body>',
     });
-    const frames: Buffer[] = [];
-    for (const timeMs of timestamps) {
+    const evaluate = async (expression: string) => {
       const evaluated = await call<{
+        result?: { value?: number };
         exceptionDetails?: { text: string; exception?: { description?: string } };
-      }>('Runtime.evaluate', {
-        expression:
-          '(' +
-          prepareFrame.toString() +
-          ')(' +
-          JSON.stringify({ ...options, timeMs }) +
-          ', ' +
-          nativeMotionDuration.toString() +
-          ')',
-        awaitPromise: true,
-      });
+      }>('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
       if (evaluated.exceptionDetails) {
         throw new SvgStoreError(
           evaluated.exceptionDetails.exception?.description ?? evaluated.exceptionDetails.text,
@@ -663,17 +926,58 @@ async function capture(cdp: Cdp, options: FrameOptions, timestamps: number[]): P
           'RENDER_FAILED'
         );
       }
+      return evaluated.result?.value;
+    };
+    const frames: CaptureFrame[] = [];
+    // Send the sanitized SVG, browser code and fixed controls only once.
+    const mount =
+      'globalThis.makerCaptureStep = (' +
+      prepareFrame.toString() +
+      ')(JSON.parse(' +
+      JSON.stringify(JSON.stringify(options)) +
+      '), ' +
+      [nativeMotionDuration, evaluateAutoPulseNormalized, resolveSliderNormalizedValue]
+        .map((fn) => '(' + fn.toString() + ')')
+        .join(', ') +
+      ');';
+    for (const step of steps) {
+      const timeMs = typeof step === 'number' ? step : 0;
+      const trackSample = compiled.length ? sampleCompiledTracks(compiled, timeMs) : undefined;
+      const trackTransforms =
+        trackSample &&
+        Object.fromEntries(
+          Object.values(trackSample.elements).flatMap((pose) =>
+            pose.deltaTransform
+              ? [[pose.targetId, formatTrackDeltaTransform(pose.deltaTransform, pose.pivot)]]
+              : []
+          )
+        );
+      const frame: FrameOptions = {
+        timeMs,
+        coverFraction: typeof step === 'number' ? undefined : step.coverFraction,
+        trackSample,
+        trackTransforms,
+      };
+      const resolvedTimeMs = await evaluate(
+        (frames.length === 0 ? mount : '') +
+          'globalThis.makerCaptureStep(JSON.parse(' +
+          JSON.stringify(JSON.stringify(frame)) +
+          '))'
+      );
       const { data } = await call<{ data: string }>('Page.captureScreenshot', {
         format: 'png',
         fromSurface: true,
         clip: { x: 0, y: 0, width: options.width, height: options.height, scale: 1 },
       });
-      frames.push(Buffer.from(data, 'base64'));
+      const image = {
+        png: Buffer.from(data, 'base64'),
+        resolvedTimeMs: resolvedTimeMs ?? timeMs,
+      };
+      frames.push(image);
+      if (stopAt?.(image)) break;
     }
     return frames;
-  } finally {
-    await cdp.call('Target.closeTarget', { targetId }).catch(() => {});
-  }
+  });
 }
 
 interface RgbaImage {
@@ -690,35 +994,45 @@ const PNG = pngjs.PNG as {
 interface CoverJob {
   node: SvgArtboardNode;
   source: string;
-  resolve: (cover: Buffer) => void;
+  resolve: (cover: CaptureFrame) => void;
   reject: (error: unknown) => void;
 }
 
 const pendingCovers: CoverJob[] = [];
 let coverBatch: Promise<void> | undefined;
 
-async function captureCover(cdp: Cdp, { node, source }: CoverJob): Promise<Buffer> {
+async function captureCover(cdp: Cdp, { node, source }: CoverJob): Promise<CaptureFrame> {
   const size = 768 / Math.max(node.viewBox.width, node.viewBox.height);
-  const options: FrameOptions = {
+  const options: CaptureOptions = {
     svg: sanitizeAndScopeSvg(source, 'snapshot'),
     width: Math.max(1, Math.round(node.viewBox.width * size)),
     height: Math.max(1, Math.round(node.viewBox.height * size)),
-    timeMs: node.coverTimeMs ?? 0,
+    coverDuration: declaredMotionDuration(node.spec),
     background: 'transparent',
     controls: node.spec?.controls ?? [],
     values: controlSettings(undefined, node.spec).values,
   };
-  if (node.coverTimeMs != null) return (await capture(cdp, options, [options.timeMs]))[0];
+  const compiled = tracksForFrame(source, node.spec);
+  if (node.coverTimeMs != null)
+    return (await capture(cdp, options, [node.coverTimeMs], compiled))[0];
 
-  options.coverDuration = declaredMotionDuration(node.spec);
-  let middle: Buffer | undefined;
-  for (const fraction of [0.5, 0.75, 0.25, 0.95, 0]) {
-    const [image] = await capture(cdp, { ...options, coverFraction: fraction }, [0]);
-    middle ??= image;
-    const { data } = PNG.sync.read(image);
-    if (data.some((channel, index) => index % 4 === 3 && channel !== 0)) return image;
-  }
-  return middle!;
+  const trackDuration = Math.max(0, ...compiled.map(({ track }) => track.keys.at(-1)?.atMs ?? 0));
+  const steps = [0.5, 0.75, 0.25, 0.95, 0].map((coverFraction) =>
+    compiled.length
+      ? (options.coverDuration || trackDuration || 1000) * coverFraction
+      : { coverFraction }
+  );
+  let visible: CaptureFrame | undefined;
+  const [middle] = await capture(cdp, options, steps, compiled, (image) => {
+    const { data } = PNG.sync.read(image.png);
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] === 0) continue;
+      visible = image;
+      return true;
+    }
+    return false;
+  });
+  return visible ?? middle;
 }
 
 function startCoverBatch() {
@@ -732,7 +1046,6 @@ function startCoverBatch() {
       } catch (error) {
         job.reject(error);
       }
-      if (pendingCovers.length === 0) await delay(150);
     }
   })
     .catch((error: unknown) => {
@@ -744,7 +1057,7 @@ function startCoverBatch() {
     });
 }
 
-export function renderArtboardCover(node: SvgArtboardNode, source: string): Promise<Buffer> {
+export function renderArtboardCover(node: SvgArtboardNode, source: string): Promise<CaptureFrame> {
   if (pendingCovers.length >= 32) {
     return Promise.reject(new SvgStoreError('封面渲染队列已满。', 503, 'RENDER_BUSY'));
   }
@@ -764,43 +1077,37 @@ export function renderStageCover(url: string, width: number, height: number): Pr
   queuedStageCovers += 1;
   const task = stageCoverQueue
     .then(() =>
-      withCaptureBrowser(async (cdp) => {
-        const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', {
-          url: 'about:blank',
-        });
-        const { sessionId } = await cdp.call<{ sessionId: string }>('Target.attachToTarget', {
-          targetId,
-          flatten: true,
-        });
-        const call = <T>(method: string, params: object = {}) =>
-          cdp.call<T>(method, params, sessionId);
-        await call('Emulation.setDeviceMetricsOverride', {
-          width,
-          height,
-          deviceScaleFactor: 1,
-          mobile: false,
-        });
-        await call('Page.bringToFront');
-        await call('Page.navigate', { url });
-        const deadline = Date.now() + 5500;
-        let ready = false;
-        while (!ready && Date.now() < deadline) {
-          await delay(100);
-          const sample = await call<{ result: { value?: boolean } }>('Runtime.evaluate', {
-            expression:
-              "Boolean(document.querySelector('#stage-modal-web[data-stage-cover-ready] iframe'))",
-            returnByValue: true,
-          }).catch(() => undefined);
-          ready = sample?.result?.value === true;
-        }
-        if (!ready) throw new SvgStoreError('验收台封面等待插件初始化超时。', 503, 'RENDER_FAILED');
-        await delay(900);
-        const { data } = await call<{ data: string }>('Page.captureScreenshot', {
-          format: 'png',
-          fromSurface: true,
-        });
-        return Buffer.from(data, 'base64');
-      })
+      withCaptureBrowser((cdp) =>
+        withCaptureTarget(cdp, async (call) => {
+          await call('Emulation.setDeviceMetricsOverride', {
+            width,
+            height,
+            deviceScaleFactor: 1,
+            mobile: false,
+          });
+          await call('Page.bringToFront');
+          await call('Page.navigate', { url });
+          const deadline = Date.now() + 5500;
+          let ready = false;
+          while (!ready && Date.now() < deadline) {
+            await delay(100);
+            const sample = await call<{ result: { value?: boolean } }>('Runtime.evaluate', {
+              expression:
+                "Boolean(document.querySelector('#stage-modal-web[data-stage-cover-ready] iframe'))",
+              returnByValue: true,
+            }).catch(() => undefined);
+            ready = sample?.result?.value === true;
+          }
+          if (!ready)
+            throw new SvgStoreError('验收台封面等待插件初始化超时。', 503, 'RENDER_FAILED');
+          await delay(900);
+          const { data } = await call<{ data: string }>('Page.captureScreenshot', {
+            format: 'png',
+            fromSurface: true,
+          });
+          return Buffer.from(data, 'base64');
+        })
+      )
     )
     .finally(() => {
       queuedStageCovers -= 1;
@@ -814,9 +1121,11 @@ export function renderStageCover(url: string, width: number, height: number): Pr
 
 async function captureFrames(
   svg: string,
-  options: Omit<FrameOptions, 'svg'>,
-  timestamps: number[]
+  options: Omit<CaptureOptions, 'svg'>,
+  timestamps: number[],
+  spec?: SvgAssetSpec
 ) {
+  const compiled = tracksForFrame(svg, spec);
   return withCaptureBrowser((cdp) =>
     capture(
       cdp,
@@ -824,9 +1133,86 @@ async function captureFrames(
         ...options,
         svg: sanitizeAndScopeSvg(svg, 'snapshot'),
       },
-      timestamps
+      timestamps,
+      compiled
+    ).then((frames) => frames.map(({ png }) => png))
+  );
+}
+
+/** Production frame buffers, without the labels and gutters of the inspection strip. */
+export function withTransparentSvgFrames<T>(
+  svg: string,
+  spec: SvgAssetSpec | undefined,
+  width: number,
+  height: number,
+  run: (render: (timestamps: number[]) => Promise<Buffer[]>) => Promise<T>
+): Promise<T> {
+  const compiled = tracksForFrame(svg, spec);
+  const frame: CaptureOptions = {
+    svg: sanitizeAndScopeSvg(svg, 'snapshot'),
+    width,
+    height,
+    background: 'transparent',
+    controls: spec?.controls ?? [],
+    values: controlSettings(undefined, spec).values,
+  };
+  return withCaptureBrowser((cdp) =>
+    run(async (timestamps) =>
+      (await capture(cdp, frame, timestamps, compiled)).map(({ png }) => png)
     )
   );
+}
+
+export async function readSvgPlaybackDuration(svg: string, spec?: SvgAssetSpec): Promise<number> {
+  const duration = declaredMotionDuration(spec);
+  if (duration) return duration;
+  const [frame] = await withCaptureBrowser((cdp) =>
+    capture(
+      cdp,
+      {
+        svg: sanitizeAndScopeSvg(svg, 'snapshot'),
+        width: 1,
+        height: 1,
+        background: 'transparent',
+        controls: spec?.controls ?? [],
+        values: controlSettings(undefined, spec).values,
+      },
+      [{ coverFraction: 1 }]
+    )
+  );
+  return frame.resolvedTimeMs;
+}
+
+export function packTransparentSvgFrames(
+  frames: readonly Buffer[],
+  width: number,
+  height: number,
+  padding: number,
+  columns: number
+) {
+  const cellW = width + 2 * padding;
+  const cellH = height + 2 * padding;
+  const atlas = new PNG({
+    width: Math.min(columns, frames.length) * cellW,
+    height: Math.ceil(frames.length / columns) * cellH,
+  });
+  atlas.data.fill(0);
+  const positions = frames.map((bytes, index) => {
+    const frame = PNG.sync.read(bytes);
+    if (frame.width !== width || frame.height !== height)
+      throw new SvgStoreError('精灵帧尺寸不一致。', 500, 'RENDER_FAILED');
+    const x = (index % columns) * cellW + padding;
+    const y = Math.floor(index / columns) * cellH + padding;
+    for (let row = 0; row < height; row++)
+      frame.data.copy(
+        atlas.data,
+        ((y + row) * atlas.width + x) * 4,
+        row * width * 4,
+        (row + 1) * width * 4
+      );
+    return { x, y, w: width, h: height };
+  });
+  return { png: PNG.sync.write(atlas), positions, width: atlas.width, height: atlas.height };
 }
 
 function timelineDuration(info: ParsedSvgInfo): number | undefined {
@@ -835,7 +1221,9 @@ function timelineDuration(info: ParsedSvgInfo): number | undefined {
     timeline?.durationMs ??
     (timeline?.segments?.length
       ? Math.max(...timeline.segments.map(({ endMs }) => endMs))
-      : undefined)
+      : timeline?.tracks?.length
+        ? Math.max(...timeline.tracks.map(({ keys }) => keys.at(-1)?.atMs ?? 0))
+        : undefined)
   );
 }
 
@@ -851,12 +1239,12 @@ export async function verifySvgMotion(raw: string, info: ParsedSvgInfo): Promise
       {
         width: Math.max(1, Math.round(width * scale)),
         height: Math.max(1, Math.round(height * scale)),
-        timeMs: 0,
         background: 'transparent',
         controls: info.spec?.controls ?? [],
         values: controlSettings(undefined, info.spec).values,
       },
-      [0, sample]
+      [0, sample],
+      info.spec
     )
   ).map((buffer) => PNG.sync.read(buffer));
   let changed = 0;
@@ -1024,12 +1412,12 @@ export async function renderSvgSnapshot(raw: string, options: SvgRenderOptions) 
     {
       width,
       height,
-      timeMs,
       background,
       controls: info.spec?.controls ?? [],
       values,
     },
-    timestamps
+    timestamps,
+    info.spec
   );
   const png = frames === undefined ? images[0] : renderStrip(images, timestamps, width, height);
   const outDir = path.dirname(outPath);

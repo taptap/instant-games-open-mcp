@@ -21,6 +21,20 @@ Use the structured `nextAction`, `failAction` and `cancelAction` receipts as ret
 
 ## Review simple motion on the artboard
 
+Read `pendingReviews` in live context and use inspect for annotation bounds and layer hits. Follow the `nextAction` for each intended open review. Pass its `review_id` (CLI `--review-id`), use in-place repair or a branch as specified, and keep the branch link to the original. The store creates that link on reserve and marks completed reviews `revised`. The user approves in the editor. Use `asset_kind` (CLI `--asset-kind`) on reserve. Apply the returned `qualityChecklist`, then use `qualityHints` and `verifyAction` before reporting delivery.
+
+Keep hidden portions of movable parts fully drawn. Separate back, main and front groups in paint order. Overlap joints around `data-pivot`. Check resting and extreme motion or interaction frames. Keep motion in the `viewBox` safe area and leave space between UI labels and icons.
+
 For static or animated expressions, visibility, presets, hair sway, gaze position, blinking and short clips, keep the SVG and its `SvgAssetSpec` on the same node. Use a `pivot-sway` toggle with `data-pivot` for hair, a `transform` slider for eye translation, and `affine-clip` with `data-seal` plus an `auto-pulse` toggle for eyelids. Use SVG CSS/SMIL or bind a named timeline segment via an `action` and `targetSegmentId`. Use readable control labels. Tell the user which artboard to select, how to open 「验收与图层面板」 → 「验收」, which control to use and what changes.
 
 When multiple sources fit one declarative artboard, prefer `svg compose` and the native panel. Use iframe when the user asks for it, or after identifying a specific capability absent from native review and composition, such as continuous external pointer/keyboard input, real-time IK or physics, or independent cross-asset state.
+
+## V2 hybrid workflow: free 0→1 draft, frozen base, tracks & UrhoX delivery
+
+1. **0→1 first draft stays unconstrained**: author pure standard SVG from the reference image first with zero forced track/rig schema so visual fidelity and aesthetic quality never regress. Existing native CSS/SMIL artboards remain 100% supported.
+2. **Freeze base & micro-edit rig geometry**: after visual sign-off, use `inspect` with `include_geometry=true` (6-component 2D affine matrices + local/root bbox + neighbor anchors without dumping `<path d>`), batch `set_pivots` (`local`/`root` space), and `reparent_layer` (default rest-pose matrix compensation + `dryRun` preview; respects safety checks). For small visual fixes, use `patch_layer` with `geometry=true` and verify with a 2×2 dual-frame `render --time-ms` check (rest frame + extreme motion frame). For perspective/style/topology overhauls, branch a linked new board instead of stacking patches.
+3. **1→N declarative `timeline.tracks` (`timelineTracksV1`, `schema: 1`)**: start AI motion authoring with the rigid-pose + visibility/opacity subset (target ≤6 moving layers, 1–3 tracks/layer, 2–4 keys/segment, absolute millisecond `atMs`, explicit `data-pivot` before rotate/scale) so the base SVG stays byte-locked. Do not conflict with existing CSS/SMIL on the same element/property (`TRACK_PROPERTY_CONFLICT`).
+4. **Honest three-tier delivery (UrhoX first)**:
+   - **UrhoX animated assets (primary)**: use `svg export-urhox-sprite` / MCP `export_urhox_sprite` to render transparent headless frames into `UI.Sprite`-compatible `spritesheet.{json,png}` (or multi-clip `sprite.json`) + official `.meta` (never crop `--strip`, never fabricate UUIDs).
+   - **Standard single-file Web SVG**: use `svg bake --profile web-css` / MCP `bake` (`web-css`) to compile tracks into pure JS-free CSS `@keyframes` SVG with `baked.compiledTrackIds` anti-double-animation metadata. Never claim a `web-css` file plays animations in UrhoX `UI.Svg`.
+   - **UrhoX static vector precheck**: `urhox-svg` conservatively validates static vectors and flags `filter`/`mask`/CSS animations to route to `UI.Sprite`.

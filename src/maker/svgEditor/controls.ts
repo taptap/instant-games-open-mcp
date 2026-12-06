@@ -1,6 +1,8 @@
 import { SvgStoreError } from './model.js';
+import { TRACK_LIMITS, type SvgBakedMetadata, type SvgTimelineTrack } from './tracksContract.js';
 
 export { embedSvgSpec, extractInlineSvgSpec, stripInlineSvgSpec } from './svgInfo.js';
+export * from './tracksContract.js';
 
 export interface SvgVisibilityBinding {
   kind: 'visibility';
@@ -107,6 +109,7 @@ export interface SvgTimelineSpec {
   durationMs?: number;
   defaultSegmentId?: string;
   segments?: SvgTimelineSegment[];
+  tracks?: SvgTimelineTrack[];
 }
 
 export interface SvgActionControl {
@@ -142,6 +145,7 @@ export interface SvgAssetSpec {
   timeline?: SvgTimelineSpec;
   controls: SvgControlSpec[];
   viewPresets?: SvgViewPreset[];
+  baked?: SvgBakedMetadata;
 }
 
 const MAX_CONTROLS = 48;
@@ -252,7 +256,256 @@ function validateTimeline(raw: unknown): SvgTimelineSpec {
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(defaultSegmentId ? { defaultSegmentId } : {}),
     ...(segments ? { segments } : {}),
+    ...(t.tracks !== undefined ? { tracks: validateTracks(t.tracks, durationMs) } : {}),
   };
+}
+
+function trackError(path: string, reason: string): never {
+  throw new SvgStoreError(path + ' ' + reason, 400, 'INVALID_SPEC', { path });
+}
+
+function fields(raw: unknown, path: string, keys: string): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) trackError(path, '须为对象。');
+  const record = raw as Record<string, unknown>;
+  for (const key of Object.keys(record))
+    if (!keys.split(' ').includes(key)) trackError(path + '.' + key, '为未知字段。');
+  return record;
+}
+
+function finiteTrackNumber(raw: unknown, path: string, min = -Infinity, max = Infinity): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < min || raw > max)
+    trackError(path, '数值无效或超出允许范围。');
+  return raw;
+}
+
+function layerRef(raw: unknown, path: string): string {
+  if (
+    typeof raw !== 'string' ||
+    raw.length > 256 ||
+    !/^[\p{L}\p{N}_.-]+(?:::[\p{L}\p{N}_.-]+)*$/u.test(raw)
+  )
+    trackError(path, '须为精确的 SVG 图层 ID 或 scopedId。');
+  return raw;
+}
+
+function trackPoint(raw: unknown, path: string) {
+  if (!Array.isArray(raw) || raw.length !== 2) trackError(path, '须为两个有限数字。');
+  return [
+    finiteTrackNumber(raw[0], path + '[0]'),
+    finiteTrackNumber(raw[1], path + '[1]'),
+  ] as const;
+}
+
+const trackKinds: Readonly<Record<string, string>> = {
+  pose: 'transform',
+  visibility: 'appearance',
+  opacity: 'appearance',
+  frameSwap: 'appearance',
+  strokeProgress: 'trimPath',
+  fill: 'paint',
+  stroke: 'paint',
+  glowIntensity: 'paint',
+  clipPath: 'clipMask',
+  mask: 'clipMask',
+  affineClip: 'clipMask',
+};
+
+function validateTracks(raw: unknown, durationMs?: number): SvgTimelineTrack[] {
+  if (!Array.isArray(raw) || raw.length > TRACK_LIMITS.maxTracksPerBoard)
+    trackError('timeline.tracks', '须为最多 ' + TRACK_LIMITS.maxTracksPerBoard + ' 条轨道的数组。');
+  const ids = new Set<string>();
+  let totalKeys = 0;
+  return raw.map((value, index) => {
+    const path = 'timeline.tracks[' + index + ']';
+    const t = fields(
+      value,
+      path,
+      'id kind property targetId controlId pivot frameIds glowLayerId keys'
+    );
+    if (typeof t.id !== 'string' || !CONTROL_ID_PATTERN.test(t.id))
+      trackError(path + '.id', '须为稳定轨道 ID。');
+    const id = t.id;
+    if (ids.has(id)) trackError(path + '.id', '轨道 ID 重复。');
+    ids.add(id);
+    const property = t.property;
+    if (
+      typeof property !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(trackKinds, property) ||
+      t.kind !== trackKinds[property]
+    )
+      trackError(path + '.property', '轨道种类与属性不匹配。');
+    const requiredField = property === 'affineClip' ? 'controlId' : 'targetId';
+    const extraField =
+      property === 'pose'
+        ? 'pivot'
+        : property === 'frameSwap'
+          ? 'frameIds'
+          : property === 'glowIntensity'
+            ? 'glowLayerId'
+            : undefined;
+    for (const key of ['controlId', 'targetId', 'pivot', 'frameIds', 'glowLayerId']) {
+      if (
+        key !== requiredField &&
+        key !== extraField &&
+        Object.prototype.hasOwnProperty.call(t, key)
+      )
+        trackError(path + '.' + key, '不适用于此轨道。');
+    }
+    const target =
+      property === 'affineClip'
+        ? { controlId: assertId(t.controlId, path + '.controlId') }
+        : { targetId: layerRef(t.targetId, path + '.targetId') };
+    const pivot =
+      property === 'pose' && t.pivot !== undefined
+        ? t.pivot === 'data-pivot'
+          ? t.pivot
+          : trackPoint(t.pivot, path + '.pivot')
+        : undefined;
+    let frameIds: string[] | undefined;
+    if (property === 'frameSwap') {
+      if (!Array.isArray(t.frameIds) || !t.frameIds.length || t.frameIds.length > MAX_IDS)
+        trackError(path + '.frameIds', '须为 1 至 ' + MAX_IDS + ' 个帧层 ID。');
+      frameIds = t.frameIds.map((ref, i) => layerRef(ref, path + '.frameIds[' + i + ']'));
+      if (new Set(frameIds).size !== frameIds.length)
+        trackError(path + '.frameIds', '帧层不可重复。');
+    }
+    const glowLayerId =
+      property === 'glowIntensity' ? layerRef(t.glowLayerId, path + '.glowLayerId') : undefined;
+    if (!Array.isArray(t.keys) || !t.keys.length || t.keys.length > TRACK_LIMITS.maxKeysPerTrack)
+      trackError(path + '.keys', '关键帧数量超过限制或为空。');
+    totalKeys += t.keys.length;
+    if (totalKeys > TRACK_LIMITS.maxTotalKeysPerBoard)
+      trackError(path + '.keys', '整板关键帧总数超过限制。');
+    let previous = -1;
+    const discrete = ['visibility', 'frameSwap', 'clipPath', 'mask'].includes(property);
+    const keys = t.keys.map((rawKey, index) => {
+      const keyPath = path + '.keys[' + index + ']';
+      const k = fields(rawKey, keyPath, discrete ? 'atMs value' : 'atMs value ease');
+      const atMs = finiteTrackNumber(
+        k.atMs,
+        keyPath + '.atMs',
+        0,
+        durationMs ?? Number.MAX_SAFE_INTEGER
+      );
+      if (atMs <= previous) trackError(keyPath + '.atMs', '须严格递增且不可重复。');
+      previous = atMs;
+      const valuePath = keyPath + '.value';
+      let v = k.value;
+      switch (property) {
+        case 'pose': {
+          const pose = fields(v, valuePath, 'translate rotateDeg scale');
+          v = {
+            ...(pose.translate !== undefined
+              ? { translate: trackPoint(pose.translate, valuePath + '.translate') }
+              : {}),
+            ...(pose.rotateDeg !== undefined
+              ? { rotateDeg: finiteTrackNumber(pose.rotateDeg, valuePath + '.rotateDeg') }
+              : {}),
+            ...(pose.scale !== undefined
+              ? { scale: trackPoint(pose.scale, valuePath + '.scale') }
+              : {}),
+          };
+          break;
+        }
+        case 'visibility':
+          if (typeof v !== 'boolean') trackError(valuePath, '须为布尔值。');
+          break;
+        case 'frameSwap':
+          if (v !== null && (typeof v !== 'string' || !frameIds?.includes(v)))
+            trackError(valuePath, '须引用 frameIds 内的帧或为 null。');
+          break;
+        case 'clipPath':
+        case 'mask':
+          if (v !== null) v = layerRef(v, valuePath);
+          break;
+        case 'fill':
+        case 'stroke':
+          if (typeof v !== 'string' || !/^#(?:[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v))
+            trackError(valuePath, '须为 #RRGGBB 或 #RRGGBBAA sRGB 色值。');
+          v = v.toLowerCase();
+          break;
+        default:
+          v = finiteTrackNumber(v, valuePath, 0, 1);
+      }
+      let ease = k.ease;
+      if (ease !== undefined && ease !== 'linear' && ease !== 'hold') {
+        const bezier = fields(ease, keyPath + '.ease', 'cubicBezier').cubicBezier;
+        if (!Array.isArray(bezier) || bezier.length !== 4)
+          trackError(keyPath + '.ease.cubicBezier', '须为 4 个有限数字。');
+        ease = {
+          cubicBezier: bezier.map((n, i) =>
+            finiteTrackNumber(
+              n,
+              keyPath + '.ease.cubicBezier[' + i + ']',
+              i % 2 ? -Infinity : 0,
+              i % 2 ? Infinity : 1
+            )
+          ),
+        };
+      }
+      return { atMs, value: v, ...(ease !== undefined ? { ease } : {}) };
+    });
+    return {
+      id,
+      kind: t.kind,
+      property,
+      ...target,
+      keys,
+      ...(pivot !== undefined ? { pivot } : {}),
+      ...(frameIds ? { frameIds } : {}),
+      ...(glowLayerId ? { glowLayerId } : {}),
+    } as SvgTimelineTrack;
+  });
+}
+
+function validateBaked(raw: unknown): SvgBakedMetadata {
+  const b = fields(
+    raw,
+    'baked',
+    'profile compilerVersion segmentId startMs endMs loop compiledTrackIds sourceContentHash specHash warnings'
+  );
+  if (b.profile !== 'web-css' && b.profile !== 'urhox-svg')
+    trackError('baked.profile', '输出模式无效。');
+  const compilerVersion = finiteTrackNumber(
+    b.compilerVersion,
+    'baked.compilerVersion',
+    1,
+    Number.MAX_SAFE_INTEGER
+  );
+  if (!Number.isInteger(compilerVersion)) trackError('baked.compilerVersion', '须为整数。');
+  const startMs = finiteTrackNumber(b.startMs, 'baked.startMs', 0, Number.MAX_SAFE_INTEGER);
+  const endMs = finiteTrackNumber(b.endMs, 'baked.endMs', startMs, Number.MAX_SAFE_INTEGER);
+  if (
+    typeof b.loop !== 'boolean' ||
+    !Array.isArray(b.compiledTrackIds) ||
+    b.compiledTrackIds.length > TRACK_LIMITS.maxTracksPerBoard
+  )
+    trackError('baked', '循环或已编译轨道字段无效。');
+  const compiledTrackIds = b.compiledTrackIds.map((id, i) =>
+    assertId(id, 'baked.compiledTrackIds[' + i + ']')
+  );
+  if (new Set(compiledTrackIds).size !== compiledTrackIds.length)
+    trackError('baked.compiledTrackIds', '轨道 ID 重复。');
+  for (const key of ['sourceContentHash', 'specHash'] as const) {
+    const value = b[key];
+    if (value !== undefined && (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)))
+      trackError('baked.' + key, '须为 SHA-256。');
+  }
+  if (
+    b.warnings !== undefined &&
+    (!Array.isArray(b.warnings) ||
+      b.warnings.length > 128 ||
+      b.warnings.some((line) => typeof line !== 'string' || line.length > 1000))
+  )
+    trackError('baked.warnings', '警告文字超出格式限制。');
+  return {
+    ...b,
+    compilerVersion,
+    startMs,
+    endMs,
+    compiledTrackIds,
+    ...(b.segmentId === undefined ? {} : { segmentId: assertId(b.segmentId, 'baked.segmentId') }),
+  } as SvgBakedMetadata;
 }
 
 function assertId(raw: unknown, label: string): string {
@@ -430,6 +683,7 @@ export function validateSvgAssetSpec(raw: unknown): SvgAssetSpec {
     throw new SvgStoreError(`验收控件数量不能超过 ${controlLimit}。`, 400, 'INVALID_SPEC');
   }
   const timeline = obj.timeline === undefined ? undefined : validateTimeline(obj.timeline);
+  const baked = obj.baked === undefined ? undefined : validateBaked(obj.baked);
 
   const seenIds = new Set<string>();
   const controls: SvgControlSpec[] = [];
@@ -600,6 +854,19 @@ export function validateSvgAssetSpec(raw: unknown): SvgAssetSpec {
     });
   }
 
+  for (const [index, track] of (timeline?.tracks ?? []).entries()) {
+    if (track.property !== 'affineClip') continue;
+    const control = controls.find(({ id }) => id === track.controlId);
+    if (
+      control?.type !== 'slider' ||
+      control.bindings.length !== 1 ||
+      control.bindings[0].kind !== 'affine-clip'
+    )
+      trackError(
+        'timeline.tracks[' + index + '].controlId',
+        '须引用仅含一条 affine-clip 绑定的滑块。'
+      );
+  }
   return {
     schema: 1,
     source:
@@ -616,6 +883,7 @@ export function validateSvgAssetSpec(raw: unknown): SvgAssetSpec {
       : {}),
     controls,
     ...(timeline ? { timeline } : {}),
+    ...(baked ? { baked } : {}),
     ...(viewPresets && viewPresets.length > 0 ? { viewPresets } : {}),
   };
 }

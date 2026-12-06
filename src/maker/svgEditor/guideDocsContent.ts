@@ -1,3 +1,5 @@
+import { UNIVERSAL_SVG_INVARIANTS } from './workflowGuidance.js';
+
 export const canvasHandbook = `# 技术规范 · Maker SVG Canvas 基座工作流与 CLI
 
 面向 AI 协作与自动化工具的技术基座总手册，定义 Maker SVG Canvas 的命令闭环、SVG 硬约束、控件 Spec、静帧渲染、组合装配与交付协议。按资产品类制作或合成时，可运行 \`taptap-maker svg guides --json\` 拉取对应内置制作/合成规范。
@@ -15,7 +17,7 @@ export const canvasHandbook = `# 技术规范 · Maker SVG Canvas 基座工作�
    - 「修一下这张」先读取原 SVG 和内容哈希，再 \`svg update SCOPE --canvas-id ID --node-id NODE --repair begin --base-content-hash HASH --summary TEXT --json\` 原地标记返修。说明可省略。保留原 SVG 与配置，完成、失败或取消分别照用 \`nextAction\`、\`failAction\`、\`cancelAction\`。直接替换正文会返回 \`REPAIR_BEGIN_REQUIRED\` 与开工命令。只改验收参数可以在同板直接更新 Spec。
    - 「基于这张再做一版对比」才新建，\`svg push SCOPE --canvas-id ID --placeholder --link-from SOURCE --title TITLE\` 一次预留相邻画板并创建原版 → 新稿连线。沿用新画板 ID 提交。
    - MCP 对应 \`action="context"\`，活动画布使用 \`recommendedScope\`；写入走 \`action="push"\` 的 \`generation\`、\`repair\`、\`link_from\`，照用回执的 \`arguments\`。所有新稿使用可编辑的纯矢量 SVG，带显式 \`viewBox\`，提交前用 \`svg validate --file PATH --json\` 检查。
-4. **读取上下文与批注**：\`taptap-maker svg inspect --canvas-id ID --json\` 返回 \`linkedAnnotations\`、画板结构、有效 \`spec\` 与验收摘要。
+4. **跟进画板评审**：\`context\` 提供 \`pendingReviews\` 摘要，\`inspect\` 提供红框、箭头等批注的相对画板坐标与命中图层。对 \`open\` 评审照用 \`nextAction\`，原地 \`repair begin\` 或衍生 \`generation=reserve\` 传 \`review_id\`（CLI \`--review-id\`）。衍生占位自动从原画板连线。提交后流转为 \`revised\` 待复审，失败或取消保留 \`open\`，终审 \`approved\` 由用户在界面确认。
 5. **先做原生验收**：单画板的显隐、预设、头发轻摆、眼球位置、眨眼和短片段，把带可读标签的 \`SvgAssetSpec\` 提交到同一个 \`nodeId\`。选中画板 → 打开右侧「验收与图层面板」→ 在「验收」操作具体开关、滑块或片段，回报操作与所见效果。可用 \`svg render --file PATH --out frame.png --time-ms 500 --set arm=25\` 抽查实际渲染帧。
 6. **组合与交付**：多个部件能组合成一个声明式画板时，用 \`svg compose\` 保留源更新联动，并在组合画板的原生「验收」面板联调。验收通过后用 \`svg deliver\` 交付到目标目录。
 7. **需要独立运行时才开验收台**：用户明确要求 iframe 时按指定方式执行。否则先说清楚原生或组合缺少的能力，再用 \`svg plugin push --standalone --canvas-id ID --dir FOLDER --bind-stage --json\`。适用于连续外部指针/键盘输入、实时 IK 或物理求解、独立跨资产状态联调（协议见 \`iframe-plugin-sdk\`）。整张画布及其参考图、插件可用 \`.smc\` 打包分享。
@@ -23,6 +25,12 @@ export const canvasHandbook = `# 技术规范 · Maker SVG Canvas 基座工作�
 ---
 
 ## 2. SVG 元数据与控件 Spec 契约
+
+### 五条通用矢量工程底线
+
+${UNIVERSAL_SVG_INVARIANTS.map((rule, index) => index + 1 + '. ' + rule).join('\n')}
+
+占位时用 \`asset_kind\` 或 CLI \`--asset-kind\` 选择 \`general\`、\`character\`、\`prop\`、\`ui\`、\`scene\`、\`vfx\`、\`icon\`。按 \`qualityChecklist\` 制作，提交后看 \`qualityHints\`，按 \`verifyAction\` 抽查静止及极限帧，再向用户说明画板、验收控件和所见变化。
 
 - **纯矢量与安全底线**：禁止嵌入 \`<image>\` 位图，禁止 \`<script>\` / \`<foreignObject>\` / \`on*\` 事件属性，节点 \`id\` 唯一且**严禁包含 \`--\`**（保留给 \`group--part\` 组合显隐键）。
 - **常用元数据属性**：

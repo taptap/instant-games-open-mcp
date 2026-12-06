@@ -5,9 +5,11 @@ import { marked } from 'marked';
 import { getMakerHome } from '../storage.js';
 import type { ConsoleProjects } from '../console/projects.js';
 import { SvgCanvasFiles } from './files.js';
+import type { ReparentLayerRequest, SetPivotEdit } from './tracksContract.js';
 import { writeSvgToFileClipboard } from './fileClipboard.js';
 import {
   SVG_CANVAS_JSON_LIMIT,
+  SVG_ASSET_KINDS,
   SVG_REPAIR_PHASES,
   SvgStoreError,
   type SvgArtboardNode,
@@ -26,7 +28,13 @@ import { svgPluginDiagnosticScript } from './pluginDiagnostics.js';
 import { getCanvasGuideDocs, getCanvasGuideSummaries } from './pluginSdkDocs.js';
 import { MAX_SVG_BYTES } from './svgInfo.js';
 import { openOrRestoreTutorialCanvas } from './tutorialCanvas.js';
-import { renderArtboardCover, renderStageCover } from './render.js';
+import {
+  configureCaptureBrowserKeepAlive,
+  renderArtboardCover,
+  renderStageCover,
+} from './render.js';
+import { TRACK_SAMPLER_VERSION } from './tracksContract.js';
+import type { BakeSvgOptions, UrhoXSpriteExportOptions } from './tracksContract.js';
 import { SvgActiveViews } from './activeViews.js';
 
 const activeViews = new SvgActiveViews();
@@ -34,12 +42,15 @@ const MAX_JSON_BODY_BYTES = 1024 * 1024;
 const MAX_IMPORT_BODY_BYTES = MAX_SVG_BYTES + 256 * 1024;
 const MAX_IMAGE_BODY_BYTES = 18 * 1024 * 1024;
 const MAX_PLUGIN_BODY_BYTES = MAX_SVG_CANVAS_PLUGIN_BYTES * 6 + 256 * 1024;
-const coverCache = new Map<string, Buffer>();
-const pendingCoverRequests = new Map<string, Promise<Buffer>>();
+type CachedCover = { png: Buffer; resolvedTimeMs?: number };
+const coverCache = new Map<string, CachedCover>();
+const pendingCoverRequests = new Map<string, Promise<CachedCover>>();
 const COVER_CACHE_LIMIT = 24 * 1024 * 1024;
+const SVG_COVER_RENDER_VERSION = 2;
+const HTTP_CAPTURE_IDLE_MS = 25_000;
 let coverCacheBytes = 0;
 
-function readCover(key: string, generate: () => Promise<Buffer>): Promise<Buffer> {
+function readCover(key: string, generate: () => Promise<CachedCover>): Promise<CachedCover> {
   const ready = coverCache.get(key);
   if (ready) {
     coverCache.delete(key);
@@ -48,13 +59,14 @@ function readCover(key: string, generate: () => Promise<Buffer>): Promise<Buffer
   }
   const pending = pendingCoverRequests.get(key);
   if (pending) return pending;
+  configureCaptureBrowserKeepAlive(HTTP_CAPTURE_IDLE_MS);
   const rendering = generate()
     .then((cover) => {
       coverCache.set(key, cover);
-      coverCacheBytes += cover.length;
+      coverCacheBytes += cover.png.length;
       while (coverCacheBytes > COVER_CACHE_LIMIT) {
         const oldest = coverCache.keys().next().value!;
-        coverCacheBytes -= coverCache.get(oldest)!.length;
+        coverCacheBytes -= coverCache.get(oldest)!.png.length;
         coverCache.delete(oldest);
       }
       return cover;
@@ -457,6 +469,16 @@ async function dispatchSvgEditorRoute(options: {
             }
           : undefined;
       const content = typeof body.content === 'string' ? body.content : undefined;
+      const reviewId = typeof body.reviewId === 'string' ? body.reviewId : undefined;
+      const assetKind = SVG_ASSET_KINDS.find((kind) => kind === body.assetKind);
+      const generationPending = body.generationPending === true || body.generation === 'reserve';
+      if (
+        (body.reviewId !== undefined && (!reviewId || !generationPending)) ||
+        (body.assetKind !== undefined && !assetKind) ||
+        (generationPending && body.source !== undefined)
+      ) {
+        throw new SvgStoreError('生成占位或评审参数无效。', 400, 'INVALID_ARGS');
+      }
       if (body.source !== undefined && (body.source !== 'import' || content === undefined)) {
         throw new SvgStoreError('source="import" 需提供已有 SVG 内容。', 400, 'INVALID_ARGS');
       }
@@ -474,7 +496,13 @@ async function dispatchSvgEditorRoute(options: {
       const result =
         body.source === 'import' && content !== undefined
           ? await store.importSvgContent(canvasId, { ...options, content })
-          : await store.createSvgArtboard(canvasId, { ...options, content });
+          : await store.createSvgArtboard(canvasId, {
+              ...options,
+              content,
+              reviewId,
+              assetKind,
+              ...(generationPending ? { generationPending: true } : {}),
+            });
       writeJson(response, 201, {
         canvas: result.document,
         node: result.node,
@@ -483,6 +511,53 @@ async function dispatchSvgEditorRoute(options: {
       return true;
     }
 
+    const microEditMatch = route.match(
+      /^canvases\/([^/]+)\/artboards\/([^/]+)\/layers\/(geometry|set-pivots|reparent|undo)$/
+    );
+    if (microEditMatch) {
+      const [, canvas, node, operation] = microEditMatch;
+      const canvasId = decodeRouteValue(canvas);
+      const nodeId = decodeRouteValue(node);
+      if (method === 'GET' && operation === 'geometry') {
+        const query = new URL(request.url ?? '/', 'http://localhost').searchParams;
+        const depth = query.get('maxDepth');
+        const ids = query.get('layerIds');
+        const result = await store.inspectArtboardGeometry(canvasId, nodeId, {
+          layerIds: ids === null ? undefined : ids.split(','),
+          neighbors: query.get('neighbors') === 'true',
+          maxDepth: depth === null ? undefined : Number(depth),
+        });
+        writeJson(response, 200, {
+          canvasId: result.document.id,
+          revision: result.document.revision,
+          node: result.node,
+          geometry: result.geometry,
+        });
+        return true;
+      }
+      if (method === 'POST' && operation !== 'geometry') {
+        const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+        const guards = {
+          expectedRevision: body.expectedRevision as number | undefined,
+          baseContentHash: body.baseContentHash as string | undefined,
+        };
+        const result =
+          operation === 'set-pivots'
+            ? await store.setArtboardPivots(canvasId, nodeId, {
+                edits: body.edits as SetPivotEdit[],
+                ...guards,
+              })
+            : operation === 'reparent'
+              ? await store.reparentArtboardLayer(canvasId, nodeId, {
+                  ...(body as unknown as ReparentLayerRequest),
+                  ...guards,
+                })
+              : await store.undoArtboardMicroEdit(canvasId, nodeId, guards);
+        const { document, ...receipt } = result;
+        writeJson(response, 200, { canvas: document, ...receipt });
+        return true;
+      }
+    }
     const layerMatch = route.match(/^canvases\/([^/]+)\/artboards\/([^/]+)\/layers\/([^/]+)$/);
     if (method === 'PATCH' && layerMatch) {
       const body = await readJsonBody(request, MAX_IMPORT_BODY_BYTES);
@@ -500,6 +575,8 @@ async function dispatchSvgEditorRoute(options: {
           replaceXml: body.replaceXml as string | undefined,
           locked: body.locked === false ? false : undefined,
           expectedRevision: body.expectedRevision as number | undefined,
+          baseContentHash: body.baseContentHash as string | undefined,
+          geometry: body.geometry === true,
           force: body.force === true,
         }
       );
@@ -507,6 +584,8 @@ async function dispatchSvgEditorRoute(options: {
         canvas: result.document,
         node: result.node,
         undoPath: result.undoPath,
+        undoRecordPath: result.undoRecordPath,
+        ...(result.geometry ? { geometry: result.geometry } : {}),
       });
       return true;
     }
@@ -525,6 +604,14 @@ async function dispatchSvgEditorRoute(options: {
       if ((body.repair !== undefined && !phase) || (body.generation !== undefined && !generation)) {
         throw new SvgStoreError('生成或返修阶段无效。', 400, 'INVALID_ARGS');
       }
+      const reviewId = typeof body.reviewId === 'string' ? body.reviewId : undefined;
+      if (
+        (body.reviewId !== undefined && !reviewId) ||
+        (repair?.reviewId !== undefined && typeof repair.reviewId !== 'string') ||
+        (reviewId && typeof repair?.reviewId === 'string' && reviewId !== repair.reviewId)
+      ) {
+        throw new SvgStoreError('评审贴标识无效或不一致。', 400, 'INVALID_REVIEW_ID');
+      }
       const result = await store.updateArtboardSvg(canvasId, nodeId, {
         content: typeof body.content === 'string' ? body.content : undefined,
         expectedRevision: body.expectedRevision as number | undefined,
@@ -532,6 +619,9 @@ async function dispatchSvgEditorRoute(options: {
         locked: body.locked as boolean | undefined,
         force: body.force === true,
         generation,
+        ...(!phase
+          ? { reviewId, summary: typeof body.summary === 'string' ? body.summary : undefined }
+          : {}),
         ...(phase && repair
           ? {
               repair: {
@@ -539,7 +629,13 @@ async function dispatchSvgEditorRoute(options: {
                 taskId: typeof repair.taskId === 'string' ? repair.taskId : undefined,
                 baseContentHash:
                   typeof repair.baseContentHash === 'string' ? repair.baseContentHash : undefined,
-                summary: typeof repair.summary === 'string' ? repair.summary : undefined,
+                summary:
+                  typeof repair.summary === 'string'
+                    ? repair.summary
+                    : typeof body.summary === 'string'
+                      ? body.summary
+                      : undefined,
+                reviewId: typeof repair.reviewId === 'string' ? repair.reviewId : reviewId,
               },
             }
           : {}),
@@ -642,24 +738,42 @@ async function dispatchSvgEditorRoute(options: {
         throw new SvgStoreError('封面时间无效。', 400, 'BAD_REQUEST');
       }
       const key = createHash('sha256')
-        .update(JSON.stringify([file, node.contentHash, node.spec, node.viewBox, requested]))
+        .update(
+          JSON.stringify([
+            SVG_COVER_RENDER_VERSION,
+            TRACK_SAMPLER_VERSION,
+            file,
+            node.contentHash,
+            node.spec,
+            node.viewBox,
+            requested,
+          ])
+        )
         .digest('hex');
       const headers = { ETag: `"${key}"`, 'Cache-Control': 'private, no-cache' };
-      if (request.headers['if-none-match'] === headers.ETag) {
-        response.writeHead(304, headers);
+      const conditional = request.headers['if-none-match'] === headers.ETag;
+      const knownTime = coverCache.get(key)?.resolvedTimeMs ?? requested;
+      if (conditional && knownTime != null) {
+        response.writeHead(304, { ...headers, 'X-Maker-Cover-Time-Ms': String(knownTime) });
         response.end();
         return true;
       }
       const cover = await readCover(key, () =>
         renderArtboardCover({ ...node, coverTimeMs: requested }, content.toString('utf8'))
       );
+      const responseHeaders = { ...headers, 'X-Maker-Cover-Time-Ms': String(cover.resolvedTimeMs) };
+      if (conditional) {
+        response.writeHead(304, responseHeaders);
+        response.end();
+        return true;
+      }
       response.writeHead(200, {
-        ...headers,
+        ...responseHeaders,
         'Content-Type': 'image/png',
-        'Content-Length': cover.length,
+        'Content-Length': cover.png.length,
         'X-Content-Type-Options': 'nosniff',
       });
-      response.end(cover);
+      response.end(cover.png);
       return true;
     }
 
@@ -693,14 +807,16 @@ async function dispatchSvgEditorRoute(options: {
       const scale = 768 / Math.max(stage.width, stage.height);
       const width = Math.max(1, Math.round(stage.width * scale));
       const height = Math.max(1, Math.round(stage.height * scale));
-      const cover = await readCover(key, () => renderStageCover(url.href, width, height));
+      const cover = await readCover(key, async () => ({
+        png: await renderStageCover(url.href, width, height),
+      }));
       response.writeHead(200, {
         ...headers,
         'Content-Type': 'image/png',
-        'Content-Length': cover.length,
+        'Content-Length': cover.png.length,
         'X-Content-Type-Options': 'nosniff',
       });
-      response.end(cover);
+      response.end(cover.png);
       return true;
     }
 
@@ -843,20 +959,55 @@ async function dispatchSvgEditorRoute(options: {
       return true;
     }
 
+    const artboardExportMatch = route.match(
+      /^canvases\/([^/]+)\/artboards\/([^/]+)\/(bake|export-urhox-sprite)$/
+    );
+    if (method === 'POST' && artboardExportMatch) {
+      const [, rawCanvas, rawNode, action] = artboardExportMatch;
+      const canvasId = decodeRouteValue(rawCanvas);
+      const nodeId = decodeRouteValue(rawNode);
+      const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+      if (action === 'bake') {
+        writeJson(
+          response,
+          200,
+          await store.bakeArtboard(canvasId, nodeId, body as unknown as BakeSvgOptions)
+        );
+        return true;
+      }
+      const { expectedRevision, ...spriteOptions } = body;
+      configureCaptureBrowserKeepAlive(HTTP_CAPTURE_IDLE_MS);
+      const result = await store.exportArtboardUrhoXSprite(canvasId, nodeId, {
+        ...(spriteOptions as unknown as UrhoXSpriteExportOptions & {
+          targetDir: string;
+          overwrite?: boolean;
+        }),
+        expectedRevision: expectedRevision as number | undefined,
+      });
+      writeJson(response, 200, result);
+      return true;
+    }
     const deliverMatch = route.match(/^canvases\/([^/]+)\/artboards\/([^/]+)\/deliver$/);
     if (method === 'POST' && deliverMatch) {
       const canvasId = decodeURIComponent(deliverMatch[1]);
       const nodeId = decodeURIComponent(deliverMatch[2]);
       const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+      if (
+        body.profile !== undefined &&
+        body.profile !== 'raw' &&
+        body.profile !== 'web-css' &&
+        body.profile !== 'urhox-svg'
+      )
+        throw new SvgStoreError('无效的 SVG 交付格式。', 400, 'INVALID_ARGS');
       const result = await store.deliverArtboard(canvasId, nodeId, {
         targetPath: typeof body.targetPath === 'string' ? body.targetPath : undefined,
         overwrite: body.overwrite === true,
+        profile: body.profile as 'raw' | BakeSvgOptions['profile'] | undefined,
+        segmentId: typeof body.segmentId === 'string' ? body.segmentId : undefined,
+        expectedRevision: body.expectedRevision as number | undefined,
       });
-      writeJson(response, 200, {
-        canvas: result.document,
-        node: result.node,
-        assetPath: result.assetPath,
-      });
+      const { document, ...receipt } = result;
+      writeJson(response, 200, { canvas: document, ...receipt });
       return true;
     }
 

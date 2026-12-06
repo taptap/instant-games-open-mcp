@@ -27,7 +27,39 @@ import type {
   SvgValidationProfile,
 } from './model.js';
 import { SvgStoreError } from './model.js';
+import {
+  SVG_NS,
+  XLINK_NS,
+  INVALID_XML_CHAR,
+  invalidSvg,
+  isSvgElement,
+  parseSvgXml,
+  xmlValue,
+  type SvgXml,
+  type XmlElement,
+  type XmlSpan,
+  type XmlAttribute,
+} from './svgXml.js';
 import { inferBuiltinPresetSpec } from './presets.js';
+import { findSvgDeclarativeDriver, validateTracksAgainstSvg } from './trackSampler.js';
+import {
+  applyPoint,
+  formatSvgMatrix,
+  identity,
+  invert,
+  multiply,
+  parseSvgTransform,
+  transformRect,
+} from './affine2d.js';
+import {
+  TRACK_ERROR_CODES,
+  type ReparentLayerRequest,
+  type ReparentLayerResult,
+  type SetPivotChange,
+  type SetPivotEdit,
+  type SvgLayerGeometryAnchor,
+  type Vec2,
+} from './tracksContract.js';
 
 export const MAX_SVG_BYTES = 5 * 1024 * 1024;
 const MAX_LAYERS = 240;
@@ -54,6 +86,7 @@ export function buildCapabilitiesWithSpec(
   partCount?: number
 ): SvgCapabilities {
   const controlCount = spec?.controls.length ?? 0;
+  const trackCount = spec?.timeline?.tracks?.length ?? 0;
   const specOrigin = !spec
     ? 'none'
     : spec.source === 'auto' || spec.source === 'preset'
@@ -79,6 +112,10 @@ export function buildCapabilitiesWithSpec(
     hasAutoControls: specOrigin === 'auto' && controlCount > 0,
     specOrigin,
     controlCount,
+    trackCount,
+    hasTracks: trackCount > 0,
+    timelineTracksV1: true,
+    ...(trackCount ? { hasAnimation: true } : {}),
     ...(isAssembly ? { partCount } : {}),
   };
 }
@@ -421,12 +458,8 @@ function stripInlineStyleDisplay(style: string): string | undefined {
 }
 
 export function patchSvgLayer(svg: string, layerId: string, patch: SvgLayerPatch): string {
-  const document = parseSvgXml(svg, layerId);
-  const target = document.elements.find(
-    (element) =>
-      xmlValue(element, 'id') === layerId || xmlValue(element, 'data-orig-id') === layerId
-  );
-  if (!target) throw new SvgStoreError('SVG 图层不存在。', 404, 'LAYER_NOT_FOUND', { layerId });
+  const document = parseSvgXml(svg);
+  const target = uniqueLayerTarget(layerIdentityIndex(document).byId, layerId);
   if (patch.clearPivot && patch.pivot !== undefined) {
     throw new SvgStoreError('pivot 和 clearPivot 只能选一个。', 400, 'INVALID_ARGS');
   }
@@ -454,7 +487,8 @@ export function patchSvgLayer(svg: string, layerId: string, patch: SvgLayerPatch
   let source = svg;
   let edited = target;
   if (replacement !== undefined) {
-    const namespaces = [...(document.layerParentNamespaces ?? [])]
+    const parentNamespaces = parseSvgXml(svg, target.start).layerParentNamespaces;
+    const namespaces = [...(parentNamespaces ?? [])]
       .filter(([prefix]) => prefix !== 'xml')
       .map(
         ([prefix, namespace]) =>
@@ -462,7 +496,7 @@ export function patchSvgLayer(svg: string, layerId: string, patch: SvgLayerPatch
       );
     // The wrapper uses its own prefix so the replacement inherits the original default namespace.
     let wrapperPrefix = 'maker';
-    while (document.layerParentNamespaces?.has(wrapperPrefix)) wrapperPrefix += '_';
+    while (parentNamespaces?.has(wrapperPrefix)) wrapperPrefix += '_';
     const wrapper =
       '<' +
       wrapperPrefix +
@@ -854,7 +888,6 @@ interface SvgStructure extends ParsedSvgInfo {
   readonly inlineSpec?: SvgAssetSpec;
 }
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
 // Matches getRenderableSvgChildren in client/controlsRuntime.ts.
 const NON_RENDERABLE_SVG_TAGS = new Set([
   'defs',
@@ -872,389 +905,661 @@ const NON_RENDERABLE_SVG_TAGS = new Set([
   'symbol',
 ]);
 const RAW_LAYER_PATH_ATTRIBUTE = 'data-raw-layer-path';
-const XML_NS = 'http://www.w3.org/XML/1998/namespace';
-const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
-const XLINK_NS = 'http://www.w3.org/1999/xlink';
-const XML_SPACE = /[\t\n\r ]/;
-const XML_NONSPACE = /[^\t\n\r ]/;
-const INVALID_XML_CHAR = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
-const XML_NAME_START =
-  ':A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}';
-const XML_NAME = new RegExp(
-  '[' +
-    XML_NAME_START +
-    '](?:[' +
-    XML_NAME_START +
-    '.0-9\\u00B7\\u203F-\\u2040-]|[\\u0300-\\u036F])*',
-  'uy'
-);
-const XML_ENTITY = /&(?:(amp|lt|gt|quot|apos)|#([0-9]+)|#x([0-9a-fA-F]+));/y;
-const XML_DECLARATION =
-  /^[\t\n\r ]+version[\t\n\r ]*=[\t\n\r ]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[\t\n\r ]+encoding[\t\n\r ]*=[\t\n\r ]*(?:"[A-Za-z][A-Za-z0-9._-]*"|'[A-Za-z][A-Za-z0-9._-]*'))?(?:[\t\n\r ]+standalone[\t\n\r ]*=[\t\n\r ]*(?:"(?:yes|no)"|'(?:yes|no)'))?[\t\n\r ]*$/;
-const XML_EXTERNAL_ID =
-  /(?:SYSTEM[\t\n\r ]+(?:"[^"]*"|'[^']*')|PUBLIC[\t\n\r ]+(?:"[ \r\n\w'()+,./:=?;!*#@$_%-]*"|'[ \r\n\w()+,./:=?;!*#@$_%-]*')[\t\n\r ]+(?:"[^"]*"|'[^']*'))/y;
-const XML_ENTITIES: Readonly<Record<string, string>> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
+export interface SvgGeometryOptions {
+  layerIds?: string[];
+  neighbors?: boolean;
+  maxDepth?: number;
+}
+
+type GeometryEntry = {
+  element: XmlElement;
+  parent?: GeometryEntry;
+  children: GeometryEntry[];
+  depth: number;
+  scope: string[];
+  blocked: boolean;
+  anchor: SvgLayerGeometryAnchor;
+  local: GeometryBounds;
+  root: GeometryBounds;
 };
 
-interface XmlSpan {
-  start: number;
-  end: number;
+const NON_PAINTED = new Set([
+  'defs',
+  'mask',
+  'clipPath',
+  'pattern',
+  'marker',
+  'symbol',
+  'filter',
+  'metadata',
+  'title',
+  'desc',
+  'style',
+]);
+const CSS_GEOMETRY =
+  /(?:^|[;{])\s*(?:transform(?:-origin|-box)?|translate|rotate|scale|d|x|y|width|height|cx|cy|r|rx|ry)\s*:/i;
+
+function geometryStyles(document: SvgXml) {
+  const css = document.elements
+    .filter(({ localName }) => localName === 'style')
+    .map((element) => element.text?.join('') ?? '')
+    .join('\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const staticRules = css.replace(
+    /@(?:-webkit-)?keyframes\s+[\w-]+\s*\{(?:[^{}]|\{[^{}]*\})*\}/gi,
+    ''
+  );
+  const rules = [...staticRules.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const simple =
+    !/[{}]/.test(staticRules.replace(/[^{}]+\{[^{}]*\}/g, '')) &&
+    !staticRules.replace(/[^{}]+\{[^{}]*\}/g, '').trim() &&
+    rules.every((match) =>
+      match[1].split(',').every((selector) => /^[.#][\w-]+$/.test(selector.trim()))
+    );
+  const forElement = (element: XmlElement) => {
+    const id = xmlValue(element, 'id');
+    const classes = new Set(xmlValue(element, 'class')?.split(/\s+/));
+    return rules
+      .filter((rule) =>
+        rule[1].split(',').some((value) => {
+          const selector = value.trim();
+          return selector.startsWith('#')
+            ? selector.slice(1) === id
+            : selector.startsWith('.') && classes.has(selector.slice(1));
+        })
+      )
+      .map((rule) => rule[2])
+      .join(';');
+  };
+  const styledIds = new Set(
+    rules
+      .flatMap((rule) => rule[1].split(','))
+      .map((selector) => selector.trim())
+      .filter((selector) => selector.startsWith('#'))
+      .map((selector) => selector.slice(1))
+  );
+  return {
+    simple,
+    forElement,
+    styledIds,
+    uncertainTransform: !simple && CSS_GEOMETRY.test(staticRules),
+  };
 }
 
-interface XmlAttribute extends XmlSpan {
-  value: string;
-  localName: string;
-  namespace: string;
-}
-
-interface XmlElement extends XmlSpan {
-  name: string;
-  localName: string;
-  namespace: string;
-  attrs: ReadonlyMap<string, XmlAttribute>;
-  openEnd: number;
-  closeStart: number;
-  selfClosing: boolean;
-  text?: string[];
-  filterPrimitives?: number;
-  hasCdata?: boolean;
-}
-
-interface SvgXml {
-  root: XmlElement;
-  elements: XmlElement[];
-  omitted: XmlSpan[];
-  layerParentNamespaces?: ReadonlyMap<string, string>;
-}
-
-function invalidSvg(message: string): never {
-  throw new SvgStoreError(message, 400, 'INVALID_SVG');
-}
-
-function readXmlName(source: string, start: number): string | undefined {
-  XML_NAME.lastIndex = start;
-  return XML_NAME.exec(source)?.[0];
-}
-
-function splitXmlName(name: string): [prefix: string, local: string] {
-  const colon = name.indexOf(':');
-  if (colon < 0) return ['', name];
-  const local = name.slice(colon + 1);
-  if (colon === 0 || local.includes(':') || readXmlName(local, 0) !== local) {
-    invalidSvg('SVG 文档包含非法的命名空间限定名。');
-  }
-  return [name.slice(0, colon), local];
-}
-
-function skipXmlSpace(source: string, start: number): number {
-  while (start < source.length && XML_SPACE.test(source[start])) start += 1;
-  return start;
-}
-
-function decodeXmlText(text: string, attribute = false): string {
-  // XML normalizes physical line ends before resolving character references.
-  const normalized = attribute ? text.replace(/\r\n|[\t\n\r]/g, ' ') : text.replace(/\r\n?/g, '\n');
-  if (!normalized.includes('&')) return normalized;
-  const parts: string[] = [];
-  let start = 0;
-  for (let amp = normalized.indexOf('&'); amp !== -1; amp = normalized.indexOf('&', start)) {
-    XML_ENTITY.lastIndex = amp;
-    const match = XML_ENTITY.exec(normalized);
-    if (!match) invalidSvg('SVG 文档包含未定义或非法的 XML 实体引用。');
-    const [, named, decimal, hex] = match;
-    let char: string;
-    if (named) char = XML_ENTITIES[named];
-    else {
-      const code = decimal ? Number.parseInt(decimal, 10) : Number.parseInt(hex, 16);
-      if (code > 0x10ffff) invalidSvg('SVG 文档包含非法的数字字符引用。');
-      char = String.fromCodePoint(code);
-      if (INVALID_XML_CHAR.test(char)) invalidSvg('SVG 文档包含非法的数字字符引用。');
+function layerIdentityIndex(document: SvgXml) {
+  const identities = new Map<XmlElement, { id: string; scopedId?: string; scope: string[] }>();
+  const byId = new Map<string, Set<XmlElement>>();
+  for (const element of document.elements) {
+    const xmlId = xmlValue(element, 'id') ?? '';
+    const id = xmlValue(element, 'data-orig-id') || xmlId;
+    const scope = (element.parent && identities.get(element.parent)?.scope) ?? [];
+    const slot = xmlValue(element, 'data-assembly-slot');
+    const scopedId = scope.length && id ? scope.join('::') + '::' + id : undefined;
+    identities.set(element, { id, scopedId, scope: slot ? [...scope, slot] : scope });
+    for (const key of new Set([id, xmlId, scopedId])) {
+      if (!key) continue;
+      const matches = byId.get(key) ?? new Set();
+      matches.add(element);
+      byId.set(key, matches);
     }
-    parts.push(normalized.slice(start, amp), char);
-    start = amp + match[0].length;
   }
-  parts.push(normalized.slice(start));
+  return { identities, byId };
+}
+
+function geometryIndex(svg: string) {
+  const document = parseSvgXml(svg);
+  const styles = geometryStyles(document);
+  const entries = new Map<XmlElement, GeometryEntry>();
+  const { identities, byId } = layerIdentityIndex(document);
+  for (const element of document.elements) {
+    const parent = element.parent && entries.get(element.parent);
+    const tag = element.localName;
+    const { id, scopedId, scope } = identities.get(element)!;
+    const { matrix, approximate } = parseSvgTransform(xmlValue(element, 'transform'));
+    const parentToRoot = parent?.anchor.localToRoot ?? identity();
+    let localToRoot = multiply(parentToRoot, matrix);
+    const invalidCtm = !Object.values(localToRoot).every(Number.isFinite);
+    if (invalidCtm) localToRoot = parentToRoot;
+    const style = (xmlValue(element, 'style') ?? '') + ';' + styles.forElement(element);
+    const ownReason = !isSvgElement(element, document.root)
+      ? 'foreign-namespace'
+      : element !== document.root && tag === 'svg'
+        ? 'nested-svg-viewport'
+        : tag === 'use'
+          ? 'use-instance'
+          : approximate || invalidCtm
+            ? 'unsupported-transform'
+            : styles.uncertainTransform || CSS_GEOMETRY.test(style)
+              ? 'computed-css-geometry'
+              : undefined;
+    const basisReason =
+      ownReason ?? (parent?.anchor.basis === 'approximate' ? parent.anchor.basisReason : undefined);
+    const rawPivot = xmlValue(element, 'data-pivot')?.trim();
+    const coordinates =
+      rawPivot && /^[-+\d.eE]+(?:\s*,\s*|\s+)[-+\d.eE]+$/.test(rawPivot)
+        ? rawPivot.split(/\s*,\s*|\s+/).map(Number)
+        : [];
+    const pivotLocal: Vec2 | undefined =
+      coordinates.length === 2 && coordinates.every(Number.isFinite)
+        ? [coordinates[0], coordinates[1]]
+        : undefined;
+    const pivotRoot = pivotLocal && applyPoint(localToRoot, pivotLocal);
+    const anchor: SvgLayerGeometryAnchor = {
+      id,
+      ...(scopedId ? { scopedId } : {}),
+      tag,
+      ...(parent?.anchor.id ? { parentId: parent.anchor.scopedId ?? parent.anchor.id } : {}),
+      siblingIndex: parent?.children.length ?? 0,
+      localToParent: matrix,
+      parentToRoot,
+      localToRoot,
+      ...(pivotLocal ? { pivotLocal } : {}),
+      ...(pivotRoot?.every(Number.isFinite) ? { pivotRoot } : {}),
+      boundsSource: 'none',
+      basis: basisReason ? 'approximate' : 'exact',
+      ...(basisReason ? { basisReason } : {}),
+    };
+    const entry: GeometryEntry = {
+      element,
+      parent,
+      children: [],
+      depth: parent ? parent.depth + 1 : 0,
+      scope,
+      blocked: Boolean(parent?.blocked || NON_PAINTED.has(tag)),
+      anchor,
+      local: new GeometryBounds(),
+      root: new GeometryBounds(),
+    };
+    entries.set(element, entry);
+    parent?.children.push(entry);
+  }
+  const reversed = [...entries.values()].reverse();
+  for (const entry of reversed) {
+    const { element, anchor, parent } = entry;
+    if (entry.blocked) continue;
+    const rect = primitiveBounds(anchor.tag, element);
+    if (rect) {
+      entry.local.include(rect);
+      entry.root.include(transformRect(anchor.localToRoot, rect));
+    }
+    const local = entry.local.rectangle();
+    const root = entry.root.rectangle();
+    if (local && root) {
+      anchor.bboxLocal = local;
+      anchor.bboxRoot = root;
+      anchor.boundsSource =
+        ['rect', 'image', 'line'].includes(anchor.tag) &&
+        anchor.localToRoot.b === 0 &&
+        anchor.localToRoot.c === 0
+          ? 'geometry'
+          : 'envelope';
+      if (parent && !parent.blocked) {
+        parent.local.include(transformRect(anchor.localToParent, local));
+        parent.root.include(root);
+      }
+    }
+    // Descendant bounds can be incomplete even when this node's own matrix is exact.
+    if (anchor.basis === 'approximate' || anchor.tag === 'text') {
+      if (parent && parent.anchor.basis === 'exact') {
+        parent.anchor.basis = 'approximate';
+        parent.anchor.basisReason = 'descendant-geometry';
+      }
+      if (anchor.tag === 'text' && anchor.basis === 'exact') {
+        anchor.basis = 'approximate';
+        anchor.basisReason = 'estimated-text-bounds';
+      }
+    }
+  }
+  return { document, entries, byId, styles };
+}
+
+function uniqueLayerTarget(byId: ReadonlyMap<string, Set<XmlElement>>, id: string): XmlElement {
+  const matches = byId.get(id);
+  if (!matches || matches.size !== 1) {
+    throw new SvgStoreError(
+      matches ? '图层标识有多个匹配项，请使用作用域标识。' : 'SVG 图层不存在。',
+      matches ? 409 : 404,
+      matches ? 'LAYER_AMBIGUOUS' : 'LAYER_NOT_FOUND',
+      { layerId: id }
+    );
+  }
+  return matches.values().next().value!;
+}
+
+function geometryTarget(index: ReturnType<typeof geometryIndex>, id: string): GeometryEntry {
+  return index.entries.get(uniqueLayerTarget(index.byId, id))!;
+}
+
+function geometryOutput(entry: GeometryEntry): SvgLayerGeometryAnchor {
+  const siblings =
+    entry.parent?.children.filter((sibling) => !sibling.blocked && sibling.anchor.id) ?? [];
+  const index = siblings.indexOf(entry);
+  const id = (other?: GeometryEntry) => other?.anchor.scopedId ?? other?.anchor.id;
+  return {
+    ...entry.anchor,
+    prevSiblingId: id(siblings[index - 1]),
+    nextSiblingId: id(siblings[index + 1]),
+  };
+}
+
+export function inspectSvgGeometryAnchors(
+  svg: string,
+  options: SvgGeometryOptions = {}
+): SvgLayerGeometryAnchor[] {
+  const { layerIds, maxDepth, neighbors } = options;
+  if (
+    (layerIds !== undefined &&
+      (!Array.isArray(layerIds) ||
+        layerIds.length > MAX_LAYERS ||
+        layerIds.some((id) => typeof id !== 'string' || !id.trim()))) ||
+    (maxDepth !== undefined && (!Number.isSafeInteger(maxDepth) || maxDepth < 0 || maxDepth > 128))
+  ) {
+    throw new SvgStoreError('图层标识或几何查询深度无效。', 400, 'INVALID_ARGS');
+  }
+  const index = geometryIndex(svg);
+  const selected = layerIds ? new Set(layerIds.map((id) => geometryTarget(index, id))) : undefined;
+  if (selected && neighbors) {
+    for (const entry of [...selected]) {
+      const { prevSiblingId, nextSiblingId } = geometryOutput(entry);
+      for (const id of [prevSiblingId, nextSiblingId]) {
+        const matches = id && index.byId.get(id);
+        if (matches && matches.size === 1)
+          selected.add(index.entries.get(matches.values().next().value!)!);
+      }
+    }
+  }
+  return [...index.entries.values()]
+    .filter(
+      (entry) =>
+        entry.anchor.id &&
+        !entry.blocked &&
+        (!selected || selected.has(entry)) &&
+        entry.depth <= (maxDepth ?? (selected ? Infinity : MAX_LAYER_DEPTH))
+    )
+    .slice(0, MAX_LAYERS)
+    .map(geometryOutput);
+}
+
+function applyXmlMicroEdits(svg: string, edits: Array<XmlSpan & { value: string }>): string {
+  const parts: string[] = [];
+  let offset = 0;
+  for (const edit of edits.sort(
+    (left, right) => left.start - right.start || left.end - right.end
+  )) {
+    parts.push(svg.slice(offset, edit.start), edit.value);
+    offset = edit.end;
+  }
+  parts.push(svg.slice(offset));
   return parts.join('');
 }
 
-function readXmlComment(source: string, start: number): number {
-  const firstDoubleDash = source.indexOf('--', start + 4);
-  if (firstDoubleDash < 0 || source[firstDoubleDash + 2] !== '>') {
-    invalidSvg('SVG 包含未闭合或非法的 XML 注释。');
+export function batchSetSvgPivots(
+  svg: string,
+  edits: SetPivotEdit[]
+): { svg: string; changes: SetPivotChange[] } {
+  if (!Array.isArray(edits) || !edits.length || edits.length > MAX_LAYERS) {
+    throw new SvgStoreError('枢轴编辑需要 1 至 ' + MAX_LAYERS + ' 项。', 400, 'INVALID_ARGS');
   }
-  return firstDoubleDash + 3;
-}
-
-function readXmlDoctype(source: string, start: number): { name: string; end: number } {
-  let pos = skipXmlSpace(source, start + 9);
-  const name = readXmlName(source, pos);
-  if (pos === start + 9 || !name) invalidSvg('SVG DOCTYPE 声明格式无效。');
-  splitXmlName(name);
-  pos += name.length;
-  const beforeSpace = pos;
-  pos = skipXmlSpace(source, pos);
-  XML_EXTERNAL_ID.lastIndex = pos;
-  if (pos > beforeSpace && XML_EXTERNAL_ID.exec(source))
-    pos = skipXmlSpace(source, XML_EXTERNAL_ID.lastIndex);
-  if (source[pos] === '[') {
-    pos = skipXmlSpace(source, pos + 1);
-    while (source.startsWith('<!--', pos)) pos = skipXmlSpace(source, readXmlComment(source, pos));
-    if (source[pos] !== ']') {
-      // Custom declarations can change how another XML reader interprets the same source.
-      throw new SvgStoreError('不支持包含 XML 实体或其他内部声明的 SVG 文件。', 400, 'UNSAFE_SVG');
-    }
-    pos = skipXmlSpace(source, pos + 1);
-  }
-  if (source[pos] !== '>') invalidSvg('SVG 包含未闭合或非法的 DOCTYPE 声明。');
-  return { name, end: pos + 1 };
-}
-
-function readXmlAttributes(
-  source: string,
-  start: number
-): {
-  attrs: Map<string, XmlAttribute>;
-  end: number;
-  selfClosing: boolean;
-} {
-  const attrs = new Map<string, XmlAttribute>();
-  for (let pos = start; pos < source.length; ) {
-    const attributeStart = pos;
-    pos = skipXmlSpace(source, pos);
-    if (source.startsWith('/>', pos)) return { attrs, end: pos + 2, selfClosing: true };
-    if (source[pos] === '>') return { attrs, end: pos + 1, selfClosing: false };
-    const name = readXmlName(source, pos);
-    if (!name || attributeStart === pos) break;
-    if (attrs.has(name)) invalidSvg('SVG 元素包含重复属性 "' + name + '"。');
-    const [, localName] = splitXmlName(name);
-    pos = skipXmlSpace(source, pos + name.length);
-    if (source[pos] !== '=') break;
-    pos = skipXmlSpace(source, pos + 1);
-    const quote = source[pos];
-    if (quote !== '"' && quote !== "'") break;
-    const end = source.indexOf(quote, pos + 1);
-    if (end < 0) break;
-    const raw = source.slice(pos + 1, end);
-    if (raw.includes('<')) break;
-    pos = end + 1;
-    attrs.set(name, {
-      value: decodeXmlText(raw, true),
-      localName,
-      namespace: '',
-      start: attributeStart,
-      end: pos,
-    });
-  }
-  return invalidSvg('SVG 元素包含格式无效的属性或未闭合的标签。');
-}
-
-function namespaceFor(bindings: ReadonlyMap<string, string>, prefix: string): string {
-  const namespace = bindings.get(prefix);
-  if (prefix && namespace === undefined) invalidSvg('SVG XML 前缀 "' + prefix + '" 未声明。');
-  return namespace ?? '';
-}
-
-function applyXmlNamespaces(
-  attrs: Map<string, XmlAttribute>,
-  bindings: Map<string, string>
-): Map<string, string | undefined> {
-  const previous = new Map<string, string | undefined>();
-  for (const [name, attr] of attrs) {
-    if (name !== 'xmlns' && !name.startsWith('xmlns:')) continue;
-    const prefix = name === 'xmlns' ? '' : attr.localName;
-    const ns = attr.value;
+  const index = geometryIndex(svg);
+  const seen = new Set<GeometryEntry>();
+  const changes: SetPivotChange[] = [];
+  const updates = edits.map((edit) => {
     if (
-      prefix === 'xmlns' ||
-      ns === XMLNS_NS ||
-      (prefix === 'xml') !== (ns === XML_NS) ||
-      (prefix !== '' && ns === '') ||
-      XML_SPACE.test(ns)
+      !edit ||
+      typeof edit.layerId !== 'string' ||
+      (edit.space !== undefined && edit.space !== 'local' && edit.space !== 'root') ||
+      (edit.point !== null &&
+        (!Array.isArray(edit.point) ||
+          edit.point.length !== 2 ||
+          !edit.point.every((value) => typeof value === 'number' && Number.isFinite(value))))
     ) {
-      invalidSvg('SVG 命名空间声明 "' + name + '" 无效。');
+      throw new SvgStoreError(
+        '枢轴需使用 local 或 root 坐标与两个有限数字，传 null 清除。',
+        400,
+        'INVALID_ARGS'
+      );
     }
-    previous.set(prefix, bindings.get(prefix));
-    bindings.set(prefix, ns);
-    attr.namespace = XMLNS_NS;
-  }
-  const expandedNames = new Set<string>();
-  for (const [name, attr] of attrs) {
-    if (attr.namespace === XMLNS_NS) continue;
-    const [prefix] = splitXmlName(name);
-    attr.namespace = prefix ? namespaceFor(bindings, prefix) : '';
-    const expanded = attr.namespace + '\0' + attr.localName;
-    if (expandedNames.has(expanded)) invalidSvg('SVG 元素包含重复命名空间属性 "' + name + '"。');
-    expandedNames.add(expanded);
-  }
-  return previous;
-}
-
-function restoreXmlNamespaces(
-  bindings: Map<string, string>,
-  previous: Map<string, string | undefined>
-): void {
-  for (const [prefix, namespace] of previous) {
-    if (namespace === undefined) bindings.delete(prefix);
-    else bindings.set(prefix, namespace);
-  }
-}
-
-/** XML validation, source spans and namespace resolution share a single lexical traversal. */
-function parseSvgXml(source: string, targetLayerId?: string): SvgXml {
-  if (INVALID_XML_CHAR.test(source)) invalidSvg('SVG 文档包含非法的 XML 字符。');
-  const stack: Array<{
-    element: XmlElement;
-    namespaces: Map<string, string | undefined>;
-    text?: XmlElement;
-  }> = [];
-  const bindings = new Map<string, string>([['xml', XML_NS]]);
-  const elements: XmlElement[] = [];
-  const omitted: XmlSpan[] = [];
-  let root: XmlElement | undefined;
-  let layerParentNamespaces: ReadonlyMap<string, string> | undefined;
-  let doctype: string | undefined;
-  const start = source.charCodeAt(0) === 0xfeff ? 1 : 0;
-
-  for (let pos = start; pos < source.length; ) {
-    const frame = stack[stack.length - 1];
-    const element = frame?.element;
-    const textTarget = frame?.text;
-    if (source[pos] !== '<') {
-      const nextTag = source.indexOf('<', pos);
-      const end = nextTag < 0 ? source.length : nextTag;
-      const plain = source.slice(pos, end);
-      if (!element && XML_NONSPACE.test(plain)) invalidSvg('SVG 根元素之外包含非法文本内容。');
-      if (plain.includes(']]>')) invalidSvg('SVG 文本包含非法的 CDATA 结束标记。');
-      const text = decodeXmlText(plain);
-      textTarget?.text?.push(text);
-      pos = end;
-      continue;
-    }
-    if (source.startsWith('<!--', pos)) {
-      const end = readXmlComment(source, pos);
-      omitted.push({ start: pos, end });
-      pos = end;
-      continue;
-    }
-    if (source.startsWith('<![CDATA[', pos)) {
-      if (!element) invalidSvg('SVG 根元素之外不允许出现 CDATA 区块。');
-      const end = source.indexOf(']]>', pos + 9);
-      if (end < 0) invalidSvg('SVG 包含未闭合的 CDATA 区块。');
-      if (textTarget) {
-        textTarget.hasCdata = true;
-        textTarget.text?.push(source.slice(pos + 9, end).replace(/\r\n?/g, '\n'));
-      }
-      pos = end + 3;
-      continue;
-    }
-    if (source.startsWith('<?', pos)) {
-      const target = readXmlName(source, pos + 2);
-      const end = source.indexOf('?>', pos + 2);
-      if (!target || end < 0) invalidSvg('SVG 包含未闭合或非法的处理指令。');
-      const dataStart = pos + 2 + target.length;
-      if (target.toLowerCase() === 'xml') {
-        if (
-          pos !== start ||
-          target !== 'xml' ||
-          !XML_DECLARATION.test(source.slice(dataStart, end))
-        ) {
-          invalidSvg('XML 声明格式无效或未出现在文档开头。');
-        }
-      } else if (dataStart !== end && !XML_SPACE.test(source[dataStart])) {
-        invalidSvg('SVG 处理指令格式无效。');
-      }
-      omitted.push({ start: pos, end: end + 2 });
-      pos = end + 2;
-      continue;
-    }
-    if (source.startsWith('<!DOCTYPE', pos)) {
-      if (root || doctype) invalidSvg('DOCTYPE 仅允许在根元素之前出现一次。');
-      const declaration = readXmlDoctype(source, pos);
-      doctype = declaration.name;
-      omitted.push({ start: pos, end: declaration.end });
-      pos = declaration.end;
-      continue;
-    }
-    if (source.startsWith('</', pos)) {
-      const name = readXmlName(source, pos + 2);
-      if (!name || element?.name !== name) invalidSvg('SVG 标签闭合不匹配。');
-      const end = skipXmlSpace(source, pos + 2 + name.length);
-      if (source[end] !== '>') invalidSvg('SVG 闭合标签格式无效。');
-      element.closeStart = pos;
-      element.end = end + 1;
-      restoreXmlNamespaces(bindings, stack.pop()!.namespaces);
-      pos = end + 1;
-      continue;
-    }
-
-    const name = readXmlName(source, pos + 1);
-    if (!name) invalidSvg('SVG 文档包含非法或未闭合的 XML 标记。');
-    if (element?.localName === 'style') invalidSvg('SVG <style> 只能包含文本或 CDATA。');
-    const [prefix, localName] = splitXmlName(name);
-    const { attrs, end, selfClosing } = readXmlAttributes(source, pos + 1 + name.length);
-    if (
-      targetLayerId !== undefined &&
-      !layerParentNamespaces &&
-      (attrs.get('id')?.value === targetLayerId ||
-        attrs.get('data-orig-id')?.value === targetLayerId)
-    ) {
-      layerParentNamespaces = new Map(bindings);
-    }
-    const namespaces = applyXmlNamespaces(attrs, bindings);
-    const namespace = namespaceFor(bindings, prefix);
-    const opened: XmlElement = {
-      name,
-      localName,
-      namespace,
-      attrs,
-      start: pos,
-      end,
-      openEnd: end,
-      closeStart: end,
-      selfClosing,
-    };
-    if (!element) {
-      if (root) invalidSvg('SVG 文档只能包含一个根元素。');
-      if (localName !== 'svg') invalidSvg('文件内容不是有效的 SVG 文档。');
-      if (namespace !== SVG_NS && (prefix || attrs.has('xmlns'))) {
-        invalidSvg(
-          'SVG 根节点 ' + (prefix ? 'xmlns:' + prefix : 'xmlns') + ' 必须为 ' + SVG_NS + '。'
+    const entry = geometryTarget(index, edit.layerId);
+    if (entry.blocked || seen.has(entry))
+      throw new SvgStoreError('枢轴目标重复或不属于绘制图层。', 400, 'INVALID_ARGS', {
+        layerId: edit.layerId,
+      });
+    seen.add(entry);
+    const anchor = entry.anchor;
+    let nextLocal: Vec2 | null = edit.point;
+    if (nextLocal && edit.space === 'root') {
+      if (hasApproximateMatrix(anchor)) {
+        throw new SvgStoreError(
+          '目标根矩阵仅为近似值，请改用局部坐标。',
+          400,
+          TRACK_ERROR_CODES.UNSUPPORTED_FEATURE,
+          { layerId: edit.layerId, reason: anchor.basisReason }
         );
       }
-      if (doctype && doctype !== name) invalidSvg('SVG DOCTYPE 与根元素名称不匹配。');
-      root = opened;
-    } else {
+      nextLocal = applyPoint(invert(anchor.localToRoot), nextLocal);
+    }
+    const nextRoot = nextLocal && applyPoint(anchor.localToRoot, nextLocal);
+    if (
+      (nextLocal && !nextLocal.every(Number.isFinite)) ||
+      (nextRoot && !nextRoot.every(Number.isFinite))
+    ) {
+      throw new SvgStoreError('枢轴转换超出有限数值范围。', 400, 'INVALID_ARGS');
+    }
+    changes.push({
+      layerId: edit.layerId,
+      previousLocal: anchor.pivotLocal ?? null,
+      nextLocal,
+      nextRoot: hasApproximateMatrix(anchor) ? undefined : nextRoot,
+      bboxLocal: anchor.bboxLocal,
+      bboxRoot: anchor.bboxRoot,
+    });
+    const element = entry.element;
+    return {
+      start: element.start,
+      end: element.openEnd,
+      value: renderXmlOpen(svg, element, new Map([['data-pivot', nextLocal?.join(' ')]])),
+    };
+  });
+  return { svg: applyXmlMicroEdits(svg, updates), changes };
+}
+
+function hasApproximateMatrix(anchor: SvgLayerGeometryAnchor): boolean {
+  return (
+    anchor.basis !== 'exact' &&
+    anchor.basisReason !== 'descendant-geometry' &&
+    anchor.basisReason !== 'estimated-text-bounds'
+  );
+}
+
+function unsafeReparent(reason: string, suggestion: string, details?: object): never {
+  throw new SvgStoreError('无法安全调整 SVG 图层父级。', 409, TRACK_ERROR_CODES.REPARENT_UNSAFE, {
+    reason,
+    suggestion,
+    ...details,
+  });
+}
+
+function belongsTo(entry: GeometryEntry, ancestor: GeometryEntry): boolean {
+  return entry.element.start >= ancestor.element.start && entry.element.end <= ancestor.element.end;
+}
+
+function groupName(element: XmlElement): string {
+  const colon = element.name.indexOf(':');
+  return colon >= 0 ? element.name.slice(0, colon + 1) + 'g' : 'g';
+}
+
+export function reparentSvgLayer(
+  svg: string,
+  req: ReparentLayerRequest,
+  spec?: SvgAssetSpec
+): ReparentLayerResult & { svg: string } {
+  if (
+    !req ||
+    typeof req.layerId !== 'string' ||
+    !req.layerId ||
+    (req.parentId !== undefined && (typeof req.parentId !== 'string' || !req.parentId)) ||
+    Boolean(req.parentId) === Boolean(req.wrap) ||
+    (req.beforeId !== undefined && typeof req.beforeId !== 'string') ||
+    (req.afterId !== undefined && typeof req.afterId !== 'string') ||
+    (req.beforeId !== undefined && req.afterId !== undefined) ||
+    (req.wrap && (req.beforeId !== undefined || req.afterId !== undefined)) ||
+    (req.allowOrderChange !== undefined && typeof req.allowOrderChange !== 'boolean') ||
+    (req.dryRun !== undefined && typeof req.dryRun !== 'boolean')
+  ) {
+    throw new SvgStoreError(
+      '请选择一个新父级或包装组，并至多指定一个兄弟位置。',
+      400,
+      'INVALID_ARGS'
+    );
+  }
+  const index = geometryIndex(svg);
+  const target = geometryTarget(index, req.layerId);
+  const effectiveSpec = spec ?? readInlineSvgSpec(index.document);
+  const oldParent = target.parent;
+  if (
+    !oldParent ||
+    target.blocked ||
+    !['svg', 'g'].includes(oldParent.anchor.tag) ||
+    (target.anchor.tag !== 'g' &&
+      !GEOMETRY_TAGS.has(target.anchor.tag) &&
+      target.anchor.tag !== 'use')
+  ) {
+    unsafeReparent('unsupported-source', '选择可绘制图层，避免移动文档根、资源定义和非绘制结构。');
+  }
+  const parent = req.parentId === undefined ? oldParent : geometryTarget(index, req.parentId);
+  if (parent.blocked || (parent.anchor.tag !== 'g' && parent.element !== index.document.root)) {
+    unsafeReparent(
+      'unsupported-parent',
+      '请选择文档根内普通 SVG 分组，避免 defs、mask、clipPath 和嵌套视口。'
+    );
+  }
+  if (belongsTo(parent, target)) unsafeReparent('parent-cycle', '请选择目标自身和子树以外的分组。');
+  const sourceNodes = [...index.entries.values()];
+  const moving = new Set([target]);
+  if (req.wrap) {
+    const { id, label, siblings } = req.wrap;
+    if (
+      typeof id !== 'string' ||
+      !/^[A-Za-z_][\w.-]{0,127}$/.test(id) ||
+      id.includes('--') ||
+      (label !== undefined && (typeof label !== 'string' || INVALID_XML_CHAR.test(label))) ||
+      (siblings !== undefined &&
+        (!Array.isArray(siblings) ||
+          siblings.length > MAX_LAYERS ||
+          siblings.some((id) => typeof id !== 'string')))
+    ) {
+      throw new SvgStoreError('包装组 ID、标签或兄弟图层无效。', 400, 'INVALID_ARGS');
+    }
+    const wrapId = oldParent.scope.length ? oldParent.scope.join('::') + '::' + id : id;
+    if (index.byId.has(id) || index.byId.has(wrapId) || index.styles.styledIds.has(id))
+      unsafeReparent('duplicate-group-id', '为包装组选用未使用的稳定 ID。');
+    for (const siblingId of siblings ?? []) {
+      const sibling = geometryTarget(index, siblingId);
+      if (sibling.parent !== oldParent || sibling.blocked) {
+        unsafeReparent('wrap-non-sibling', '请选择同一父级下连续的绘制图层。');
+      }
+      moving.add(sibling);
+    }
+  }
+  const moved = oldParent.children.filter((entry) => moving.has(entry));
+  if (
+    moved.length > 1 &&
+    moved.at(-1)!.anchor.siblingIndex - moved[0].anchor.siblingIndex + 1 !== moved.length
+  ) {
+    unsafeReparent('wrap-noncontiguous', '连续图层可原地包组，分散图层请先明确期望的绘制顺序。');
+  }
+  if (!index.styles.simple) {
+    unsafeReparent('structural-css', '将层级相关的 CSS 固定到明确的元素 ID 或独立类名后再换父。');
+  }
+  for (const entry of [...moving, parent, oldParent]) {
+    if (hasApproximateMatrix(entry.anchor))
+      unsafeReparent(
+        'approximate-matrix',
+        '把嵌套视口、use 或计算样式整理为可求值的 SVG 属性变换。'
+      );
+  }
+  const subtree = sourceNodes.filter((entry) => moved.some((root) => belongsTo(entry, root)));
+  if (
+    subtree.some(
+      (entry) =>
+        entry.anchor.tag === 'svg' ||
+        entry.anchor.tag === 'use' ||
+        hasApproximateMatrix(entry.anchor)
+    )
+  ) {
+    unsafeReparent('approximate-subtree', '先展开 use 或整理嵌套 SVG 及 CSS 变换，再调整父级。');
+  }
+  const ids = new Set(subtree.map(({ element }) => xmlValue(element, 'id')).filter(Boolean));
+  for (const { element } of sourceNodes) {
+    const href = [...element.attrs.values()].find(isHrefAttribute)?.value;
+    if (element.localName === 'use' && href?.startsWith('#') && ids.has(href.slice(1))) {
+      unsafeReparent('referenced-use', '先分离依赖此图层的 use 实例，再进行骨骼换父。');
+    }
+  }
+  const animationOn = (entry: GeometryEntry) =>
+    /(?:^|;)\s*(?:-webkit-)?animation(?:-[\w-]+)?\s*:/i.test(
+      (xmlValue(entry.element, 'style') ?? '') + ';' + index.styles.forElement(entry.element)
+    ) ||
+    entry.children.some(({ element }) =>
+      SVG_ANIMATION_ELEMENTS.has(element.localName.toLowerCase())
+    ) ||
+    sourceNodes.some(
+      ({ element }) =>
+        SVG_ANIMATION_ELEMENTS.has(element.localName.toLowerCase()) &&
+        [...element.attrs.values()].some(
+          (attr) => isHrefAttribute(attr) && attr.value === '#' + xmlValue(entry.element, 'id')
+        )
+    );
+  for (const start of [oldParent, parent]) {
+    const other = start === oldParent ? parent : oldParent;
+    for (
+      let entry: GeometryEntry | undefined = start;
+      entry && !belongsTo(other, entry);
+      entry = entry.parent
+    ) {
+      if (effectiveSpec) {
+        const driver = findSvgDeclarativeDriver(
+          entry.element,
+          effectiveSpec,
+          index.document.elements,
+          index.byId
+        );
+        if (driver) {
+          const ancestorId = entry.anchor.scopedId || entry.anchor.id || entry.anchor.tag;
+          unsafeReparent(
+            'declarative-ancestor-animation',
+            '请保留原父链，或先将该轨道或控件移到不参与换父的图层。',
+            { ancestorId, ...driver }
+          );
+        }
+      }
+      const contextual = [...entry.element.attrs.keys()].some(
+        (name) =>
+          name !== 'id' && name !== 'class' && name !== 'transform' && !name.startsWith('data-')
+      );
       if (
-        element.filterPrimitives !== undefined &&
-        /^fe[A-Z]/.test(localName) &&
-        namespace === element.namespace
+        entry.anchor.tag !== 'g' ||
+        contextual ||
+        index.styles.forElement(entry.element) ||
+        animationOn(entry)
       ) {
-        element.filterPrimitives += 1;
+        unsafeReparent(
+          'ancestor-render-context',
+          '保留原渲染上下文，或将移动路径上的继承样式、裁切和父级动画拆到安全层。'
+        );
       }
     }
-    if (localName === 'filter') opened.filterPrimitives = 0;
-    elements.push(opened);
-    if (selfClosing) restoreXmlNamespaces(bindings, namespaces);
-    else {
-      if (['style', 'metadata', 'text'].includes(localName)) opened.text = [];
-      stack.push({ element: opened, namespaces, text: opened.text ? opened : textTarget });
-    }
-    pos = end;
   }
-  if (!root || stack.length) invalidSvg('SVG 文档存在未闭合或无效的 XML 标记。');
-  return { root, elements, omitted, layerParentNamespaces };
-}
-
-function isSvgElement(element: XmlElement, root: XmlElement): boolean {
-  return element.namespace === SVG_NS || (root.namespace === '' && element.namespace === '');
-}
-
-function xmlValue(element: XmlElement, name: string): string | undefined {
-  return element.attrs.get(name)?.value;
+  if (oldParent.scope.join('::') !== parent.scope.join('::')) {
+    unsafeReparent('assembly-scope', '在原部件画板调整层级，避免改变 Scoped ID。');
+  }
+  let compensationMatrix;
+  try {
+    invert(oldParent.anchor.localToRoot);
+    for (const entry of moving) invert(entry.anchor.localToRoot);
+    compensationMatrix = multiply(invert(parent.anchor.localToRoot), oldParent.anchor.localToRoot);
+    invert(compensationMatrix);
+  } catch {
+    unsafeReparent('singular-matrix', '移除零比例或病态变换后重新检查几何锚点。');
+  }
+  const warnings: string[] = [];
+  let nextSvg: string;
+  let usedWrapper = false;
+  if (req.wrap) {
+    const { id, label } = req.wrap;
+    const start = moved[0].element.start;
+    const end = moved.at(-1)!.element.end;
+    const name = groupName(oldParent.element);
+    const opening =
+      '<' +
+      name +
+      ' id="' +
+      escapeXmlAttribute(id) +
+      '"' +
+      (label ? ' data-label="' + escapeXmlAttribute(label) + '"' : '') +
+      '>';
+    nextSvg = applyXmlMicroEdits(svg, [
+      { start, end, value: opening + svg.slice(start, end) + '</' + name + '>' },
+    ]);
+    usedWrapper = true;
+  } else {
+    const siblingId = req.beforeId ?? req.afterId;
+    const sibling = siblingId === undefined ? undefined : geometryTarget(index, siblingId);
+    if (sibling && (sibling.parent !== parent || sibling === target || sibling.blocked)) {
+      unsafeReparent('invalid-insertion-sibling', '请选择新父级下另一直接绘制图层作为插入位置。');
+    }
+    const element = target.element;
+    const insertAt = sibling
+      ? req.beforeId !== undefined
+        ? sibling.element.start
+        : sibling.element.end
+      : parent.element.selfClosing
+        ? parent.element.openEnd - 2
+        : parent.element.closeStart;
+    if (insertAt > element.start && insertAt < element.end) {
+      unsafeReparent('parent-cycle', '请选择目标子树外的插入位置。');
+    }
+    const reordered = sourceNodes.some(
+      (entry) =>
+        !entry.blocked &&
+        (GEOMETRY_TAGS.has(entry.anchor.tag) ||
+          ['use', 'foreignObject', 'svg'].includes(entry.anchor.tag)) &&
+        (insertAt < element.start
+          ? entry.element.start >= insertAt && entry.element.start < element.start
+          : entry.element.start >= element.end && entry.element.start < insertAt)
+    );
+    if (reordered && !req.allowOrderChange) {
+      unsafeReparent('paint-order', '选择保序的兄弟插入点，或明确允许改变 SVG 绘制顺序。');
+    }
+    if (reordered) warnings.push('已按请求改变绘制顺序，请复核遮挡关系。');
+    let fragment = svg.slice(element.start, element.end);
+    if (oldParent !== parent) {
+      if (animationOn(target)) {
+        const name = groupName(parent.element);
+        fragment =
+          '<' +
+          name +
+          ' transform="' +
+          formatSvgMatrix(compensationMatrix) +
+          '">' +
+          fragment +
+          '</' +
+          name +
+          '>';
+        usedWrapper = true;
+        warnings.push('已保留目标动画与静止姿态，请抽查运动极限。');
+      } else {
+        const matrix = multiply(compensationMatrix, target.anchor.localToParent);
+        fragment =
+          renderXmlOpen(svg, element, new Map([['transform', formatSvgMatrix(matrix)]])) +
+          svg.slice(element.openEnd, element.end);
+      }
+    }
+    const insertion = parent.element.selfClosing
+      ? {
+          start: insertAt,
+          end: parent.element.openEnd,
+          value: '>' + fragment + '</' + parent.element.name + '>',
+        }
+      : { start: insertAt, end: insertAt, value: fragment };
+    nextSvg = applyXmlMicroEdits(svg, [
+      { start: element.start, end: element.end, value: '' },
+      insertion,
+    ]);
+  }
+  const after = geometryTarget(geometryIndex(nextSvg), target.anchor.scopedId ?? target.anchor.id);
+  return {
+    svg: nextSvg,
+    dryRun: req.dryRun === true,
+    layerId: req.layerId,
+    previousParentId: oldParent.anchor.scopedId ?? (oldParent.anchor.id || undefined),
+    nextParentId: req.wrap?.id ?? req.parentId!,
+    compensationMatrix,
+    usedWrapper,
+    beforeRootBbox: target.anchor.bboxRoot,
+    afterRootBbox: after.anchor.bboxRoot,
+    warnings,
+  };
 }
 
 function escapeXmlAttribute(value: string): string {
@@ -1451,12 +1756,15 @@ export function inspectSvgStructure(raw: string): SvgStructure {
 export function applySvgSpec(
   structure: SvgStructure,
   declaredSpec?: SvgAssetSpec,
-  partCount?: number
+  partCount?: number,
+  sourceSvg?: string
 ): ParsedSvgInfo {
   const { viewBox, displayWidth, displayHeight, byteSize, contentHash, layers, inferredSpec } =
     structure;
   const { hasExplicitViewBox } = structure;
   const spec = declaredSpec ?? structure.inlineSpec ?? inferredSpec;
+  if (sourceSvg !== undefined && spec?.timeline?.tracks?.length)
+    validateTracksAgainstSvg(sourceSvg, spec);
   const capabilities = buildCapabilitiesWithSpec(structure.capabilities, spec, partCount);
   const deliberate = capabilities.specOrigin === 'explicit' || capabilities.specOrigin === 'inline';
   const shownIds = new Set<string>();
@@ -1530,7 +1838,7 @@ export function applySvgSpec(
 }
 
 export function inspectSvgContent(raw: string, spec?: SvgAssetSpec): ParsedSvgInfo {
-  return applySvgSpec(inspectSvgStructure(raw), spec);
+  return applySvgSpec(inspectSvgStructure(raw), spec, undefined, raw);
 }
 
 export function svgDeliveryReadiness(

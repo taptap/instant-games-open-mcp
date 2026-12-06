@@ -26,6 +26,7 @@ import {
   copySelectedArtboardPng,
   createBlankSvg,
   deleteSelectedArtboard,
+  downloadSelectedSourcePack,
   downloadSelectedSvg,
   openDeliverPanel,
   openImportPanel,
@@ -229,8 +230,14 @@ export function bindEditorInput() {
         addItem('置于顶层', ']', () => reorderSelectedZ('front'));
         addItem('置于底层', '[', () => reorderSelectedZ('back'));
         addSep();
-        addItem('下载 SVG', undefined, () => void downloadSelectedSvg());
-        addItem('交付到项目', undefined, () => openDeliverPanel());
+        const hasTracks = Boolean(node.spec?.timeline?.tracks?.length);
+        addItem(
+          hasTracks ? '标准动画 SVG（自动烘焙）' : '下载标准 SVG',
+          undefined,
+          () => void downloadSelectedSvg()
+        );
+        addItem('下载分层源稿包（SVG + Spec）', undefined, () => void downloadSelectedSourcePack());
+        addItem('交付到项目（SVG / UrhoX 精灵表）', undefined, () => openDeliverPanel());
         if (!node.locked) {
           addSep();
           addItem('删除画板', 'Del', () => deleteSelectedArtboard(), true);

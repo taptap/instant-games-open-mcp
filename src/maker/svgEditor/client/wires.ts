@@ -322,7 +322,25 @@ export function renderWires() {
   uiLayer.replaceChildren();
   if (preview) svgLayer.append(preview);
 
+  for (const linked of Array.from(world.querySelectorAll<HTMLElement>('[data-wire-linked]'))) {
+    delete linked.dataset.wireLinked;
+  }
+
   if (edges.length === 0) return;
+
+  if (state.hoveredEdgeId) {
+    const hovered = edges.find((e) => e.id === state.hoveredEdgeId);
+    if (hovered) {
+      for (const endpointId of [hovered.fromId, hovered.toId]) {
+        const el =
+          world.querySelector<HTMLElement>(`.artboard[data-node-id="${CSS.escape(endpointId)}"]`) ||
+          world.querySelector<HTMLElement>(
+            `.canvas-item[data-item-id="${CSS.escape(endpointId)}"]`
+          );
+        if (el) el.dataset.wireLinked = 'true';
+      }
+    }
+  }
 
   const boxMap = new Map<string, SvgWorldRect>();
   for (const b of getAllBoxes()) {

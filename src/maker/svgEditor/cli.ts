@@ -5,9 +5,14 @@ import { getMakerHome } from '../storage.js';
 import { openSvgEditorConsole, svgEditorContext } from '../console/cli.js';
 import { validateSvgAssetSpec, type SvgAssetSpec } from './controls.js';
 import { SvgCanvasFiles } from './files.js';
+import type { BakeSvgOptions, ReparentLayerRequest, SetPivotEdit } from './tracksContract.js';
+import { TIMELINE_TRACKS_CAPABILITY, TRACK_LIMITS } from './tracksContract.js';
+import { branchReviewLabel, pendingReviewSummaries, reviewText } from './reviews.js';
+import { svgCompletionGuidance, svgQualityChecklist } from './workflowGuidance.js';
 import {
   SvgStoreError,
   SVG_EDGE_SIDES,
+  SVG_ASSET_KINDS,
   SVG_VALIDATION_PROFILES,
   SVG_REPAIR_PHASES,
   type SvgArtboardNode,
@@ -70,7 +75,7 @@ const commands = {
   create: scope + ' [--title TEXT]' + revision,
   inspect:
     readCanvas +
-    ' (--node-id ID | [--frame-id ID] [--region X,Y,W,H] [--limit N] [--cursor CURSOR]) [--raw-items]',
+    ' (--node-id ID [--include-geometry=true] [--layer-ids ID,ID] [--neighbors=true] [--max-depth N] | [--frame-id ID] [--region X,Y,W,H] [--limit N] [--cursor CURSOR]) [--raw-items]',
   selection: readCanvas,
   link:
     canvas +
@@ -81,21 +86,25 @@ const commands = {
   'patch-layer':
     readCanvas +
     ' --node-id ID --layer-id LAYER_ID [--label TEXT] [--summary TEXT] [--pivot X,Y | --clear-pivot] [--transform STR] [--display none|inline|clear] [--replace-file PATH] [--force]' +
+    ' [--base-content-hash HASH] [--geometry=true]' +
     revision,
+  'set-pivots': node + ' --edits JSON_PATH [--base-content-hash HASH]' + revision,
+  'reparent-layer':
+    node + ' --request JSON_PATH [--preview=true] [--base-content-hash HASH]' + revision,
   validate: '--file PATH' + specFlag + profileFlag,
   push:
     scope +
     ' (--canvas-id ID | --create-canvas) (--placeholder [--title TEXT] | --file PATH [--source import])' +
     specFlag +
     placement +
-    ' [--group-id ID] [--link-from ID]' +
+    ' [--group-id ID] [--link-from ID] [--review-id ID] [--asset-kind KIND]' +
     profileFlag +
     revision,
   update:
     node +
     ' [--file PATH] [--title TEXT] [--spec JSON_PATH_OR_OBJECT | --clear-spec] [--force]' +
     ' [--complete-placeholder | --cancel-placeholder]' +
-    ' [--repair begin|complete|cancel|fail] [--base-content-hash HASH] [--task-id ID] [--summary TEXT]' +
+    ' [--repair begin|complete|cancel|fail] [--base-content-hash HASH] [--task-id ID] [--review-id ID] [--summary TEXT]' +
     profileFlag +
     revision,
   delete: node + ' [--force]' + revision,
@@ -114,7 +123,13 @@ const commands = {
   group: canvas + ' --ids ID,ID [--name TEXT]' + revision,
   ungroup: canvas + ' --group-id ID' + revision,
   deliver:
-    '--target-dir PATH --canvas-id ID --node-id ID [--to assets/svg/name.svg] [--overwrite]' +
+    '--target-dir PATH --canvas-id ID --node-id ID [--to assets/svg/name.svg] [--overwrite] [--profile raw|web-css|urhox-svg] [--segment-id ID]' +
+    revision,
+  bake:
+    node +
+    ' [--profile web-css|urhox-svg] [--segment-id ID] [--control-values JSON] [--include-metadata=false]',
+  'export-urhox-sprite':
+    '--target-dir PATH --canvas-id ID --node-id ID --to assets/sprites/name [--segment-ids ID,ID] [--fps N] [--width N] [--height N] [--padding N] [--pivot X,Y] [--write-meta=false] [--overwrite]' +
     revision,
   render:
     '(--file PATH' +
@@ -164,9 +179,18 @@ const templates = {
 };
 
 const capabilities = {
+  svgBakeProfiles: ['web-css', 'urhox-svg'],
+  urhoxSpriteExport: true,
+  [TIMELINE_TRACKS_CAPABILITY]: true,
+  trackLimits: TRACK_LIMITS,
+  recommendedTrackProperties: ['transform.pose', 'appearance.visibility', 'appearance.opacity'],
   commandContracts,
   profiles,
   aiWorkflow: {
+    review:
+      'Context and inspect expose pendingReviews. Start with --review-id and its nextAction. Branch reservations create a link; completion marks revised for human approval.',
+    assetKinds: SVG_ASSET_KINDS,
+    qualityReceipts: ['qualityChecklist', 'qualityHints', 'verifyAction'],
     newSvg: 'Reserve with svg push --placeholder or receive PLACEHOLDER_REQUIRED.',
     existingSvgImport:
       'Use svg push --file PATH --source import, or an existing project assets/ path.',
@@ -895,7 +919,7 @@ export async function runSvgCli(
     }
 
     const store = createStore(targetDir, standalone);
-    const receipt = (action: 'push' | 'update', flags: string[], requires?: string) => {
+    const receipt = (action: 'push' | 'update' | 'render', flags: string[], requires?: string) => {
       const scopeArgs = store.projectRoot ? ['--target-dir', store.projectRoot] : ['--standalone'];
       const args = ['svg', action, ...scopeArgs, ...flags, '--json'];
       const quote = (arg: string) => {
@@ -909,6 +933,37 @@ export async function runSvgCli(
         ...(requires ? { requires } : {}),
       };
     };
+    const reviews = (
+      doc: SvgCanvasDocument,
+      options?: { targetIds?: ReadonlySet<string>; includeAnnotations?: boolean }
+    ) =>
+      pendingReviewSummaries(
+        doc,
+        (review, node) => {
+          const flags = ['--canvas-id', doc.id, '--review-id', review.reviewId];
+          const summary = reviewText(review.comment, 80);
+          return review.mode === 'branch'
+            ? receipt('push', [
+                ...flags,
+                '--placeholder',
+                '--link-from',
+                node.id,
+                '--title=' + node.title + ' · ' + branchReviewLabel(review.round),
+                ...(node.assetKind ? ['--asset-kind', node.assetKind] : []),
+              ])
+            : receipt('update', [
+                ...flags,
+                '--node-id',
+                node.id,
+                '--repair',
+                'begin',
+                '--base-content-hash',
+                node.contentHash,
+                ...(summary ? ['--summary=' + summary] : []),
+              ]);
+        },
+        options
+      );
     const expectedRevision = num('expected_revision');
     if (
       expectedRevision !== undefined &&
@@ -934,11 +989,15 @@ export async function runSvgCli(
       return;
     }
     if (action === 'context') {
+      const context: Record<string, unknown> = await svgEditorContext(store.projectRoot);
       print({
         ok: true,
         mode,
         storage,
-        ...(await svgEditorContext(targetDir ? path.resolve(targetDir) : undefined)),
+        ...context,
+        ...(context.status === 'active' && typeof context.canvasId === 'string'
+          ? reviews(await store.get(context.canvasId, { refreshSvgMeta: false }))
+          : {}),
       });
       return;
     }
@@ -1007,8 +1066,25 @@ export async function runSvgCli(
         });
         return;
       }
-      const doc = await store.get(id);
       const idFilter = str('node_id');
+      const layerIds = str('layer_ids')
+        ?.split(',')
+        .map((value) => value.trim());
+      const neighbors = options.neighbors === true || options.neighbors === 'true';
+      const maxDepth = num('max_depth');
+      const includeGeometry =
+        options.include_geometry === true ||
+        options.include_geometry === 'true' ||
+        layerIds !== undefined ||
+        neighbors ||
+        maxDepth !== undefined;
+      if (includeGeometry && !idFilter)
+        throw new SvgStoreError('几何查询需要 --node-id。', 400, 'INVALID_ARGS');
+      const inspected =
+        includeGeometry && idFilter
+          ? await store.inspectArtboardGeometry(id, idFilter, { layerIds, neighbors, maxDepth })
+          : undefined;
+      const doc = inspected?.document ?? (await store.get(id));
       const filtered = doc.nodes.find((entry) => entry.id === idFilter);
       if (idFilter && !filtered) throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
       const rawItems = options.raw_items === true || options.raw_items === 'true';
@@ -1065,16 +1141,22 @@ export async function runSvgCli(
         ...(selected ? { deliveryReadiness: svgDeliveryReadiness(selected, true) } : {}),
         ...(filtered ? inspectNodeEdges(doc, filtered.id) : {}),
         ...(filtered ? { node: nodes[0] } : {}),
+        ...(inspected ? { geometry: inspected.geometry } : {}),
         truncated: page.truncated,
         nextCursor: page.nextCursor,
         linkedAnnotations: linkedAnnotations(doc).filter((entry) => ids.has(entry.targetNodeId)),
+        ...reviews(doc, {
+          targetIds: new Set(page.nodes.map(({ id }) => id)),
+          includeAnnotations: true,
+        }),
       });
       return;
     }
 
     const position = () => ({ x: num('x'), y: num('y') });
     const size = () => ({ width: num('width'), height: num('height') });
-    const profile = validationProfile(str('profile'));
+    const profile =
+      action === 'bake' || action === 'deliver' ? undefined : validationProfile(str('profile'));
     let readiness: SvgDeliveryReadiness | undefined;
     let checkedHash: string | undefined;
     let checkedSpec: string | undefined;
@@ -1106,7 +1188,7 @@ export async function runSvgCli(
         node: SvgArtboardNode;
         edge?: SvgCanvasEdge;
       },
-      phase?: 'reserve' | 'begin'
+      phase?: 'reserve' | 'begin' | 'complete'
     ) => {
       const flags = ['--canvas-id', document.id, '--node-id', node.id];
       const task = node.repairTask;
@@ -1114,6 +1196,7 @@ export async function runSvgCli(
       const actions =
         phase === 'reserve'
           ? {
+              qualityChecklist: svgQualityChecklist(node.assetKind),
               nextAction: receipt(
                 'update',
                 [...flags, '--complete-placeholder', '--file', 'PATH'],
@@ -1146,6 +1229,15 @@ export async function runSvgCli(
         node,
         ...(edge ? { edge } : {}),
         ...actions,
+        ...(phase === 'complete'
+          ? svgCompletionGuidance(node, (timeMs) =>
+              receipt(
+                'render',
+                [...flags, '--out', 'PATH', '--time-ms', String(timeMs)],
+                'Replace PATH with a new PNG output path.'
+              )
+            )
+          : {}),
         ...feedback(node, document, cliScope),
         deliveryReadiness: readiness
           ? { ...readiness, mountedOnCanvas: true }
@@ -1159,6 +1251,19 @@ export async function runSvgCli(
 
     if (action === 'push') {
       const source = str('source');
+      const reviewId = options.review_id === undefined ? undefined : requireOption('review_id');
+      const assetKind = SVG_ASSET_KINDS.find((kind) => kind === str('asset_kind'));
+      if (
+        ((reviewId !== undefined || options.asset_kind !== undefined) &&
+          options.placeholder !== true) ||
+        (options.asset_kind !== undefined && !assetKind)
+      ) {
+        throw new SvgStoreError(
+          '--review-id 和 --asset-kind 用于 --placeholder，资产类别见 svg capabilities。',
+          400,
+          'INVALID_ARGS'
+        );
+      }
       const flag = options.create_canvas === true;
       const importFlag =
         source === 'import' || options.import === 'true' || options.import === true;
@@ -1181,7 +1286,7 @@ export async function runSvgCli(
         let id = requestedId;
         if (!id) {
           const candidates = await store.list();
-          if (candidates.length || !flag || options.link_from !== undefined)
+          if (candidates.length || !flag || options.link_from !== undefined || reviewId)
             await missingCanvas(store, candidates);
           requireNewRevision();
           try {
@@ -1200,8 +1305,15 @@ export async function runSvgCli(
             title: str('title'),
             expectedRevision,
             generationPending: true,
+            reviewId,
+            assetKind,
             ...(options.link_from !== undefined
-              ? { linkFrom: { fromId: requireOption('link_from'), label: '衍生' } }
+              ? {
+                  linkFrom: {
+                    fromId: requireOption('link_from'),
+                    ...(reviewId ? {} : { label: '衍生' }),
+                  },
+                }
               : {}),
           }),
           'reserve'
@@ -1378,6 +1490,8 @@ export async function runSvgCli(
         replaceXml: replacement ? readText(replacement, MAX_SVG_BYTES) : undefined,
         force: options.force === true,
         expectedRevision,
+        baseContentHash: str('base_content_hash'),
+        geometry: options.geometry === true || options.geometry === 'true',
       });
       print({
         ok: true,
@@ -1386,7 +1500,42 @@ export async function runSvgCli(
         node: result.node,
         deliveryReadiness: svgDeliveryReadiness(result.node, true),
         undoPath: result.undoPath,
+        undoRecordPath: result.undoRecordPath,
+        ...(result.geometry ? { geometry: result.geometry } : {}),
       });
+      return;
+    }
+    if (action === 'set-pivots' || action === 'reparent-layer') {
+      const nodeId = requireOption('node_id');
+      const baseContentHash = str('base_content_hash');
+      const readRequest = (key: string) => {
+        const file = requireOption(key);
+        return parseJson(readText(file, 1024 * 1024), file, 'INVALID_ARGS');
+      };
+      const result =
+        action === 'set-pivots'
+          ? await store.setArtboardPivots(id, nodeId, {
+              edits: readRequest('edits') as SetPivotEdit[],
+              expectedRevision,
+              baseContentHash,
+            })
+          : await store.reparentArtboardLayer(
+              id,
+              nodeId,
+              (() => {
+                const request = record(readRequest('request')) as unknown as ReparentLayerRequest;
+                return {
+                  ...request,
+                  expectedRevision: expectedRevision ?? request.expectedRevision,
+                  baseContentHash: baseContentHash ?? request.baseContentHash,
+                  ...(options.preview === true || options.preview === 'true'
+                    ? { dryRun: true }
+                    : {}),
+                };
+              })()
+            );
+      const { document, ...receipt } = result;
+      print({ ok: true, canvasId: document.id, revision: document.revision, ...receipt });
       return;
     }
     if (action === 'update') {
@@ -1399,13 +1548,17 @@ export async function runSvgCli(
       const cancel = options.cancel_placeholder === true;
       const repairPhase = SVG_REPAIR_PHASES.find((phase) => phase === str('repair'));
       const summary = str('summary');
+      const reviewId = options.review_id === undefined ? undefined : requireOption('review_id');
       const taskId = str('task_id');
       if (
         (options.repair !== undefined && !repairPhase) ||
         (!repairPhase &&
           (options.task_id !== undefined || options.base_content_hash !== undefined)) ||
         (repairPhase && repairPhase !== 'complete' && preflight) ||
-        (options.summary !== undefined && repairPhase !== 'begin')
+        ((options.summary !== undefined || reviewId !== undefined) &&
+          !complete &&
+          repairPhase !== 'begin' &&
+          repairPhase !== 'complete')
       ) {
         throw new SvgStoreError(
           '请指定有效的 --repair 阶段。只有完成返修时可执行 SVG 验收。',
@@ -1463,6 +1616,7 @@ export async function runSvgCli(
           force: options.force === true,
           preflight,
           ...(complete || cancel ? { generation: complete ? 'complete' : 'cancel' } : {}),
+          ...(complete ? { reviewId, summary } : {}),
           ...(repairPhase
             ? {
                 repair: {
@@ -1473,11 +1627,16 @@ export async function runSvgCli(
                       : requireOption('base_content_hash'),
                   taskId,
                   summary,
+                  reviewId,
                 },
               }
             : {}),
         }),
-        repairPhase === 'begin' ? 'begin' : undefined
+        repairPhase === 'begin'
+          ? 'begin'
+          : complete || repairPhase === 'complete'
+            ? 'complete'
+            : undefined
       );
       return;
     }
@@ -1521,11 +1680,53 @@ export async function runSvgCli(
       );
       return;
     }
+    if (action === 'bake') {
+      const controlValues = str('control_values');
+      const result = await store.bakeArtboard(id, requireOption('node_id'), {
+        profile: (str('profile') ?? 'web-css') as BakeSvgOptions['profile'],
+        segmentId: str('segment_id'),
+        includeMetadata: options.include_metadata !== false && options.include_metadata !== 'false',
+        ...(controlValues
+          ? {
+              controlValues: record(
+                parseJson(controlValues, '--control-values', 'INVALID_ARGS')
+              ) as BakeSvgOptions['controlValues'],
+            }
+          : {}),
+      });
+      print({ ok: !result.diagnostics.some(({ severity }) => severity === 'error'), ...result });
+      if (result.diagnostics.some(({ severity }) => severity === 'error')) process.exitCode = 1;
+      return;
+    }
+    if (action === 'export-urhox-sprite') {
+      const rawPivot = str('pivot');
+      const point = rawPivot?.split(',').map(Number);
+      if (point && point.length !== 2)
+        throw new SvgStoreError('--pivot 需要 X,Y。', 400, 'INVALID_ARGS');
+      const result = await store.exportArtboardUrhoXSprite(id, requireOption('node_id'), {
+        targetDir: requireOption('to'),
+        overwrite: options.overwrite === true,
+        expectedRevision,
+        fps: num('fps'),
+        width: num('width'),
+        height: num('height'),
+        padding: num('padding'),
+        segmentIds: str('segment_ids')
+          ?.split(',')
+          .map((value) => value.trim()),
+        ...(point ? { pivot: { x: point[0], y: point[1] } } : {}),
+        writeMeta: options.write_meta !== false && options.write_meta !== 'false',
+      });
+      print({ ok: true, ...result });
+      return;
+    }
     if (action === 'deliver') {
       const result = await store.deliverArtboard(id, requireOption('node_id'), {
         targetPath: str('to'),
         overwrite: options.overwrite === true,
         expectedRevision,
+        profile: str('profile') as 'raw' | BakeSvgOptions['profile'] | undefined,
+        segmentId: str('segment_id'),
       });
       print({
         ok: true,
@@ -1533,6 +1734,7 @@ export async function runSvgCli(
         revision: result.document.revision,
         assetPath: result.assetPath,
         node: result.node,
+        ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
       });
       return;
     }

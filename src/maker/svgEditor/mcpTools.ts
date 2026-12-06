@@ -5,8 +5,13 @@ import { getMakerHome } from '../storage.js';
 import { svgEditorContext } from '../console/cli.js';
 import type { SvgAssetSpec } from './controls.js';
 import { SvgCanvasFiles } from './files.js';
+import type { ReparentLayerRequest, SetPivotEdit } from './tracksContract.js';
+import { TIMELINE_TRACKS_CAPABILITY, TRACK_LIMITS } from './tracksContract.js';
+import { branchReviewLabel, pendingReviewSummaries, reviewText } from './reviews.js';
+import { svgCompletionGuidance, svgQualityChecklist } from './workflowGuidance.js';
 import {
   SVG_EDGE_SIDES,
+  SVG_ASSET_KINDS,
   SVG_REPAIR_PHASES,
   SvgStoreError,
   type SvgArtboardNode,
@@ -15,7 +20,8 @@ import {
   type SvgWorldRect,
 } from './model.js';
 import { renderSvgSnapshot, type SvgRenderOptions } from './render.js';
-import { MAX_SVG_BYTES } from './svgInfo.js';
+import { inspectSvgGeometryAnchors, MAX_SVG_BYTES } from './svgInfo.js';
+import type { BakeSvgOptions, UrhoXSpriteExportOptions } from './tracksContract.js';
 
 export type MakerSvgCanvasAction =
   | 'capabilities'
@@ -24,8 +30,12 @@ export type MakerSvgCanvasAction =
   | 'selection'
   | 'inspect'
   | 'patch_layer'
+  | 'set_pivots'
+  | 'reparent_layer'
   | 'push'
   | 'render'
+  | 'bake'
+  | 'export_urhox_sprite'
   | 'link'
   | 'unlink'
   | 'lock'
@@ -39,7 +49,10 @@ export const MAKER_SVG_CANVAS_TOOL = {
     'Always pass the confirmed canvas_id on writes and the existing node_id for repair. Pass target_dir for a bound Maker project or omit it only for standalone storage. If context has no unique matching view, use a verified explicit canvas URL or ask when targets conflict. ' +
     'Before creating a new SVG, push with generation="reserve", title and the confirmed canvas_id. Follow nextAction to fill the reserved node, or cancelAction if generation is cancelled or fails. Direct new SVG content requires a reservation (PLACEHOLDER_REQUIRED). Use source="import" only for an existing SVG, or pass its project assets/ path. Reserving a board starts no generation job. ' +
     'Before replacing SVG content on an existing board, inspect it and push with repair="begin" and base_content_hash. An optional summary describes the repair on the board. Follow nextAction to complete on the same node, or failAction/cancelAction to keep the current art. Direct replacement returns REPAIR_BEGIN_REQUIRED. Title, lock and spec-only edits do not require a repair. Create a linked reservation using link_from only for explicit branching or comparison. ' +
+    'Context and inspect report pendingReviews. Follow an open review’s nextAction with review_id. A branch reservation connects to the original automatically. Completion marks the review revised for human approval. Pass asset_kind on generation reserve for a qualityChecklist; follow verifyAction after completion. ' +
+    'Inspect one artboard with include_geometry for compact rest-pose anchors. Use set_pivots for atomically editing local/root pivots and reparent_layer for guarded parent changes. Preview parent changes with dry_run. Supply expected_revision and base_content_hash to reject stale edits. ' +
     'Side effects & safety: push, patch_layer, link, unlink, lock, and delete modify local canvas files (pass optional expected_revision to enforce optimistic concurrency); locked artboards are rejected unless force=true or action="lock" with locked=false; action="render" writes a PNG file at out_path, refuses symlinks, and refuses overwriting existing files unless overwrite=true. ' +
+    'Bake an existing artboard to a self-contained web-css SVG or evaluate the conservative urhox-svg profile. export_urhox_sprite writes a UI.Sprite atlas into a confirmed project asset_dir and uses the official .meta generator by default. Existing outputs require explicit overwrite. ' +
     'Failure recovery: on REVISION_CONFLICT, re-read via action="inspect" and retry with the latest revision; on ARTBOARD_LOCKED, confirm with the user before unlocking or using force=true.',
   inputSchema: {
     type: 'object',
@@ -55,8 +68,12 @@ export const MAKER_SVG_CANVAS_TOOL = {
           'selection',
           'inspect',
           'patch_layer',
+          'set_pivots',
+          'reparent_layer',
           'push',
           'render',
+          'bake',
+          'export_urhox_sprite',
           'link',
           'unlink',
           'lock',
@@ -87,6 +104,70 @@ export const MAKER_SVG_CANVAS_TOOL = {
       include_svg: {
         type: 'boolean',
         description: 'For action="inspect" with node_id: include raw SVG text in the response.',
+      },
+      include_geometry: {
+        type: 'boolean',
+        description: 'Return rest-pose anchors for the inspected node.',
+      },
+      layer_ids: {
+        type: 'array',
+        maxItems: 240,
+        items: { type: 'string' },
+        description: 'Filter geometry by layer id or scoped id.',
+      },
+      neighbors: {
+        type: 'boolean',
+        description: 'Include immediately adjacent named layers in a geometry query.',
+      },
+      max_depth: {
+        type: 'integer',
+        minimum: 0,
+        maximum: 128,
+        description: 'Maximum geometry hierarchy depth from the SVG root.',
+      },
+      geometry: {
+        type: 'boolean',
+        description: 'Return the patched layer and neighboring anchors.',
+      },
+      edits: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 240,
+        description: 'Atomic pivot changes for set_pivots.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['layerId', 'point'],
+          properties: {
+            layerId: { type: 'string' },
+            point: {
+              oneOf: [
+                { type: 'null' },
+                { type: 'array', minItems: 2, maxItems: 2, items: { type: 'number' } },
+              ],
+            },
+            space: { type: 'string', enum: ['local', 'root'] },
+          },
+        },
+      },
+      parent_id: { type: 'string', description: 'New parent group; mutually exclusive with wrap.' },
+      wrap: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        description: 'Wrap the target and optional contiguous siblings in a new group.',
+        properties: {
+          id: { type: 'string' },
+          label: { type: 'string' },
+          siblings: { type: 'array', maxItems: 240, items: { type: 'string' } },
+        },
+      },
+      before_id: { type: 'string', description: 'Insert before this child of parent_id.' },
+      after_id: { type: 'string', description: 'Insert after this child of parent_id.' },
+      dry_run: { type: 'boolean', description: 'Preview a parent change without writing.' },
+      allow_order_change: {
+        type: 'boolean',
+        description: 'Explicitly allow draw-order changes when moving the layer.',
       },
       frame_id: {
         type: 'string',
@@ -139,7 +220,18 @@ export const MAKER_SVG_CANVAS_TOOL = {
       summary: {
         type: 'string',
         description:
-          'Short visible description for repair begin or patch_layer (up to 80 characters).',
+          'Visible description for repair begin or patch_layer (80 characters), or review completion (120 characters).',
+      },
+      review_id: {
+        type: 'string',
+        description:
+          'The review stamp item ID from pendingReviews. Bind on branch reserve or repair begin; the same review is marked revised when work completes.',
+      },
+      asset_kind: {
+        type: 'string',
+        enum: SVG_ASSET_KINDS,
+        description:
+          'Asset kind for generation reserve. Defaults to general for the quality checklist.',
       },
       source: {
         type: 'string',
@@ -250,6 +342,55 @@ export const MAKER_SVG_CANVAS_TOOL = {
         description:
           'For action="render": allow overwriting an existing non-symlink PNG at out_path. Defaults to false.',
       },
+      profile: {
+        type: 'string',
+        enum: ['web-css', 'urhox-svg'],
+        description: 'SVG bake target profile (for bake).',
+      },
+      segment_id: {
+        type: 'string',
+        description: 'Segment to bake; defaults to the artboard default segment.',
+      },
+      control_values: {
+        type: 'object',
+        additionalProperties: { type: ['string', 'number', 'boolean'] },
+        description: 'Static control state for bake.',
+      },
+      include_metadata: {
+        type: 'boolean',
+        description: 'Include Maker metadata in the baked SVG; defaults to true.',
+      },
+      asset_dir: {
+        type: 'string',
+        description: 'Project-relative assets/ directory for export_urhox_sprite.',
+      },
+      segment_ids: {
+        type: 'array',
+        maxItems: 64,
+        items: { type: 'string' },
+        description: 'Atlas segment IDs in playback registration order.',
+      },
+      fps: { type: 'integer', minimum: 1, maximum: 120, description: 'Atlas sampling rate.' },
+      padding: {
+        type: 'integer',
+        minimum: 0,
+        maximum: 32,
+        description: 'Transparent padding in pixels around each atlas frame.',
+      },
+      sprite_pivot: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['x', 'y'],
+        properties: {
+          x: { type: 'number', minimum: 0, maximum: 1 },
+          y: { type: 'number', minimum: 0, maximum: 1 },
+        },
+        description: 'Normalized sourceSize pivot for UI.Sprite.',
+      },
+      write_meta: {
+        type: 'boolean',
+        description: 'Use the official UrhoX generator for missing .meta files; defaults to true.',
+      },
       zoom: {
         type: 'number',
         minimum: 0.25,
@@ -299,6 +440,10 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'canvas_id',
     'node_id',
     'include_svg',
+    'include_geometry',
+    'layer_ids',
+    'neighbors',
+    'max_depth',
     'frame_id',
     'viewport',
     'selected_only',
@@ -319,6 +464,32 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'locked',
     'force',
     'expected_revision',
+    'base_content_hash',
+    'geometry',
+  ]),
+  set_pivots: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'node_id',
+    'edits',
+    'expected_revision',
+    'base_content_hash',
+  ]),
+  reparent_layer: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'node_id',
+    'layer_id',
+    'parent_id',
+    'wrap',
+    'before_id',
+    'after_id',
+    'dry_run',
+    'allow_order_change',
+    'expected_revision',
+    'base_content_hash',
   ]),
   push: new Set([
     'action',
@@ -327,6 +498,8 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'node_id',
     'title',
     'generation',
+    'review_id',
+    'asset_kind',
     'repair',
     'task_id',
     'base_content_hash',
@@ -343,6 +516,32 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'link_from',
     'locked',
     'force',
+    'expected_revision',
+  ]),
+  bake: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'node_id',
+    'profile',
+    'segment_id',
+    'control_values',
+    'include_metadata',
+  ]),
+  export_urhox_sprite: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'node_id',
+    'asset_dir',
+    'overwrite',
+    'segment_ids',
+    'fps',
+    'width',
+    'height',
+    'padding',
+    'sprite_pivot',
+    'write_meta',
     'expected_revision',
   ]),
   render: new Set([
@@ -569,6 +768,37 @@ export async function handleMakerSvgCanvasTool(
     const store = createStore(rawArgs);
     const meta = { mode: store.mode, storage: store.storageHint() };
     const scope = store.projectRoot ? { target_dir: store.projectRoot } : {};
+    const toolAction = (args: Record<string, unknown>, requires?: string) => ({
+      tool: MAKER_SVG_CANVAS_TOOL.name,
+      arguments: { ...scope, ...args },
+      ...(requires ? { requires } : {}),
+    });
+    const reviews = (
+      doc: SvgCanvasDocument,
+      options?: { targetIds?: ReadonlySet<string>; includeAnnotations?: boolean }
+    ) =>
+      pendingReviewSummaries(
+        doc,
+        (review, node) => {
+          const args = { action: 'push', canvas_id: doc.id, review_id: review.reviewId };
+          return review.mode === 'branch'
+            ? toolAction({
+                ...args,
+                generation: 'reserve',
+                title: node.title + ' · ' + branchReviewLabel(review.round),
+                link_from: { from_id: node.id, label: branchReviewLabel(review.round) },
+                ...(node.assetKind ? { asset_kind: node.assetKind } : {}),
+              })
+            : toolAction({
+                ...args,
+                node_id: node.id,
+                repair: 'begin',
+                base_content_hash: node.contentHash,
+                ...(review.comment ? { summary: reviewText(review.comment, 80) } : {}),
+              });
+        },
+        options
+      );
 
     if (action === 'capabilities') {
       return {
@@ -582,14 +812,27 @@ export async function handleMakerSvgCanvasTool(
           'selection',
           'inspect',
           'patch_layer',
+          'set_pivots',
+          'reparent_layer',
           'push',
           'render',
+          'bake',
+          'export_urhox_sprite',
           'link',
           'unlink',
           'lock',
           'delete',
         ],
         features: {
+          svgBakeProfiles: ['web-css', 'urhox-svg'],
+          urhoxSpriteExport: true,
+          [TIMELINE_TRACKS_CAPABILITY]: true,
+          trackLimits: TRACK_LIMITS,
+          recommendedTrackProperties: [
+            'transform.pose',
+            'appearance.visibility',
+            'appearance.opacity',
+          ],
           optimisticConcurrency: true,
           lockProtection: true,
           atomicLinkFromOnPush: true,
@@ -601,6 +844,9 @@ export async function handleMakerSvgCanvasTool(
           existingSvgImport: 'source="import" or an existing project assets/ SVG path',
           workflowReceipts: ['nextAction', 'failAction', 'cancelAction'],
           repairSummaryMaxLength: 80,
+          reviews: { modes: ['in-place', 'branch'], automaticStatus: 'revised' },
+          assetKinds: SVG_ASSET_KINDS,
+          qualityReceipts: ['qualityChecklist', 'qualityHints', 'verifyAction'],
           regionInspect: ['frame_id', 'viewport', 'selected_only'],
           multiHopAssemblyPropagation: true,
           stageBindingIsolation: true,
@@ -642,6 +888,7 @@ export async function handleMakerSvgCanvasTool(
               selectedNodeIds: Array.isArray(context.selectedNodeIds)
                 ? context.selectedNodeIds
                 : [],
+              ...reviews(await store.get(context.canvasId, { refreshSvgMeta: false })),
             }
           : {}),
       };
@@ -657,8 +904,20 @@ export async function handleMakerSvgCanvasTool(
     if (action === 'inspect') {
       const nodeId = optionalString(rawArgs, 'node_id');
       const includeSvg = optionalBoolean(rawArgs, 'include_svg') ?? false;
+      const neighbors = optionalBoolean(rawArgs, 'neighbors');
+      const maxDepth = optionalNumber(rawArgs, 'max_depth');
+      const includeGeometry =
+        optionalBoolean(rawArgs, 'include_geometry') === true ||
+        rawArgs.layer_ids !== undefined ||
+        neighbors === true ||
+        maxDepth !== undefined;
+      if (includeGeometry && !nodeId)
+        throw new SvgStoreError('几何查询需要 node_id。', 400, 'INVALID_ARGS');
       if (nodeId) {
-        const snapshot = includeSvg ? await store.inspectNodeSnapshot(canvasId, nodeId) : undefined;
+        const snapshot =
+          includeSvg || includeGeometry
+            ? await store.inspectNodeSnapshot(canvasId, nodeId)
+            : undefined;
         const doc = snapshot?.document ?? (await store.get(canvasId));
         const node = snapshot?.node ?? doc.nodes.find((entry) => entry.id === nodeId.toLowerCase());
         if (!node) {
@@ -672,7 +931,17 @@ export async function handleMakerSvgCanvasTool(
           canvasId: doc.id,
           revision: doc.revision,
           node,
-          ...(svg !== undefined ? { svg } : {}),
+          ...reviews(doc, { targetIds: new Set([node.id]), includeAnnotations: true }),
+          ...(includeSvg && svg !== undefined ? { svg } : {}),
+          ...(includeGeometry && svg !== undefined
+            ? {
+                geometry: inspectSvgGeometryAnchors(svg, {
+                  layerIds: rawArgs.layer_ids as string[] | undefined,
+                  neighbors,
+                  maxDepth,
+                }),
+              }
+            : {}),
         };
       }
 
@@ -720,6 +989,10 @@ export async function handleMakerSvgCanvasTool(
         success: true,
         action,
         ...meta,
+        ...reviews(doc, {
+          targetIds: new Set(filtered.nodes.map(({ id }) => id)),
+          includeAnnotations: true,
+        }),
         canvas: {
           id: doc.id,
           title: doc.title,
@@ -735,6 +1008,40 @@ export async function handleMakerSvgCanvasTool(
     }
 
     const expectedRevision = optionalExpectedRevision(rawArgs);
+    if (action === 'bake') {
+      const nodeId = requireString(rawArgs, 'node_id');
+      const result = await store.bakeArtboard(canvasId, nodeId, {
+        profile: (optionalString(rawArgs, 'profile') ?? 'web-css') as BakeSvgOptions['profile'],
+        segmentId: optionalString(rawArgs, 'segment_id'),
+        controlValues: rawArgs.control_values as BakeSvgOptions['controlValues'],
+        includeMetadata: optionalBoolean(rawArgs, 'include_metadata'),
+      });
+      return {
+        success: !result.diagnostics.some(({ severity }) => severity === 'error'),
+        action,
+        ...meta,
+        ...result,
+      };
+    }
+    if (action === 'export_urhox_sprite') {
+      const result = await store.exportArtboardUrhoXSprite(
+        canvasId,
+        requireString(rawArgs, 'node_id'),
+        {
+          targetDir: requireString(rawArgs, 'asset_dir'),
+          overwrite: optionalBoolean(rawArgs, 'overwrite'),
+          expectedRevision,
+          segmentIds: rawArgs.segment_ids as string[] | undefined,
+          fps: optionalNumber(rawArgs, 'fps'),
+          width: optionalNumber(rawArgs, 'width'),
+          height: optionalNumber(rawArgs, 'height'),
+          padding: optionalNumber(rawArgs, 'padding'),
+          pivot: rawArgs.sprite_pivot as UrhoXSpriteExportOptions['pivot'],
+          writeMeta: optionalBoolean(rawArgs, 'write_meta'),
+        }
+      );
+      return { success: true, action, ...meta, ...result };
+    }
 
     if (action === 'patch_layer') {
       const nodeId = requireString(rawArgs, 'node_id');
@@ -757,6 +1064,8 @@ export async function handleMakerSvgCanvasTool(
         layerId,
         summary: optionalString(rawArgs, 'summary'),
         expectedRevision,
+        baseContentHash: optionalString(rawArgs, 'base_content_hash'),
+        geometry: optionalBoolean(rawArgs, 'geometry'),
         label: optionalNullableString(rawArgs, 'label'),
         pivot: rawArgs.pivot as [number, number] | undefined,
         clearPivot,
@@ -774,9 +1083,42 @@ export async function handleMakerSvgCanvasTool(
         revision: result.document.revision,
         node: result.node,
         undoPath: result.undoPath,
+        undoRecordPath: result.undoRecordPath,
+        ...(result.geometry ? { geometry: result.geometry } : {}),
       };
     }
 
+    if (action === 'set_pivots' || action === 'reparent_layer') {
+      const nodeId = requireString(rawArgs, 'node_id');
+      const baseContentHash = optionalString(rawArgs, 'base_content_hash');
+      const result =
+        action === 'set_pivots'
+          ? await store.setArtboardPivots(canvasId, nodeId, {
+              edits: rawArgs.edits as SetPivotEdit[],
+              expectedRevision,
+              baseContentHash,
+            })
+          : await store.reparentArtboardLayer(canvasId, nodeId, {
+              layerId: requireString(rawArgs, 'layer_id'),
+              parentId: optionalString(rawArgs, 'parent_id'),
+              wrap: rawArgs.wrap as ReparentLayerRequest['wrap'],
+              beforeId: optionalString(rawArgs, 'before_id'),
+              afterId: optionalString(rawArgs, 'after_id'),
+              dryRun: optionalBoolean(rawArgs, 'dry_run'),
+              allowOrderChange: optionalBoolean(rawArgs, 'allow_order_change'),
+              expectedRevision,
+              baseContentHash,
+            });
+      const { document, ...receipt } = result;
+      return {
+        success: true,
+        action,
+        ...meta,
+        canvasId: document.id,
+        revision: document.revision,
+        ...receipt,
+      };
+    }
     if (action === 'push') {
       const nodeId = optionalString(rawArgs, 'node_id');
       const inlineContent = optionalRawString(rawArgs, 'svg_content');
@@ -784,19 +1126,27 @@ export async function handleMakerSvgCanvasTool(
       const generation = optionalString(rawArgs, 'generation');
       const repair = SVG_REPAIR_PHASES.find((phase) => phase === optionalString(rawArgs, 'repair'));
       const summary = optionalString(rawArgs, 'summary');
+      const reviewId = optionalString(rawArgs, 'review_id');
+      const assetKind = SVG_ASSET_KINDS.find((kind) => kind === rawArgs.asset_kind);
       const source = optionalString(rawArgs, 'source');
       const taskId = optionalString(rawArgs, 'task_id');
       const hasSvg = inlineContent !== undefined || filePath !== undefined;
       const assetPath = !nodeId && filePath ? store.projectSvgAssetPath(filePath) : undefined;
-      const receipt = (fields: Record<string, unknown>, requires?: string) => ({
-        tool: MAKER_SVG_CANVAS_TOOL.name,
-        arguments: { action: 'push', ...scope, canvas_id: canvasId.toLowerCase(), ...fields },
-        ...(requires ? { requires } : {}),
-      });
+      const receipt = (fields: Record<string, unknown>, requires?: string) =>
+        toolAction({ action: 'push', canvas_id: canvasId.toLowerCase(), ...fields }, requires);
       if (
         (rawArgs.repair !== undefined && (!repair || !nodeId)) ||
         (!repair && (rawArgs.task_id !== undefined || rawArgs.base_content_hash !== undefined)) ||
-        (summary !== undefined && repair !== 'begin')
+        (summary !== undefined &&
+          repair !== 'begin' &&
+          repair !== 'complete' &&
+          generation !== 'complete') ||
+        (reviewId !== undefined &&
+          repair !== 'begin' &&
+          repair !== 'complete' &&
+          generation !== 'reserve' &&
+          generation !== 'complete') ||
+        (rawArgs.asset_kind !== undefined && (!assetKind || generation !== 'reserve'))
       )
         throw new SvgStoreError('返修必须指定有效阶段和原画板 node_id。', 400, 'INVALID_ARGS');
       if (
@@ -915,6 +1265,7 @@ export async function handleMakerSvgCanvasTool(
           force,
           expectedRevision,
           generation: generation === 'reserve' ? undefined : generation,
+          ...(generation === 'complete' ? { reviewId, summary } : {}),
           ...(repair
             ? {
                 repair: {
@@ -922,6 +1273,7 @@ export async function handleMakerSvgCanvasTool(
                   taskId,
                   baseContentHash: optionalString(rawArgs, 'base_content_hash'),
                   summary,
+                  reviewId,
                 },
               }
             : {}),
@@ -933,6 +1285,20 @@ export async function handleMakerSvgCanvasTool(
           canvasId: result.document.id,
           revision: result.document.revision,
           node: result.node,
+          ...(repair === 'complete' || generation === 'complete'
+            ? svgCompletionGuidance(result.node, (timeMs) =>
+                toolAction(
+                  {
+                    action: 'render',
+                    canvas_id: result.document.id,
+                    node_id: result.node.id,
+                    out_path: 'PATH',
+                    time_ms: timeMs,
+                  },
+                  'Replace PATH with a new absolute PNG output path.'
+                )
+              )
+            : {}),
           ...(repair === 'begin' && result.node.repairTask
             ? {
                 nextAction: receipt(
@@ -1005,6 +1371,8 @@ export async function handleMakerSvgCanvasTool(
           : await store.createSvgArtboard(canvasId, {
               ...options,
               content,
+              reviewId,
+              assetKind,
               ...(generation === 'reserve' ? { generationPending: true } : {}),
             });
       return {
@@ -1017,6 +1385,7 @@ export async function handleMakerSvgCanvasTool(
         ...(result.edge ? { edge: result.edge } : {}),
         ...(generation === 'reserve'
           ? {
+              qualityChecklist: svgQualityChecklist(result.node.assetKind),
               nextAction: receipt(
                 { node_id: result.node.id, generation: 'complete' },
                 'Provide svg_content or file_path.'

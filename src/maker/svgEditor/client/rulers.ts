@@ -140,7 +140,13 @@ function positionLine(
   el.style.transform = axis === 'x' ? `translateX(${offset}px)` : `translateY(${offset}px)`;
 }
 
-export function renderRulers(ox: number, oy: number, scale: number) {
+export function renderRulers(
+  ox: number,
+  oy: number,
+  scale: number,
+  viewportW?: number,
+  viewportH?: number
+) {
   if (!rulers) return;
   const { top, left, layer, preview, lines } = rulers;
   const guides = state.doc?.guides ?? [];
@@ -171,20 +177,10 @@ export function renderRulers(ox: number, oy: number, scale: number) {
   if (currentDrag?.show) {
     positionLine(preview, currentDrag.axis, currentDrag.position, ox, oy, scale);
   }
-  paintRuler(
-    top,
-    Math.max(0, canvas.clientWidth - RULER_SIZE),
-    Math.round(ox) - RULER_SIZE,
-    scale,
-    false
-  );
-  paintRuler(
-    left,
-    Math.max(0, canvas.clientHeight - RULER_SIZE),
-    Math.round(oy) - RULER_SIZE,
-    scale,
-    true
-  );
+  const cw = viewportW ?? canvas.clientWidth;
+  const ch = viewportH ?? canvas.clientHeight;
+  paintRuler(top, Math.max(0, cw - RULER_SIZE), Math.round(ox) - RULER_SIZE, scale, false);
+  paintRuler(left, Math.max(0, ch - RULER_SIZE), Math.round(oy) - RULER_SIZE, scale, true);
 }
 
 export function bindRulers() {

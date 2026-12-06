@@ -673,28 +673,43 @@ export function createPluginHost(options: HostOptions) {
       box.append(cover);
       const actions = document.createElement('div');
       actions.className = 'stage-cover-actions';
+      const pill = document.createElement('div');
+      pill.className = 'stage-floating-pill';
       const play = stageMediaButton('播放', 'stage-inline-play', 'M6 4 20 12 6 20Z', true, () => {
         const focused = document.activeElement === play;
         playInline(stage.id, box);
         if (focused && box.dataset.stagePlaying) stop.focus({ preventScroll: true });
       });
+      const playLabel = document.createElement('span');
+      playLabel.className = 'stage-btn-text';
+      playLabel.textContent = '预览';
+      play.append(playLabel);
       const stop = stageMediaButton('停播', 'stage-inline-stop', 'M6 6h12v12H6Z', true, () => {
         if (inlineFrame?.cover !== box) return;
         const focused = document.activeElement === stop;
         disposeFrame(inlineFrame);
         if (focused) play.focus({ preventScroll: true });
       });
-      actions.append(
-        play,
-        stop,
-        stageMediaButton(
-          '打开验收台',
-          'stage-expand',
-          'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
-          false,
-          () => openModal(stage.id)
-        )
+      const stopLabel = document.createElement('span');
+      stopLabel.className = 'stage-btn-text';
+      stopLabel.textContent = '停播';
+      stop.append(stopLabel);
+      const expand = stageMediaButton(
+        '打开验收台',
+        'stage-expand',
+        'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+        false,
+        () => openModal(stage.id)
       );
+      const expandLabel = document.createElement('span');
+      expandLabel.className = 'stage-btn-text';
+      expandLabel.textContent = '大窗验收';
+      expand.append(expandLabel);
+      const divider = document.createElement('span');
+      divider.className = 'stage-pill-sep';
+      divider.setAttribute('aria-hidden', 'true');
+      pill.append(play, stop, divider, expand);
+      actions.append(pill);
       box.append(actions);
     }
     box.querySelector<HTMLButtonElement>('.stage-inline-play')!.disabled = !inlineUrl;

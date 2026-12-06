@@ -43,6 +43,7 @@ import {
   world,
 } from './editorDom.js';
 import { renderAll } from './editorView.js';
+import { openReviewPopover } from './reviewWorkflow.js';
 import { markLayoutEdited, queueSave } from './canvasPersistence.js';
 import { showToast } from './api.js';
 import { exitAssemblyEditMode, openComposePanel } from './assembly.js';
@@ -1153,15 +1154,33 @@ function renderSelectionBar() {
       );
     } else if (item.type === 'stamp') {
       addSep();
+      const revStatus = item.review?.status;
+      addBtn(
+        revStatus === 'revised' ? '复审' : '评审意见',
+        revStatus === 'revised' ? '查看 AI 修改并复审通过或继续打回' : '填写评审意见并复制给 AI',
+        () => openReviewPopover(id, revStatus !== 'revised'),
+        revStatus === 'revised' || revStatus === 'open',
+        item.locked
+      );
+      addSep();
       for (const sp of STAMP_PRESETS.slice(0, 4)) {
         addBtn(
           sp.label,
           sp.label,
           () =>
-            changeSelectedItem(canvasId, id, 'stamp', () => ({
+            changeSelectedItem(canvasId, id, 'stamp', (current) => ({
               stampId: sp.id,
               label: sp.label,
               color: sp.color,
+              ...(current.review
+                ? {
+                    review: {
+                      ...current.review,
+                      status: sp.id === 'approve' ? 'approved' : 'open',
+                      updatedAt: new Date().toISOString(),
+                    },
+                  }
+                : {}),
             })),
           false,
           item.locked

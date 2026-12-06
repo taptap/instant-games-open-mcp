@@ -150,9 +150,13 @@ export function getSvgEditorPageHtml(
           <button type="button" id="global-motion-btn" class="header-guide-btn motion-switch"
             role="switch" aria-checked="false"
             data-tooltip="开启或暂停画布内全部画板的动画预演">全局动效</button>
+          <button type="button" id="review-queue-btn" class="header-review-btn" hidden
+            aria-haspopup="menu" aria-expanded="false" aria-controls="review-queue-panel"
+            data-tooltip="查看画布待返修与待复审清单"></button>
           <span id="save-status" class="canvas-feedback-status" data-state="idle" aria-label="就绪"></span>
           <span id="sync-status" class="canvas-feedback-status" data-state="idle" aria-label="画布同步"></span>
         </div>
+        <div id="review-queue-panel" class="chrome review-queue-panel" role="region" aria-label="画布评审清单" hidden></div>
         <div id="canvas-menu" class="chrome canvas-menu" role="menu" aria-label="画布菜单" hidden>
           <div class="menu-section-label">画布列表</div>
           <div id="canvas-menu-list" class="menu-list"></div>
@@ -183,7 +187,7 @@ export function getSvgEditorPageHtml(
       </div>
 
       <div id="dock-snap-preview" class="dock-snap-preview" hidden aria-hidden="true"></div>
-
+      <section id="review-popover" class="chrome review-popover" role="dialog" aria-label="画板评审" hidden></section>
       <div id="toast" class="chrome toast" role="status" aria-live="polite" hidden></div>
 
       <section id="empty-state" class="empty-state" aria-labelledby="empty-title">
@@ -218,6 +222,7 @@ export function getSvgEditorPageHtml(
         <div id="selection-bar-single" class="selection-bar-single">
           <button type="button" id="edit-assembly-btn" class="qb-btn primary" hidden>${icon('moveParts')}<span>编辑部件</span></button>
           <button type="button" id="inspect-artboard-btn" class="qb-btn">${icon('sliders')}<span>详细</span></button>
+          <button type="button" id="review-artboard-btn" class="qb-btn" data-tooltip="给当前画板打评审标并写返修意见" data-tooltip-key="⇧R">${icon('stamp')}<span>评审</span></button>
           <button type="button" id="duplicate-artboard-btn" class="qb-btn icon-only" aria-label="复制画板" data-tooltip="复制副本" data-tooltip-key="⌘D">${icon('copy')}</button>
           <button type="button" id="download-svg-btn" class="qb-btn">${icon('download')}<span>下载</span></button>
           <button type="button" id="deliver-svg-btn" class="qb-btn primary" hidden>${icon('send')}<span>交付</span></button>
@@ -254,14 +259,48 @@ export function getSvgEditorPageHtml(
         </div>
       </section>
 
-      <section id="deliver-panel" class="chrome popover" aria-label="交付 SVG 到项目" hidden>
+      <section id="deliver-panel" class="chrome popover" aria-label="交付到项目资源" hidden>
         <div class="popover-head">
           <h2>交付到项目资源</h2>
           <button type="button" id="close-deliver-panel" class="mini-icon-btn" aria-label="关闭">${icon('close')}</button>
         </div>
         <div class="popover-body">
-          <label class="hint-text" for="deliver-path-input">目标路径（位于项目 assets/ 下，以 .svg 结尾）</label>
+          <div id="deliver-mode-group" class="seg-group compact" role="radiogroup" aria-label="交付格式">
+            <button type="button" id="deliver-mode-svg" class="seg-btn" role="radio" aria-checked="true" aria-pressed="true">标准 SVG</button>
+            <button type="button" id="deliver-mode-urhox-sprite" class="seg-btn" role="radio" aria-checked="false" aria-pressed="false">UrhoX 精灵表</button>
+          </div>
+          <label id="deliver-path-label" class="hint-text" for="deliver-path-input">目标路径（位于项目 assets/ 下，以 .svg 结尾）</label>
           <input id="deliver-path-input" class="field-input" type="text" placeholder="assets/svg/example.svg">
+          <div id="deliver-svg-options" class="deliver-sub-options">
+            <label class="hint-text" for="deliver-svg-profile">输出 Profile</label>
+            <select id="deliver-svg-profile" class="field-input compact">
+              <option value="raw">原始源稿 SVG（零改写）</option>
+              <option value="web-css">标准动画 SVG（自动烘焙 Web CSS）</option>
+              <option value="urhox-svg">UrhoX 静态矢量预检（不含 CSS 动画/滤镜）</option>
+            </select>
+          </div>
+          <div id="deliver-sprite-options" class="deliver-sub-options" hidden>
+            <div class="deliver-inline-grid">
+              <label class="deliver-mini-field">
+                <span class="hint-text">采样帧率</span>
+                <select id="deliver-sprite-fps" class="field-input compact">
+                  <option value="12">12 fps</option>
+                  <option value="24">24 fps</option>
+                  <option value="30" selected>30 fps</option>
+                </select>
+              </label>
+              <label class="deliver-mini-field">
+                <span class="hint-text">单帧尺寸</span>
+                <select id="deliver-sprite-size" class="field-input compact">
+                  <option value="128">128 px</option>
+                  <option value="256" selected>256 px</option>
+                  <option value="512">512 px</option>
+                </select>
+              </label>
+            </div>
+            <div id="deliver-sprite-preview" class="hint-text">预计产物：spritesheet.json · spritesheet.png · .meta</div>
+          </div>
+          <div id="deliver-capability-note" class="qa-base-drift-banner" hidden></div>
           <div class="popover-footer">
             <span id="deliver-hint" class="hint-text">默认交付到 assets/svg/</span>
             <button type="button" id="confirm-deliver-btn" class="pill-btn primary">${icon('send')}<span>确认交付</span></button>
@@ -301,6 +340,7 @@ export function getSvgEditorPageHtml(
           <div class="shortcut-row"><span>选择 / 抓手工具</span><span><kbd>V</kbd> / <kbd>H</kbd></span></div>
           <div class="shortcut-row"><span>矩形框 / 分区 / 文本 / 便签</span><span><kbd>R</kbd> / <kbd>F</kbd> / <kbd>T</kbd> / <kbd>S</kbd></span></div>
           <div class="shortcut-row"><span>画笔 / 箭头 / 印章</span><span><kbd>P</kbd> / <kbd>A</kbd> / <kbd>E</kbd></span></div>
+          <div class="shortcut-row"><span>对选中画板快速打评审标</span><span><kbd>Shift</kbd> + <kbd>R</kbd></span></div>
           <div class="shortcut-row"><span>箭头按 45° 吸附 / 画笔拉直 / 矩形与分区画正方形</span><span><kbd>Shift</kbd> + 拖拽</span></div>
           <div class="shortcut-row"><span>移动时锁定水平或垂直方向</span><span><kbd>Shift</kbd> + 拖拽</span></div>
           <div class="shortcut-row"><span>从中心画框或对称缩放；移动时禁用吸附</span><span><kbd>Alt</kbd> + 拖拽</span></div>
@@ -563,7 +603,7 @@ export function getSvgEditorPageHtml(
 
       <div id="context-menu" class="chrome menu context-menu" role="menu" hidden></div>
       <div id="canvas-tooltip" class="canvas-tooltip" role="tooltip" aria-hidden="true"></div>
-      <input id="local-svg-input" type="file" accept=".svg,image/svg+xml,image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+      <input id="local-svg-input" type="file" accept=".svg,.json,image/svg+xml,image/png,image/jpeg,image/webp,image/gif" multiple hidden>
       <input id="canvas-bundle-input" type="file" accept=".smc,.json,application/json" hidden>
     </main>
     <script>${script}</script>

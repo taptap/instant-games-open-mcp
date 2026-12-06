@@ -14,17 +14,34 @@ import { ensureCanvas, queueSave } from './canvasPersistence.js';
 import { canvasImageUrl, disposeImageCard, renderImageCard } from './imageCard.js';
 import { importImageFile } from './importExport.js';
 import { pluginHost } from './stage.js';
-import type { SvgCanvasItem } from '../model.js';
+import type { SvgCanvasItem, SvgReviewStatus } from '../model.js';
 import { setTool } from './toolbar.js';
 import { renderAll } from './editorView.js';
 import { attachConnectionPorts } from './wires.js';
+import { createBoundReviewForStamp, openReviewPopover } from './reviewWorkflow.js';
 
-export function buildStampSvg(stampId: string, customColor?: string): SVGSVGElement {
+export function buildStampSvg(
+  stampId: string,
+  customColor?: string,
+  reviewStatus?: SvgReviewStatus
+): SVGSVGElement {
   const preset = STAMP_PRESETS.find((s) => s.id === stampId) || STAMP_PRESETS[0];
-  const color = customColor || preset.color;
+  const color = reviewStatus === 'revised' ? '#00d9c5' : customColor || preset.color;
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('aria-hidden', 'true');
+
+  if (reviewStatus === 'revised') {
+    svg.setAttribute('viewBox', '0 0 140 70');
+    svg.innerHTML = [
+      `<rect x="3" y="3" width="134" height="64" rx="12" fill="rgba(12,24,26,0.88)" stroke="${color}" stroke-width="2.6"/>`,
+      `<rect x="8.5" y="8.5" width="123" height="53" rx="7.5" fill="none" stroke="${color}" stroke-width="1.1" stroke-dasharray="4 3" opacity="0.65"/>`,
+      `<path d="M22 36 A9 9 0 1 1 31 44 M22 29 V36 H29" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`,
+      `<text x="86" y="36" text-anchor="middle" fill="${color}" font-size="16.5" font-weight="800" letter-spacing="1.6" font-family="ui-sans-serif,system-ui,sans-serif">待复审</text>`,
+      `<text x="86" y="52" text-anchor="middle" fill="${color}" font-size="8.2" font-weight="700" letter-spacing="1.8" opacity="0.82" font-family="ui-monospace,Menlo,monospace">REVISED</text>`,
+    ].join('');
+    return svg;
+  }
 
   if (stampId === 'approve') {
     svg.setAttribute('viewBox', '0 0 100 100');
@@ -323,7 +340,35 @@ export function renderCanvasItems() {
     } else if (item.type === 'stamp') {
       box.className = 'item-box item-stamp-box';
       box.style.transform = `rotate(${item.rotation ?? -5}deg)`;
-      box.replaceChildren(buildStampSvg(item.stampId, item.color));
+      const rStatus = item.review?.status;
+      if (rStatus) el.dataset.reviewStatus = rStatus;
+      else delete el.dataset.reviewStatus;
+      const nodes: Node[] = [buildStampSvg(item.stampId, item.color, rStatus)];
+      if (item.review && rStatus !== 'approved' && (item.review.comment || rStatus === 'revised')) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'stamp-review-pill';
+        chip.dataset.status = rStatus || 'open';
+        chip.textContent =
+          rStatus === 'revised'
+            ? `已修改 · 点击复审`
+            : item.review.comment
+              ? item.review.comment.slice(0, 18) + (item.review.comment.length > 18 ? '…' : '')
+              : `R${item.review.round}`;
+        chip.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+        chip.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          setSingleSelection(item.id);
+          openReviewPopover(item.id, item.review?.status === 'open');
+        });
+        nodes.push(chip);
+      }
+      box.replaceChildren(...nodes);
+      box.ondblclick = (ev) => {
+        ev.stopPropagation();
+        setSingleSelection(item.id);
+        openReviewPopover(item.id, item.review?.status !== 'revised');
+      };
     } else if (item.type === 'image') {
       box.className = 'item-box item-image-box';
       box.style.transform = '';
@@ -370,6 +415,7 @@ export async function spawnCanvasItemAt(tool: 'text' | 'note' | 'stamp', wx: num
   } else {
     const preset = STAMP_PRESETS.find((s) => s.id === state.activeStampId) || STAMP_PRESETS[0];
     const tilt = Math.round((Math.random() * 12 - 6) * 10) / 10;
+    const review = createBoundReviewForStamp(state.doc, preset.id, wx, wy);
     created = {
       id: makeItemId('stamp'),
       type: 'stamp',
@@ -381,15 +427,20 @@ export async function spawnCanvasItemAt(tool: 'text' | 'note' | 'stamp', wx: num
       label: preset.label,
       color: preset.color,
       rotation: tilt,
+      ...(review ? { review } : {}),
     };
   }
   items.push(created);
   setSingleSelection(created.id);
-  if (tool !== 'stamp') setTool('select');
+  const autoOpenReview =
+    created.type === 'stamp' && created.review && created.review.status === 'open';
+  if (tool !== 'stamp' || autoOpenReview) setTool('select');
   renderAll();
   queueSave();
 
-  if (tool === 'text') {
+  if (autoOpenReview) {
+    window.setTimeout(() => openReviewPopover(created.id, true), 0);
+  } else if (tool === 'text') {
     window.setTimeout(() => {
       const box = world.querySelector<HTMLElement>(
         `.canvas-item[data-item-id="${created.id}"] .item-text-box`

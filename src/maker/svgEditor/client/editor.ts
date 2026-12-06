@@ -64,6 +64,10 @@ import {
   redoBtn,
   refreshProjectSvgsBtn,
   resetViewBtn,
+  reviewArtboardBtn,
+  reviewPopover,
+  reviewQueueBtn,
+  reviewQueuePanel,
   searchJumpBtn,
   shortcutsBtn,
   shortcutsPanel,
@@ -80,7 +84,13 @@ import {
   zoomOut,
 } from './editorDom.js';
 import { closeSpecDocModal, openSpecDocModal, settleConfirm } from './dialogs.js';
-import { apiJson, setStatus, showToast } from './api.js';
+import { apiJson, flashButtonCopied, setStatus, showToast } from './api.js';
+import {
+  closeReviewPopover,
+  quickStampArtboard,
+  setReviewQueueOpen,
+  toggleReviewQueue,
+} from './reviewWorkflow.js';
 import { createCardFeedback } from './cardFeedback.js';
 import { bindEditorInput, hideTooltip, showTooltipFor } from './editorInput.js';
 import { applyDockEdge, setShortcutsOpen, setTool, updateToolIndicator } from './toolbar.js';
@@ -248,8 +258,26 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
   state.markdownNodes = markdownNodes;
 
   document.addEventListener('pointerdown', (ev) => {
-    if (!state.activeCustomSelectPopover) return;
     const t = ev.target as Element | null;
+    if (
+      reviewQueuePanel &&
+      !reviewQueuePanel.hidden &&
+      !t?.closest('#review-queue-panel') &&
+      !t?.closest('#review-queue-btn')
+    ) {
+      setReviewQueueOpen(false);
+    }
+    if (
+      reviewPopover &&
+      !reviewPopover.hidden &&
+      !t?.closest('#review-popover') &&
+      !t?.closest('.stamp-review-pill') &&
+      !t?.closest('.artboard-review-dot') &&
+      !t?.closest('#selection-bar')
+    ) {
+      closeReviewPopover();
+    }
+    if (!state.activeCustomSelectPopover) return;
     if (
       t?.closest('.custom-select-popover') ||
       (state.activeCustomSelectOwner &&
@@ -413,6 +441,8 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
 
   canvasMenuTrigger.addEventListener('click', () => setCanvasMenuOpen(canvasMenu.hidden));
 
+  reviewQueueBtn?.addEventListener('click', () => toggleReviewQueue());
+
   undoBtn.addEventListener('click', () => undo());
 
   redoBtn.addEventListener('click', () => redo());
@@ -432,6 +462,11 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
   inspectArtboardBtn.addEventListener('click', () => {
     state.inspectorManuallyClosed = false;
     setInspectorOpen(true, 'qa');
+  });
+
+  reviewArtboardBtn?.addEventListener('click', () => {
+    const node = selectedNode();
+    if (node) void quickStampArtboard(node.id, 'revise');
   });
 
   shortcutsBtn.addEventListener('click', () => setShortcutsOpen(shortcutsPanel.hidden));
@@ -459,7 +494,7 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
     const canvasId = state.doc.id;
     try {
       await navigator.clipboard.writeText(canvasId);
-      showToast('已复制画布 ID');
+      flashButtonCopied(copyCanvasIdBtn, '已复制 ID');
     } catch {
       showToast('复制失败，请从地址栏复制 canvasId', 'error');
     }

@@ -18,6 +18,7 @@ import { updateView } from './camera.js';
 import { renderWires } from './wires.js';
 import { renderMinimap } from './navigation.js';
 import { beginCanvasPerformance } from './performanceMetrics.js';
+import { renderReviewQueue, syncReviewPopover } from './reviewWorkflow.js';
 
 export function syncSelectionDom() {
   syncPrimarySelectedId();
@@ -57,6 +58,8 @@ export function renderAll() {
   renderWires();
   renderGroupOutlines();
   renderInspector();
+  renderReviewQueue();
+  syncReviewPopover();
   pluginHost.syncWindow();
   syncAnimationSelection();
   updateView();

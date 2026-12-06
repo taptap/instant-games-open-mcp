@@ -1,4 +1,5 @@
 import type { SvgArtboardNode } from '../model.js';
+import { TRACK_SAMPLER_VERSION } from '../tracksContract.js';
 import { getArtboardSvgRoot, installShadowSvg } from './shadowSvg.js';
 import {
   canvas,
@@ -24,13 +25,17 @@ import {
 } from './editorState.js';
 import { apiJson, showToast } from './api.js';
 import {
+  applyControls,
   applyNodeQaVisuals,
   buildArtboardRuntime,
   getQaState,
+  queryByOrigId,
   seekDeclarativeMotion,
   syncAnimationSelection,
+  wakeDeclarativeAnimationLoop,
 } from './controlsRuntime.js';
 import { NativeTimelinePlayer } from './timelinePlayer.js';
+import { createTrackRuntimeAdapter } from './trackRuntime.js';
 import { findSvgPathByOrigId, syncSelectedLayerHighlight } from './layers.js';
 import { renderInspector, setInspectorOpen } from './inspector.js';
 import { getVisualZIndex, pushUndoSnapshot } from './canvasSelection.js';
@@ -56,6 +61,7 @@ import {
   setArtboardNotice,
 } from './artboardFeedback.js';
 import { isBlankArtboardPlaceholder } from './layerHelpers.js';
+import { getNodeReviewStatus, openReviewPopover } from './reviewWorkflow.js';
 
 const artboardFeedback = new WeakMap<HTMLElement, CardFeedback>();
 const previewErrors = new WeakMap<HTMLElement, string>();
@@ -175,6 +181,7 @@ function nodeSpecSignature(node: SvgArtboardNode): string {
 export function resetArtboardLodState() {
   inFlightInline.clear();
   retainedColdPreviews.clear();
+  clearColdCoverCache();
   window.clearTimeout(hoverPromoteTimer);
   window.clearTimeout(state.lodTimer);
   state.lodTimer = undefined;
@@ -268,6 +275,7 @@ function disposeLiveArtboard(nodeId: string, host?: HTMLElement | null) {
     pendingLivePreviews.delete(host);
     if (host.shadowRoot?.firstChild) host.shadowRoot.replaceChildren();
   }
+  runtimes.get(nodeId)?.trackAdapter?.dispose();
   runtimes.delete(nodeId);
   timelinePlayers.get(nodeId)?.dispose();
   timelinePlayers.delete(nodeId);
@@ -292,6 +300,80 @@ function retainColdPreview(img: HTMLImageElement) {
   unloadColdPreview(oldest);
 }
 
+const resolvedAutoCoverTimes = new Map<string, number>();
+const coldCoverBlobUrls = new Map<string, string>();
+const fallbackRetryAfter = new Map<string, number>();
+const MAX_CONCURRENT_COLD_COVERS = 4;
+let activeColdCoverDownloads = 0;
+const coldCoverWaiters: Array<() => void> = [];
+
+async function withColdCoverSlot<T>(
+  isCurrent: () => boolean,
+  run: () => Promise<T>
+): Promise<T | null> {
+  if (!isCurrent()) return null;
+  if (activeColdCoverDownloads >= MAX_CONCURRENT_COLD_COVERS) {
+    await new Promise<void>((resolve) => {
+      coldCoverWaiters.push(resolve);
+    });
+    if (!isCurrent()) {
+      const next = coldCoverWaiters.shift();
+      next?.();
+      return null;
+    }
+  }
+  activeColdCoverDownloads += 1;
+  try {
+    return await run();
+  } finally {
+    activeColdCoverDownloads = Math.max(0, activeColdCoverDownloads - 1);
+    const next = coldCoverWaiters.shift();
+    next?.();
+  }
+}
+
+function autoCoverSig(canvasId: string, node: SvgArtboardNode): string {
+  const specSig = node.spec ? JSON.stringify(node.spec) : '';
+  return `${canvasId}:${node.id}:${node.contentHash}:${specSig}:${TRACK_SAMPLER_VERSION}`;
+}
+
+function setColdCoverBlobUrl(nodeId: string, blob: Blob): string {
+  const prev = coldCoverBlobUrls.get(nodeId);
+  if (prev && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(prev);
+  const next = URL.createObjectURL(blob);
+  coldCoverBlobUrls.set(nodeId, next);
+  return next;
+}
+
+function releaseColdCoverBlobUrl(nodeId: string) {
+  const prev = coldCoverBlobUrls.get(nodeId);
+  if (prev && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(prev);
+  coldCoverBlobUrls.delete(nodeId);
+  fallbackRetryAfter.delete(nodeId);
+  const needle = `:${nodeId}:`;
+  for (const sig of Array.from(resolvedAutoCoverTimes.keys())) {
+    if (sig.includes(needle)) resolvedAutoCoverTimes.delete(sig);
+  }
+}
+
+function clearColdCoverCache() {
+  if (typeof URL.revokeObjectURL === 'function') {
+    for (const url of coldCoverBlobUrls.values()) {
+      URL.revokeObjectURL(url);
+    }
+  }
+  coldCoverBlobUrls.clear();
+  resolvedAutoCoverTimes.clear();
+  fallbackRetryAfter.clear();
+}
+
+function parseCoverTimeHeader(res: Response): number | null {
+  const raw = res.headers?.get?.('X-Maker-Cover-Time-Ms');
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 async function mountColdVectorImg(
   canvasId: string,
   node: SvgArtboardNode,
@@ -314,17 +396,61 @@ async function mountColdVectorImg(
   try {
     const animated =
       node.capabilities?.hasAnimation ||
+      node.capabilities?.hasTracks ||
+      Boolean(node.spec?.timeline?.tracks?.length) ||
       node.spec?.timeline ||
       declaredMotionDuration(node.spec) > 0;
     let ready = false;
+    let usedStaticFallback = false;
     if (animated) {
       const at = node.coverTimeMs ?? 'auto';
-      nextImg.src =
+      const coverUrl =
         rawSvgUrl(canvasId, node).replace('/svg?v=', '/cover.png?v=') +
         '&at=' +
-        encodeURIComponent(at);
-      ready = await decodeColdImageSafely(nextImg, 12_000);
-      if (!current()) return finish?.('cancelled');
+        encodeURIComponent(at) +
+        '&sv=' +
+        TRACK_SAMPLER_VERSION;
+      artboardEl.dataset.coverLoading = 'true';
+      try {
+        const downloaded = await withColdCoverSlot(current, async () => {
+          const controller = typeof AbortController === 'function' ? new AbortController() : null;
+          let coverTimer: number | undefined;
+          try {
+            return await new Promise<{ headerMs: number | null; blob: Blob } | null>(
+              (resolve, reject) => {
+                coverTimer = window.setTimeout(() => {
+                  controller?.abort();
+                  reject(new Error('Cover download timed out'));
+                }, 12_000);
+                fetch(coverUrl, controller ? { signal: controller.signal } : undefined)
+                  .then(async (res) => {
+                    if (!res.ok) return resolve(null);
+                    const headerMs = parseCoverTimeHeader(res);
+                    const blob = await res.blob();
+                    resolve({ headerMs, blob });
+                  })
+                  .catch(reject);
+              }
+            );
+          } finally {
+            if (coverTimer !== undefined) window.clearTimeout(coverTimer);
+          }
+        });
+        if (!current()) return finish?.('cancelled');
+        if (downloaded) {
+          if (downloaded.headerMs !== null && node.coverTimeMs == null) {
+            resolvedAutoCoverTimes.set(autoCoverSig(canvasId, node), downloaded.headerMs);
+            timelinePlayers.get(node.id)?.setResolvedAutoCoverTime(downloaded.headerMs);
+          }
+          nextImg.src = setColdCoverBlobUrl(node.id, downloaded.blob);
+          ready = await decodeColdImageSafely(nextImg, 12_000);
+          if (!current()) return finish?.('cancelled');
+        }
+      } catch {
+        /* Fall back cleanly to static SVG blob preview below */
+      } finally {
+        delete artboardEl.dataset.coverLoading;
+      }
     }
     if (!ready) {
       const cached = await fetchInlineArtboardSvg(canvasId, node);
@@ -332,9 +458,17 @@ async function mountColdVectorImg(
       nextImg.src = getOrCreateVectorBlobUrl(node.id, key, cached.svg);
       ready = await decodeColdImageSafely(nextImg);
       if (!current()) return finish?.('cancelled');
+      if (animated) usedStaticFallback = true;
     }
     if (!ready) throw new Error('SVG preview could not be decoded');
     nextImg.dataset.previewKey = key;
+    if (usedStaticFallback) {
+      nextImg.dataset.previewFallback = 'static';
+      fallbackRetryAfter.set(node.id, Date.now() + 8000);
+    } else {
+      delete nextImg.dataset.previewFallback;
+      fallbackRetryAfter.delete(node.id);
+    }
     nextImg.hidden = false;
     coldImg.replaceWith(nextImg);
     disposeLiveArtboard(node.id, host);
@@ -393,6 +527,19 @@ async function mountInlineSvg(
     // CSS animations do not exist while the host is display:none.
     host.hidden = false;
     const runtime = buildArtboardRuntime(adopted, node);
+    runtime.trackAdapter = createTrackRuntimeAdapter(adopted, node, {
+      resolveTarget: queryByOrigId,
+      onAffineClipOverrides: (overrides) => {
+        const qa = getQaState(node.id);
+        if (!qa.soloLayerId) {
+          applyControls(node, runtime, qa, undefined, {
+            skipTrackReplay: true,
+            trackOverrides: overrides,
+          });
+        }
+      },
+    });
+    runtimes.get(node.id)?.trackAdapter?.dispose();
     runtimes.set(node.id, runtime);
     timelinePlayers.get(node.id)?.dispose();
     const player = new NativeTimelinePlayer(
@@ -401,20 +548,64 @@ async function mountInlineSvg(
       node.coverTimeMs,
       declaredMotionDuration(node.spec)
     );
+    const coverSig = autoCoverSig(canvasId, node);
+    const knownAutoMs = resolvedAutoCoverTimes.get(coverSig);
+    if (knownAutoMs !== undefined) {
+      player.setResolvedAutoCoverTime(knownAutoMs);
+    } else if (player.available && node.coverTimeMs == null) {
+      const coverProbeUrl =
+        rawSvgUrl(canvasId, node).replace('/svg?v=', '/cover.png?v=') +
+        '&at=auto&sv=' +
+        TRACK_SAMPLER_VERSION;
+      void fetch(coverProbeUrl)
+        .then((res) => {
+          if (!res.ok) return;
+          const headerMs = parseCoverTimeHeader(res);
+          if (headerMs === null) return;
+          resolvedAutoCoverTimes.set(coverSig, headerMs);
+          if (timelinePlayers.get(node.id) === player && state.doc?.id === canvasId) {
+            player.setResolvedAutoCoverTime(headerMs);
+          }
+        })
+        .catch(() => {
+          /* Best-effort auto cover alignment */
+        });
+    }
     player.onSeek = (time) => {
       const current = state.doc?.nodes.find((entry) => entry.id === node.id);
       if (current && state.doc?.id === canvasId) seekDeclarativeMotion(current, time);
     };
+    player.onPlayStateChange = (playing) => {
+      if (playing) wakeDeclarativeAnimationLoop();
+    };
+    player.onBasePreviewChange = (baseMode) => {
+      const qaState = getQaState(node.id);
+      const changed = qaState.basePreviewMode !== baseMode;
+      qaState.basePreviewMode = baseMode;
+      if (baseMode) runtime.trackAdapter?.restoreBase();
+      syncAnimationSelection();
+      if (changed && state.selectedId === node.id && !inspectorPanel.hidden) {
+        renderInspector();
+      }
+    };
+    const initialQaState = getQaState(node.id);
+    if (initialQaState.basePreviewMode) {
+      player.setBasePreviewMode(true);
+      runtime.trackAdapter?.restoreBase();
+    }
+    if (runtime.trackAdapter) {
+      player.setPoseSink((time) => runtime.trackAdapter?.applyAt(time));
+    }
     timelinePlayers.set(node.id, player);
     artboardEl.dataset.mountedHash = cached.contentHash;
     artboardEl.dataset.mountedSpecSig = cached.specSig;
     artboardEl.removeAttribute('data-awaiting-generated-preview');
-    coldImg.hidden = true;
     syncArtboardFeedback(
       artboardEl,
       state.doc?.nodes.find((current) => current.id === node.id) ?? node
     );
     applyNodeQaVisuals(node);
+    coldImg.hidden = true;
     syncAnimationSelection();
     const qa = getQaState(node.id);
     if (qa.selectedLayerOrigId) {
@@ -488,7 +679,10 @@ export function reconcileArtboardLod() {
     const key = JSON.stringify([node.contentHash, specSig, node.coverTimeMs ?? null]);
     if (tier === 'cold-img') {
       pendingLivePreviews.delete(host);
-      if (coldImg.dataset.previewKey === key) {
+      const fallbackExpired =
+        coldImg.dataset.previewFallback === 'static' &&
+        Date.now() >= (fallbackRetryAfter.get(node.id) ?? 0);
+      if (coldImg.dataset.previewKey === key && !fallbackExpired) {
         if (coldImg.hidden || !host.hidden) {
           coldImg.hidden = false;
           disposeLiveArtboard(node.id, host);
@@ -643,6 +837,7 @@ export function renderArtboards() {
       const host = existing.querySelector<HTMLElement>('.artboard-svg-host');
       disposeLiveArtboard(id, host);
       releaseVectorBlobUrl(id);
+      releaseColdCoverBlobUrl(id);
       inlineCache.delete(id);
       qaStates.delete(id);
       if (state.doc) setArtboardNotice(state.doc.id, id);
@@ -687,13 +882,21 @@ export function renderArtboards() {
       lockBadge.hidden = true;
       const titleEl = document.createElement('span');
       titleEl.className = 'artboard-title';
+      const frozenBadge = document.createElement('span');
+      frozenBadge.className = 'artboard-frozen-badge';
+      frozenBadge.hidden = true;
       const metaEl = document.createElement('span');
       metaEl.className = 'artboard-meta';
       const kindEl = document.createElement('span');
       kindEl.className = 'artboard-kind';
       const qaDot = document.createElement('span');
       qaDot.className = 'qa-dot';
-      head.append(lockBadge, titleEl, metaEl, kindEl, qaDot);
+      const reviewDot = document.createElement('button');
+      reviewDot.type = 'button';
+      reviewDot.className = 'artboard-review-dot';
+      reviewDot.hidden = true;
+      reviewDot.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      head.append(lockBadge, titleEl, frozenBadge, reviewDot, metaEl, kindEl, qaDot);
 
       const frame = document.createElement('div');
       frame.className = 'artboard-frame';
@@ -737,6 +940,22 @@ export function renderArtboards() {
     const lockBadge = el.querySelector<HTMLElement>('.artboard-lock-badge');
     if (lockBadge) lockBadge.hidden = !node.locked;
 
+    const frozenBadge = el.querySelector<HTMLElement>('.artboard-frozen-badge');
+    if (frozenBadge) {
+      const hasFrozen = Boolean(node.baseFrozenHash);
+      if (hasFrozen) {
+        const stale = Boolean(node.contentHash && node.baseFrozenHash !== node.contentHash);
+        frozenBadge.hidden = false;
+        frozenBadge.dataset.state = stale ? 'stale' : 'frozen';
+        frozenBadge.textContent = stale ? '底稿有新版本' : '底稿已冻结';
+        frozenBadge.title = stale
+          ? '源 SVG 字节已变化，可在右侧「验收」对照或同步轨道底稿'
+          : '皮骨分离模式：底稿已冻结，可独立编辑轨道而不改动原画';
+      } else {
+        frozenBadge.hidden = true;
+      }
+    }
+
     const titleEl = el.querySelector<HTMLElement>('.artboard-title')!;
     if (!titleEl.querySelector('input')) {
       titleEl.textContent = node.title;
@@ -761,6 +980,30 @@ export function renderArtboards() {
     kindEl.textContent = KIND_LABELS[kind] || '静态';
     const qaDot = el.querySelector<HTMLElement>('.qa-dot')!;
     qaDot.dataset.status = node.qa?.status || 'pass';
+    const reviewDot = el.querySelector<HTMLButtonElement>('.artboard-review-dot');
+    if (reviewDot) {
+      const rev = getNodeReviewStatus(state.doc, node.id);
+      if (rev) {
+        reviewDot.hidden = false;
+        reviewDot.dataset.status = rev.status;
+        const revLabel =
+          rev.status === 'open'
+            ? `待返修（${rev.count}）· 点击查看评审`
+            : rev.status === 'revised'
+              ? `已修改 · 点击复审`
+              : `已通过评审`;
+        reviewDot.dataset.tooltip = revLabel;
+        reviewDot.setAttribute('aria-label', revLabel);
+        reviewDot.onclick = (ev) => {
+          ev.stopPropagation();
+          setSingleSelection(rev.stampId);
+          openReviewPopover(rev.stampId, rev.status === 'open');
+        };
+      } else {
+        reviewDot.hidden = true;
+        reviewDot.onclick = null;
+      }
+    }
 
     const frame = el.querySelector<HTMLElement>('.artboard-frame')!;
     frame.title = node.deliveredAssetPath

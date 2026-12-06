@@ -57,6 +57,14 @@ export const storageFootnote = canvas.querySelector<HTMLElement>('#storage-footn
 
 export const saveStatus = canvas.querySelector<HTMLElement>('#save-status')!;
 
+export const reviewQueueBtn = canvas.querySelector<HTMLButtonElement>('#review-queue-btn');
+
+export const reviewQueuePanel = canvas.querySelector<HTMLElement>('#review-queue-panel');
+
+export const reviewPopover = canvas.querySelector<HTMLElement>('#review-popover');
+
+export const reviewArtboardBtn = canvas.querySelector<HTMLButtonElement>('#review-artboard-btn');
+
 export const toast = canvas.querySelector<HTMLElement>('#toast')!;
 
 export const assemblyEditBanner = canvas.querySelector<HTMLElement>('#assembly-edit-banner')!;
@@ -205,6 +213,33 @@ export const closeDeliverPanelBtn =
   canvas.querySelector<HTMLButtonElement>('#close-deliver-panel')!;
 
 export const deliverPathInput = canvas.querySelector<HTMLInputElement>('#deliver-path-input')!;
+
+export const deliverPathLabel = canvas.querySelector<HTMLElement>('#deliver-path-label');
+
+export const deliverModeSvgBtn = canvas.querySelector<HTMLButtonElement>('#deliver-mode-svg');
+
+export const deliverModeSpriteBtn = canvas.querySelector<HTMLButtonElement>(
+  '#deliver-mode-urhox-sprite'
+);
+
+export const deliverSvgOptions = canvas.querySelector<HTMLElement>('#deliver-svg-options');
+
+export const deliverSvgProfileSelect =
+  canvas.querySelector<HTMLSelectElement>('#deliver-svg-profile');
+
+export const deliverSpriteOptions = canvas.querySelector<HTMLElement>('#deliver-sprite-options');
+
+export const deliverSpriteFpsSelect =
+  canvas.querySelector<HTMLSelectElement>('#deliver-sprite-fps');
+
+export const deliverSpriteSizeSelect =
+  canvas.querySelector<HTMLSelectElement>('#deliver-sprite-size');
+
+export const deliverSpritePreview = canvas.querySelector<HTMLElement>('#deliver-sprite-preview');
+
+export const deliverCapabilityNote = canvas.querySelector<HTMLElement>('#deliver-capability-note');
+
+export const deliverHintEl = canvas.querySelector<HTMLElement>('#deliver-hint');
 
 export const confirmDeliverBtn = canvas.querySelector<HTMLButtonElement>('#confirm-deliver-btn')!;
 

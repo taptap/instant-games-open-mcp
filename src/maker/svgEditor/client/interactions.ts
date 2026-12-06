@@ -71,9 +71,156 @@ import {
 } from './wires.js';
 
 import { hitTestArtboardLayerPath } from './layerHelpers.js';
+import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
+
+const INTERACTION_FRAME_KEY = 'interaction-pointer-move';
+type PendingPointerFrame = {
+  kind: 'marquee' | 'move';
+  clientX: number;
+  clientY: number;
+  shiftKey: boolean;
+  altKey: boolean;
+};
+let pendingPointerFrame: PendingPointerFrame | null = null;
+let cachedDragDom: Map<string, HTMLElement> | null = null;
+
+function applyMarqueeFrame(clientX: number, clientY: number) {
+  if (!state.doc || state.interaction?.kind !== 'marquee') return;
+  const left = Math.min(state.interaction.startClientX, clientX);
+  const top = Math.min(state.interaction.startClientY, clientY);
+  const width = Math.abs(clientX - state.interaction.startClientX);
+  const height = Math.abs(clientY - state.interaction.startClientY);
+  marqueeBox.style.left = left + 'px';
+  marqueeBox.style.top = top + 'px';
+  marqueeBox.style.width = width + 'px';
+  marqueeBox.style.height = height + 'px';
+
+  const [wx1, wy1] = clientToWorld(left, top);
+  const [wx2, wy2] = clientToWorld(left + width, top + height);
+  const nextSelected = new Set<string>();
+  if (state.interaction.additive) {
+    for (const id of state.interaction.priorSelection) nextSelected.add(id);
+  }
+  for (const b of getAllBoxes()) {
+    if (b.x + b.width >= wx1 && b.x <= wx2 && b.y + b.height >= wy1 && b.y <= wy2) {
+      nextSelected.add(b.id);
+    }
+  }
+  let changed = nextSelected.size !== selectedIds.size;
+  if (!changed) {
+    for (const id of nextSelected) {
+      if (!selectedIds.has(id)) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return;
+  selectedIds.clear();
+  for (const id of nextSelected) selectedIds.add(id);
+  syncSelectionDom();
+}
+
+function applyMoveFrame(clientX: number, clientY: number, shiftKey: boolean, altKey: boolean) {
+  if (!state.doc || state.interaction?.kind !== 'move') return;
+  const cur = state.interaction;
+  const rawDx = (clientX - cur.startClientX) / camera.scale;
+  const rawDy = (clientY - cur.startClientY) / camera.scale;
+  const lockedAxis = dragLockedAxis(rawDx, rawDy, shiftKey);
+  const dx = lockedAxis === 'x' ? 0 : rawDx;
+  const dy = lockedAxis === 'y' ? 0 : rawDy;
+  const threshold = cur.shiftClickIds ? 3 / camera.scale : 1;
+  if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
+    if (!cur.moved) {
+      pushUndoSnapshot();
+      cur.moved = true;
+      if (cur.shiftClickIds) {
+        for (const id of cur.shiftClickIds) selectedIds.add(id);
+        syncSelectionDom();
+      }
+      positionSelectionBar();
+    }
+  }
+  if (!cur.moved) return;
+
+  if (!cachedDragDom) {
+    cachedDragDom = new Map();
+    for (const entry of cur.entries) {
+      const sel =
+        entry.kind === 'node'
+          ? `.artboard[data-node-id="${entry.id}"]`
+          : `.canvas-item[data-item-id="${entry.id}"]`;
+      const el = world.querySelector<HTMLElement>(sel);
+      if (el) cachedDragDom.set(entry.id, el);
+    }
+  }
+
+  const movingIds = new Set(cur.entries.map((e) => e.id));
+  const { snapDx, snapDy } = computeSnapAndDrawGuides(
+    movingIds,
+    cur.boxMinX + dx,
+    cur.boxMinY + dy,
+    cur.boxMaxX + dx,
+    cur.boxMaxY + dy,
+    altKey,
+    lockedAxis
+  );
+  const finalDx = dx + snapDx;
+  const finalDy = dy + snapDy;
+
+  for (const entry of cur.entries) {
+    const nextX = Math.round(entry.startX + finalDx);
+    const nextY = Math.round(entry.startY + finalDy);
+    if (entry.kind === 'node') {
+      const node = state.doc.nodes.find((n) => n.id === entry.id);
+      if (node) {
+        node.x = nextX;
+        node.y = nextY;
+      }
+    } else {
+      const item = (state.doc.items || []).find((i) => i.id === entry.id);
+      if (item) {
+        item.x = nextX;
+        item.y = nextY;
+      }
+    }
+    const el = cachedDragDom.get(entry.id);
+    if (el) {
+      el.dataset.dragging = 'true';
+      el.style.left = nextX + 'px';
+      el.style.top = nextY + 'px';
+    }
+  }
+  if (state.doc.edges?.some((e) => movingIds.has(e.from) || movingIds.has(e.to))) {
+    renderWires();
+  }
+}
+
+function flushPendingPointerFrame() {
+  unsubscribeFrame(INTERACTION_FRAME_KEY);
+  const next = pendingPointerFrame;
+  pendingPointerFrame = null;
+  if (!next) return;
+  if (next.kind === 'marquee') {
+    applyMarqueeFrame(next.clientX, next.clientY);
+  } else {
+    applyMoveFrame(next.clientX, next.clientY, next.shiftKey, next.altKey);
+  }
+}
+
+function schedulePendingPointerFrame(frame: PendingPointerFrame) {
+  pendingPointerFrame = frame;
+  if (typeof requestAnimationFrame !== 'function') {
+    flushPendingPointerFrame();
+    return;
+  }
+  subscribeFrame(INTERACTION_FRAME_KEY, flushPendingPointerFrame);
+}
 
 function endInteraction(event: PointerEvent) {
   if (!state.interaction || state.interaction.pointerId !== event.pointerId) return;
+  flushPendingPointerFrame();
+  cachedDragDom = null;
   if (state.interaction.kind === 'wire-drag') {
     if (event.type === 'pointerup') {
       finishWireDrag();
@@ -824,27 +971,13 @@ export function bindInteractions() {
     }
 
     if (state.interaction.kind === 'marquee') {
-      const left = Math.min(state.interaction.startClientX, event.clientX);
-      const top = Math.min(state.interaction.startClientY, event.clientY);
-      const width = Math.abs(event.clientX - state.interaction.startClientX);
-      const height = Math.abs(event.clientY - state.interaction.startClientY);
-      marqueeBox.style.left = left + 'px';
-      marqueeBox.style.top = top + 'px';
-      marqueeBox.style.width = width + 'px';
-      marqueeBox.style.height = height + 'px';
-
-      const [wx1, wy1] = clientToWorld(left, top);
-      const [wx2, wy2] = clientToWorld(left + width, top + height);
-      selectedIds.clear();
-      if (state.interaction.additive) {
-        for (const id of state.interaction.priorSelection) selectedIds.add(id);
-      }
-      for (const b of getAllBoxes()) {
-        if (b.x + b.width >= wx1 && b.x <= wx2 && b.y + b.height >= wy1 && b.y <= wy2) {
-          selectedIds.add(b.id);
-        }
-      }
-      syncSelectionDom();
+      schedulePendingPointerFrame({
+        kind: 'marquee',
+        clientX: event.clientX,
+        clientY: event.clientY,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+      });
       return;
     }
 
@@ -935,69 +1068,13 @@ export function bindInteractions() {
     }
 
     if (state.interaction.kind === 'move') {
-      const cur = state.interaction;
-      const rawDx = (event.clientX - cur.startClientX) / camera.scale;
-      const rawDy = (event.clientY - cur.startClientY) / camera.scale;
-      const lockedAxis = dragLockedAxis(rawDx, rawDy, event.shiftKey);
-      const dx = lockedAxis === 'x' ? 0 : rawDx;
-      const dy = lockedAxis === 'y' ? 0 : rawDy;
-      const threshold = cur.shiftClickIds ? 3 / camera.scale : 1;
-      if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
-        if (!cur.moved) {
-          pushUndoSnapshot();
-          cur.moved = true;
-          if (cur.shiftClickIds) {
-            for (const id of cur.shiftClickIds) selectedIds.add(id);
-            syncSelectionDom();
-          }
-          positionSelectionBar();
-        }
-      }
-      if (!cur.moved) return;
-
-      const movingIds = new Set(cur.entries.map((e) => e.id));
-      const { snapDx, snapDy } = computeSnapAndDrawGuides(
-        movingIds,
-        cur.boxMinX + dx,
-        cur.boxMinY + dy,
-        cur.boxMaxX + dx,
-        cur.boxMaxY + dy,
-        event.altKey,
-        lockedAxis
-      );
-      const finalDx = dx + snapDx;
-      const finalDy = dy + snapDy;
-
-      for (const entry of cur.entries) {
-        const nextX = Math.round(entry.startX + finalDx);
-        const nextY = Math.round(entry.startY + finalDy);
-        if (entry.kind === 'node') {
-          const node = state.doc.nodes.find((n) => n.id === entry.id);
-          if (node) {
-            node.x = nextX;
-            node.y = nextY;
-          }
-          const el = world.querySelector<HTMLElement>(`.artboard[data-node-id="${entry.id}"]`);
-          if (el) {
-            el.dataset.dragging = 'true';
-            el.style.left = nextX + 'px';
-            el.style.top = nextY + 'px';
-          }
-        } else {
-          const item = (state.doc.items || []).find((i) => i.id === entry.id);
-          if (item) {
-            item.x = nextX;
-            item.y = nextY;
-          }
-          const el = world.querySelector<HTMLElement>(`.canvas-item[data-item-id="${entry.id}"]`);
-          if (el) {
-            el.dataset.dragging = 'true';
-            el.style.left = nextX + 'px';
-            el.style.top = nextY + 'px';
-          }
-        }
-      }
-      if (state.doc.edges?.length) renderWires();
+      schedulePendingPointerFrame({
+        kind: 'move',
+        clientX: event.clientX,
+        clientY: event.clientY,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+      });
       return;
     }
 

@@ -7,9 +7,37 @@ export function showToast(message: string, tone: 'info' | 'error' = 'info') {
   toast.dataset.tone = tone;
   toast.hidden = false;
   window.clearTimeout(state.toastTimer);
-  state.toastTimer = window.setTimeout(() => {
-    toast.hidden = true;
-  }, 3400);
+  state.toastTimer = window.setTimeout(
+    () => {
+      toast.hidden = true;
+    },
+    tone === 'error' ? 3800 : 2500
+  );
+}
+
+const copyFeedbackTimers = new WeakMap<HTMLElement, number>();
+const copyFeedbackOriginals = new WeakMap<HTMLElement, string>();
+
+/** Subtle in-place confirmation on a trigger button instead of spawning a noisy popup card. */
+export function flashButtonCopied(button: HTMLElement, doneLabel = '已复制') {
+  const prevTimer = copyFeedbackTimers.get(button);
+  if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+  const labelTarget = button.querySelector<HTMLElement>('span') ?? button;
+  if (!copyFeedbackOriginals.has(button)) {
+    copyFeedbackOriginals.set(button, labelTarget.textContent || '');
+  }
+  const origText = copyFeedbackOriginals.get(button) || '';
+  button.dataset.copied = 'true';
+  if (origText) labelTarget.textContent = `✓ ${doneLabel}`;
+  copyFeedbackTimers.set(
+    button,
+    window.setTimeout(() => {
+      copyFeedbackTimers.delete(button);
+      delete button.dataset.copied;
+      if (origText) labelTarget.textContent = origText;
+      copyFeedbackOriginals.delete(button);
+    }, 1350)
+  );
 }
 
 const statusViews = new WeakMap<HTMLElement, CardFeedback>();

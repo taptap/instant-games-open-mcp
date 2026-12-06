@@ -65,11 +65,45 @@ export interface SvgRectangleItem extends SvgCanvasItemBase {
   strokeWidth?: number;
 }
 
+export const SVG_REVIEW_STATUSES = ['open', 'revised', 'approved'] as const;
+export type SvgReviewStatus = (typeof SVG_REVIEW_STATUSES)[number];
+
+export const SVG_REVIEW_MODES = ['in-place', 'branch'] as const;
+export type SvgReviewMode = (typeof SVG_REVIEW_MODES)[number];
+
+export const SVG_ASSET_KINDS = [
+  'general',
+  'character',
+  'prop',
+  'ui',
+  'scene',
+  'vfx',
+  'icon',
+] as const;
+export type SvgAssetKind = (typeof SVG_ASSET_KINDS)[number];
+
+export interface SvgStampReview {
+  targetNodeId: string;
+  status: SvgReviewStatus;
+  mode: SvgReviewMode;
+  comment?: string;
+  tags?: string[];
+  relPoint?: [number, number];
+  hitLayerId?: string;
+  hitLayerLabel?: string;
+  round: number;
+  resolvedByNodeId?: string;
+  resolutionSummary?: string;
+  revisedAtRevision?: number;
+  updatedAt?: string;
+}
+
 export interface SvgStampItem extends SvgCanvasItemBase {
   type: 'stamp';
   stampId: string;
   label: string;
   rotation?: number;
+  review?: SvgStampReview;
 }
 
 export interface SvgImageItem extends SvgCanvasItemBase {
@@ -184,6 +218,9 @@ export interface SvgCapabilities {
   specOrigin?: 'explicit' | 'inline' | 'auto' | 'none';
   hasAutoControls?: boolean;
   hiddenLayerCount?: number;
+  hasTracks?: boolean;
+  trackCount?: number;
+  timelineTracksV1?: boolean;
 }
 
 export interface SvgLinkedAnnotation {
@@ -249,6 +286,33 @@ export const SVG_REPAIR_PHASES = ['begin', 'complete', 'cancel', 'fail'] as cons
 
 export type SvgArtboardWorkStatus = 'repairing' | 'review' | 'failed';
 
+export interface SvgPendingReviewAnnotation {
+  itemId: string;
+  itemType: SvgLinkedAnnotation['itemType'];
+  summary: string;
+  relBounds?: SvgWorldRect;
+  hitLayerIds?: string[];
+}
+
+export interface SvgPendingReviewSummary {
+  reviewId: string;
+  stampId: string;
+  label: string;
+  targetNodeId: string;
+  targetNodeTitle: string;
+  status: SvgReviewStatus;
+  mode: SvgReviewMode;
+  round: number;
+  comment?: string;
+  tags?: string[];
+  relPoint?: [number, number];
+  hitLayerId?: string;
+  hitLayerLabel?: string;
+  resolvedByNodeId?: string;
+  resolutionSummary?: string;
+  annotations?: SvgPendingReviewAnnotation[];
+}
+
 export interface SvgArtboardRepairTask {
   id: string;
   baseContentHash: string;
@@ -256,6 +320,9 @@ export interface SvgArtboardRepairTask {
   requiresBaseConfirmation?: true;
   previousStatus?: 'review' | 'failed';
   summary?: string;
+  reviewId?: string;
+  /** Review round at the time this repair began. */
+  reviewRound?: number;
 }
 
 export interface SvgArtboardRepairRequest {
@@ -263,6 +330,7 @@ export interface SvgArtboardRepairRequest {
   baseContentHash?: string;
   taskId?: string;
   summary?: string;
+  reviewId?: string;
 }
 
 export type SvgArtboardActivityKind =
@@ -299,11 +367,19 @@ export interface SvgArtboardNode {
   contentHash: string;
   /** The board is reserved for a pending SVG generation. Cleared by completion or cancellation. */
   generationPending?: true;
+  /** Review stamp item ID linked to a pending branch reservation; cleared on complete/cancel. */
+  pendingReviewId?: string;
+  /** Review round at the time this branch was reserved. */
+  pendingReviewRound?: number;
+  /** Optional asset kind recorded on reservation to tailor completion quality hints. */
+  assetKind?: SvgAssetKind;
   workStatus?: SvgArtboardWorkStatus;
   repairTask?: SvgArtboardRepairTask;
   lastActivity?: SvgArtboardActivity;
   /** Milliseconds on the animation timeline, or automatic when unset. */
   coverTimeMs?: number | null;
+  /** Optional frozen base SVG contentHash; independent of node.locked. */
+  baseFrozenHash?: string | null;
   layers?: SvgLayerSummary[];
   capabilities?: SvgCapabilities;
   qa?: SvgQaSummary;

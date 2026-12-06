@@ -34,6 +34,7 @@ export interface NodeQaState {
   outline: OutlineMode;
   flipped: boolean;
   showOverlay: boolean;
+  basePreviewMode: boolean;
   playbackSpeed: number;
   values: Record<string, string | boolean | number>;
   hiddenLayers: Set<string>;
@@ -80,6 +81,16 @@ export interface PivotDriver {
   origTransform: string | null;
 }
 
+export interface TrackRuntimeAdapter {
+  readonly trackCount: number;
+  readonly conflictCount: number;
+  readonly warnings: string[];
+  applyAt(timeMs: number): void;
+  invalidateCache(): void;
+  restoreBase(): void;
+  dispose(): void;
+}
+
 export interface ArtboardRuntime {
   svg: SVGSVGElement;
   clipDrivers: AffineClipDriver[];
@@ -87,6 +98,7 @@ export interface ArtboardRuntime {
   defaultSwayDrivers: PivotDriver[];
   linkedSway: ReturnType<typeof buildLinkedPivotSway>;
   overlayGroup: SVGGElement;
+  trackAdapter?: TrackRuntimeAdapter;
   origTransforms: Map<Element, string>;
   origOpacities: Map<Element, string>;
   origDisplays: Map<Element, string>;

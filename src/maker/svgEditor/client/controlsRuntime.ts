@@ -3,6 +3,7 @@ import {
   type AffineClipDriver,
   animatedArtboards,
   type ArtboardRuntime,
+  camera,
   type NodeQaState,
   type PivotDriver,
   qaStates,
@@ -13,6 +14,7 @@ import {
 } from './editorState.js';
 import type { SvgArtboardNode } from '../model.js';
 import { buildLinkedPivotSway, selectDefaultPivotSway } from '../viewport.js';
+import { evaluateAutoPulseNormalized, resolveSliderNormalizedValue } from '../controlEval.js';
 import type {
   SvgActionControl,
   SvgAffineClipBinding,
@@ -22,6 +24,7 @@ import type {
 } from '../controls.js';
 import { pulseWeight } from './controlState.js';
 import { canvas, world } from './editorDom.js';
+import { getViewportWorldRect } from './camera.js';
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
 import { decodeCssEscapes, rewriteInlineCssDeclarations } from '../cssScope.js';
 
@@ -46,6 +49,7 @@ export function getQaState(nodeId: string): NodeQaState {
       outline: 'none',
       flipped: false,
       showOverlay: false,
+      basePreviewMode: false,
       playbackSpeed: 1,
       values: {},
       hiddenLayers: new Set(),
@@ -483,48 +487,12 @@ export function buildArtboardRuntime(svg: SVGSVGElement, node: SvgArtboardNode):
     idx += 1;
   }
 
-  // Build generic Pivot & Seal debug overlay scaled cleanly to the SVG viewBox
+  // Lazily populated QA overlay (zero child DOM nodes while closed)
   const overlayGroup = document.createElementNS(ns, 'g');
   overlayGroup.setAttribute('data-qa-overlay', 'true');
   overlayGroup.style.display = 'none';
   overlayGroup.style.pointerEvents = 'none';
-  const unit = Math.max(node.viewBox.width, node.viewBox.height) / 68;
 
-  for (const p of pivotDrivers) {
-    const g = document.createElementNS(ns, 'g');
-    const holder = p.el.parentElement?.closest('[transform]');
-    if (holder && holder.getAttribute('transform')) {
-      g.setAttribute('transform', holder.getAttribute('transform')!);
-    }
-    const ring = document.createElementNS(ns, 'circle');
-    ring.setAttribute('cx', String(p.px));
-    ring.setAttribute('cy', String(p.py));
-    ring.setAttribute('r', String(unit * 1.15));
-    ring.setAttribute('fill', '#ff4d8d');
-    ring.setAttribute('stroke', '#ffffff');
-    ring.setAttribute('stroke-width', String(unit * 0.35));
-    g.append(ring);
-    overlayGroup.append(g);
-  }
-
-  for (const clip of clipDrivers) {
-    const g = document.createElementNS(ns, 'g');
-    if (clip.parent.getAttribute('transform')) {
-      g.setAttribute('transform', clip.parent.getAttribute('transform')!);
-    }
-    const line = document.createElementNS(ns, 'line');
-    line.setAttribute('x1', String(clip.leftX));
-    line.setAttribute('y1', String(clip.sealL));
-    line.setAttribute('x2', String(clip.rightX));
-    line.setAttribute('y2', String(clip.sealR));
-    line.setAttribute('stroke', '#38e8d5');
-    line.setAttribute('stroke-width', String(unit * 0.45));
-    line.setAttribute('stroke-dasharray', `${unit * 1.2} ${unit * 0.8}`);
-    g.append(line);
-    overlayGroup.append(g);
-  }
-
-  svg.append(overlayGroup);
   const linkedSway = buildLinkedPivotSway(svg, pivotDrivers);
   return {
     svg,
@@ -540,6 +508,181 @@ export function buildArtboardRuntime(svg: SVGSVGElement, node: SvgArtboardNode):
     origDisplays: new Map(),
     origDisplayAttrs: new Map(),
   };
+}
+
+function projectPointToSvgRoot(
+  svg: SVGSVGElement,
+  el: Element,
+  x: number,
+  y: number
+): [number, number] {
+  try {
+    const svgCtm = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null;
+    const elCtm =
+      typeof (el as SVGGraphicsElement).getScreenCTM === 'function'
+        ? (el as SVGGraphicsElement).getScreenCTM()
+        : null;
+    if (svgCtm && elCtm) {
+      const m = svgCtm.inverse().multiply(elCtm);
+      const rx = m.a * x + m.c * y + m.e;
+      const ry = m.b * x + m.d * y + m.f;
+      if (Number.isFinite(rx) && Number.isFinite(ry)) return [rx, ry];
+    }
+  } catch {
+    /* Fallback to raw local coordinates in headless/test DOM without CTM */
+  }
+  return [x, y];
+}
+
+export function refreshPivotBoneOverlay(
+  runtime: ArtboardRuntime,
+  node: SvgArtboardNode,
+  qa: NodeQaState
+) {
+  const overlayGroup = runtime.overlayGroup;
+  if (!overlayGroup) return;
+  if (!qa.showOverlay) {
+    if (overlayGroup.childNodes?.length && typeof overlayGroup.replaceChildren === 'function') {
+      overlayGroup.replaceChildren();
+    } else if (Array.isArray(overlayGroup.children) && overlayGroup.children.length) {
+      overlayGroup.textContent = '';
+    }
+    if (overlayGroup.style) overlayGroup.style.display = 'none';
+    if (overlayGroup.parentNode && typeof overlayGroup.remove === 'function') overlayGroup.remove();
+    return;
+  }
+  const ns = SVG_NS;
+  if (
+    (!overlayGroup.isConnected || overlayGroup.parentNode !== runtime.svg) &&
+    typeof runtime.svg.append === 'function'
+  ) {
+    runtime.svg.append(overlayGroup);
+  }
+  if (overlayGroup.style) overlayGroup.style.display = '';
+  if (typeof overlayGroup.replaceChildren === 'function') overlayGroup.replaceChildren();
+  else overlayGroup.textContent = '';
+
+  // Compute screen-constant unit in SVG viewBox space so joints/crosshairs stay crisp at any zoom
+  const vbW = Math.max(1, node.viewBox.width || node.width || 100);
+  const vbH = Math.max(1, node.viewBox.height || node.height || 100);
+  const screenPxW = Math.max(1, (node.width || vbW) * Math.max(0.1, camera.scale || 1));
+  const svgUnitsPerScreenPx = Math.max(vbW / screenPxW, Math.min(vbW, vbH) / 480);
+  const rBase = Math.max(2.2, Math.min(Math.max(vbW, vbH) / 28, svgUnitsPerScreenPx * 5.2));
+  const strokeW = Math.max(0.7, rBase * 0.28);
+
+  const selectedId = qa.selectedLayerOrigId;
+  const driverByEl = new Map<Element, PivotDriver>();
+  const rootPosByEl = new Map<Element, [number, number]>();
+  for (const p of runtime.pivotDrivers) {
+    driverByEl.set(p.el, p);
+    rootPosByEl.set(p.el, projectPointToSvgRoot(runtime.svg, p.el, p.px, p.py));
+  }
+
+  // Determine nearest pivoted ancestor for every pivoted element
+  const parentDriverByEl = new Map<Element, PivotDriver>();
+  const selectedEl = selectedId ? queryByOrigId(runtime.svg, selectedId) : null;
+  const chainEls = new Set<Element>();
+  for (const p of runtime.pivotDrivers) {
+    let anc: Element | null = p.el.parentElement;
+    while (anc && anc !== runtime.svg) {
+      const ancDriver = driverByEl.get(anc);
+      if (ancDriver) {
+        parentDriverByEl.set(p.el, ancDriver);
+        break;
+      }
+      anc = anc.parentElement;
+    }
+    if (
+      selectedEl &&
+      (p.el === selectedEl || p.el.contains(selectedEl) || selectedEl.contains(p.el))
+    ) {
+      chainEls.add(p.el);
+    }
+  }
+  const hasChainFocus = chainEls.size > 0;
+
+  // 1. Bone hierarchy lines (drawn underneath pivot joints)
+  for (const p of runtime.pivotDrivers) {
+    const parentDriver = parentDriverByEl.get(p.el);
+    if (!parentDriver) continue;
+    const from = rootPosByEl.get(parentDriver.el);
+    const to = rootPosByEl.get(p.el);
+    if (!from || !to) continue;
+    const onChain = chainEls.has(p.el) && chainEls.has(parentDriver.el);
+    const bone = document.createElementNS(ns, 'line');
+    bone.setAttribute('x1', from[0].toFixed(2));
+    bone.setAttribute('y1', from[1].toFixed(2));
+    bone.setAttribute('x2', to[0].toFixed(2));
+    bone.setAttribute('y2', to[1].toFixed(2));
+    bone.setAttribute('stroke', onChain ? '#38bdf8' : '#94a3b8');
+    bone.setAttribute('stroke-opacity', onChain ? '0.92' : hasChainFocus ? '0.26' : '0.58');
+    bone.setAttribute('stroke-width', (onChain ? strokeW * 1.35 : strokeW).toFixed(2));
+    bone.setAttribute(
+      'stroke-dasharray',
+      onChain ? '' : `${(rBase * 0.9).toFixed(1)} ${(rBase * 0.6).toFixed(1)}`
+    );
+    bone.setAttribute('stroke-linecap', 'round');
+    overlayGroup.append(bone);
+  }
+
+  // 2. Pivot crosshairs & rings
+  for (const p of runtime.pivotDrivers) {
+    const pos = rootPosByEl.get(p.el);
+    if (!pos) continue;
+    const [cx, cy] = pos;
+    const isExactSelected = Boolean(selectedEl && p.el === selectedEl);
+    const isChain = chainEls.has(p.el);
+    const opacity = isExactSelected ? '1' : isChain ? '0.9' : hasChainFocus ? '0.32' : '0.82';
+    const r = isExactSelected ? rBase * 1.25 : rBase;
+    const g = document.createElementNS(ns, 'g');
+    const origId = p.el.getAttribute('data-orig-id');
+    if (origId) g.setAttribute('data-overlay-pivot-id', origId);
+    g.setAttribute('opacity', opacity);
+
+    const arm = r * 1.55;
+    const hLine = document.createElementNS(ns, 'line');
+    hLine.setAttribute('x1', (cx - arm).toFixed(2));
+    hLine.setAttribute('y1', cy.toFixed(2));
+    hLine.setAttribute('x2', (cx + arm).toFixed(2));
+    hLine.setAttribute('y2', cy.toFixed(2));
+    hLine.setAttribute('stroke', '#ffffff');
+    hLine.setAttribute('stroke-width', (strokeW * 0.9).toFixed(2));
+    const vLine = document.createElementNS(ns, 'line');
+    vLine.setAttribute('x1', cx.toFixed(2));
+    vLine.setAttribute('y1', (cy - arm).toFixed(2));
+    vLine.setAttribute('x2', cx.toFixed(2));
+    vLine.setAttribute('y2', (cy + arm).toFixed(2));
+    vLine.setAttribute('stroke', '#ffffff');
+    vLine.setAttribute('stroke-width', (strokeW * 0.9).toFixed(2));
+
+    const ring = document.createElementNS(ns, 'circle');
+    ring.setAttribute('cx', cx.toFixed(2));
+    ring.setAttribute('cy', cy.toFixed(2));
+    ring.setAttribute('r', r.toFixed(2));
+    ring.setAttribute('fill', isExactSelected ? '#ff4d8d' : isChain ? '#38bdf8' : '#ff6b9d');
+    ring.setAttribute('stroke', '#ffffff');
+    ring.setAttribute('stroke-width', strokeW.toFixed(2));
+    g.append(hLine, vLine, ring);
+    overlayGroup.append(g);
+  }
+
+  // 3. Seal guides for affine-clip drivers
+  for (const clip of runtime.clipDrivers) {
+    const p1 = projectPointToSvgRoot(runtime.svg, clip.parent, clip.leftX, clip.sealL);
+    const p2 = projectPointToSvgRoot(runtime.svg, clip.parent, clip.rightX, clip.sealR);
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', p1[0].toFixed(2));
+    line.setAttribute('y1', p1[1].toFixed(2));
+    line.setAttribute('x2', p2[0].toFixed(2));
+    line.setAttribute('y2', p2[1].toFixed(2));
+    line.setAttribute('stroke', '#38e8d5');
+    line.setAttribute('stroke-width', (strokeW * 1.2).toFixed(2));
+    line.setAttribute(
+      'stroke-dasharray',
+      `${(rBase * 1.1).toFixed(1)} ${(rBase * 0.7).toFixed(1)}`
+    );
+    overlayGroup.append(line);
+  }
 }
 
 function applyTransformBinding(runtime: ArtboardRuntime, binding: SvgTransformBinding, t: number) {
@@ -596,15 +739,11 @@ function applyAffineClipBinding(
   runtime: ArtboardRuntime,
   node: SvgArtboardNode,
   state: NodeQaState,
-  control: SvgSliderControl,
+  _control: SvgSliderControl,
   binding: SvgAffineClipBinding,
-  overrideValue?: number
+  norm: number
 ) {
-  const rawVal =
-    overrideValue !== undefined
-      ? Math.max(Number(state.values[control.id] ?? control.defaultValue), overrideValue)
-      : Number(state.values[control.id] ?? control.defaultValue);
-  const norm = Math.max(0, Math.min(1, (rawVal - control.min) / (control.max - control.min)));
+  const clampedNorm = Math.max(0, Math.min(1, norm));
 
   let openness = 1.0;
   let posedClosed = false;
@@ -624,7 +763,7 @@ function applyAffineClipBinding(
     }
   }
 
-  const progress = posedClosed ? 0 : norm;
+  const progress = posedClosed ? 0 : clampedNorm;
   const fadeStart = binding.crossfadeStart ?? 0.76;
   const fadeEnd = binding.crossfadeEnd ?? 0.95;
   const fadeSpan = Math.max(0.01, fadeEnd - fadeStart);
@@ -721,16 +860,34 @@ function restoreBaselineTransforms(runtime: ArtboardRuntime) {
   }
 }
 
-function applyControls(
+function replayTrackAdapterAfterControls(
   node: SvgArtboardNode,
   runtime: ArtboardRuntime,
   state: NodeQaState,
-  pulseOverrides?: Record<string, number>
+  skipTrackReplay?: boolean
+) {
+  if (!runtime.trackAdapter || skipTrackReplay) return;
+  runtime.trackAdapter.invalidateCache();
+  if (!state.basePreviewMode && !state.soloLayerId) {
+    const player = timelinePlayers.get(node.id);
+    if (player?.available) {
+      runtime.trackAdapter.applyAt(player.displayTime);
+    }
+  }
+}
+
+export function applyControls(
+  node: SvgArtboardNode,
+  runtime: ArtboardRuntime,
+  state: NodeQaState,
+  pulseOverrides?: Record<string, number>,
+  options: { skipTrackReplay?: boolean; trackOverrides?: Record<string, number> } = {}
 ) {
   const spec = node.spec;
   restoreBaselineTransforms(runtime);
   if (!spec?.controls.length) {
     applyLayerVisibilityOverrides(runtime, state);
+    replayTrackAdapterAfterControls(node, runtime, state, options.skipTrackReplay);
     return;
   }
 
@@ -807,14 +964,26 @@ function applyControls(
   for (const control of spec.controls) {
     if (control.type !== 'slider') continue;
     const baseVal = Number(state.values[control.id] ?? control.defaultValue);
-    const effectiveVal =
-      overrides[control.id] !== undefined ? Math.max(baseVal, overrides[control.id]) : baseVal;
-    const t = Math.max(0, Math.min(1, (effectiveVal - control.min) / (control.max - control.min)));
+    const span = control.max - control.min;
+    const pulseNorm =
+      overrides[control.id] !== undefined && span > 0
+        ? (overrides[control.id] - control.min) / span
+        : undefined;
+    const trackVal = options.trackOverrides?.[control.id];
+    const trackNorm =
+      trackVal !== undefined && span > 0 ? (trackVal - control.min) / span : undefined;
+    const t = resolveSliderNormalizedValue({
+      value: baseVal,
+      min: control.min,
+      max: control.max,
+      pulseNormalized: pulseNorm,
+      trackNormalized: trackNorm,
+    });
     for (const binding of control.bindings) {
       if (binding.kind === 'transform') {
         applyTransformBinding(runtime, binding, t);
       } else if (binding.kind === 'affine-clip') {
-        applyAffineClipBinding(runtime, node, state, control, binding, overrides[control.id]);
+        applyAffineClipBinding(runtime, node, state, control, binding, t);
       }
     }
   }
@@ -858,6 +1027,7 @@ function applyControls(
     }
   }
   applyLayerVisibilityOverrides(runtime, state);
+  replayTrackAdapterAfterControls(node, runtime, state, options.skipTrackReplay);
 }
 
 function matchesOriginalSelector(el: Element, selector: string) {
@@ -1003,11 +1173,12 @@ export function applyNodeQaVisuals(node: SvgArtboardNode) {
   const runtime = runtimes.get(node.id);
   if (!runtime) return;
 
-  runtime.overlayGroup.style.display = state.showOverlay ? '' : 'none';
+  refreshPivotBoneOverlay(runtime, node, state);
 
   const isolated = state.soloLayerId ? findElementByLayerKey(runtime.svg, state.soloLayerId) : null;
   if (isolated) {
     restoreBaselineTransforms(runtime);
+    runtime.trackAdapter?.invalidateCache();
     for (const layerEl of Array.from(
       runtime.svg.querySelectorAll<SVGElement>('[data-layer-path]')
     )) {
@@ -1073,8 +1244,37 @@ export function triggerAction(node: SvgArtboardNode, control: SvgActionControl) 
   ensureAnimationLoop();
 }
 
+function isArtboardVisibleInViewport(id: string): boolean {
+  const rect = typeof getViewportWorldRect === 'function' ? getViewportWorldRect(0) : null;
+  if (!rect || !state.doc) return true;
+  const node = state.doc.nodes.find((entry) => entry.id === id);
+  if (!node) return false;
+  return (
+    node.x + node.width >= rect.x &&
+    node.x <= rect.x + rect.width &&
+    node.y + node.height >= rect.y &&
+    node.y <= rect.y + rect.height
+  );
+}
+
+export function refreshVisiblePivotOverlays() {
+  if (!state.doc) return;
+  for (const [id, runtime] of runtimes) {
+    const qa = qaStates.get(id);
+    if (!qa?.showOverlay) continue;
+    const node = state.doc.nodes.find((entry) => entry.id === id);
+    if (node) refreshPivotBoneOverlay(runtime, node, qa);
+  }
+}
+
 function motionActive(id: string) {
-  return state.globalMotion || selectedIds.has(id) || state.hoveredArtboard === id;
+  if (!(state.globalMotion || selectedIds.has(id) || state.hoveredArtboard === id)) return false;
+  if (qaStates.get(id)?.basePreviewMode) return false;
+  return isArtboardVisibleInViewport(id);
+}
+
+export function wakeDeclarativeAnimationLoop() {
+  ensureAnimationLoop();
 }
 
 function motionFrozen() {
@@ -1149,10 +1349,8 @@ function applyDeclarativePose(
       (c): c is SvgSliderControl => c.type === 'slider' && c.id === p.targetControlId
     );
     if (!target) continue;
-    const cycle = tSec % p.intervalSec;
-    const threshold = Math.max(0, p.intervalSec - p.pulseSec);
-    if (cycle > threshold) {
-      const wave = Math.sin(((cycle - threshold) / p.pulseSec) * Math.PI);
+    const wave = evaluateAutoPulseNormalized(tSec, p.intervalSec, p.pulseSec);
+    if (wave > 0) {
       const val = target.min + wave * (target.max - target.min);
       pulseOverrides[target.id] = Math.max(pulseOverrides[target.id] ?? target.min, val);
     }
@@ -1217,7 +1415,6 @@ function tickDeclarativeAnimation(now: number) {
     if (!sway.length && !pulses.length && !actions?.size) continue;
     const player = timelinePlayers.get(node.id);
     if (player?.available && !player.playing && !actions?.size) {
-      needsNextFrame = true;
       continue;
     }
     const time = (animatedArtboards.get(node.id) || 0) + elapsed;

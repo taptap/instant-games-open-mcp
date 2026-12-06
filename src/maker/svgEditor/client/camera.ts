@@ -3,40 +3,57 @@ import { camera, maxZoom, minZoom, state } from './editorState.js';
 import { getAllBoxes, positionSelectionBar } from './canvasSelection.js';
 import { scheduleCameraSave, scheduleSelectionSave } from './canvasPersistence.js';
 import { scheduleLodReconcile } from './artboardView.js';
+import { refreshVisiblePivotOverlays, syncAnimationSelection } from './controlsRuntime.js';
 import { renderMinimap } from './navigation.js';
 import { interpolateSpringProgress, prefersReducedMotion, sampleSpring } from './spring.js';
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
 import { beginCanvasPerformance } from './performanceMetrics.js';
 import { renderRulers } from './rulers.js';
+import { syncReviewPopover } from './reviewWorkflow.js';
 import type { SvgArtboardNode, SvgWorldRect } from '../model.js';
 
 const CAMERA_SPRING_KEY = 'camera-spring';
 const CAMERA_VIEW_KEY = 'camera-view';
 const grid = canvas.querySelector<HTMLElement>('.canvas-grid')!;
 
+let cachedViewportW = 0;
+let cachedViewportH = 0;
+
+function readViewportSize(): { width: number; height: number } {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  cachedViewportW = width;
+  cachedViewportH = height;
+  return { width, height };
+}
+
 export function originX() {
-  return canvas.clientWidth / 2 + camera.left;
+  const w = cachedViewportW > 0 ? cachedViewportW : canvas.clientWidth;
+  return w / 2 + camera.left;
 }
 
 export function originY() {
-  return canvas.clientHeight / 2 + camera.top;
+  const h = cachedViewportH > 0 ? cachedViewportH : canvas.clientHeight;
+  return h / 2 + camera.top;
 }
 
 export function clientToWorld(clientX: number, clientY: number): [number, number] {
   const rect = canvas.getBoundingClientRect();
+  cachedViewportW = rect.width;
+  cachedViewportH = rect.height;
   return [
-    (clientX - rect.left - originX()) / camera.scale,
-    (clientY - rect.top - originY()) / camera.scale,
+    (clientX - rect.left - (rect.width / 2 + camera.left)) / camera.scale,
+    (clientY - rect.top - (rect.height / 2 + camera.top)) / camera.scale,
   ];
 }
 
 export function getViewportWorldRect(overscanPx = 0): SvgWorldRect | null {
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
+  const w = cachedViewportW > 0 ? cachedViewportW : canvas.clientWidth;
+  const h = cachedViewportH > 0 ? cachedViewportH : canvas.clientHeight;
   if (w <= 0 || h <= 0) return null;
   const inv = 1 / Math.max(0.01, camera.scale);
-  const ox = originX();
-  const oy = originY();
+  const ox = w / 2 + camera.left;
+  const oy = h / 2 + camera.top;
   return {
     x: (-overscanPx - ox) * inv,
     y: (-overscanPx - oy) * inv,
@@ -54,8 +71,10 @@ export function updateView() {
         ? '画布滚轮手势 / 帧'
         : '更新画布视口';
   const finish = beginCanvasPerformance(activity, state.doc?.title);
-  const ox = originX();
-  const oy = originY();
+  // Read phase first: capture viewport dimensions once before any DOM style writes to avoid layout thrash.
+  const { width: vw, height: vh } = readViewportSize();
+  const ox = vw / 2 + camera.left;
+  const oy = vh / 2 + camera.top;
   const gap = 36 * camera.scale;
   const moving = canvas.hasAttribute('data-camera-interacting');
   if (!moving) {
@@ -63,14 +82,17 @@ export function updateView() {
     const compact = String(camera.scale < 0.7);
     if (canvas.dataset.compactLabels !== compact) canvas.dataset.compactLabels = compact;
     positionSelectionBar();
+    syncReviewPopover();
+    refreshVisiblePivotOverlays();
+    syncAnimationSelection();
   }
   const dense = String(gap < 16);
   if (canvas.dataset.denseGrid !== dense) canvas.dataset.denseGrid = dense;
   grid.style.setProperty('--grid-x', (ox % (gap * 4)) + 'px');
   grid.style.setProperty('--grid-y', (oy % (gap * 4)) + 'px');
   grid.style.setProperty('--grid-gap', gap + 'px');
-  world.style.transform = `translate(${Math.round(ox)}px, ${Math.round(oy)}px) scale(${camera.scale})`;
-  renderRulers(ox, oy, camera.scale);
+  world.style.transform = `translate3d(${Math.round(ox)}px, ${Math.round(oy)}px, 0) scale(${camera.scale})`;
+  renderRulers(ox, oy, camera.scale, vw, vh);
   const zoomLabel = Math.round(camera.scale * 100) + '%';
   if (zoomValue.value !== zoomLabel) zoomValue.value = zoomLabel;
   if (zoomIn.disabled !== camera.scale >= maxZoom) zoomIn.disabled = camera.scale >= maxZoom;

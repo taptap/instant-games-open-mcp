@@ -4,8 +4,19 @@ import {
   canvasSettingsPanel,
   confirmDeliverBtn,
   composePanel,
+  deliverCapabilityNote,
+  deliverHintEl,
+  deliverModeSpriteBtn,
+  deliverModeSvgBtn,
   deliverPanel,
   deliverPathInput,
+  deliverPathLabel,
+  deliverSpriteFpsSelect,
+  deliverSpriteOptions,
+  deliverSpritePreview,
+  deliverSpriteSizeSelect,
+  deliverSvgOptions,
+  deliverSvgProfileSelect,
   importPanel,
   importSvgBtn,
   projectSvgFilter,
@@ -252,6 +263,99 @@ export async function importImageFile(
 }
 
 async function readLocalFile(file: File, dropX?: number, dropY?: number, batch = false) {
+  if (/\.maker-svg-pack\.json$/i.test(file.name)) {
+    const startedCanvasId = state.doc?.id;
+    try {
+      const raw = JSON.parse(await file.text()) as {
+        format?: string;
+        title?: string;
+        contentHash?: string;
+        baseFrozenHash?: string | null;
+        svg?: string;
+        spec?: unknown;
+      };
+      if (
+        raw?.format !== 'maker-svg-source-pack' ||
+        typeof raw.svg !== 'string' ||
+        !raw.svg.trim()
+      ) {
+        throw new Error('不是有效的 Maker SVG 源稿包（缺少 svg 正文）。');
+      }
+      if (state.doc?.id !== startedCanvasId) return false;
+      const current = await ensureCanvas();
+      const canvasId = current.id;
+      const filename = (
+        (raw.title || file.name.replace(/\.maker-svg-pack\.json$/i, '')) + '.svg'
+      ).replace(/\.svg\.svg$/i, '.svg');
+      return (
+        (await runSerializedMutation(canvasId, '回读源稿包…', async () => {
+          if (!state.doc || state.doc.id !== canvasId) return;
+          const result = await apiJson<{ canvas: SvgCanvasDocument; node: SvgArtboardNode }>(
+            '/canvases/' + encodeURIComponent(canvasId) + '/import',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                filename,
+                content: raw.svg,
+                expectedRevision: state.doc.revision,
+                ...(typeof dropX === 'number' ? { x: Math.round(dropX) } : {}),
+                ...(typeof dropY === 'number' ? { y: Math.round(dropY) } : {}),
+              }),
+            }
+          );
+          if (state.doc?.id !== canvasId) return;
+          let latestCanvas = result.canvas;
+          let latestNode = result.node;
+          if (raw.spec && typeof raw.spec === 'object') {
+            const specRes = await apiJson<{ canvas: SvgCanvasDocument; node: SvgArtboardNode }>(
+              '/canvases/' +
+                encodeURIComponent(canvasId) +
+                '/artboards/' +
+                encodeURIComponent(latestNode.id),
+              {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  spec: raw.spec,
+                  expectedRevision: latestCanvas.revision,
+                }),
+              }
+            );
+            latestCanvas = specRes.canvas;
+            latestNode = specRes.node;
+          }
+          if (state.doc?.id !== canvasId) return;
+          mergeServerCanvasResponse(latestCanvas, { addedNodeIds: [latestNode.id] });
+          if (raw.baseFrozenHash) {
+            const liveNode = state.doc.nodes.find((entry) => entry.id === latestNode.id);
+            if (liveNode) {
+              liveNode.baseFrozenHash = raw.baseFrozenHash;
+              void queueSave();
+            }
+          }
+          setSingleSelection(latestNode.id);
+          setImportOpen(false);
+          renderAll();
+          if (typeof dropX !== 'number') focusNodeAt(latestNode);
+          const hashMatched = !raw.contentHash || raw.contentHash === latestNode.contentHash;
+          if (!batch) {
+            showToast(
+              hashMatched
+                ? `已回读源稿包 ${latestNode.title}（哈希校验一致）`
+                : `已回读源稿包 ${latestNode.title}（源哈希已更新，请核对轨道）`
+            );
+          }
+          return true;
+        })) === true
+      );
+    } catch (error) {
+      if (batch) throw error;
+      setStatus('导入源稿包失败', 'error');
+      showToast((error as Error).message || '导入源稿包失败。', 'error');
+      return false;
+    }
+  }
   if (
     !/\.svg$/i.test(file.name) &&
     file.type !== 'image/svg+xml' &&
@@ -306,6 +410,7 @@ async function readLocalFile(file: File, dropX?: number, dropY?: number, batch =
 
 export function isCanvasImportFile(file: File) {
   return (
+    /\.maker-svg-pack\.json$/i.test(file.name) ||
     /\.(svg|png|jpe?g|webp|gif)$/i.test(file.name) ||
     /^image\/(svg\+xml|png|jpeg|jpg|webp|gif)$/i.test(file.type)
   );
@@ -489,38 +594,201 @@ export function openDeliverPanel() {
   if (!node || state.editorInfo.mode !== 'project') return;
   setImportOpen(false);
   setCanvasMenuOpen(false);
+  deliverExpectedRevision = state.doc?.revision;
+  deliverExpectedNodeId = node.id;
   const defaultSlug =
     node.title
       .replace(/\.svg$/i, '')
       .replace(/[^\p{L}\p{N}_-]+/gu, '-')
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '') || 'untitled';
-  deliverPathInput.value = node.deliveredAssetPath || `assets/svg/${defaultSlug}.svg`;
+  const hasTracks = Boolean(node.spec?.timeline?.tracks?.length);
+  const hasAnim = Boolean(node.capabilities?.hasAnimation || hasTracks);
+  if (deliverSvgProfileSelect) {
+    deliverSvgProfileSelect.value = hasTracks ? 'web-css' : 'raw';
+  }
+  syncDeliverPanelUi(node, defaultSlug, hasAnim && hasTracks ? 'urhox-sprite' : 'svg');
+  bindDeliverPanelEvents(node, defaultSlug);
   deliverPanel.hidden = false;
   positionSelectionBar();
   deliverPathInput.focus();
   deliverPathInput.select();
 }
 
-export async function confirmDeliver(overwrite = false) {
+let deliverMode: 'svg' | 'urhox-sprite' = 'svg';
+let deliverEventsBound = false;
+let deliverExpectedRevision: number | undefined;
+let deliverExpectedNodeId: string | undefined;
+
+function syncDeliverPanelUi(
+  node: SvgArtboardNode,
+  defaultSlug: string,
+  nextMode: 'svg' | 'urhox-sprite' = deliverMode
+) {
+  deliverMode = nextMode;
+  const isSprite = deliverMode === 'urhox-sprite';
+  deliverModeSvgBtn?.setAttribute('aria-checked', String(!isSprite));
+  deliverModeSvgBtn?.setAttribute('aria-pressed', String(!isSprite));
+  deliverModeSpriteBtn?.setAttribute('aria-checked', String(isSprite));
+  deliverModeSpriteBtn?.setAttribute('aria-pressed', String(isSprite));
+  if (deliverSvgOptions) deliverSvgOptions.hidden = isSprite;
+  if (deliverSpriteOptions) deliverSpriteOptions.hidden = !isSprite;
+
+  if (isSprite) {
+    if (deliverPathLabel) {
+      deliverPathLabel.textContent = '目标精灵表目录（位于项目 assets/sprites/ 下）';
+    }
+    deliverPathInput.placeholder = `assets/sprites/${defaultSlug}`;
+    if (!deliverPathInput.value.trim() || deliverPathInput.value.trim().endsWith('.svg')) {
+      deliverPathInput.value = `assets/sprites/${defaultSlug}`;
+    }
+    if (deliverHintEl) deliverHintEl.textContent = '输出 UI.Sprite 图集 + 官方 .meta';
+    const segs = node.spec?.timeline?.segments?.map((s) => s.id) ?? [];
+    if (deliverSpritePreview) {
+      deliverSpritePreview.textContent =
+        segs.length > 1
+          ? `预计产物：sprite.json + ${segs.length} 片段 spritesheet.{json,png} + .meta`
+          : '预计产物：spritesheet.json · spritesheet.png · .meta';
+    }
+  } else {
+    if (deliverPathLabel) {
+      deliverPathLabel.textContent = '目标路径（位于项目 assets/ 下，以 .svg 结尾）';
+    }
+    deliverPathInput.placeholder = `assets/svg/${defaultSlug}.svg`;
+    if (!deliverPathInput.value.trim() || !deliverPathInput.value.trim().endsWith('.svg')) {
+      deliverPathInput.value = node.deliveredAssetPath || `assets/svg/${defaultSlug}.svg`;
+    }
+    if (deliverHintEl) deliverHintEl.textContent = '默认交付到 assets/svg/';
+  }
+
+  if (deliverCapabilityNote) {
+    const profile = deliverSvgProfileSelect?.value || 'raw';
+    const hasTracks = Boolean(node.spec?.timeline?.tracks?.length);
+    const hasAnim = Boolean(node.capabilities?.hasAnimation || hasTracks);
+    if (!isSprite && profile === 'urhox-svg' && hasAnim) {
+      deliverCapabilityNote.hidden = false;
+      deliverCapabilityNote.textContent = '';
+      const msg = document.createElement('span');
+      msg.textContent =
+        'UrhoX UI.Svg 暂不支持浏览器 CSS 动画与 filter/mask；动态或带特效资产建议改走 UrhoX 精灵表。';
+      const switchBtn = document.createElement('button');
+      switchBtn.type = 'button';
+      switchBtn.className = 'action-btn compact';
+      switchBtn.textContent = '改用精灵表';
+      switchBtn.addEventListener('click', () =>
+        syncDeliverPanelUi(node, defaultSlug, 'urhox-sprite')
+      );
+      deliverCapabilityNote.append(msg, switchBtn);
+    } else if (!isSprite && profile === 'web-css' && hasTracks) {
+      deliverCapabilityNote.hidden = false;
+      deliverCapabilityNote.textContent =
+        'Web CSS 烘焙产物适合浏览器/文档播放；交付给 UrhoX 游戏运行请切换「UrhoX 精灵表」。';
+    } else {
+      deliverCapabilityNote.hidden = true;
+    }
+  }
+}
+
+function bindDeliverPanelEvents(node: SvgArtboardNode, defaultSlug: string) {
+  if (deliverEventsBound) return;
+  deliverEventsBound = true;
+  deliverModeSvgBtn?.addEventListener('click', () => {
+    const cur = selectedNode() ?? node;
+    const slug = cur.title.replace(/\.svg$/i, '').replace(/[^\p{L}\p{N}_-]+/gu, '-') || defaultSlug;
+    syncDeliverPanelUi(cur, slug, 'svg');
+  });
+  deliverModeSpriteBtn?.addEventListener('click', () => {
+    const cur = selectedNode() ?? node;
+    const slug = cur.title.replace(/\.svg$/i, '').replace(/[^\p{L}\p{N}_-]+/gu, '-') || defaultSlug;
+    syncDeliverPanelUi(cur, slug, 'urhox-sprite');
+  });
+  deliverSvgProfileSelect?.addEventListener('change', () => {
+    const cur = selectedNode() ?? node;
+    const slug = cur.title.replace(/\.svg$/i, '').replace(/[^\p{L}\p{N}_-]+/gu, '-') || defaultSlug;
+    syncDeliverPanelUi(cur, slug, 'svg');
+  });
+}
+
+export async function confirmDeliver(overwrite = false, pinnedRevision?: number) {
   const node = selectedNode();
   if (!state.doc || !node || confirmDeliverBtn.disabled) return;
   const targetPath = deliverPathInput.value.trim();
+  const isSprite = deliverMode === 'urhox-sprite';
   if (!targetPath) {
-    showToast('请输入目标路径，例如 assets/svg/icon.svg', 'error');
+    showToast(
+      isSprite
+        ? '请输入目标精灵表目录，例如 assets/sprites/hero'
+        : '请输入目标路径，例如 assets/svg/icon.svg',
+      'error'
+    );
     return;
   }
   const canvasId = state.doc.id;
+  const expectedRevision =
+    pinnedRevision ??
+    (deliverExpectedNodeId === node.id ? deliverExpectedRevision : undefined) ??
+    state.doc.revision;
   confirmDeliverBtn.disabled = true;
-  setArtboardNotice(canvasId, node.id, { feedback: { label: '交付中…', tone: 'active' } });
+  setArtboardNotice(canvasId, node.id, {
+    feedback: { label: isSprite ? '正在采样打包 UrhoX 精灵表…' : '交付中…', tone: 'active' },
+  });
   renderArtboards();
   try {
-    await runSerializedMutation(canvasId, '交付中…', async () => {
+    await runSerializedMutation(canvasId, isSprite ? '导出精灵表中…' : '交付中…', async () => {
       if (!state.doc || state.doc.id !== canvasId) return;
+      if (isSprite) {
+        const fps = Number(deliverSpriteFpsSelect?.value || 30) || 30;
+        const size = Number(deliverSpriteSizeSelect?.value || 256) || 256;
+        const result = await apiJson<{
+          canvas?: SvgCanvasDocument;
+          assetDir?: string;
+          files?: string[];
+          entryJson?: string;
+        }>(
+          '/canvases/' +
+            encodeURIComponent(canvasId) +
+            '/artboards/' +
+            encodeURIComponent(node.id) +
+            '/export-urhox-sprite',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              targetDir: targetPath,
+              overwrite,
+              expectedRevision,
+              fps,
+              width: size,
+              height: size,
+              writeMeta: true,
+            }),
+          }
+        );
+        if (state.doc?.id !== canvasId) return;
+        if (result.canvas) {
+          mergeServerCanvasResponse(result.canvas, { updatedNodeIds: [node.id] });
+        }
+        deliverPanel.hidden = true;
+        const dest = result.entryJson || result.assetDir || targetPath;
+        setArtboardNotice(canvasId, node.id, {
+          feedback: { label: '已交付精灵表 · ' + dest },
+          highlight: 'done',
+        });
+        renderAll();
+        showToast(`已交付 UrhoX 精灵表到 ${dest}`);
+        return;
+      }
+      const profile = deliverSvgProfileSelect?.value || 'raw';
       const result = await apiJson<{
         canvas: SvgCanvasDocument;
         node: SvgArtboardNode;
         assetPath: string;
+        diagnostics?: Array<{
+          severity: string;
+          code?: string;
+          message: string;
+          targetId?: string;
+        }>;
       }>(
         '/canvases/' +
           encodeURIComponent(canvasId) +
@@ -530,14 +798,28 @@ export async function confirmDeliver(overwrite = false) {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ targetPath, overwrite }),
+          body: JSON.stringify({
+            targetPath,
+            overwrite,
+            expectedRevision,
+            ...(profile !== 'raw' ? { profile } : {}),
+          }),
         }
       );
       if (state.doc?.id !== canvasId) return;
       mergeServerCanvasResponse(result.canvas, { updatedNodeIds: [node.id] });
       deliverPanel.hidden = true;
+      const warnings = (result.diagnostics ?? [])
+        .filter((d) => d.severity === 'warning' || d.severity === 'error')
+        .map((d) => d.message);
       setArtboardNotice(canvasId, node.id, {
-        feedback: { label: '已交付 · ' + result.assetPath },
+        feedback: {
+          label:
+            warnings.length > 0
+              ? `已交付 · ${result.assetPath}（含 ${warnings.length} 项烘焙提示）`
+              : '已交付 · ' + result.assetPath,
+          ...(warnings.length > 0 ? { detail: warnings.join('；') } : {}),
+        },
         highlight: 'done',
       });
       renderAll();
@@ -545,7 +827,11 @@ export async function confirmDeliver(overwrite = false) {
         state.layoutDirty ? '存在待保存本地改动…' : '已保存到 ' + state.editorInfo.storageHint,
         state.layoutDirty ? 'saving' : 'saved'
       );
-      showToast('已交付到 ' + result.assetPath);
+      showToast(
+        warnings.length > 0
+          ? `已交付到 ${result.assetPath}（提示：${warnings[0]}；需完整效果请改用 UrhoX 精灵表）`
+          : '已交付到 ' + result.assetPath
+      );
     });
   } catch (error) {
     const err = error as Error & { code?: string };
@@ -567,13 +853,31 @@ export async function confirmDeliver(overwrite = false) {
         return;
       if (ok) {
         confirmDeliverBtn.disabled = false;
-        return await confirmDeliver(true);
+        return await confirmDeliver(true, expectedRevision);
       } else {
         setArtboardNotice(canvasId, node.id, {
           feedback: { label: '已取消交付' },
           highlight: 'cancelled',
         });
         renderArtboards();
+      }
+      return;
+    }
+    if (err.code === 'REVISION_CONFLICT') {
+      if (state.doc?.id === canvasId) {
+        deliverExpectedRevision = state.doc.revision;
+        deliverExpectedNodeId = node.id;
+        setArtboardNotice(canvasId, node.id, {
+          feedback: {
+            label: '画布已有新版本，请重新确认交付',
+            tone: 'error',
+            detail: err.message,
+          },
+          highlight: 'failed',
+        });
+        renderArtboards();
+        setStatus('版本已变更，待重新确认', 'idle');
+        showToast('画布内容已被外部更新，请核对最新画面后重新点击确认交付。', 'error');
       }
       return;
     }
@@ -608,16 +912,102 @@ export async function downloadSelectedSvg() {
   if (state.doc && node) await downloadArtboardSvg(state.doc.id, node);
 }
 
+export async function downloadSelectedSourcePack() {
+  const node = selectedNode();
+  if (!state.doc || !node) return;
+  const canvasId = state.doc.id;
+  if (artboardExports.has(node.id)) return;
+  artboardExports.add(node.id);
+  setArtboardNotice(canvasId, node.id, {
+    feedback: { label: '正在打包源稿 + Spec…', tone: 'active' },
+  });
+  renderArtboards();
+  try {
+    const response = await fetch(rawSvgUrl(canvasId, node));
+    if (!response.ok) throw new Error('读取源稿 SVG 失败。');
+    const svgText = await response.text();
+    const pack = {
+      schema: 1,
+      format: 'maker-svg-source-pack',
+      title: node.title,
+      contentHash: node.contentHash,
+      ...(node.baseFrozenHash ? { baseFrozenHash: node.baseFrozenHash } : {}),
+      svg: svgText,
+      spec: node.spec ?? null,
+      exportedAt: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(pack, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = (node.title.replace(/\.svg$/i, '') || 'untitled') + '.maker-svg-pack.json';
+    document.body.append(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    }
+    if (state.doc?.id === canvasId) {
+      setArtboardNotice(canvasId, node.id, {
+        feedback: { label: '已下载源稿包 · ' + link.download },
+        highlight: 'done',
+      });
+      showToast('已下载可编辑源稿包 ' + link.download);
+    }
+  } catch (error) {
+    if (state.doc?.id === canvasId) {
+      setArtboardNotice(canvasId, node.id, {
+        feedback: { label: '导出源稿包失败', tone: 'error', detail: (error as Error).message },
+        highlight: 'failed',
+      });
+      showToast((error as Error).message || '导出源稿包失败。', 'error');
+    }
+  } finally {
+    artboardExports.delete(node.id);
+    if (state.doc?.id === canvasId) renderArtboards();
+  }
+}
+
 async function downloadArtboardSvg(canvasId: string, node: SvgArtboardNode) {
   if (state.doc?.id !== canvasId || !state.doc.nodes.some((entry) => entry.id === node.id)) return;
   if (artboardExports.has(node.id)) return;
   artboardExports.add(node.id);
-  setArtboardNotice(canvasId, node.id, { feedback: { label: '正在导出 SVG…', tone: 'active' } });
+  const hasTracks = Boolean(node.spec?.timeline?.tracks?.length);
+  setArtboardNotice(canvasId, node.id, {
+    feedback: { label: hasTracks ? '正在烘焙标准动画 SVG…' : '正在导出 SVG…', tone: 'active' },
+  });
   renderArtboards();
   try {
-    const response = await fetch(rawSvgUrl(canvasId, node));
-    if (!response.ok) throw new Error('读取 SVG 失败。');
-    const blob = await response.blob();
+    let blob: Blob;
+    let bakeWarnings: string[] = [];
+    if (hasTracks) {
+      const baked = await apiJson<{
+        svg: string;
+        diagnostics?: Array<{ severity: string; message: string }>;
+      }>(
+        '/canvases/' +
+          encodeURIComponent(canvasId) +
+          '/artboards/' +
+          encodeURIComponent(node.id) +
+          '/bake',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profile: 'web-css', includeMetadata: true }),
+        }
+      );
+      blob = new Blob([baked.svg], { type: 'image/svg+xml;charset=utf-8' });
+      bakeWarnings = (baked.diagnostics ?? [])
+        .filter((d) => d.severity === 'warning')
+        .map((d) => d.message);
+    } else {
+      const response = await fetch(rawSvgUrl(canvasId, node));
+      if (!response.ok) throw new Error('读取 SVG 失败。');
+      blob = await response.blob();
+    }
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -630,11 +1020,18 @@ async function downloadArtboardSvg(canvasId: string, node: SvgArtboardNode) {
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     }
     if (state.doc?.id === canvasId) {
+      const warnSuffix = bakeWarnings.length ? `（${bakeWarnings.length} 项提示）` : '';
       setArtboardNotice(canvasId, node.id, {
-        feedback: { label: '已下载 · ' + link.download },
+        feedback: {
+          label: (hasTracks ? '已烘焙下载 · ' : '已下载 · ') + link.download + warnSuffix,
+        },
         highlight: 'done',
       });
-      showToast('已下载 ' + link.download);
+      showToast(
+        bakeWarnings.length
+          ? `已烘焙下载 ${link.download}（提示：${bakeWarnings[0]}）`
+          : `已下载 ${link.download}`
+      );
     }
   } catch (error) {
     if (state.doc?.id === canvasId) {

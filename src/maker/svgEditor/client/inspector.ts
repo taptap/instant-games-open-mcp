@@ -3,6 +3,7 @@ import {
   type InspectorTab,
   type NodeQaState,
   projectKey,
+  runtimes,
   selectedIds,
   selectedNode,
   setSingleSelection,
@@ -26,11 +27,12 @@ import {
   getQaState,
   resetRuntimeLayerVisibility,
   resolvePresetLayerId,
+  syncAnimationSelection,
   syncControlValues,
   triggerAction,
 } from './controlsRuntime.js';
 import { renderNativeTimeline } from './timelinePlayer.js';
-import { formatViewBox, startInlineArtboardRename } from './artboardView.js';
+import { formatViewBox, renderArtboards, startInlineArtboardRename } from './artboardView.js';
 import { renderAssemblyCard } from './assembly.js';
 import { clearControlVisibilityOverrides, resetControls, toggleControl } from './controlState.js';
 import { openSpecDocModal } from './dialogs.js';
@@ -276,6 +278,14 @@ function renderQaTab(node: SvgArtboardNode) {
         projectKey: projectKey || undefined,
         node,
         issues: [],
+        preview: player?.available
+          ? {
+              timeMs: player.displayTime,
+              segmentId: player.segment?.id,
+              segmentLabel: player.segment?.label,
+              basePreviewMode: player.basePreviewMode,
+            }
+          : undefined,
       });
       copyAiRepairPrompt(prompt, undefined, '已复制画板 AI 排查提示词，可直接粘贴发给 AI');
     });
@@ -290,6 +300,140 @@ function renderQaTab(node: SvgArtboardNode) {
     : `${node.layers?.length ?? 0} 层 · 纯矢量`;
   summary.append(sumLeft, badge);
   inspectorBody.append(summary);
+
+  const hasTracks = Boolean(spec?.timeline?.tracks?.length);
+  const hasFrozen = Boolean(node.baseFrozenHash);
+  const baseStale = Boolean(
+    hasFrozen && node.contentHash && node.baseFrozenHash !== node.contentHash
+  );
+  const runtime = runtimes.get(node.id);
+  if (player?.available || hasTracks || hasFrozen) {
+    const modeStrip = document.createElement('div');
+    modeStrip.className = 'qa-track-mode-strip';
+
+    const modeGroup = document.createElement('div');
+    modeGroup.className = 'seg-group compact';
+    modeGroup.setAttribute('role', 'radiogroup');
+    modeGroup.setAttribute('aria-label', '底稿与动效预览切换');
+
+    const baseBtn = document.createElement('button');
+    baseBtn.type = 'button';
+    baseBtn.className = 'seg-btn';
+    baseBtn.setAttribute('role', 'radio');
+    baseBtn.setAttribute('aria-checked', String(st.basePreviewMode));
+    baseBtn.setAttribute('aria-pressed', String(st.basePreviewMode));
+    baseBtn.textContent = '底稿';
+    baseBtn.title = '查看静态基准底稿（不改变当前片段与时间位置）';
+    baseBtn.addEventListener('click', () => {
+      if (st.basePreviewMode) return;
+      if (player) {
+        player.setBasePreviewMode(true);
+      } else {
+        st.basePreviewMode = true;
+        runtime?.trackAdapter?.restoreBase();
+        syncAnimationSelection();
+        renderInspector();
+      }
+    });
+
+    const motionBtn = document.createElement('button');
+    motionBtn.type = 'button';
+    motionBtn.className = 'seg-btn';
+    motionBtn.setAttribute('role', 'radio');
+    motionBtn.setAttribute('aria-checked', String(!st.basePreviewMode));
+    motionBtn.setAttribute('aria-pressed', String(!st.basePreviewMode));
+    motionBtn.textContent = hasTracks ? `动效 · ${spec!.timeline!.tracks!.length}轨` : '动效';
+    motionBtn.title = '恢复最近片段与时间的动效预览（快捷键 Shift+B）';
+    motionBtn.addEventListener('click', () => {
+      if (!st.basePreviewMode) return;
+      if (player) {
+        player.setBasePreviewMode(false);
+      } else {
+        st.basePreviewMode = false;
+        syncAnimationSelection();
+        renderInspector();
+      }
+    });
+    modeGroup.append(baseBtn, motionBtn);
+
+    const freezeBtn = document.createElement('button');
+    freezeBtn.type = 'button';
+    freezeBtn.className = 'action-btn compact qa-freeze-btn';
+    freezeBtn.setAttribute('aria-pressed', String(hasFrozen));
+    freezeBtn.textContent = hasFrozen ? '解冻底稿' : '冻结底稿';
+    freezeBtn.title = hasFrozen
+      ? '解除底稿冻结标记（独立于整板锁定）'
+      : '标记底稿已冻结，后续动画迭代仅改轨道不改原画';
+    freezeBtn.addEventListener('click', () => {
+      const canvasId = state.doc?.id;
+      const current = state.doc?.nodes.find((entry) => entry.id === node.id);
+      if (!current) return;
+      pushUndoSnapshot();
+      markLayoutEdited();
+      current.baseFrozenHash = current.baseFrozenHash ? null : current.contentHash;
+      renderArtboards();
+      renderInspector();
+      void queueSave().then((saved) => {
+        if (saved && state.doc?.id === canvasId) {
+          showToast(current.baseFrozenHash ? '已冻结底稿（独立于画板锁定）' : '已解冻底稿');
+        }
+      });
+    });
+
+    modeStrip.append(modeGroup, freezeBtn);
+    inspectorBody.append(modeStrip);
+
+    if (baseStale) {
+      const drift = document.createElement('div');
+      drift.className = 'qa-base-drift-banner';
+      const driftText = document.createElement('span');
+      driftText.textContent = '底稿有新版本，轨道仍按旧底稿参考';
+      const driftActions = document.createElement('div');
+      driftActions.className = 'qa-base-drift-actions';
+      const syncBtn = document.createElement('button');
+      syncBtn.type = 'button';
+      syncBtn.className = 'action-btn compact';
+      syncBtn.textContent = '同步新底稿';
+      syncBtn.addEventListener('click', () => {
+        const canvasId = state.doc?.id;
+        const current = state.doc?.nodes.find((entry) => entry.id === node.id);
+        if (!current) return;
+        pushUndoSnapshot();
+        markLayoutEdited();
+        current.baseFrozenHash = current.contentHash;
+        renderArtboards();
+        renderInspector();
+        void queueSave().then((saved) => {
+          if (saved && state.doc?.id === canvasId) showToast('已将冻结底稿同步至当前版本');
+        });
+      });
+      const viewBaseBtn = document.createElement('button');
+      viewBaseBtn.type = 'button';
+      viewBaseBtn.className = 'action-btn compact';
+      viewBaseBtn.textContent = '看底稿';
+      viewBaseBtn.addEventListener('click', () => {
+        if (player) {
+          player.setBasePreviewMode(true);
+        } else {
+          st.basePreviewMode = true;
+          runtime?.trackAdapter?.restoreBase();
+          syncAnimationSelection();
+          renderInspector();
+        }
+      });
+      driftActions.append(viewBaseBtn, syncBtn);
+      drift.append(driftText, driftActions);
+      inspectorBody.append(drift);
+    }
+
+    if (runtime?.trackAdapter && runtime.trackAdapter.warnings.length > 0) {
+      const warnBox = document.createElement('div');
+      warnBox.className = 'qa-track-warning-strip';
+      warnBox.textContent = `轨道诊断：${runtime.trackAdapter.warnings[0]}${runtime.trackAdapter.warnings.length > 1 ? `（共 ${runtime.trackAdapter.warnings.length} 项）` : ''}`;
+      warnBox.title = runtime.trackAdapter.warnings.join('\n');
+      inspectorBody.append(warnBox);
+    }
+  }
 
   if (qa && qa.issues.length > 0) {
     const diag = document.createElement('details');
@@ -756,12 +900,17 @@ function renderQaTab(node: SvgArtboardNode) {
   });
   fxRow.append(flipBtn);
 
-  if (caps?.hasPivots || caps?.hasAffineClip) {
+  if (
+    caps?.hasPivots ||
+    caps?.hasAffineClip ||
+    (runtimes.get(node.id)?.pivotDrivers.length ?? 0) > 0
+  ) {
     const overlayBtn = document.createElement('button');
     overlayBtn.type = 'button';
     overlayBtn.className = 'toggle-pill';
     overlayBtn.setAttribute('aria-pressed', String(st.showOverlay));
-    overlayBtn.textContent = '枢轴标尺';
+    overlayBtn.textContent = '显示枢轴';
+    overlayBtn.title = '显示/隐藏关节点准星与父子骨骼连线（快捷键 O）';
     overlayBtn.addEventListener('click', () => {
       st.showOverlay = !st.showOverlay;
       applyNodeQaVisuals(node);

@@ -23,7 +23,13 @@ import {
   zoomBy,
 } from './camera.js';
 import { createBlankSvg, importImageFile, importLocalFile, setImportOpen } from './importExport.js';
-import { selectedIds, selectedNode, setSingleSelection, state } from './editorState.js';
+import {
+  selectedIds,
+  selectedNode,
+  setSingleSelection,
+  state,
+  timelinePlayers,
+} from './editorState.js';
 import { copySelected, duplicateSelected, pasteCanvasClipboard } from './clipboardActions.js';
 import { copySingleSelectionToSystemClipboard } from './systemClipboard.js';
 import { setCanvasSettingsOpen } from './canvasSettings.js';
@@ -40,6 +46,7 @@ import { closeSpecDocModal, settleConfirm } from './dialogs.js';
 import { closeCustomSelectPopover } from './customSelect.js';
 import { createSandboxStageAt, pluginHost } from './stage.js';
 import { closeContextMenu, hideTooltip } from './editorInput.js';
+import { closeReviewPopover, isReviewPopoverOpen, quickStampArtboard } from './reviewWorkflow.js';
 import {
   exitAssemblyEditMode,
   liveUpdateAssemblyGroupDom,
@@ -346,6 +353,7 @@ export function bindEditorShortcuts() {
       if (state.searchOpen) closeSearchPalette();
       else if (state.regionOverviewOpen) closeRegionOverview();
       else if (!contextMenuEl.hidden) closeContextMenu();
+      else if (isReviewPopoverOpen()) closeReviewPopover();
       else if (!canvasSettingsPanel.hidden) setCanvasSettingsOpen(false);
       else if (!shortcutsPanel.hidden) setShortcutsOpen(false);
       else if (!canvasMenu.hidden) setCanvasMenuOpen(false);
@@ -397,7 +405,13 @@ export function bindEditorShortcuts() {
       }
     } else if (key === 'h') setTool('hand');
     else if (key === 'f') setTool('frame');
-    else if (key === 'r') setTool('rectangle');
+    else if (key === 'r' && event.shiftKey) {
+      const node = selectedNode();
+      if (node) {
+        event.preventDefault();
+        void quickStampArtboard(node.id, 'revise');
+      }
+    } else if (key === 'r') setTool('rectangle');
     else if (key === 't') setTool('text');
     else if (key === 's') setTool('note');
     else if (key === 'p') setTool('pen');
@@ -431,6 +445,30 @@ export function bindEditorShortcuts() {
     } else if (key === 'm') {
       event.preventDefault();
       toggleMinimap();
+    } else if (key === 'k') {
+      const node = selectedNode();
+      const player = node ? timelinePlayers.get(node.id) : undefined;
+      if (player?.available) {
+        event.preventDefault();
+        player.toggle();
+      }
+    } else if (event.code === 'Comma' || event.code === 'Period') {
+      const node = selectedNode();
+      const player = node ? timelinePlayers.get(node.id) : undefined;
+      if (player?.available) {
+        event.preventDefault();
+        const frameMs = 1000 / Math.max(1, player.fps);
+        const stepMs = event.shiftKey ? frameMs * 5 : frameMs;
+        const dir = event.code === 'Period' ? 1 : -1;
+        player.seek(player.displayTime + dir * stepMs);
+      }
+    } else if (key === 'b' && event.shiftKey) {
+      const node = selectedNode();
+      const player = node ? timelinePlayers.get(node.id) : undefined;
+      if (player?.available) {
+        event.preventDefault();
+        player.setBasePreviewMode(!player.basePreviewMode);
+      }
     } else if (key === 'o') {
       const node = selectedNode();
       if (node) {

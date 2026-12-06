@@ -14,6 +14,7 @@ import {
   type SvgViewBox,
 } from './model.js';
 import { sanitizeAndScopeSvg } from './svgInfo.js';
+import { TRACK_LIMITS, type SvgTimelineTrack } from './tracksContract.js';
 
 const MAX_ASSEMBLY_PARTS = 32;
 const MAX_ASSEMBLY_GROUPS = 16;
@@ -404,6 +405,7 @@ export function mergeAssemblySpecs(
   const viewPresets: SvgViewPreset[] = [];
   const usedControlIds = new Set<string>();
   const segments: SvgTimelineSegment[] = [];
+  const tracks: SvgTimelineTrack[] = [];
   let durationMs = 0;
   let defaultSegmentId: string | undefined;
   const usedPresetIds = new Set<string>();
@@ -532,6 +534,46 @@ export function mergeAssemblySpecs(
       }
     }
 
+    const bakedIds = new Set(spec.baked?.compiledTrackIds ?? []);
+    for (const track of spec.timeline?.tracks ?? []) {
+      if (bakedIds.has(track.id)) continue;
+      const id = 'part_' + tracks.length + '_' + track.id.slice(0, 48);
+      const scope = {
+        id,
+        ...('targetId' in track ? { targetId: scopeTargetId(track.targetId) } : {}),
+      };
+      if (track.property === 'affineClip') {
+        const controlId = idMap.get(track.controlId);
+        if (!controlId) throw new SvgStoreError('组合轨道缺少关联滑块。', 400, 'INVALID_SPEC');
+        tracks.push({ ...track, id, controlId });
+      } else if (track.property === 'frameSwap') {
+        tracks.push({
+          ...track,
+          ...scope,
+          frameIds: track.frameIds.map(scopeTargetId),
+          keys: track.keys.map((key) => ({
+            ...key,
+            value: key.value === null ? null : scopeTargetId(key.value),
+          })),
+        });
+      } else if (track.property === 'glowIntensity') {
+        tracks.push({ ...track, ...scope, glowLayerId: scopeTargetId(track.glowLayerId) });
+      } else if (track.property === 'clipPath' || track.property === 'mask') {
+        tracks.push({
+          ...track,
+          ...scope,
+          keys: track.keys.map((key) => ({
+            ...key,
+            value: key.value === null ? null : scopeTargetId(key.value),
+          })),
+        });
+      } else tracks.push({ ...track, ...scope });
+      durationMs = Math.max(
+        durationMs,
+        track.keys.at(-1)?.atMs ?? 0,
+        spec.timeline?.durationMs ?? 0
+      );
+    }
     for (const vp of spec.viewPresets || []) {
       const nextId = usedPresetIds.has(vp.id) ? `${part.id}_${vp.id}`.slice(0, 64) : vp.id;
       if (usedPresetIds.has(nextId)) continue;
@@ -545,18 +587,31 @@ export function mergeAssemblySpecs(
     }
   }
 
-  if (controls.length === 0 && viewPresets.length === 0 && segments.length === 0) return undefined;
+  if (
+    tracks.length > TRACK_LIMITS.maxTracksPerBoard ||
+    tracks.reduce((count, track) => count + track.keys.length, 0) >
+      TRACK_LIMITS.maxTotalKeysPerBoard
+  )
+    throw new SvgStoreError('组合后的 timeline.tracks 超出轨道或关键帧限额。', 400, 'INVALID_SPEC');
+  if (
+    controls.length === 0 &&
+    viewPresets.length === 0 &&
+    segments.length === 0 &&
+    tracks.length === 0
+  )
+    return undefined;
   return {
     schema: 1,
     source: 'auto',
     presetId: 'assembly-merged',
     controls,
-    ...(segments.length
+    ...(segments.length || tracks.length
       ? {
           timeline: {
-            durationMs,
+            ...(durationMs > 0 ? { durationMs } : {}),
             ...(defaultSegmentId ? { defaultSegmentId } : {}),
-            segments,
+            ...(segments.length ? { segments } : {}),
+            ...(tracks.length ? { tracks } : {}),
           },
         }
       : {}),

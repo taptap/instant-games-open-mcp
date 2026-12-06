@@ -75,7 +75,21 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 
 「画布设置」中的背景样式和柔光工坊、精密方格各自的色调保存在当前 Maker 数据目录的控制台偏好中。使用同一数据目录重启，即使控制台更换端口，也会恢复这三项设置。两套可调色背景默认使用 TapTap 青 `#00D9C5`，色板和重置按钮也可选回这个颜色。
 
-### 2.1 选区、连线与锁定
+### 2.1 评审、选区、连线与锁定
+
+当前活动画布的 `context` 给出 `pendingReviewCount` 和 `pendingReviews`。`inspect` 另外返回评审附近的红框、箭头、文本、便利贴和笔迹。批注 `relBounds` 使用相对画板的比例，画板外的坐标可小于 0 或大于 1。箭头以终点定位，`hitLayerIds` 是与批注相交的 SVG 图层。
+
+- `open` 评审返回开工 `nextAction`。原地返修用 `svg update --repair begin --review-id ID`，MCP 用 `repair="begin"` 与 `review_id`。衍生用 `svg push --placeholder --review-id ID`，MCP 用 `generation="reserve"` 与 `review_id`。衍生占位会和原画板原子连线，默认线名为 `v{round + 1} · 返修`。
+- 完成后评审进入 `revised`（待复审），记录完成画板、版本与说明。失败或取消时评审维持原状态。用户在界面终审后进入 `approved`。更高轮次可重新发起评审，旧轮次的成稿回执会提示重新读取。
+- 占位时用 `--asset-kind` 或 `asset_kind` 标明 `general`、`character`、`prop`、`ui`、`scene`、`vfx`、`icon`。回执的 `qualityChecklist` 按类别给出制作和验收要点。提交后读取 `qualityHints`，按 `verifyAction` 抽查静止和极限帧，向用户说明画板、右侧「验收」控件与所见变化。
+
+五条通用矢量工程底线
+
+1. 补全会移动或分离的被遮挡件，隐藏部分也要有闭合轮廓和填充。
+2. 独立分组并按文档顺序从后到前绘制远景、主体和前景。
+3. 沿 `data-pivot` 运动的连接端使用圆头或重叠包边，极限角度也不露缝。
+4. 核对静止帧与运动、展开或交互极限帧，检查裁切、错层和遮盖。
+5. 主体和运动范围留在 `viewBox` 安全区，UI 分组留距，文字图标互不遮挡。
 
 - 从上方标尺拖出横向参考线，从左侧标尺拖出纵向参考线。参考线可拖动，右键或拖回对应标尺可删除，按 `Esc` 取消拖动。参考线与对象边缘、中心可以互相吸附，随画布保存并进入撤销历史和 `.smc` 分享包。
 - `svg selection --standalone --json` 返回当前选中的画板、元素、分区、图层及视口。多个画布时传 `--canvas-id ID`。选择状态单独保存，不改变画布版本。
@@ -364,3 +378,28 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
   - 选中基础图元时自动展开 **原生几何坐标**（如 `x/y/width/height/rx`、`cx/cy/r`、`x1/y1/x2/y2`、`font-size`）；
   - 直接编辑或自动取包围盒中心写入 **`data-pivot`** 枢轴坐标。
 - **样式与外观**：支持 `fill` / `stroke`（拾色器 + Hex + 无 / 继承）、`stroke-width` 线宽、`opacity` 不透明度、`mix-blend-mode` 混合模式以及写入/移除源码 `display="none"`。
+
+---
+
+## 8. V2 混合工作流：声明式轨道、骨骼微创与 UrhoX 交付
+
+V2 保持 `SvgAssetSpec.schema: 1` 并通过能力位 `timelineTracksV1` 公告支持，兼容全部既有标准 SVG 与原生 CSS/SMIL 画板。
+
+### 8.1 0→1 自由创稿与皮骨分离工作流
+- **0→1 首稿零束缚**：首次照参考图只生成标准 SVG，不强制预拆骨骼或写轨道；画板验收通过后可独立于整板锁定（`node.locked`）冻结底稿（`node.baseFrozenHash`），在卡片顶眉显示「底稿已冻结」（源字节变化时提示「底稿有新版本」），右侧「验收」支持无闪烁切换「底稿 / 动效」。
+- **6 分量 2D 仿射几何与微创事务**：
+  - `inspect` 支持 `include_geometry` / `layer_ids` / `neighbors` / `max_depth`，返回精确 6 分量 `localToParent/parentToRoot/localToRoot`、`bboxLocal/bboxRoot`、`pivotLocal/pivotRoot` 与邻层锚点；
+  - `set_pivots`（CLI `svg set-pivots` / HTTP `POST /layers/set-pivots`）批量写入 `local`/`root` 空间 `data-pivot`；
+  - `reparent_layer`（CLI `svg reparent-layer` / HTTP `POST /layers/reparent`）支持 `dryRun` 预演、默认静止姿态矩阵补偿 $A' = P_{\text{new}}^{-1} P_{\text{old}} A$，对不可逆/近似矩阵、环嵌套、跨 `<defs>/mask/clip` 或未授权破坏遮挡序返回 `REPARENT_UNSAFE`；
+  - 所有微创写入共用画布锁 + `expectedRevision` + `baseContentHash` 校验与可验证撤销记录，且保留进行中的 `repairTask` 与 `reviewRound`。
+
+### 8.2 五通道声明式轨道与统一采样
+- `timeline.tracks` 覆盖 5 大类（`transform.pose`、`appearance.visibility/opacity/frameSwap`、`trimPath.strokeProgress`、`paint.fill/stroke/glowIntensity`、`clipMask.clipPath/mask/affineClip`），由零 DOM 共享采样器 `trackSampler.ts`（含 De Casteljau 片段裁切）驱动前端热层（`NativeTimelinePlayer` Pose Sink + 预解析句柄）、无头 CDP 渲染（`render.ts`）与 SVG Baker；
+- 首批 AI 动效提示优先刚性姿态 + 显隐/透明度（建议单板 ≤6 个动层、2–4 键/段），同一元素同物理属性与既有 CSS/SMIL 冲突时显式报 `TRACK_PROPERTY_CONFLICT`；
+- 空闲、暂停、隐藏页及真实视口外热卡零新增采样，枢轴与骨骼父子连线 QA Overlay 默认关闭且零子 DOM。
+
+### 8.3 三档导出与 UrhoX 优先交付
+- **UrhoX `UI.Sprite` 多动画精灵表**（CLI `svg export-urhox-sprite` / MCP `export_urhox_sprite` / HTTP `POST /export-urhox-sprite`）：直接复用无头透明 PNG 帧缓冲（不裁剪 `--strip` 验收图），按半开区间 `[start, end)` 与累计取整毫秒 `duration` 打包 `spritesheet.{json,png}`（多片段含 `sprite.json`），经 staging 原子发布并调用官方 `generate_resource_meta` 补齐 `.meta`（覆盖时保留已有合法 UUID）；
+- **标准单文件动画 SVG（Web CSS 烘焙）**（CLI `svg bake` / MCP `bake` / HTTP `POST /bake`，`profile: "web-css"`）：生成零 `<script>` 纯标准 CSS `@keyframes` 单文件 `.svg`，内联 `baked.compiledTrackIds` 防止重开双重动画；
+- **UrhoX 静态矢量预检（`profile: "urhox-svg"`）**：保守核对 UrhoX `UI.Svg` 边界（不支持浏览器 CSS 动画、`filter`/`mask`），命中不支持特性时诚实诊断并引导切换 `UI.Sprite` 精灵表；
+- **分层源稿包（`.maker-svg-pack.json`）**：前端支持一键导出并在画布拖放/文件选择双向回读恢复 SVG、`spec` 与 `baseFrozenHash`。
