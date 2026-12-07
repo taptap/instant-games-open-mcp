@@ -474,7 +474,7 @@ export const tools = [
           type: 'string',
           enum: [...CANVAS_CREATION_PREFERENCES],
           description:
-            'Default workflow for image/video/3D/audio creation: "canvas" (recommended), "direct_chat", or "ask".',
+            'Default workflow for image/video/3D creation: "canvas" (recommended), "direct_chat", or "ask".',
         },
         ui_workflow_preference: {
           type: 'string',
@@ -842,10 +842,6 @@ const CANVAS_LINKED_ASSET_TOOLS = new Set([
   'edit_image',
   'create_video_task',
   'create_3d_asset',
-  'text_to_music',
-  'text_to_sound_effect',
-  'batch_sound_effects',
-  'text_to_dialogue',
 ]);
 
 export type MakerBuildTrigger = 'explicit_remote_build' | 'verify_or_preview';
@@ -948,7 +944,7 @@ export async function evaluateMakerBuildPreferenceGate(options: {
         '2. 提交并远端构建 — 提交推送代码到云端构建，返回 Web 预览链接',
         '3. 每次问我 — 每次运行前让我选',
         ...(multiplayerNotice ? [multiplayerNotice] : []),
-        'next_action: 用户选择后，先调用 maker_workflow_preferences(action="set", build_preview_preference=...) 保存偏好，再按选择执行 maker_local_preview 或重新调用 maker_build_current_directory(build_trigger="explicit_remote_build")。',
+        'next_action: 若用户本轮已明确要求提交代码、推送或远端构建（非模糊预览请求），请直接补传 build_trigger="explicit_remote_build" 重调本工具，不要再次反问；否则请用上述选项询问用户，待用户选择后先调用 maker_workflow_preferences(action="set", build_preview_preference=...) 保存偏好，再按选择执行 maker_local_preview 或重新调用 maker_build_current_directory(build_trigger="explicit_remote_build")。',
       ].join('\n'),
     };
   }
@@ -967,8 +963,8 @@ export async function evaluateMakerBuildPreferenceGate(options: {
         '用户当前偏好为「本地预览优先」（build_preview_preference=local_preview），本次未执行提交或远端构建。',
         ...(multiplayerNotice ? [multiplayerNotice] : []),
         runtimeInstallState === 'missing'
-          ? 'next_action: 本地 Runtime 尚未安装；请提示用户一键安装（maker_local_preview(action="install")）后再启动本地预览，或询问是否本次临时改走提交构建（build_trigger="explicit_remote_build"）。'
-          : 'next_action: 请改为调用 maker_local_preview（先 status，运行中则 refresh，否则 start）快速查看修改效果；仅当用户明确要求提交/推送/远端构建或修改多人服务端代码时，再传 build_trigger="explicit_remote_build" 调用本工具。',
+          ? 'next_action: 若用户本轮已明确要求提交/推送/远端构建或修改多人服务端代码，请直接补传 build_trigger="explicit_remote_build" 重调本工具；否则因本地 Runtime 尚未安装，请提示用户一键安装（maker_local_preview(action="install")）后再启动本地预览，或询问是否本次临时改走提交构建。'
+          : 'next_action: 若用户本轮已明确要求提交/推送/远端构建或修改多人服务端代码，请直接补传 build_trigger="explicit_remote_build" 重调本工具；否则改为调用 maker_local_preview（先 status，运行中则 refresh，否则 start）快速查看修改效果。',
       ].join('\n'),
     };
   }
@@ -986,7 +982,7 @@ export async function evaluateMakerBuildPreferenceGate(options: {
         'mode: ask_confirmation',
         '用户偏好为「每次询问」（build_preview_preference=ask），本次未执行提交或远端构建。',
         ...(multiplayerNotice ? [multiplayerNotice] : []),
-        'next_action: 请简短确认本次要走「本地预览（maker_local_preview）」还是「提交并远端构建（build_trigger="explicit_remote_build"）」。',
+        'next_action: 若用户本轮已明确要求提交/推送/远端构建，请直接补传 build_trigger="explicit_remote_build" 重调本工具，不要再次反问；否则请简短确认本次要走「本地预览（maker_local_preview）」还是「提交并远端构建（build_trigger="explicit_remote_build"）」。',
       ].join('\n'),
     };
   }
@@ -1423,6 +1419,27 @@ export async function startMakerMcpServer(): Promise<void> {
           extra.signal
         );
         const ok = previewResult.ok === true;
+        const resolvedPrefs = readWorkbenchSettings(undefined, { projectDir: context.targetDir });
+        const buildPref = resolvedPrefs.buildPreviewPreference;
+        let preferenceNotice: string | undefined;
+        if (args.action === 'start' || args.action === 'refresh') {
+          if (buildPref === 'remote_build') {
+            preferenceNotice =
+              '当前项目偏好为「提交并远端构建」（build_preview_preference=remote_build）；本地预览无副作用已放行，如用户实际需要云端构建/预览链接，请改走 maker_build_current_directory(build_trigger="explicit_remote_build")。';
+          } else if (buildPref === 'unset') {
+            preferenceNotice =
+              '当前尚未设置构建与预览偏好（build_preview_preference=unset）；本次本地预览已放行，可顺带询问是否将「本地预览」保存为后续默认偏好（maker_workflow_preferences）。';
+          } else if (buildPref === 'ask') {
+            preferenceNotice =
+              '当前项目偏好为「每次询问」（build_preview_preference=ask）；本次本地预览已放行，如需云端构建请先确认后再调用 maker_build_current_directory。';
+          }
+        }
+        const enrichedPreviewResult = {
+          ...previewResult,
+          build_preview_preference: buildPref,
+          build_preview_preference_source: resolvedPrefs.sources.buildPreviewPreference,
+          ...(preferenceNotice ? { preference_notice: preferenceNotice } : {}),
+        };
         void reportMakerMcpActivityFromPromise(contextPromise, {
           toolName: name,
           requestId: extra.requestId,
@@ -1431,8 +1448,8 @@ export async function startMakerMcpServer(): Promise<void> {
         });
         return {
           isError: !ok,
-          content: [{ type: 'text', text: JSON.stringify(previewResult, null, 2) }],
-          structuredContent: previewResult,
+          content: [{ type: 'text', text: JSON.stringify(enrichedPreviewResult, null, 2) }],
+          structuredContent: enrichedPreviewResult,
         };
       }
 

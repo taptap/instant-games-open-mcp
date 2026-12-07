@@ -594,6 +594,22 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
     expect(unsetGate.mode).toBe('preference_required');
     expect(unsetGate.options?.map((o) => o.id)).toEqual(['local_preview', 'remote_build', 'ask']);
     expect(unsetGate.multiplayerNotice).toContain('多人联机');
+    expect(unsetGate.message).toContain('build_trigger="explicit_remote_build"');
+    expect(unsetGate.message).toContain('不要再次反问');
+
+    // ask preference also reminds AI to directly retry when user explicitly requested remote build.
+    saveWorkbenchSettings(
+      { scope: 'global', patch: { buildPreviewPreference: 'ask' } },
+      settingsFile
+    );
+    const askGate = await evaluateMakerBuildPreferenceGate({
+      targetDir: projectDir,
+      settingsFile,
+    });
+    expect(askGate.allowed).toBe(false);
+    expect(askGate.mode).toBe('ask_confirmation');
+    expect(askGate.message).toContain('build_trigger="explicit_remote_build"');
+    expect(askGate.message).toContain('不要再次反问');
 
     // local_preview guides to maker_local_preview.
     saveWorkbenchSettings(
@@ -630,5 +646,7 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
     expect(html).toContain('showBuildFailureDialog');
     expect(html).toContain('一键复制报错日志（发给 AI 修复）');
     expect(html).toContain('buildErrorCopyPayload');
+    expect(html).toContain('素材创作（生图 / 视频 / 3D）');
+    expect(html).not.toContain('素材创作（生图 / 视频 / 3D / 音频）');
   });
 });

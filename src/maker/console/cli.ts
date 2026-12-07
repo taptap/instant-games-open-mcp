@@ -714,7 +714,7 @@ export async function inspectWorkbenchStatus(targetDir?: string): Promise<Workbe
         const registry = new ConsoleProjects(getMakerProjectRegistryPath(), {
           legacyFilename: getLegacyMakerProjectRegistryPath(),
         });
-        const real = fs.realpathSync(targetDir);
+        const real = fs.realpathSync.native(targetDir);
         const matched = registry.list().find((item) => item.valid && item.path === real);
         if (matched) {
           projectKey = matched.key;

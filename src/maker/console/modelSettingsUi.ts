@@ -52,7 +52,7 @@ function createWorkbenchSettingsCard(epoch) {
     },
     {
       key: 'canvasCreationPreference',
-      title: '素材创作（生图 / 视频 / 3D / 音频）',
+      title: '素材创作（生图 / 视频 / 3D）',
       desc: '决定优先拉起自由画布可视化创作，还是在对话中直接生成落盘。',
       options: [
         { value: 'canvas', label: '自由画布（推荐）' },
