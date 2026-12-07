@@ -126,9 +126,12 @@ function readPublishedVersions() {
 
 function readCurrentDistTagVersion(tag) {
   try {
+    // npm exits 0 with empty stdout when the package exists but the requested dist-tag is unset.
+    // Non-zero exit codes or timeouts indicate a registry query failure and must abort.
     return npmView([`dist-tags.${tag}`]);
-  } catch {
-    return '';
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to query ${PACKAGE_NAME}@${tag} dist-tag from npm: ${detail}`);
   }
 }
 
