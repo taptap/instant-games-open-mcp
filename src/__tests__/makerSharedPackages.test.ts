@@ -277,10 +277,12 @@ describe('shared package build artifacts', () => {
     (kind) => {
       runNode(`
         import assert from 'node:assert/strict';
+        import { Script } from 'node:vm';
         const { getCanvasModelPreviewHtml } = await import('./packages/maker-canvas/dist/model-preview.mjs');
         const scripts = (html) => [...html.matchAll(/<script>([\\s\\S]*?)<\\/script>/gi)].map((match) => match[1]);
         const [client] = scripts(getCanvasModelPreviewHtml());
         assert.ok(client.length > 1000, 'expected the bundled three client');
+        new Script(client);
         const hostScript = 'window.modelHost = {};';
         const script = 'window.customPreview = true;';
         switch (${JSON.stringify(kind)}) {
