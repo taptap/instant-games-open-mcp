@@ -28,7 +28,7 @@ function modelPreviewInlinePlugin(previewInline) {
         return {
           contents: source.replace(
             /declare const __MAKER_MODEL_PREVIEW_SCRIPT__: string;/,
-            `const __MAKER_MODEL_PREVIEW_SCRIPT__: string = ${previewInline};`
+            () => `const __MAKER_MODEL_PREVIEW_SCRIPT__: string = ${previewInline};`
           ),
           loader: 'ts',
           resolveDir: path.dirname(args.path),
