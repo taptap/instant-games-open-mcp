@@ -4378,7 +4378,7 @@ try {
     await plain.page.close();
   });
 
-  await check('Web 侧边＋：新槽继承模型/分辨率/比例/素材规范，不继承提示词', async () => {
+  await check('Web 侧边＋：新槽继承模型/分辨率/比例/单体模式，不继承提示词', async () => {
     const { page, errors, editor, settle, current, card, blank } = await webPage();
     const slotId = (await editor('add-node', { type: 'image' })).selectedIds[0];
     await editor('update-nodes', { nodes: [{ id: slotId, x: 300, y: 120 }] });
@@ -4395,8 +4395,21 @@ try {
     await panel.locator('textarea.generation-prompt').fill('不应继承的提示词');
     await panel.locator('select').nth(0).selectOption('host-second');
     await panel.locator('select').nth(1).selectOption('2K');
+    assert.equal(
+      await panel.locator('.generation-asset-constraints').getAttribute('aria-pressed'),
+      'true',
+      '1:1 默认开启单体模式'
+    );
     await panel.locator('select').nth(2).selectOption('16:9');
+    assert.equal(
+      await panel.locator('.generation-asset-constraints').getAttribute('aria-pressed'),
+      'false',
+      '非 1:1 默认关闭单体模式'
+    );
+    assert.equal(await panel.locator('.generation-asset-tags').count(), 0);
+    // Make the choice explicit (on, then off) so new slots inherit it.
     await panel.locator('.generation-asset-constraints').click();
+    await panel.getByRole('switch').click();
     await panel.getByRole('switch').click();
     assert.equal(
       await panel.locator('.generation-asset-constraints').getAttribute('aria-pressed'),
@@ -4817,7 +4830,7 @@ try {
     await page.close();
   });
 
-  await check('Web 素材规范：弹层开关、可编辑约束只进请求、恢复默认', async () => {
+  await check('Web 单体模式：弹层开关、效果标签、可编辑约束只进请求、恢复默认', async () => {
     const { page, errors, editor, settle, current, nodeOf, card, blank } = await webPage();
     const slotId = (await editor('add-node', { type: 'image' })).selectedIds[0];
     await editor('update-nodes', { nodes: [{ id: slotId, x: 300, y: 120 }] });
@@ -4826,8 +4839,13 @@ try {
     await card(slotId).click({ position: { x: 80, y: 80 } });
     const panel = page.locator('#selection-toolbar .generation-panel');
     const pill = panel.locator('.generation-asset-constraints');
-    assert.equal(await pill.textContent(), '素材规范');
+    assert.equal(await pill.textContent(), '单体模式');
     assert.equal(await pill.getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await panel.locator('.generation-asset-tags span').allTextContents(), [
+      '单个主体',
+      '纯色背景',
+      '无地面/阴影/文字',
+    ]);
     // Focus inside the composer makes the page reuse it; the popover must still open.
     await panel.locator('textarea.generation-prompt').focus();
     await pill.click();
@@ -4835,10 +4853,10 @@ try {
     await popover.waitFor({ timeout: 2000 });
     assert.equal(
       await popover.locator('.generation-asset-hint').textContent(),
-      '让结果单体完整、纯色背景，方便抠图和放进游戏'
+      '只画一个完整主体、纯色背景，去掉场景、地面、阴影和文字，方便抠图放进游戏。要生成场景图、海报时请关闭。'
     );
     assert.equal(await popover.getByRole('switch').getAttribute('aria-checked'), 'true');
-    const text = popover.getByRole('textbox', { name: '素材规范内容' });
+    const text = popover.getByRole('textbox', { name: '单体模式约束内容' });
     assert.match(await text.inputValue(), /^游戏素材约束：/);
     await pill.focus();
     await page.keyboard.press('Enter');
@@ -4866,6 +4884,12 @@ try {
     assert.equal(await popover.getByRole('button', { name: '恢复默认' }).isDisabled(), true);
     await text.fill('只要一个主体，白色纯色背景');
     assert.equal((await current()).settings.assetConstraintText, '只要一个主体，白色纯色背景');
+    assert.deepEqual(
+      await panel.locator('.generation-asset-tags span').allTextContents(),
+      ['自定义单体规范'],
+      '改约束后标签立即同步'
+    );
+    assert.match(await pill.getAttribute('title'), /只要一个主体，白色纯色背景$/);
     await page.waitForFunction(() =>
       [...document.querySelectorAll('#selection-toolbar select option')].some(
         (option) => option.textContent === '宿主模型二'
@@ -4892,6 +4916,11 @@ try {
     await popover.getByRole('button', { name: '恢复默认' }).click();
     assert.equal((await current()).settings, undefined, '恢复默认后不保存文本');
     assert.match(await text.inputValue(), /^游戏素材约束：/);
+    assert.deepEqual(
+      await panel.locator('.generation-asset-tags span').allTextContents(),
+      ['单个主体', '纯色背景', '无地面/阴影/文字'],
+      '恢复默认后标签立即同步'
+    );
     await popover.getByRole('switch').click();
     assert.equal(await pill.getAttribute('aria-pressed'), 'false');
     assert.equal(await popover.getByRole('switch').getAttribute('aria-checked'), 'false');

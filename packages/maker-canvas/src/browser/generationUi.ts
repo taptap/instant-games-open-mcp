@@ -246,17 +246,60 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     return userPrompt(String(left ?? '')) === userPrompt(String(right ?? ''));
   }
 
-  /** Saved choice wins; legacy cards keep their old effect (generate, or a stored block). */
+  /** Saved choice wins; otherwise 1:1 generation defaults on (wide/tall ratios are usually scenes). */
   function assetConstraintsEnabled(node: any, operation: string): boolean {
+    const settings = imageSettings.get(referenceKey(node));
     const saved =
-      imageSettings.get(referenceKey(node))?.assetConstraints ??
+      settings?.assetConstraints ??
       node.generationDraft?.parameters?.assetConstraints ??
       node.generation?.parameters?.assetConstraints;
     if (typeof saved === 'boolean') return saved;
     const stored = node.generationDraft?.prompt ?? node.generation?.prompt ?? '';
+    if (String(stored).includes('游戏素材约束：')) return true;
+    const ratio =
+      settings?.aspectRatio ??
+      node.generationDraft?.parameters?.aspectRatio ??
+      node.generation?.parameters?.aspectRatio ??
+      '1:1';
     // A result follows how it was made; reruns of edits stay unconstrained as before.
     const made = (node.assetPath && node.generation?.operation) || operation;
-    return made === 'generate' || String(stored).includes('游戏素材约束：');
+    // The default page has no switch, so only Web (where users can toggle) follows the ratio.
+    return made === 'generate' && (!options.web || ratio === '1:1');
+  }
+
+  /** Visible summary of what 单体模式 adds; a custom text gets one generic tag. */
+  function constraintTags(): HTMLElement {
+    const tags = document.createElement('div');
+    tags.className = 'generation-asset-tags';
+    tags.setAttribute('aria-label', '单体模式效果');
+    fillConstraintTags(tags);
+    return tags;
+  }
+
+  function fillConstraintTags(tags: Element) {
+    const labels =
+      constraintText() === GAME_ASSET_CONSTRAINTS
+        ? ['单个主体', '纯色背景', '无地面/阴影/文字']
+        : ['自定义单体规范'];
+    tags.replaceChildren(
+      ...labels.map((label) => {
+        const tag = document.createElement('span');
+        tag.textContent = label;
+        return tag;
+      })
+    );
+  }
+
+  /** The text is canvas-wide; editing it must not leave stale tags or pill titles until a re-render. */
+  function refreshConstraintSummaries() {
+    document.querySelectorAll('.generation-asset-tags').forEach(fillConstraintTags);
+    document.querySelectorAll('.generation-asset-constraints').forEach((pill: Element) => {
+      const enabled = pill.getAttribute('aria-pressed') === 'true';
+      pill.setAttribute(
+        'title',
+        (enabled ? '单体模式已开启：' : '单体模式已关闭：') + constraintText()
+      );
+    });
   }
 
   function templateVideoPrompt(prompt: unknown): string {
@@ -1036,25 +1079,26 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     const panel = document.createElement('div');
     panel.className = 'generation-asset-popover';
     panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', '素材规范');
+    panel.setAttribute('aria-label', '单体模式');
     const head = document.createElement('div');
     head.className = 'generation-asset-head';
     const label = document.createElement('b');
-    label.textContent = '素材规范';
+    label.textContent = '单体模式';
     const toggleSwitch = button('', toggle, { className: 'generation-asset-switch' });
     toggleSwitch.setAttribute('role', 'switch');
     toggleSwitch.setAttribute('aria-checked', String(enabled));
-    toggleSwitch.setAttribute('aria-label', enabled ? '关闭素材规范' : '开启素材规范');
+    toggleSwitch.setAttribute('aria-label', enabled ? '关闭单体模式' : '开启单体模式');
     head.append(label, toggleSwitch);
     const hint = document.createElement('p');
     hint.className = 'generation-asset-hint';
-    hint.textContent = '让结果单体完整、纯色背景，方便抠图和放进游戏';
+    hint.textContent =
+      '只画一个完整主体、纯色背景，去掉场景、地面、阴影和文字，方便抠图放进游戏。要生成场景图、海报时请关闭。';
     const text = document.createElement('textarea');
     text.className = 'generation-asset-text';
     text.rows = 5;
     text.maxLength = 2000;
     text.value = constraintText();
-    text.setAttribute('aria-label', '素材规范内容');
+    text.setAttribute('aria-label', '单体模式约束内容');
     const reset = button('恢复默认', () => write(GAME_ASSET_CONSTRAINTS), {
       className: 'generation-asset-reset',
     });
@@ -1075,6 +1119,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       else delete current.settings;
       if (text.value !== value) text.value = value;
       reset.disabled = constraintText() === GAME_ASSET_CONSTRAINTS;
+      refreshConstraintSummaries();
       options.markDirty();
     }
     reset.disabled = constraintText() === GAME_ASSET_CONSTRAINTS;
@@ -2854,6 +2899,16 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
           aspectRatio: imageRatio.value,
           assetConstraints: imageSettings.get(settingsKey)?.assetConstraints,
         });
+        // Without an explicit choice the 单体模式 default follows the ratio, so redraw the pill.
+        if (
+          options.web &&
+          event.target === imageRatio.querySelector('select') &&
+          typeof imageSettings.get(settingsKey)?.assetConstraints !== 'boolean' &&
+          typeof node.generationDraft?.parameters?.assetConstraints !== 'boolean'
+        ) {
+          composerView++;
+          options.render();
+        }
       });
       fields.append(imageModel, imageResolution, imageRatio);
       if (options.web && !node.mergeIcons && !workflow) {
@@ -2885,14 +2940,14 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         wrap.className = 'generation-asset-wrap';
         const open = constraintPopover === settingsKey;
         const pill = button(
-          '素材规范',
+          '单体模式',
           () => {
             setConstraintPopover(open ? undefined : settingsKey);
             options.render();
           },
           {
             className: 'generation-asset-constraints',
-            title: (enabled ? '素材规范已开启：' : '素材规范已关闭：') + constraintText(),
+            title: (enabled ? '单体模式已开启：' : '单体模式已关闭：') + constraintText(),
             disabled: busy,
           }
         );
@@ -2902,6 +2957,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         wrap.append(pill);
         if (open && !busy) wrap.append(constraintPopoverPanel(enabled, toggleConstraints));
         fields.append(wrap);
+        if (enabled) panel.append(constraintTags());
       }
       const sources = referenceSources(node, Boolean(workflow));
       const tool = canvasImageTool(
