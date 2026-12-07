@@ -7342,6 +7342,25 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   });
+} catch (error) {
+  const screenshotDir = process.env.CANVAS_SCREENSHOT_DIR;
+  if (screenshotDir) {
+    try {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      const pages = browser.contexts().flatMap((context) => context.pages());
+      await Promise.allSettled(
+        pages.map((page, index) =>
+          page.screenshot({
+            path: path.join(screenshotDir, `failure-${index + 1}.png`),
+            timeout: 3000,
+          })
+        )
+      );
+    } catch (captureError) {
+      console.warn('Could not save failure screenshots:', captureError);
+    }
+  }
+  throw error;
 } finally {
   await browser.close();
 }
