@@ -15,7 +15,7 @@ const PACKAGE_NAME = '@taptap/maker';
 const FIRST_BETA_VERSION = '0.0.1-beta.1';
 const NPM_VIEW_TIMEOUT_MS = 30 * 1000;
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-// Keep this set in sync with the prerelease tag choices in publish-maker.yml.
+// Keep this set in sync with prerelease channels.
 const PRERELEASE_TAGS = new Set(['alpha', 'beta', 'next']);
 
 function readEnv(name, fallback = '') {
@@ -126,9 +126,12 @@ function readPublishedVersions() {
 
 function readCurrentDistTagVersion(tag) {
   try {
+    // npm exits 0 with empty stdout when the package exists but the requested dist-tag is unset.
+    // Non-zero exit codes or timeouts indicate a registry query failure and must abort.
     return npmView([`dist-tags.${tag}`]);
-  } catch {
-    return '';
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to query ${PACKAGE_NAME}@${tag} dist-tag from npm: ${detail}`);
   }
 }
 
@@ -173,6 +176,19 @@ function maxStableCore(publishedVersions) {
     .map((version) => parseVersionCore(version));
 
   return stableVersions.reduce((maxCore, core) => {
+    if (!maxCore) {
+      return core;
+    }
+    return compareVersionCore(core, maxCore) > 0 ? core : maxCore;
+  }, null);
+}
+
+function maxPublishedCore(publishedVersions) {
+  const cores = publishedVersions
+    .filter((version) => VERSION_PATTERN.test(version))
+    .map((version) => parseVersionCore(version));
+
+  return cores.reduce((maxCore, core) => {
     if (!maxCore) {
       return core;
     }
@@ -226,21 +242,30 @@ function maxPrereleaseNumberForBase(baseVersion, tag, publishedVersions) {
 function resolveStableAutoVersion(tag, hasPublishedVersions, publishedVersions, currentVersion) {
   if (!hasPublishedVersions) {
     throw new Error(
-      `${PACKAGE_NAME} has no published versions. First publish must use manual ${FIRST_BETA_VERSION}.`
+      `${PACKAGE_NAME} has no published versions. First publish must use tag=beta (${FIRST_BETA_VERSION}).`
     );
   }
 
+  const highestStableCore = maxStableCore(publishedVersions);
+
   if (!currentVersion) {
-    throw new Error(
-      [
-        `Cannot resolve current ${PACKAGE_NAME}@${tag} dist-tag for auto mode.`,
-        'Use manual mode for the first publish or when changing version shape.',
-      ].join('\n')
-    );
+    if (highestStableCore) {
+      const next = incrementFinalNumber(formatVersionCore(highestStableCore));
+      assertValidVersion(next);
+      return next;
+    }
+    const highestAnyCore = maxPublishedCore(publishedVersions);
+    if (!highestAnyCore) {
+      throw new Error(`Cannot determine initial stable version for ${PACKAGE_NAME}@${tag}.`);
+    }
+    const next = formatVersionCore(highestAnyCore);
+    assertValidVersion(next);
+    return next;
   }
 
   assertValidVersion(currentVersion);
   assertStableThreeSegmentVersion(currentVersion);
+
   const autoBase = maxStablePatchForCurrentLine(currentVersion, publishedVersions);
   const next = incrementFinalNumber(autoBase);
   assertValidVersion(next);
@@ -254,24 +279,33 @@ function resolvePrereleaseAutoVersion(
   currentVersion
 ) {
   if (!hasPublishedVersions) {
+    if (tag === 'beta') {
+      return FIRST_BETA_VERSION;
+    }
     throw new Error(
-      `${PACKAGE_NAME} has no published versions. First publish must use manual ${FIRST_BETA_VERSION}.`
+      `${PACKAGE_NAME} has no published versions. First publish must use tag=beta and version=${FIRST_BETA_VERSION}.`
     );
   }
 
+  const highestStableCore = maxStableCore(publishedVersions);
+
   if (!currentVersion) {
-    throw new Error(
-      [
-        `Cannot resolve current ${PACKAGE_NAME}@${tag} dist-tag for auto mode.`,
-        'Use manual mode for the first publish or when changing version shape.',
-      ].join('\n')
-    );
+    const nextBaseCore = highestStableCore
+      ? parseVersionCore(incrementFinalNumber(formatVersionCore(highestStableCore)))
+      : maxPublishedCore(publishedVersions);
+    if (!nextBaseCore) {
+      throw new Error(`Cannot determine initial prerelease version for ${PACKAGE_NAME}@${tag}.`);
+    }
+    const baseVersion = formatVersionCore(nextBaseCore);
+    const prereleaseNumber = maxPrereleaseNumberForBase(baseVersion, tag, publishedVersions) + 1;
+    const next = `${baseVersion}-${tag}.${prereleaseNumber}`;
+    assertValidVersion(next);
+    return next;
   }
 
   assertValidVersion(currentVersion);
 
   const currentCore = parseVersionCore(currentVersion);
-  const highestStableCore = maxStableCore(publishedVersions);
   const nextBaseCore =
     highestStableCore && compareVersionCore(highestStableCore, currentCore) >= 0
       ? parseVersionCore(incrementFinalNumber(formatVersionCore(highestStableCore)))
