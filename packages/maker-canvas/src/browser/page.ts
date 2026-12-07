@@ -1662,8 +1662,8 @@ function applyFilePickerPatches(page: string): string {
     );
     page = replaceCanvasPageText(
       page,
-      '    const request = ' + pending + ';\n    ' + pending + ' = null;\n',
-      ''
+      '    const request = ' + pending + ';\n    ' + pending + ' = null;',
+      '    if (!request) return;'
     );
   }
   page = page.replace(/pendingImageImport \|\| pendingVideoImport/g, 'canvasPickerIsBlocking()');

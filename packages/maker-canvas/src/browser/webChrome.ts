@@ -512,11 +512,11 @@ export function canvasComposerKey(doc: CanvasDocument, node: CanvasNode, extra: 
   const sources = doc.nodes
     .filter((item) => linked.has(item.id))
     .map((item) => [item.id, item.assetPath, item.title]);
-  // Inline draft edits do not replace the panel. The page compares its displayed model separately.
+  // Image panels track their own model selection. Video draft changes still invalidate the panel.
   const draft = node.generationDraft && {
     ...node.generationDraft,
     prompt: undefined,
-    parameters: undefined,
+    parameters: node.type === 'video' ? node.generationDraft.parameters?.model : undefined,
   };
   const content = { ...node, x: 0, y: 0, width: 0, height: 0, generationDraft: draft };
   return JSON.stringify([doc.id, content, edges, sources, extra]);

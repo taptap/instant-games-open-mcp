@@ -5360,6 +5360,26 @@ try {
     const boardBox = await page.locator('#board').boundingBox();
     assert.equal(imported.x, 400 - boardBox.x);
     assert.equal(imported.y, 600 - boardBox.y);
+    await settle();
+
+    const blockedAfterStale = await page.evaluate(async (bytes) => {
+      const imageFile = document.getElementById('file');
+      const videoFile = document.getElementById('video-file');
+      videoFile.click = () => {};
+      imageFile.click = () => {};
+      document.getElementById('add-video-source').click();
+      document.getElementById('add-image').click();
+      const files = new DataTransfer();
+      files.items.add(new File([new Uint8Array(bytes)], 'stale.webm', { type: 'video/webm' }));
+      videoFile.files = files.files;
+      videoFile.dispatchEvent(new Event('change'));
+      return !(await window.__canvasEditor.prepareLeave());
+    }, bytes);
+    assert.equal(blockedAfterStale, true, '旧 change 不应消费新的图片请求');
+    await page.locator('#file').dispatchEvent('cancel');
+    assert.equal(await page.evaluate(() => window.__canvasEditor.prepareLeave()), true);
+    assert.equal((await current()).nodes.filter((node) => node.type === 'video-source').length, 1);
+
     assert.deepEqual(errors, []);
     await page.close();
   });
@@ -6496,8 +6516,23 @@ try {
         ['16:9', '9:16', '1:1'],
         '无图片时不提供自适应比例'
       );
-      await selects.nth(0).selectOption('2.5');
-      await panel.locator('textarea.generation-prompt').fill('雨夜城市航拍');
+      const prompt = panel.locator('textarea.generation-prompt');
+      await prompt.fill('雨夜城市航拍');
+      assert.equal(
+        await page.evaluate((id) => {
+          const editor = window.__canvasEditor;
+          const incoming = editor.current();
+          const target = incoming.nodes.find((node) => node.id === id);
+          target.generationDraft = {
+            ...target.generationDraft,
+            parameters: { ...target.generationDraft?.parameters, model: '2.5' },
+          };
+          return editor.applyExternalDocument(incoming, { saved: true });
+        }, slot.id),
+        true
+      );
+      assert.equal(await selects.nth(0).inputValue(), '2.5', '远端视频模型更新应刷新有焦点的面板');
+      assert.equal(await prompt.inputValue(), '雨夜城市航拍');
       assert.equal(await page.evaluate(() => window.__canvasEditor.hasInputDraft()), true);
       await page.evaluate(() => window.__canvasEditor.setPanelVisible(false));
       assert.equal(await page.evaluate(() => window.__canvasEditor.hasInputDraft()), true);
