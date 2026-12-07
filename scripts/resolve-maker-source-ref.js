@@ -24,6 +24,7 @@ const MAKER_TAG_PATTERN = /^maker-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-
 export const DEMO_RESOURCE_PATHS = [
   'resources/maker-demo',
   'packages/maker-canvas/src/presets',
+  'src/maker/console/uiMotion/runtime/resourceMap.json',
 ];
 
 function git(args, cwd) {

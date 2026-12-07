@@ -141,6 +141,30 @@ describe('Maker publish source ref resolution', () => {
     expect(outputs.demo_resources_changed).toBe('true');
   });
 
+  it('flags demo_resources_changed when only uiMotion resourceMap.json changes', () => {
+    git(['checkout', '-b', 'dev/0.0.44-motion'], fixture.dir);
+    mkdirSync(join(fixture.dir, 'src/maker/console/uiMotion/runtime'), { recursive: true });
+    writeFileSync(
+      join(fixture.dir, 'src/maker/console/uiMotion/runtime/resourceMap.json'),
+      '{"hero":"abc"}\n',
+      'utf8'
+    );
+    git(['add', 'src/maker/console/uiMotion/runtime/resourceMap.json'], fixture.dir);
+    git(['commit', '-m', 'feat: update uiMotion resource map'], fixture.dir);
+    const motionSha = git(['rev-parse', 'HEAD'], fixture.dir);
+    git(['checkout', 'main'], fixture.dir);
+
+    const { result, outputs } = runSourceResolver(fixture.dir, {
+      MAKER_SOURCE_REF: 'dev/0.0.44-motion',
+      GITHUB_REF_NAME: 'main',
+      MAKER_TARGET_VERSION: '0.0.44-beta.1',
+    });
+
+    expect(result.status).toBe(0);
+    expect(outputs.target_sha).toBe(motionSha);
+    expect(outputs.demo_resources_changed).toBe('true');
+  });
+
   it('resolves short commit SHAs', () => {
     const { result, outputs } = runSourceResolver(fixture.dir, {
       MAKER_SOURCE_REF: fixture.initialSha.slice(0, 7),
