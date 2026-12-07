@@ -300,17 +300,30 @@ describe('release PR required workflow guards', () => {
 
     expect(workflow).toContain('contents: write');
     expect(workflow).toContain('pull-requests: write');
+    expect(workflow).toContain('group: publish-maker-package');
+    expect(workflow).toContain('source_ref:');
+    expect(workflow).toContain('dry_run:');
+    expect(workflow).toContain('node scripts/resolve-maker-source-ref.js');
+    expect(workflow).toContain('ref: ${{ needs.resolve-version.outputs.target_sha }}');
+    expect(workflow).toContain('npm run maker:canvas:check');
+    expect(workflow).toContain('cache: npm');
+    expect(workflow).toContain('git push origin "${TARGET_SHA}:refs/tags/${tag_name}"');
+    expect(workflow).toContain('gh release create "$tag_name"');
+    expect(workflow).toContain('path: .policy-pr-workspace');
     expect(workflow).toContain('node scripts/update-maker-version-policy.cjs');
+    expect(workflow).toContain('--file .policy-pr-workspace/config/maker-version-policy.json');
     expect(workflow).toContain('--tag "$NPM_TAG"');
     expect(workflow).toContain('--version "$MAKER_PACKAGE_VERSION"');
     expect(workflow).toContain('uses: actions/create-github-app-token@v2');
     expect(workflow).toContain('id: version-policy-token');
     expect(workflow).toContain('uses: peter-evans/create-pull-request@v6');
     expect(workflow).toContain('token: ${{ steps.version-policy-token.outputs.token }}');
+    expect(workflow).toContain('base: main');
     expect(workflow).toContain(
       'chore/update-maker-version-policy-${{ needs.resolve-version.outputs.version }}'
     );
     expect(workflow).toContain('Preserve minimum_supported, blacklist, and message policy fields');
+    expect(workflow).toContain('gh pr merge "$PR_NUMBER" --auto --squash');
   });
 
   it('refreshes the release app token after waiting for PR merge', () => {

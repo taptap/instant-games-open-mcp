@@ -268,7 +268,7 @@ if (!isDirectRun) {
       let unreachable = 0;
       let stop = false;
       await Promise.all(
-        Array.from({ length: 4 }, async () => {
+        Array.from({ length: 12 }, async () => {
           while (!stop) {
             const entry = queue.shift();
             if (!entry) return;

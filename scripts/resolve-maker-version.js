@@ -15,8 +15,6 @@ const PACKAGE_NAME = '@taptap/maker';
 const FIRST_BETA_VERSION = '0.0.1-beta.1';
 const NPM_VIEW_TIMEOUT_MS = 30 * 1000;
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-const RELEASE_BRANCHES = new Set(['main', 'beta']);
-const PRERELEASE_BRANCHES = new Set(['main', 'beta', 'develop']);
 // Keep this set in sync with the prerelease tag choices in publish-maker.yml.
 const PRERELEASE_TAGS = new Set(['alpha', 'beta', 'next']);
 
@@ -169,26 +167,6 @@ function assertStableThreeSegmentVersion(version) {
   }
 }
 
-function assertReleaseBranch(branch) {
-  if (!RELEASE_BRANCHES.has(branch)) {
-    throw new Error(
-      `@taptap/maker can only be published from main or beta; current branch: ${branch || '(unknown)'}`
-    );
-  }
-}
-
-function assertAutoReleaseBranch(branch, tag) {
-  if (branch === 'develop' && !PRERELEASE_TAGS.has(tag)) {
-    throw new Error(`develop can only publish prerelease tags; got: ${tag}`);
-  }
-  const allowedBranches = PRERELEASE_TAGS.has(tag) ? PRERELEASE_BRANCHES : RELEASE_BRANCHES;
-  if (!allowedBranches.has(branch)) {
-    throw new Error(
-      `auto-last-number mode is only allowed from ${[...allowedBranches].join(', ')}; current branch: ${branch || '(unknown)'}`
-    );
-  }
-}
-
 function maxStableCore(publishedVersions) {
   const stableVersions = publishedVersions
     .filter(isStableThreeSegmentVersion)
@@ -246,9 +224,6 @@ function maxPrereleaseNumberForBase(baseVersion, tag, publishedVersions) {
 }
 
 function resolveStableAutoVersion(tag, hasPublishedVersions, publishedVersions, currentVersion) {
-  const branch = readEnv('GITHUB_REF_NAME');
-  assertAutoReleaseBranch(branch, tag);
-
   if (!hasPublishedVersions) {
     throw new Error(
       `${PACKAGE_NAME} has no published versions. First publish must use manual ${FIRST_BETA_VERSION}.`
@@ -278,9 +253,6 @@ function resolvePrereleaseAutoVersion(
   publishedVersions,
   currentVersion
 ) {
-  const branch = readEnv('GITHUB_REF_NAME');
-  assertAutoReleaseBranch(branch, tag);
-
   if (!hasPublishedVersions) {
     throw new Error(
       `${PACKAGE_NAME} has no published versions. First publish must use manual ${FIRST_BETA_VERSION}.`
@@ -338,13 +310,9 @@ function main() {
     throw new Error(`Unsupported version mode: ${mode}`);
   }
 
-  const branch = readEnv('GITHUB_REF_NAME');
   const publishedVersions = readPublishedVersions();
   const hasPublishedVersions = publishedVersions.length > 0;
   const currentVersion = hasPublishedVersions ? readCurrentDistTagVersion(tag) : '';
-  if (mode === 'manual') {
-    assertReleaseBranch(branch);
-  }
   const version =
     mode === 'manual'
       ? resolveManualVersion(currentVersion)

@@ -6,6 +6,7 @@
 ## 入口
 
 - `CODE_REVIEW.md`：代码审核约定
+- `MAKER_RELEASE_GUIDE.md`：`@taptap/maker` 日常发版一图看懂与操作指南
 - `CI_CD.md`、`RELEASE_PR_GUARDS.md`：构建、发布、Native 复用与 release guard
 - `PROXY.md`：MCP Proxy 配置、私有参数与连接生命周期
 
