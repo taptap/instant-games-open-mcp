@@ -95,6 +95,7 @@ function printHelp(): void {
       '  taptap-maker console serve  # launch 制造工作台 from outside the AI IDE on Windows',
       '  taptap-maker console open [--target-dir PROJECT_ABSOLUTE_PATH] [--page overview|canvas|ui-editor|build|git|documents|settings|other] [--category CATEGORY] [--template-q KEYWORD] [--session-id ID] [--auto] [--force-open] [--wait-canvas] [--no-open] [--json]  # 打开制造工作台',
       '  taptap-maker console status|stop [--json]  # 查看或停止制造工作台',
+      '  taptap-maker settings get|set [--scope global|project] [--target-dir PATH] [--build-preview-preference local_preview|remote_build|ask|unset] [--canvas-creation-preference canvas|direct_chat|ask] [--ui-workflow-preference workbench_ui|code_direct|ask] [--auto-open-workbench true|false] [--reset-keys KEYS] [--reset] [--json]',
       '  taptap-maker canvas capabilities',
       `  ${IMAGE_CLI_USAGE}`,
       '  taptap-maker canvas list|pages|templates --target-dir PROJECT_ABSOLUTE_PATH',

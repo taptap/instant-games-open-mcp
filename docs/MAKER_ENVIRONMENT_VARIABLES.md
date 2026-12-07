@@ -40,17 +40,18 @@
 
 ## 本地工具与诊断
 
-| 变量                                     | 默认值                            | 用途与边界                                                                                                                                                    |
-| ---------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TAPTAP_MAKER_GIT_BIN`                   | `git`                             | 覆盖 Git 可执行文件路径，主要用于 Windows、企业环境或非标准安装位置。                                                                                         |
-| `TAPTAP_MAKER_PYTHON_BIN`                | 自动探测或 Maker 管理的 Python    | 覆盖 Python 可执行文件路径。仅在自动探测不能满足环境要求时设置。                                                                                              |
-| `TAPTAP_MAKER_GIT_RETRY_DELAY_MS`        | `5000`                            | Git 临时网络错误的基础重试延迟，单位毫秒；`0` 只用于测试。                                                                                                    |
-| `TAPTAP_MAKER_CRASH_LOG_MAX_BYTES`       | `1048576`                         | `mcp-crash.log` 最大字节数；仅接受正整数。                                                                                                                    |
-| `TAPTAP_MAKER_CRASH_LOG_MAX_ENTRY_BYTES` | `16384`                           | 单条崩溃记录最大字节数；仅接受正整数，且不会超过日志总上限。                                                                                                  |
-| `TAPTAP_MAKER_VERSION_POLICY_URL`        | GitHub `main` 上的 Maker 版本策略 | 覆盖 npm 版本策略地址，供测试和发布联调使用。插件模式会跳过该检查。                                                                                           |
-| `TAPTAP_MAKER_UI_MOTION_REFERENCE_DIR`   | 不设置                            | UI 动效参考游戏项目根目录，须含 `ui-motion-native/catalog.json`。仅提供清单列出的独立 PNG、UI.json、Lua 与预览文件，不自动复制或公开分发。                    |
-| `TAPTAP_MAKER_NO_BROWSER`                | 不设置                            | 设为 `1`/`true` 时禁止 `maker_open_workbench`、`console open` 和 `ui open` 自动拉起系统浏览器，仅启动或复用本地制造工作台服务并返回 URL。不影响登录认证流程。 |
-| `TAPTAP_MAKER_WORKBENCH_AUTO_OPEN`       | 不设置（默认开启）                | 设为 `0`/`false`/`off` 时全局禁用制造工作台自动唤醒（`auto=true`），等同于在设置页取消勾选「自动开启 制造工作台」；不阻止用户主动请求打开。                   |
+| 变量                                     | 默认值                            | 用途与边界                                                                                                                                                       |
+| ---------------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TAPTAP_MAKER_GIT_BIN`                   | `git`                             | 覆盖 Git 可执行文件路径，主要用于 Windows、企业环境或非标准安装位置。                                                                                            |
+| `TAPTAP_MAKER_PYTHON_BIN`                | 自动探测或 Maker 管理的 Python    | 覆盖 Python 可执行文件路径。仅在自动探测不能满足环境要求时设置。                                                                                                 |
+| `TAPTAP_MAKER_GIT_RETRY_DELAY_MS`        | `5000`                            | Git 临时网络错误的基础重试延迟，单位毫秒；`0` 只用于测试。                                                                                                       |
+| `TAPTAP_MAKER_CRASH_LOG_MAX_BYTES`       | `1048576`                         | `mcp-crash.log` 最大字节数；仅接受正整数。                                                                                                                       |
+| `TAPTAP_MAKER_CRASH_LOG_MAX_ENTRY_BYTES` | `16384`                           | 单条崩溃记录最大字节数；仅接受正整数，且不会超过日志总上限。                                                                                                     |
+| `TAPTAP_MAKER_VERSION_POLICY_URL`        | GitHub `main` 上的 Maker 版本策略 | 覆盖 npm 版本策略地址，供测试和发布联调使用。插件模式会跳过该检查。                                                                                              |
+| `TAPTAP_MAKER_UI_MOTION_REFERENCE_DIR`   | 不设置                            | UI 动效参考游戏项目根目录，须含 `ui-motion-native/catalog.json`。仅提供清单列出的独立 PNG、UI.json、Lua 与预览文件，不自动复制或公开分发。                       |
+| `TAPTAP_MAKER_NO_BROWSER`                | 不设置                            | 设为 `1`/`true` 时禁止 `maker_open_workbench`、`console open` 和 `ui open` 自动拉起系统浏览器，仅启动或复用本地制造工作台服务并返回 URL。不影响登录认证流程。    |
+| `TAPTAP_MAKER_WORKBENCH_AUTO_OPEN`       | 不设置（默认开启）                | 设为 `0`/`false`/`off` 时全局禁用制造工作台自动唤醒（`auto=true`），等同于在设置页取消勾选「自动开启 制造工作台」；不阻止用户主动请求打开。                      |
+| `TAPTAP_MAKER_WORKBENCH_OPEN_MODE`       | 不设置（默认拉起系统浏览器）      | 设为 `host` 时表示由宿主插件（如 Cindy 专有插件）接管打开工作台页面；MCP 与 CLI 自动等效 `no_open=true`，仅启动/复用本机服务并返回 URL，避免与宿主内置预览双弹。 |
 
 以下变量仅由 Maker 内部进程启动器临时注入，不是用户配置接口，也不得持久化：
 

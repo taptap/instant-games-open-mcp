@@ -125,6 +125,8 @@ describe('Maker tool description override coverage', () => {
         ...baseline.toolOrder.slice(0, 2),
         'generate_resource_meta',
         'maker_open_workbench',
+        'maker_workflow_preferences',
+        'maker_local_preview',
         ...baseline.toolOrder.slice(2),
       ]);
       expect(JSON.stringify(result.tools)).not.toMatch(

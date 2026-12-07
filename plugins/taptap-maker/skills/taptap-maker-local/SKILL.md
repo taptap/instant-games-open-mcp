@@ -22,8 +22,12 @@ workflow then. Do not preload other Maker or ai-dev-kit Skills just because they
 - Reuse the active distribution's CLI and exposed tool schemas/next_action; do not reimplement
   authentication or APIs. When bundled, follow taptap-maker-plugin-lifecycle for plugin setup;
   initialize with --skip-mcp-install and update through the active plugin's marketplace.
-- Local preview and generic tests do not authorize commit, push or remote build. Resolve ambiguous
-  preview/run intent from context, asking only when needed. Follow explicit user authorization.
+- Local preview and generic tests do not authorize commit, push or remote build. Follow
+  `workflow_preferences` from status (`maker_workflow_preferences` to update): for ambiguous
+  verify/preview/build requests, ask once with 3 concise options when `build_preview=unset`,
+  otherwise follow `local_preview` (`maker_local_preview`) or `remote_build`. Explicit user
+  submit/push/remote-build/QR requests always pass through. Respect `canvas_creation` (default
+  `canvas`) and `ui_workflow` (default `workbench_ui`) preferences unless overridden for this turn.
 - Do not infer or set a service environment from preview, build, test, or local-development intent.
   Do not add environment parameters to Maker calls or user MCP config.
 - Preserve user files, project identity and secrets. Do not put PAT directly in argv or logs.

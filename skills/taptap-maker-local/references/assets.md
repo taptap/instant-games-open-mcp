@@ -4,6 +4,15 @@ Read only for asset generation/editing, ads, test QR or online game feedback.
 
 ## Maker Creative Asset Tool Policy
 
+Before generating or editing visual/audio assets, check `workflow_preferences` (`canvas_creation`)
+from status (`maker_workflow_preferences` to update):
+
+- `canvas` (default): prefer waking 制造工作台 Free Canvas via `maker_open_workbench(page="canvas", auto=true)`
+  and using Canvas CLI/templates unless the user explicitly asks for direct chat generation this turn
+  or the environment is headless.
+- `direct_chat`: call the asset MCP tools below directly without waking the canvas unless explicitly requested.
+- `ask`: ask the user briefly once whether to create in Free Canvas or generate directly in chat.
+
 Maker MCP provides image, video, music, sound-effect, dialogue/voice, and 3D asset tools for Maker
 projects. These tools keep generated files inside the project, record remote mappings for later
 editing, and can forward resolvable local reference media as data URLs when the remote tool schema

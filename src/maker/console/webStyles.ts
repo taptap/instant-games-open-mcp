@@ -642,7 +642,41 @@ button.document-entry.document-featured{color:var(--text);font-weight:500}
 .entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;max-width:780px;padding-top:20px}
 .entry label{grid-column:1/-1}
 
-#ui-vision-settings{max-width:740px;padding:24px 28px;background:var(--surface);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:var(--radius-md)}
+.settings-shell{max-width:780px;display:grid;gap:14px}
+.settings-tabs{display:inline-flex;align-items:center;gap:4px;padding:4px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);width:fit-content}
+.settings-tab{min-height:34px;padding:6px 16px;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--muted);font-size:13.5px;font-weight:600;cursor:pointer}
+.settings-tab:hover{color:var(--text);background:var(--soft)}
+.settings-tab.is-active{background:var(--primary);color:#fff}
+.settings-panel{max-width:780px;padding:24px 28px;background:var(--surface);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:var(--radius-md)}
+.settings-panel>p:empty{display:none}
+.settings-panel-head h2{margin:0 0 6px;font-size:18px}
+.settings-panel-head p{margin:0;font-size:13px}
+.pref-scope-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:16px 0 6px;padding:10px 14px;border-radius:var(--radius-sm);background:var(--soft);border:1px solid var(--border)}
+.pref-scope-info{font-size:12.5px}
+.pref-scope-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pref-reset-btn{min-height:28px;padding:2px 8px;border:0;background:transparent;color:var(--primary);font-size:12.5px;font-weight:600;cursor:pointer}
+.pref-reset-btn:hover{text-decoration:underline;background:transparent}
+.pref-list{display:grid}
+.pref-row{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;padding:16px 0;border-bottom:1px solid var(--border)}
+.pref-row:last-child{border-bottom:0}
+.pref-row-meta{flex:1;min-width:220px}
+.pref-row-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;font-size:14px}
+.pref-row-desc{margin:0;font-size:12.5px;line-height:1.55}
+.pref-unset-note{margin:4px 0 0;font-size:12px;color:var(--amber,#d97706);font-weight:500}
+.pref-override-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:var(--radius-pill);background:var(--soft);border:1px solid var(--primary);color:var(--primary);font-size:11px;font-weight:600}
+.pref-seg{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:var(--radius-pill);background:var(--soft);border:1px solid var(--border)}
+.pref-seg-btn{min-height:30px;padding:4px 12px;border:0;border-radius:var(--radius-pill);background:transparent;color:var(--muted);font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.pref-seg-btn:hover:not(:disabled){color:var(--text)}
+.pref-seg-btn.is-active{background:var(--surface-solid);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.pref-toggle-wrap{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600}
+.build-error-dialog-body{display:grid;gap:12px;min-width:0}
+.build-error-summary{margin:0;font-size:13.5px;font-weight:600;color:var(--red)}
+.build-error-log{margin:0;padding:12px 14px;border-radius:var(--radius-sm);background:var(--soft);border:1px solid var(--border);font-family:"SFMono-Regular",Consolas,monospace;font-size:12px;line-height:1.55;max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
+.build-error-copy-btn{width:100%;min-height:46px;padding:10px 18px;border-radius:var(--radius-sm);font-size:15px;font-weight:700;justify-content:center}
+.build-error-copy-btn.is-copied{background:var(--green,#16a34a);border-color:var(--green,#16a34a);color:#fff}
+.build-error-inline-actions{display:flex;justify-content:flex-end;margin-top:8px}
+
+#ui-vision-settings{max-width:780px;padding:24px 28px;background:var(--surface);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:var(--radius-md)}
 #ui-vision-settings>h2{margin:0 0 8px;font-size:18px}
 .model-settings-choice{display:grid;gap:14px;padding:20px 0}
 .model-settings-choice+.model-settings-choice{border-top:1px solid var(--border)}
