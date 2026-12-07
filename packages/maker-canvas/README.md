@@ -8,10 +8,10 @@
 
 本节随 `.tgz` 一起分发。若在 Web 独立仓库使用 AI 开发，可在 Web 仓库的 `AGENTS.md` / `CLAUDE.md` 中加一行：`画布集成与升级遵循 node_modules/@taptap/maker-canvas/README.md 顶部的双端协作速查。`
 
-- **唯一端隔离机制**：宿主在 `store.platform` 显式声明 `'local' | 'web'`；页面功能的端归属统一登记在 `CANVAS_FEATURE_PLATFORMS`（`{}` 双端 / `{ platforms: ['web'] }` 仅 Web / `{ platforms: ['local'] }` 仅本地），由 `canvasFeatureEnabled(host, feature)` 自动屏蔽对端入口。`host.appearance: 'web'` 只控制外观，不用来隐藏业务能力。
-- **宿主接口按端分组**：`CanvasPageHost` 与 `CanvasDocumentStore` 类型声明（`dist/types/`）均已按 `@platform both` / `@platform web` / `@platform local` 分组；接新能力直接看对应分组的 JSDoc。
-- **新增单端功能（如本地加音频卡片、Web 加切图下载）**：① 在 `CANVAS_FEATURE_PLATFORMS` 标明适用端让对端自动屏蔽；② 宿主回调保持可选并放对应 `@platform` 分组；③ 节点新增字段保持可选，保证对端打开/保存同一画布不报错、不丢数据。
-- **改共享代码后自检**：在源码仓运行 `npm run maker:canvas:verify-dual`，一次覆盖类型、平台隔离、文档兼容与 `default` / `web` 双外观核心回归。
+- **一级功能双端一致**：本地和 Web 不会产生一级功能分叉；底层不同的存储/服务通过 `CanvasPageHost` / `CanvasDocumentStore` 注入（`dist/types/` 已按 `@platform both / web / local` 分组）。
+- **小业务细节用 `store.platform` 原地隔离**：只改当前端的小细节（默认参数、小按钮、弹框、文案）时，直接判断 `store.platform === 'web' | 'local'` 保住另一端原逻辑；`appearance: 'web'` 只管外观皮肤，不为零碎差异乱加开关表。仅在一方先上依赖宿主的新流程、另一端暂未接齐时，临时用 `CANVAS_FEATURE_PLATFORMS` 过渡屏蔽。
+- **单端先加新功能必补对端 TODO**：任意一端先加功能而另一端暂未适配时，必须在对应代码处写 `// TODO(local): ...` 或 `// TODO(web): ...` 并在 PR 说明，方便另一端补齐、保持双端一致；节点扩展字段保持可选，不破坏对端保存。
+- **改公共代码后自检**：在源码仓运行 `npm run maker:canvas:verify-dual`，一次验证类型、平台隔离、文档兼容与 `default` / `web` 双外观核心回归。
 
 ## 按任务阅读
 
