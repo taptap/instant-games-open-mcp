@@ -1578,7 +1578,7 @@ function applyCardMenuPatches(source: string): string {
       '  function pasteCanvasCards() {',
       '    const source = canvasClipboardCards();',
       '    if (!source.length) return;',
-      '    clearCanvasPickerRequest();',
+      '    releaseCanvasPicker();',
       '    if (canvasDropBlocked()) return;',
       '    selected.clear(); source.forEach(function (id) { selected.add(id); }); duplicateSelected();',
       '  }',
@@ -1620,6 +1620,100 @@ function applyCardMenuPatches(source: string): string {
   );
   return page;
 }
+function applyFilePickerPatches(page: string): string {
+  page = page.replace(
+    /pending(?:Image|Video)Import = (\{[^{}]+\});\s*(file|videoFile|slotFile)\.click\(\);/g,
+    'openCanvasPicker($2, $1);'
+  );
+  page = replaceCanvasPageText(
+    page,
+    '  let pendingImageImport = null;\n  let pendingVideoImport = null;',
+    '  let canvasPicker = null;\n  let canvasPickerTimer = 0;'
+  );
+  for (const input of ['file', 'videoFile', 'slotFile']) {
+    const pending = input === 'videoFile' ? 'pendingVideoImport' : 'pendingImageImport';
+    const cancel =
+      input === 'slotFile'
+        ? "  slotFile.addEventListener('cancel', function () { pendingImageImport = null; publishDirty(); });"
+        : '  ' +
+          input +
+          '.addEventListener("cancel", function () {\n    ' +
+          pending +
+          ' = null;\n    publishDirty();\n  });';
+    page = replaceCanvasPageText(
+      page,
+      cancel,
+      '  ' +
+        input +
+        ".addEventListener('cancel', function () { if (takeCanvasPickerRequest(" +
+        input +
+        ')) publishDirty(); });'
+    );
+    page = replaceCanvasPageText(
+      page,
+      '    const chosen = ' + input + '.files && ' + input + '.files[0];',
+      '    const request = takeCanvasPickerRequest(' +
+        input +
+        ');\n    const chosen = ' +
+        input +
+        '.files && ' +
+        input +
+        '.files[0];'
+    );
+    page = replaceCanvasPageText(
+      page,
+      '    const request = ' + pending + ';\n    ' + pending + ' = null;\n',
+      ''
+    );
+  }
+  page = page.replace(/pendingImageImport \|\| pendingVideoImport/g, 'canvasPickerIsBlocking()');
+  return replaceCanvasPageText(
+    page,
+    '  function clearCanvasPickerRequest() { pendingImageImport = null; pendingVideoImport = null; }',
+    [
+      '  function canvasPickerIsBlocking() { return Boolean(canvasPicker && !canvasPicker.released); }',
+      '  function releaseCanvasPicker() {',
+      '    clearTimeout(canvasPickerTimer);',
+      '    if (canvasPicker) canvasPicker.released = true;',
+      '  }',
+      '  function clearCanvasPickerRequest() { clearTimeout(canvasPickerTimer); canvasPicker = null; }',
+      '  function openCanvasPicker(input, request) {',
+      '    clearCanvasPickerRequest();',
+      '    canvasPicker = { input: input, request: request };',
+      '    input.click();',
+      '  }',
+      '  function takeCanvasPickerRequest(input) {',
+      '    if (!canvasPicker || canvasPicker.input !== input) return null;',
+      '    const request = canvasPicker.request;',
+      '    clearCanvasPickerRequest();',
+      '    return request;',
+      '  }',
+      // Older Chromium may return focus before it delivers the selected file's change event.
+      '  function checkCanvasPickerOnReturn() {',
+      '    const pending = canvasPicker;',
+      '    if (!canvasPickerIsBlocking() || document.hidden) return;',
+      '    clearTimeout(canvasPickerTimer);',
+      '    canvasPickerTimer = setTimeout(function () {',
+      '      if (canvasPicker !== pending || document.hidden || pending.input.files.length) return;',
+      '      releaseCanvasPicker(); publishDirty();',
+      '    }, 250);',
+      '  }',
+      "  window.addEventListener('focus', checkCanvasPickerOnReturn);",
+      "  window.addEventListener('blur', function () { clearTimeout(canvasPickerTimer); });",
+      "  document.addEventListener('visibilitychange', checkCanvasPickerOnReturn);",
+      // Maker embeds this page in a same-origin iframe. The top-level browser window can regain
+      // focus while the iframe itself stays blurred.
+      '  if (window.parent !== window) {',
+      '    try {',
+      '      const hostWindow = window.parent;',
+      "      hostWindow.addEventListener('focus', checkCanvasPickerOnReturn);",
+      "      window.addEventListener('pagehide', function () { hostWindow.removeEventListener('focus', checkCanvasPickerOnReturn); }, { once: true });",
+      '    } catch (error) { void error; }',
+      '  }',
+    ].join('\n')
+  );
+}
+
 /**
  * Media drop and paste:
  * - desktop files (drop or ⌘/Ctrl+V) become image/video cards, one per file in a row, each showing
@@ -1792,7 +1886,7 @@ function applyMediaDropPatches(source: string): string {
       '    if (canvasDropIgnored(event)) return;',
       '    event.preventDefault(); canvasMarkDropSlot(null);',
       '    if (!documentState) return;',
-      '    clearCanvasPickerRequest();',
+      '    releaseCanvasPicker();',
       '    const slot = canvasDropSlot(event.target);',
       '    const point = worldPoint(event);',
       // A project asset wins: dragging an <img> (chat image, asset card) also hands over the
@@ -1827,7 +1921,7 @@ function applyMediaDropPatches(source: string): string {
       // A single selected empty slot takes the first pasted file, like a drop onto it.
       '    const only = selected.size === 1 ? documentState.nodes.find(function (node) { return selected.has(node.id); }) : null;',
       '    const slot = canvasFillableSlot(only);',
-      '    clearCanvasPickerRequest();',
+      '    releaseCanvasPicker();',
       '    void importCanvasFiles(data.files, slot ? { x: slot.x + slot.width + 32, y: slot.y } : canvasPointer ? canvasDropPoint(worldPoint(canvasPointer), 220, 150) : null, slot);',
       '  });',
       '  const editorHandle = {\n',
@@ -4931,7 +5025,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     "      if (panelOpen) { const panel = document.createElement('div');",
-    "      const composerExtras = function (target) { return [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(target.id), restricted, adjusting, generationUi.composerViewKey()]; };\n      const composerKey = panelOpen ? canvasComposerKey(documentState, node, composerExtras(node)) : '';\n      if (panelOpen && previousComposer && (previousComposer.dataset.composerKey === composerKey || (composerFocus && composerComposing))) { if (previousComposer.dataset.composerKey !== composerKey) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey; panel.addEventListener('change', function (event) { if (!event.target || !event.target.matches || !event.target.matches('select.generation-mode') || !documentState) return; const live = documentState.nodes.find(function (item) { return item.id === node.id; }); if (live) panel.dataset.composerKey = canvasComposerKey(documentState, live, composerExtras(live)); });"
+    "      const composerExtras = function (target) { return [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(target.id), restricted, adjusting, generationUi.composerViewKey()]; };\n      const composerKey = panelOpen ? canvasComposerKey(documentState, node, composerExtras(node)) : '';\n      const draftModel = previousComposer && previousComposer.querySelector('[data-draft-model]');\n      const sameComposer = previousComposer && previousComposer.dataset.composerKey === composerKey && (!draftModel || draftModel.dataset.draftModel === (node.generationDraft?.parameters?.model || ''));\n      if (panelOpen && previousComposer && (sameComposer || (composerFocus && composerComposing))) { if (!sameComposer) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey; panel.addEventListener('change', function (event) { if (!event.target || !event.target.matches || !event.target.matches('select.generation-mode') || !documentState) return; const live = documentState.nodes.find(function (item) { return item.id === node.id; }); if (live) panel.dataset.composerKey = canvasComposerKey(documentState, live, composerExtras(live)); });"
   );
   page = replaceCanvasPageText(
     page,
@@ -5277,6 +5371,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     '    const restored = restoreCanvasEditorDraft(loaded, recovered);\n    sequenceUi.clear();',
     '    if (preloaded && (dirty() || saveConflict || peerReason || hostEditBlocked())) return;\n    const restored = restoreCanvasEditorDraft(loaded, recovered);\n    sequenceUi.clear();'
   );
+  page = applyFilePickerPatches(page);
   // Must stay last: it patches the final text of the functions above.
   page = applyDocumentHookPatches(page);
   page = page.replace('/*__HELPERS__*/', () => helperSource);

@@ -1348,7 +1348,10 @@ try {
   );
 
   await check('Web 外观：＋仅选中时出现，拖拽有预览线与目标高亮，曲线可剪断', async () => {
-    const { page, errors } = await openCanvas({ features: webFeatures, appearance: 'web' }, true);
+    const { page, errors } = await openCanvas(
+      { features: { ...webFeatures, video: true }, appearance: 'web' },
+      true
+    );
     const editor = (action, input) =>
       page.evaluate(
         ({ action, input }) => {
@@ -1379,6 +1382,33 @@ try {
       ],
     });
     await page.waitForFunction(() => window.__canvasUnsaved === false);
+    await page.clock.install();
+    // Legacy choosers can close without input cancel/change. No drop or paste follows.
+    for (const [inputId, buttonId] of [
+      ['file', 'add-image'],
+      ['video-file', 'add-video-source'],
+    ]) {
+      await page.evaluate(
+        ({ inputId, buttonId }) => {
+          const input = document.getElementById(inputId);
+          input.click = () => {};
+          document.getElementById(buttonId).click();
+          delete input.click;
+        },
+        { inputId, buttonId }
+      );
+      assert.match((await editor('inspect', {})).blocked, /请先完成或关闭/);
+      await assert.rejects(editor('add-node', { type: 'note' }), /请先完成或关闭/);
+      assert.equal(await page.evaluate(() => window.__canvasEditor.prepareLeave()), false);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await page.clock.runFor(100);
+      assert.match((await editor('inspect', {})).blocked, /请先完成或关闭/);
+      await page.clock.runFor(200);
+      assert.equal((await editor('inspect', {})).blocked, null);
+      assert.equal(await page.evaluate(() => window.__canvasEditor.prepareLeave()), true);
+    }
+    const noteId = (await editor('add-node', { type: 'note' })).selectedIds[0];
+    await editor('delete-nodes', { ids: [noteId] });
     const port = page.locator('.card[data-id="' + sourceId + '"] .canvas-port-output');
     const shown = () => port.evaluate((item) => getComputedStyle(item).opacity);
     await page.mouse.click(1200, 700);
@@ -1759,6 +1789,13 @@ try {
     };
     return { ...opened, editor, settle, current, nodeOf, card, importImage, blank, shoot };
   };
+  // Simulate a legacy chooser returning focus before delivering the selected file.
+  const returnBeforeFileChange = async (page) => {
+    await page.clock.install();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.clock.runFor(300);
+    assert.equal(await page.evaluate(() => window.__canvasEditor.prepareLeave()), true);
+  };
   const boxesOverlap = (a, b) =>
     a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
@@ -2056,7 +2093,9 @@ try {
       assert.deepEqual(local.errors, []);
       await local.page.close();
 
-      const { page, errors, editor, settle, current, blank } = await webPage();
+      const { page, errors, editor, settle, current, blank } = await webPage({
+        features: { ...webFeatures, video: true },
+      });
       const slotId = (await editor('add-node', { type: 'image' })).selectedIds[0];
       await editor('update-nodes', { nodes: [{ id: slotId, x: 300, y: 200 }] });
       await settle();
@@ -2064,6 +2103,8 @@ try {
       await page.locator('.card[data-id="' + slotId + '"]').click({ position: { x: 80, y: 80 } });
       let chooser = page.waitForEvent('filechooser');
       await page.locator('.card[data-id="' + slotId + '"] .web-slot-upload').click();
+      assert.equal(await (await chooser).element().getAttribute('id'), 'slot-file');
+      await returnBeforeFileChange(page);
       await (await chooser).setFiles({ name: 'slot.png', ...png });
       await page.waitForFunction(
         (id) => window.__canvasEditor.current().nodes.find((node) => node.id === id).assetPath,
@@ -2080,6 +2121,8 @@ try {
           window.__canvasImportRelease = resolve;
         });
       });
+      assert.equal(await (await chooser).element().getAttribute('id'), 'file');
+      await returnBeforeFileChange(page);
       await (await chooser).setFiles({ name: 'menu.png', ...png });
       await page.locator('.card-state-loading').waitFor();
       assert.equal(
@@ -2476,7 +2519,7 @@ try {
       [first.x, first.y, first.width, first.title]
     );
     assert.notEqual(second.height, first.height, '高度跟随新比例');
-    assert.deepEqual(second.imageInfo, { width: 64, height: 32 });
+    assert.deepEqual([second.imageInfo.width, second.imageInfo.height], [64, 32]);
     assert.equal(second.generation.prompt, '第二版');
     assert.deepEqual(after.edges, before.edges, '连线保持不变');
     const calls = await page.evaluate(() => window.__canvasCalls.generate);
@@ -4757,7 +4800,9 @@ try {
     // Editor commands await their own save, so use a UI edit that goes through the autosave debounce.
     await page.mouse.move(700, 450);
     await page.mouse.wheel(0, -120);
-    assert.equal(await save.getAttribute('data-save-state'), 'unsaved');
+    await page.waitForFunction(
+      () => document.getElementById('save').dataset.saveState === 'unsaved'
+    );
     await page.waitForFunction(
       () => document.getElementById('save').dataset.saveState === 'saving'
     );
@@ -4974,7 +5019,7 @@ try {
   });
 
   await check(
-    'Web 截图：明暗两套（四角柄、多选、选中菜单、生成中、右键菜单、素材规范、工具条）',
+    'Web 截图：明暗两套（四角柄、多选、选中菜单、生成中、右键菜单、单体模式、工具条）',
     async () => {
       const view = await webPage({
         addToChat: true,
@@ -5300,6 +5345,8 @@ try {
     const chooser = page.waitForEvent('filechooser');
     await page.mouse.click(400, 600, { button: 'right' });
     await menu.getByRole('button', { name: '上传视频' }).click();
+    assert.equal(await (await chooser).element().getAttribute('id'), 'video-file');
+    await returnBeforeFileChange(page);
     const bytes = await page.evaluate(() => window.__canvasVideoBytes());
     await (
       await chooser
@@ -5307,6 +5354,12 @@ try {
     await page.waitForFunction(() =>
       window.__canvasEditor.current().nodes.some((node) => node.type === 'video-source')
     );
+    const imported = (await current()).nodes.find((node) => node.type === 'video-source');
+    assert.equal(imported.title, 'clip');
+    assert.ok(imported.assetPath);
+    const boardBox = await page.locator('#board').boundingBox();
+    assert.equal(imported.x, 400 - boardBox.x);
+    assert.equal(imported.y, 600 - boardBox.y);
     assert.deepEqual(errors, []);
     await page.close();
   });
@@ -5663,7 +5716,7 @@ try {
         Math.abs(beforeShift.x - now.x - 50) < 0.5 && Math.abs(now.y - beforeShift.y) < 0.5,
         'Shift+滚轮横向平移'
       );
-      // Pinch is reported as Ctrl+wheel: small deltas zoom a little, around the pointer.
+      // Canvas pinch uses exp(-deltaY * 0.008), preserving the point under the pointer.
       const pivot = { x: 700, y: 450 };
       const board = await page.locator('#board').boundingBox();
       const worldBefore = {
@@ -5675,7 +5728,7 @@ try {
       await page.keyboard.up('Control');
       const zoomed = await view();
       assert.ok(
-        zoomed.scale > now.scale * 1.5 && zoomed.scale < now.scale * 1.8,
+        Math.abs(zoomed.scale / now.scale - Math.exp(0.8)) < 0.001,
         '捏合平滑放大：' + zoomed.scale
       );
       const worldAfter = {
@@ -6063,6 +6116,40 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   });
+  const sampleWheelRerender = async (page, selector, x, y) => {
+    await page.evaluate(
+      ({ selector, x, y }) => {
+        const before = document.querySelector(selector);
+        const oldCard = before.closest('.card');
+        window.__canvasRerenderSample = null;
+        const observer = new MutationObserver(() => {
+          const next = document.querySelector(selector);
+          const nextCard = next?.closest('.card');
+          if (!nextCard || nextCard === oldCard) return;
+          observer.disconnect();
+          window.__canvasRerenderSample = {
+            rerendered: !oldCard.isConnected,
+            same: next === before,
+            alpha: next.getContext('2d').getImageData(x, y, 1, 1).data[3],
+            play: nextCard.querySelector('.animation-controls button')?.disabled,
+          };
+        });
+        observer.observe(document.getElementById('world'), { childList: true });
+        document.getElementById('board').dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaY: -100,
+            clientX: 600,
+            clientY: 400,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      },
+      { selector, x, y }
+    );
+    await page.waitForFunction(() => window.__canvasRerenderSample !== null);
+    return page.evaluate(() => window.__canvasRerenderSample);
+  };
   await check('序列帧卡：重渲染时帧格在同一帧内重绘（缓存已解码图集，不闪白）', async () => {
     const atlas = 'assets/image/canvas/sequence-atlas.png';
     const frame = (index) => ({
@@ -6133,26 +6220,14 @@ try {
       return canvas && canvas.getContext('2d').getImageData(80, 60, 1, 1).data[3] > 0;
     });
     assert.equal(await painted(), true);
-    // The wheel handler re-renders synchronously; the new tiles must already be painted.
-    const sync = await page.evaluate(() => {
-      const board = document.getElementById('board');
-      const before = document.querySelector('.card[data-id="seq-1"] .sequence-result-grid canvas');
-      board.dispatchEvent(
-        new WheelEvent('wheel', {
-          deltaY: -100,
-          clientX: 600,
-          clientY: 400,
-          bubbles: true,
-          cancelable: true,
-        })
-      );
-      const canvas = document.querySelector('.card[data-id="seq-1"] .sequence-result-grid canvas');
-      return {
-        rerendered: canvas !== before,
-        alpha: canvas.getContext('2d').getImageData(80, 60, 1, 1).data[3],
-      };
-    });
-    assert.equal(sync.rerendered, true);
+    const sync = await sampleWheelRerender(
+      page,
+      '.card[data-id="seq-1"] .sequence-result-grid canvas',
+      80,
+      60
+    );
+    assert.equal(sync.rerendered, true, '序列帧卡已重建');
+    assert.equal(sync.same, false, '帧格 canvas 已重新生成');
     assert.ok(sync.alpha > 0, '重渲染后同步已绘制');
     assert.deepEqual(errors, []);
     await page.close();
@@ -6209,27 +6284,12 @@ try {
           const canvas = document.querySelector('.card[data-id="anim-1"] .animation-preview');
           return canvas && canvas.getContext('2d').getImageData(160, 120, 1, 1).data[3] > 0;
         });
-        const sync = await page.evaluate(() => {
-          const board = document.getElementById('board');
-          const before = document.querySelector('.card[data-id="anim-1"] .animation-preview');
-          const card = before.closest('.card');
-          board.dispatchEvent(
-            new WheelEvent('wheel', {
-              deltaY: -100,
-              clientX: 600,
-              clientY: 400,
-              bubbles: true,
-              cancelable: true,
-            })
-          );
-          const canvas = document.querySelector('.card[data-id="anim-1"] .animation-preview');
-          return {
-            rerendered: canvas.closest('.card') !== card,
-            same: canvas === before,
-            alpha: canvas.getContext('2d').getImageData(160, 120, 1, 1).data[3],
-            play: canvas.closest('.card').querySelector('.animation-controls button').disabled,
-          };
-        });
+        const sync = await sampleWheelRerender(
+          page,
+          '.card[data-id="anim-1"] .animation-preview',
+          160,
+          120
+        );
         assert.equal(sync.rerendered, true, '卡片已重建');
         assert.equal(sync.same, true, '复用同一 canvas');
         assert.ok(sync.alpha > 0, '重渲染后同步可见');
@@ -7175,8 +7235,9 @@ try {
       assert.ok(!(await current()).nodes.some((node) => node.mirror?.key === 'animation:walk'));
       await page.evaluate((sheet) => {
         window.__canvasProjectJson['assets/sprites/hero/walk/spritesheet.json'] = sheet;
-        window.dispatchEvent(new Event('online'));
       }, delayedSheet);
+      // A completed group stops polling missing output. The host explicitly refreshes it.
+      await page.evaluate(() => window.__canvasEditor.syncSprites());
       await page.waitForFunction(() =>
         window.__canvasEditor.current().nodes.some((node) => node.mirror?.key === 'animation:walk')
       );
@@ -7233,7 +7294,7 @@ try {
           32,
           'assets/sprites/hero/walk/spritesheet-1.png'
         );
-        window.dispatchEvent(new Event('online'));
+        await window.__canvasEditor.syncSprites();
       });
       await page.waitForFunction(
         (id) =>
