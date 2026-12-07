@@ -2770,6 +2770,17 @@ try {
     'Web 拖入/粘贴本地文件：每个文件一张卡并显示上传中，失败移除占位，空槽原位填充',
     async () => {
       const { page, errors, editor, settle, current, card, blank } = await webPage();
+      // Chrome 74 closes the file picker without dispatching a cancel event.
+      const cancelPicker = (inputId, buttonId) =>
+        page.evaluate(
+          ({ inputId, buttonId }) => {
+            const input = document.getElementById(inputId);
+            input.click = () => {};
+            document.getElementById(buttonId).click();
+            delete input.click;
+          },
+          { inputId, buttonId }
+        );
       // Dispatches dragover + drop (files or an x-asset payload) at a board point.
       const drop = (x, y, payload) =>
         page.evaluate(
@@ -2808,13 +2819,7 @@ try {
           (resolve) => (window.__canvasReleaseImport = resolve)
         );
       });
-      // Chrome 74 closes the file picker without dispatching a cancel event.
-      await page.evaluate(() => {
-        const input = document.getElementById('file');
-        input.click = () => {};
-        document.getElementById('add-image').click();
-        delete input.click;
-      });
+      await cancelPicker('file', 'add-image');
       assert.equal(await drop(500, 400, { files: ['甲.png', '乙.png', '说明.txt'] }), true);
       await page.waitForFunction(
         (count) => window.__canvasEditor.current().nodes.length === count + 2,
@@ -2940,12 +2945,7 @@ try {
         );
       const pasted = (await current()).nodes.length;
       const withMedia = (await current()).nodes.filter((node) => node.assetPath).length;
-      await page.evaluate(() => {
-        const input = document.getElementById('video-file');
-        input.click = () => {};
-        document.getElementById('add-video-source').click();
-        delete input.click;
-      });
+      await cancelPicker('video-file', 'add-video-source');
       await paste(['贴.png'], false);
       await page.waitForFunction(
         (count) =>
@@ -2993,12 +2993,14 @@ try {
       await settle();
       await card(slotId).click({ position: { x: 60, y: 80 } });
       await page.keyboard.press('ControlOrMeta+c');
+      await cancelPicker('file', 'add-image');
       await paste([], true);
       await page.waitForFunction(
         (count) => window.__canvasEditor.current().nodes.length === count,
         pasted + 2
       );
       await settle();
+      await cancelPicker('file', 'add-image');
       // ⌘V with no paste event (some browsers on a non-editable page) still pastes the cards.
       await page.keyboard.press('ControlOrMeta+v');
       await page.waitForFunction(
