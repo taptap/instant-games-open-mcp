@@ -84,7 +84,8 @@ export async function precompilePageParts() {
     // The embedded base64 WASM never resolves files relative to import.meta.url.
     logOverride: { 'empty-import-meta': 'silent' },
   });
-  const read = (name) => readFile(path.join(web, name), 'utf8');
+  const read = async (name) =>
+    (await readFile(path.join(web, name), 'utf8')).replace(/\r\n/g, '\n');
   // Each file runs in its own strict scope, matching how bootstrap.js imports them as modules.
   const scope = (source) => '(function () {\n"use strict";\n' + source + '\n})();\n';
   const sources = [scope(await read('skills/lua-ui-to-json/scripts/ui-json-check.js'))];
@@ -144,8 +145,7 @@ export async function precompilePageParts() {
 export function composePageHtml({ parts, hostScript, themeStyles, themeScript = '' }) {
   if (typeof hostScript !== 'string' || typeof themeStyles !== 'string')
     throw new Error('hostScript and themeStyles are required.');
-  const [beforeStyles, markerStyles, betweenStyles, markerTheme, middle, markerHost, after] =
-    parts;
+  const [beforeStyles, markerStyles, betweenStyles, markerTheme, middle, markerHost, after] = parts;
   if (markerStyles !== THEME_STYLES_MARKER || markerTheme !== THEME_SCRIPT_MARKER)
     throw new Error('UI editor page fragments are corrupted.');
   if (markerHost !== HOST_SCRIPT_MARKER) throw new Error('UI editor host slot is missing.');

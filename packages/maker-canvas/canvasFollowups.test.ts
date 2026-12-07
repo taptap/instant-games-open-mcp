@@ -303,16 +303,18 @@ test('ui split header follows the sprite cluster and keeps the editor out of it'
 
 test('Web canvas syncs existing UI splits even when starting new runs is disabled', async () => {
   const { getCanvasPageHtml } = await import('./src/browser/page.ts');
+  const { canvasFeatureEnabled } = await import('./src/browser/capabilities.ts');
   const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
   const sync = html.match(/function uiSplitSync\(force\) \{[^\n]+/u)?.[0];
   assert.ok(sync);
   assert.match(html, /host\.startUiSplit && !host\.readOnly && !node\.mirror/u);
 
   let syncs = 0;
-  const context = {
+  const context: any = {
     canvasWeb: true,
-    host: { readOnly: false },
-    store: { readUiSplitProgress() {} },
+    canvasFeatureEnabled,
+    host: { readOnly: false, store: { platform: 'web' as const }, features: {} },
+    store: { platform: 'web' as const, readUiSplitProgress() {} },
     uiSplitController: undefined,
     scheduleUiSplitPoll() {},
     flush() {},
@@ -332,9 +334,21 @@ test('Web canvas syncs existing UI splits even when starting new runs is disable
   };
   await runInNewContext(sync + '\nuiSplitSync();', context);
   assert.equal(syncs, 1);
-  context.host.readOnly = true;
+  // Blocked on local platform or when uiSplit feature is explicitly disabled.
+  context.host.store = { platform: 'local' };
   await runInNewContext(sync + '\nuiSplitSync();', context);
   assert.equal(syncs, 1);
+  context.host.store = { platform: 'web' };
+  context.host.features = { uiSplit: false };
+  await runInNewContext(sync + '\nuiSplitSync();', context);
+  assert.equal(syncs, 1);
+  // Re-enabled on Web, then blocked by readOnly.
+  context.host.features = {};
+  await runInNewContext(sync + '\nuiSplitSync();', context);
+  assert.equal(syncs, 2);
+  context.host.readOnly = true;
+  await runInNewContext(sync + '\nuiSplitSync();', context);
+  assert.equal(syncs, 2);
 });
 
 test('host sync requested while hidden resumes both mirrors on visibility', async () => {

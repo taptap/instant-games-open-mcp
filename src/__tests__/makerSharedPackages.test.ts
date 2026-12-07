@@ -423,7 +423,7 @@ describe('shared package build artifacts', () => {
       import { readFileSync } from 'node:fs';
       const { renderSnapshot, SNAPSHOTS } = await import('./scripts/maker-api-surface.mjs');
       const stale = SNAPSHOTS.filter((snapshot) => {
-        return readFileSync(snapshot.output, 'utf8') !== renderSnapshot(snapshot);
+        return readFileSync(snapshot.output, 'utf8').replace(/\\r\\n/g, '\\n') !== renderSnapshot(snapshot);
       }).map((snapshot) => snapshot.output);
       console.log(JSON.stringify(stale));
     `.replace(/\n\s+/g, '\n')
@@ -468,9 +468,14 @@ describe('shared package build artifacts', () => {
         tarballs.set(pkgName, tgzPath);
         const installDir = path.join(sandbox, 'node_modules', ...pkgName.split('/'));
         mkdirSync(installDir, { recursive: true });
-        execFileSync('tar', ['-xzf', tgzPath, '--strip-components=1', '-C', installDir], {
-          stdio: 'pipe',
-        });
+        execFileSync(
+          'tar',
+          ['-xzf', tgzName, '--strip-components=1', '-C', path.posix.join('node_modules', pkgName)],
+          {
+            cwd: sandbox,
+            stdio: 'pipe',
+          }
+        );
       }
 
       expect(tarballs.size).toBe(2);

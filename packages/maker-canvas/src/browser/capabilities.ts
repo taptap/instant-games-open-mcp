@@ -40,18 +40,50 @@ export type CanvasPageFeature =
   | 'cutout'
   | 'connectors'
   | 'spriteGen'
-  | 'imageTools';
+  | 'imageTools'
+  | 'uiSplit';
+
+/**
+ * Single source of truth for each page feature's platform scope.
+ * Omitted `platforms` means both `'local'` and `'web'`.
+ * Features scoped to `['web']` are automatically blocked on `'local'` hosts without
+ * needing ad-hoc `if (canvasWeb)` or per-host boilerplate.
+ */
+export const CANVAS_FEATURE_PLATFORMS: Record<CanvasPageFeature, CanvasPlatformScope> = {
+  templates: {},
+  uiRecognition: {},
+  video: {},
+  sequence: {},
+  model3d: {},
+  uiEditor: {},
+  resourceExport: {},
+  sections: {},
+  imageEditing: {},
+  cutout: {},
+  connectors: {},
+  spriteGen: { platforms: ['web'] },
+  imageTools: { platforms: ['web'] },
+  uiSplit: { platforms: ['web'] },
+};
+
 /**
  * Omitted keeps the current page; false hides an entry. connectors, spriteGen and imageTools are
- * opt-in (true). imageTools (Web appearance only) adds 裁剪 / 旋转 90° / 水平翻转 / 垂直翻转 to image cards.
- * spriteGen (Web appearance only) shows 「生成精灵」 when the host also provides startSpriteGen, and
- * mirrors sprite-gen progress into sprite groups through store.readProjectJson.
+ * opt-in (true). Web-only entries declared in CANVAS_FEATURE_PLATFORMS (`spriteGen`, `imageTools`,
+ * `uiSplit`) are automatically disabled when `host.platform` / `host.store.platform` is `'local'`.
  */
 export type CanvasPageFeatures = Partial<Record<CanvasPageFeature, boolean>>;
 export function canvasFeatureEnabled(
-  host: { features?: CanvasPageFeatures },
+  host: {
+    platform?: CanvasPlatform;
+    store?: { platform?: CanvasPlatform };
+    features?: CanvasPageFeatures;
+  },
   feature: CanvasPageFeature
 ): boolean {
+  const platform = host.platform ?? host.store?.platform;
+  const scope = CANVAS_FEATURE_PLATFORMS[feature];
+  if (scope?.platforms && platform !== undefined && !canvasSupportsPlatform(scope, platform))
+    return false;
   const value = host.features?.[feature];
   // Cutout used to ride on imageEditing; hosts that never set it keep that coupling.
   if (feature === 'cutout' && value === undefined)

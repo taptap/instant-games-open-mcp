@@ -3,7 +3,11 @@ import { createCanvasReferenceImages } from './referenceImages.js';
 import { canvasMediaSources, refreshCanvasMedia } from './mediaVersions.js';
 import { createCanvasUiSplitController } from './uiSplit.js';
 import { createCanvasPollReads } from './pollReads.js';
-import { canvasCapabilityReason, canvasFeatureEnabled } from './capabilities.js';
+import {
+  CANVAS_FEATURE_PLATFORMS,
+  canvasCapabilityReason,
+  canvasFeatureEnabled,
+} from './capabilities.js';
 import { canvasSupportsPlatform, validateCanvasPlatforms } from '../contracts/platform.js';
 import { installCanvasPolyfills } from './polyfills.js';
 import { nextCanvasExportCode } from './exportNaming.js';
@@ -2545,6 +2549,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     validateCanvasPlatforms.toString(),
     canvasSupportsPlatform.toString(),
     canvasCapabilityReason.toString(),
+    'const CANVAS_FEATURE_PLATFORMS = ' + JSON.stringify(CANVAS_FEATURE_PLATFORMS) + ';',
     canvasFeatureEnabled.toString(),
     integration.hostScript,
     'const IMAGE_FEATURES = ' + JSON.stringify(IMAGE_FEATURES) + ';',
@@ -4926,7 +4931,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     "      if (panelOpen) { const panel = document.createElement('div');",
-    "      const composerKey = panelOpen ? canvasComposerKey(documentState, node, [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(node.id), restricted, adjusting, generationUi.composerViewKey()]) : '';\n      if (panelOpen && previousComposer && (previousComposer.dataset.composerKey === composerKey || (composerFocus && composerComposing))) { if (previousComposer.dataset.composerKey !== composerKey) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey;"
+    "      const composerExtras = function (target) { return [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(target.id), restricted, adjusting, generationUi.composerViewKey()]; };\n      const composerKey = panelOpen ? canvasComposerKey(documentState, node, composerExtras(node)) : '';\n      if (panelOpen && previousComposer && (previousComposer.dataset.composerKey === composerKey || (composerFocus && composerComposing))) { if (previousComposer.dataset.composerKey !== composerKey) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey; panel.addEventListener('change', function (event) { if (!event.target || !event.target.matches || !event.target.matches('select.generation-mode') || !documentState) return; const live = documentState.nodes.find(function (item) { return item.id === node.id; }); if (live) panel.dataset.composerKey = canvasComposerKey(documentState, live, composerExtras(live)); });"
   );
   page = replaceCanvasPageText(
     page,
@@ -5069,7 +5074,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    return entries;',
       '  }',
       '  function renderUiSplit() { if (documentState) documentState.nodes.forEach(function (node) { if (node.mirror && node.mirror.source === "ui-split" && node.assetPath) media[node.assetPath] = store.mediaUrl(node.assetPath); }); render(); }',
-      '  function uiSplitSync(force) { if (!canvasWeb || host.readOnly || !store.readUiSplitProgress) return Promise.resolve(); if (!uiSplitController) uiSplitController = createCanvasUiSplitController({ current: function () { return documentState; }, blocked: function () { return Boolean(drag || canvasOpening); }, paused: function () { return !canvasPollVisible(); }, store: store, host: host, save: flush, changed: markDirty, render: renderUiSplit, remember: remember, createId: function () { return crypto.randomUUID(); }, error: setError }); return (force ? uiSplitController.refresh() : uiSplitController.sync(undefined, true)).catch(function (error) { setError(error.message); }).finally(scheduleUiSplitPoll); }',
+      '  function uiSplitSync(force) { if (!canvasWeb || !canvasFeatureEnabled(host, "uiSplit") || host.readOnly || !store.readUiSplitProgress) return Promise.resolve(); if (!uiSplitController) uiSplitController = createCanvasUiSplitController({ current: function () { return documentState; }, blocked: function () { return Boolean(drag || canvasOpening); }, paused: function () { return !canvasPollVisible(); }, store: store, host: host, save: flush, changed: markDirty, render: renderUiSplit, remember: remember, createId: function () { return crypto.randomUUID(); }, error: setError }); return (force ? uiSplitController.refresh() : uiSplitController.sync(undefined, true)).catch(function (error) { setError(error.message); }).finally(scheduleUiSplitPoll); }',
       '  function stopUiSplitPoll() { clearTimeout(uiSplitTimer); uiSplitTimer = 0; }',
       '  function scheduleUiSplitPoll() {',
       '    stopUiSplitPoll();',
@@ -5103,7 +5108,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     "        if (canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && host.startSpriteGen && !node.mirror) { const sprite = actionButton('生成精灵', function () { openSpriteGen(node); }); canvasWebIconAction(sprite, 'sprite'); }",
-    "        if (canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && host.startSpriteGen && !node.mirror) { const sprite = actionButton('生成精灵', function () { openSpriteGen(node); }); canvasWebIconAction(sprite, 'sprite'); }\n        if (canvasWeb && !host.readOnly && canvasFeatureEnabled(host, 'model3d')) { const model = actionButton('3D模型生成', function () { createModelFlow(node); }, false, canvasCapabilityReason(store, 'model')); canvasWebIconAction(model, 'model'); }\n        if (canvasWeb && host.startUiSplit && !host.readOnly && !node.mirror) actionButton('UI 切分', function () { openUiSplit(node); });"
+    "        if (canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && host.startSpriteGen && !node.mirror) { const sprite = actionButton('生成精灵', function () { openSpriteGen(node); }); canvasWebIconAction(sprite, 'sprite'); }\n        if (canvasWeb && !host.readOnly && canvasFeatureEnabled(host, 'model3d')) { const model = actionButton('3D模型生成', function () { createModelFlow(node); }, false, canvasCapabilityReason(store, 'model')); canvasWebIconAction(model, 'model'); }\n        if (canvasWeb && canvasFeatureEnabled(host, 'uiSplit') && host.startUiSplit && !host.readOnly && !node.mirror) actionButton('UI 切分', function () { openUiSplit(node); });"
   );
   page = replaceCanvasPageText(
     page,

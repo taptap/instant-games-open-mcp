@@ -119,21 +119,22 @@ available/reason。平台适用性、服务是否接通与浏览器 API 支持�
 `host.features`（`CanvasPageFeatures`）只控制页面入口显示，不过滤自动化命令；
 开放 `execute` 的宿主须自行做动作白名单。以下是入口说明，默认值以[功能开关类型](../src/browser/capabilities.ts)为准：
 
-| 键             | 设为 false 时隐藏                                                                    |
-| -------------- | ------------------------------------------------------------------------------------ |
-| templates      | 添加模板、模板右键菜单（保存/替换模板、分组重命名）；015 等流程入口                  |
-| uiRecognition  | 导入 UI 设计稿、识别 UI / 查看标注                                                   |
-| video          | 导入视频、视频输入卡、视频历史、右键新建视频卡、视频生成、拖线建视频卡               |
-| sequence       | 拆序列帧                                                                             |
-| model3d        | 模型卡片上的预览与操作（创建入口本就只在模板/CLI）                                   |
-| uiEditor       | 导出后「组装游戏 UI」交接                                                            |
-| resourceExport | 分组/资源包的导出与汇总资源；图片 PNG/JPG 下载保留                                   |
-| sections       | 新建分区                                                                             |
-| imageEditing   | 快速编辑、扩展画面、去纯色背景、本地编辑                                             |
-| cutout         | 选中菜单「去纯色背景」（Web 为一键「抠图」+「调整抠图」）；未声明时跟随 imageEditing |
-| connectors     | 默认关闭；设为 true 才显示图片左右连接点并允许选中连线删除                           |
-| spriteGen      | 默认关闭；设为 true（仅 Web 外观）且宿主提供 `startSpriteGen` 才显示「生成精灵」     |
-| imageTools     | Web 外观的裁剪、旋转与翻转；默认关闭                                                 |
+| 键             | 设为 false 时隐藏                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| templates      | 添加模板、模板右键菜单（保存/替换模板、分组重命名）；015 等流程入口                                                            |
+| uiRecognition  | 导入 UI 设计稿、识别 UI / 查看标注                                                                                             |
+| video          | 导入视频、视频输入卡、视频历史、右键新建视频卡、视频生成、拖线建视频卡                                                         |
+| sequence       | 拆序列帧                                                                                                                       |
+| model3d        | 模型卡片上的预览与操作（创建入口本就只在模板/CLI）                                                                             |
+| uiEditor       | 导出后「组装游戏 UI」交接                                                                                                      |
+| resourceExport | 分组/资源包的导出与汇总资源；图片 PNG/JPG 下载保留                                                                             |
+| sections       | 新建分区                                                                                                                       |
+| imageEditing   | 快速编辑、扩展画面、去纯色背景、本地编辑                                                                                       |
+| cutout         | 选中菜单「去纯色背景」（Web 为一键「抠图」+「调整抠图」）；未声明时跟随 imageEditing                                           |
+| connectors     | 默认关闭；设为 true 才显示图片左右连接点并允许选中连线删除                                                                     |
+| spriteGen      | 默认关闭；`CANVAS_FEATURE_PLATFORMS` 声明为 Web 专属（本地自动屏蔽），设为 true 且宿主提供 `startSpriteGen` 才显示「生成精灵」 |
+| imageTools     | 默认关闭；`CANVAS_FEATURE_PLATFORMS` 声明为 Web 专属（本地自动屏蔽），控制裁剪、旋转与翻转                                     |
+| uiSplit        | `CANVAS_FEATURE_PLATFORMS` 声明为 Web 专属（本地自动屏蔽），控制「UI 切分」、切图 ZIP 下载及切分结果打开编辑器入口             |
 
 开关按当前接入能力配置；关闭某功能是接入状态，不是后续开发的永久限制。
 `uiEditor` 只控制导出后的组装交接，不会自动引入独立 UI 编辑器。

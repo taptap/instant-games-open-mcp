@@ -66,13 +66,14 @@ function resolveDeclarationTarget(fromFile, specifier) {
  * 从声明文件里提取公开导出符号（含 `export type { ... }` 与相对 `export *` 重导出）。
  */
 export function collectExports(source, filePath = null, visited = new Set()) {
+  const normalized = source.replace(/\r\n/g, '\n');
   const names = new Set();
   if (filePath) {
     const resolved = path.resolve(filePath);
     if (visited.has(resolved)) return [];
     visited.add(resolved);
   }
-  for (const match of source.matchAll(/^export(?:\s+type)?\s*\{([^}]*)\}/gm)) {
+  for (const match of normalized.matchAll(/^export(?:\s+type)?\s*\{([^}]*)\}/gm)) {
     for (const raw of match[1].split(',')) {
       const cleaned = raw.trim().replace(/^type\s+/, '');
       const name = cleaned
@@ -82,7 +83,7 @@ export function collectExports(source, filePath = null, visited = new Set()) {
       if (name) names.add(name);
     }
   }
-  for (const line of source.split('\n')) {
+  for (const line of normalized.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed.startsWith('export')) continue;
     const match = EXPORT_PATTERN.exec(trimmed);
@@ -134,7 +135,7 @@ export function verifySnapshots({ snapshots = SNAPSHOTS, rootDir = root } = {}) 
     const target = path.resolve(rootDir, snapshot.output);
     let actual;
     try {
-      actual = readFileSync(target, 'utf8');
+      actual = readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
     } catch {
       failures.push(snapshot.output + '：快照文件不存在');
       continue;

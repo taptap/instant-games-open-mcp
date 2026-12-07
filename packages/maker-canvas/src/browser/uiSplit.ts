@@ -1,3 +1,4 @@
+import { canvasFeatureEnabled } from './capabilities.js';
 import { createCanvasPollReads } from './pollReads.js';
 
 /** Conversation-owned UI slicing; the editor only mirrors the published manifest. */
@@ -562,6 +563,11 @@ export function createCanvasUiSplitController(options: {
     if (layoutSaveFailed)
       throw new Error('Could not save the layout. Save the canvas and try again.');
   }
+  const uiSplitEnabled = () =>
+    canvasFeatureEnabled(
+      { platform: options.store?.platform, features: options.host?.features },
+      'uiSplit'
+    );
   const tidyBusy = new Set<string>();
   const editorBusy = new Set<string>();
   const downloadBusy = new Set<string>();
@@ -571,7 +577,9 @@ export function createCanvasUiSplitController(options: {
     return {
       tidy: { disabled: tidyBusy.has(node.id) },
       editor:
-        options.host.openUiSplitEditor && done ? { disabled: editorBusy.has(node.id) } : undefined,
+        uiSplitEnabled() && options.host.openUiSplitEditor && done
+          ? { disabled: editorBusy.has(node.id) }
+          : undefined,
     };
   }
   function tidy(id: string) {
@@ -595,6 +603,7 @@ export function createCanvasUiSplitController(options: {
     const group = doc?.nodes.find((item: any) => item.id === id && item.uiSplit);
     if (
       !group ||
+      !uiSplitEnabled() ||
       group.uiSplit.phase !== labels.done ||
       !options.host.openUiSplitEditor ||
       editorBusy.has(id)
@@ -663,8 +672,9 @@ export function createCanvasUiSplitController(options: {
         if (typeof paintIcon === 'function') paintIcon(open, 'openChat');
       }
       const done = group.uiSplit.phase === labels.done;
-      const showEditor = Boolean(options.host.openUiSplitEditor) && done;
-      const showDownload = Boolean(options.host.downloadUiSplit) && done;
+      const allowUiSplit = uiSplitEnabled();
+      const showEditor = allowUiSplit && Boolean(options.host.openUiSplitEditor) && done;
+      const showDownload = allowUiSplit && Boolean(options.host.downloadUiSplit) && done;
       if (!showEditor && !showDownload) continue;
       const bar = document.createElement('div');
       bar.className = 'group-queue ui-split-actions';

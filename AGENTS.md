@@ -64,7 +64,9 @@ Maker bundle 入口是 `src/maker/index.ts`；主包与 legacy 服务器入口�
 - 业务模块之间不要直接互相依赖；需要共享逻辑时下沉到合适的 `src/shared/` 或包内 core。
 - Maker 业务保持在 `src/maker/`，不要把 Maker 专属策略写入通用 `src/mcp-proxy/`。
 - `packages/maker-canvas/` 与 `packages/maker-ui-editor/` 是双端共享包：只允许它们依赖更
-  底层的共享源码，不要反向 import `src/maker/`。
+  底层的共享源码，不要反向 import `src/maker/`；改动这两个目录时先遵循各自的
+  [maker-canvas/AGENTS.md](packages/maker-canvas/AGENTS.md) 与
+  [maker-ui-editor/AGENTS.md](packages/maker-ui-editor/AGENTS.md)。
 - 新增 MCP tool/resource 时沿用现有 `ToolRegistration`、`ResourceRegistration` 和模块
   自动注册机制，先参考同目录实现，不要在 `legacy/open-api-mcp/server.ts` 或
   `src/maker/index.ts` 重复编排业务逻辑。

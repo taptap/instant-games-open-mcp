@@ -579,7 +579,10 @@ await check('Chrome 74：内联脚本与浏览器产物可按 ES2019 解析', as
 const playwrightPath =
   process.env.PLAYWRIGHT_MODULE ||
   path.join(
-    execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim(),
+    execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['root', '-g'], {
+      encoding: 'utf8',
+      shell: process.platform === 'win32',
+    }).trim(),
     'playwright/index.mjs'
   );
 const playwright = await import(
