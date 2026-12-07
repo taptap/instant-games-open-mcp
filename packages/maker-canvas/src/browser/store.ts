@@ -225,7 +225,7 @@ export interface CanvasDocumentStore {
   // Local-only project UI delivery & workspace helpers (@platform local)
   // ---------------------------------------------------------------------------
 
-  /** @platform local */
+  /** @platform local Import an audio asset and read its waveform. */
   importAudio?(
     canvasId: string,
     file: Blob,
@@ -238,7 +238,7 @@ export interface CanvasDocumentStore {
     peaks?: number[];
     segments?: CanvasAudioSegment[];
   }>;
-  /** @platform local */
+  /** @platform local Run a workbench audio action. */
   audioAction?<T = unknown>(
     canvasId: string,
     action: string,
