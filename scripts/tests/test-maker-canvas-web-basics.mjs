@@ -2808,6 +2808,13 @@ try {
           (resolve) => (window.__canvasReleaseImport = resolve)
         );
       });
+      // Chrome 74 closes the file picker without dispatching a cancel event.
+      await page.evaluate(() => {
+        const input = document.getElementById('file');
+        input.click = () => {};
+        document.getElementById('add-image').click();
+        delete input.click;
+      });
       assert.equal(await drop(500, 400, { files: ['甲.png', '乙.png', '说明.txt'] }), true);
       await page.waitForFunction(
         (count) => window.__canvasEditor.current().nodes.length === count + 2,
@@ -2933,6 +2940,12 @@ try {
         );
       const pasted = (await current()).nodes.length;
       const withMedia = (await current()).nodes.filter((node) => node.assetPath).length;
+      await page.evaluate(() => {
+        const input = document.getElementById('video-file');
+        input.click = () => {};
+        document.getElementById('add-video-source').click();
+        delete input.click;
+      });
       await paste(['贴.png'], false);
       await page.waitForFunction(
         (count) =>

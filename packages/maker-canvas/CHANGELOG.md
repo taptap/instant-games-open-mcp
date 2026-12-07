@@ -4,6 +4,10 @@
 
 0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.canvas.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
+## 0.2.2
+
+- 修复旧版 Chromium 取消文件选择后，画布无法拖入或粘贴素材的问题。
+
 ## 0.2.1
 
 - 修复 Release 内联 three 客户端时替换字符串被误解析导致的 3D 预览脚本语法错误。
