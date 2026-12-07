@@ -34,7 +34,9 @@ test('local Skill routes to bounded task references without preloading the full 
 
 test('shared intent table is contiguous and WorkBuddy describes the same local entry points', () => {
   const source = path.resolve(__dirname, '../..');
-  const shared = fs.readFileSync(path.join(source, 'skills/taptap-maker-local/SKILL.md'), 'utf8');
+  const shared = fs
+    .readFileSync(path.join(source, 'skills/taptap-maker-local/SKILL.md'), 'utf8')
+    .replace(/\r\n/g, '\n');
   const table = shared.split('## Main Intent Table\n')[1].split('\n## ')[0].trim();
   expect(table.split('\n').every((line) => line.startsWith('|'))).toBe(true);
   expect(table).toContain('generic code validation');
