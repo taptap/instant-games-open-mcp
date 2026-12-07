@@ -22,7 +22,7 @@
 
 ## 版本与发布
 
-`resolve-*` 解析版本号，`update-maker-plugin-version.js` 与
+`resolve-*` 解析版本号与发布源提交（如 `resolve-maker-source-ref.js`），`update-maker-plugin-version.js` 与
 `update-maker-version-policy.cjs` 回写版本策略，`release-scope.cjs` 与
 `check-release-scope.cjs` 判定改动归属，`generate-main-release-notes.cjs` 与
 `semantic-release-main-analyzer.cjs` 生成主包发布说明。规则见 `docs/CI_CD.md`。

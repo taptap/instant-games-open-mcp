@@ -81,33 +81,31 @@ function runResolver(env: Record<string, string | undefined>) {
 }
 
 describe('Maker publish version policy', () => {
-  it('rejects auto-last-number from short-lived fix branches', () => {
-    const fakeBin = createFakeNpm('0.0.5');
+  it('allows auto-last-number beta publishing from dev feature branches', () => {
+    const fakeBin = createFakeNpm('0.0.42', ['0.0.42']);
     const result = runResolver({
       PATH: fakeBin,
       MAKER_VERSION_MODE: 'auto-last-number',
       MAKER_NPM_TAG: 'beta',
-      GITHUB_REF_NAME: 'fix/maker-release',
+      GITHUB_REF_NAME: 'dev/0.0.43-beta',
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(
-      'auto-last-number mode is only allowed from main, beta, develop'
-    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Resolved @taptap/maker version: 0.0.43-beta.1');
   });
 
-  it('rejects manual publish from short-lived fix branches', () => {
-    const fakeBin = createFakeNpm('0.0.5');
+  it('allows manual publish from custom branches when version matches dist-tag', () => {
+    const fakeBin = createFakeNpm('0.0.5-beta.1', ['0.0.5-beta.1']);
     const result = runResolver({
       PATH: fakeBin,
       MAKER_VERSION_MODE: 'manual',
-      MAKER_MANUAL_VERSION: '0.0.6',
+      MAKER_MANUAL_VERSION: '0.0.6-beta.1',
       MAKER_NPM_TAG: 'beta',
-      GITHUB_REF_NAME: 'fix/maker-release',
+      GITHUB_REF_NAME: 'dev/0.0.6-beta',
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('@taptap/maker can only be published from main or beta');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Resolved @taptap/maker version: 0.0.6-beta.1');
   });
 
   it('resolves beta auto-last-number to the next prerelease after the highest stable version', () => {
@@ -162,17 +160,17 @@ describe('Maker publish version policy', () => {
     expect(result.stdout).toContain('Resolved @taptap/maker version: 0.0.31-beta.1');
   });
 
-  it('rejects stable publishing from develop', () => {
+  it('allows stable auto publishing from any selected branch', () => {
     const fakeBin = createFakeNpm('0.0.30', ['0.0.30']);
     const result = runResolver({
       PATH: fakeBin,
       MAKER_VERSION_MODE: 'auto-last-number',
       MAKER_NPM_TAG: 'latest',
-      GITHUB_REF_NAME: 'develop',
+      GITHUB_REF_NAME: 'dev/0.0.31-beta',
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('develop can only publish prerelease tags');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Resolved @taptap/maker version: 0.0.31');
   });
 
   it('publishes the stable version after beta prereleases without skipping the patch', () => {
