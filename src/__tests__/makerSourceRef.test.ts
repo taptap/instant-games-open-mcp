@@ -165,6 +165,44 @@ describe('Maker publish source ref resolution', () => {
     expect(outputs.demo_resources_changed).toBe('true');
   });
 
+  it('resolves latest-beta-tag mode without any text input', () => {
+    const { result, outputs } = runSourceResolver(fixture.dir, {
+      MAKER_BUILD_SOURCE: 'latest-beta-tag',
+      MAKER_LATEST_BETA_VERSION: '0.0.43-beta.2',
+      GITHUB_REF_NAME: 'main',
+    });
+
+    expect(result.status).toBe(0);
+    expect(outputs.target_sha).toBe(fixture.initialSha);
+    expect(outputs.source_label).toBe('tag:maker-v0.0.43-beta.2');
+    expect(outputs.source_tag_version).toBe('0.0.43-beta.2');
+    expect(outputs.main_relation).toBe('on_main_behind:1');
+    expect(outputs.demo_resources_changed).toBe('false');
+  });
+
+  it('recognizes a GitHub-selected tag when running in current-branch mode', () => {
+    git(['checkout', 'maker-v0.0.43-beta.2'], fixture.dir);
+    const { result, outputs } = runSourceResolver(fixture.dir, {
+      MAKER_BUILD_SOURCE: 'current-branch',
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: 'maker-v0.0.43-beta.2',
+    });
+
+    expect(result.status).toBe(0);
+    expect(outputs.target_sha).toBe(fixture.initialSha);
+    expect(outputs.source_label).toBe('tag:maker-v0.0.43-beta.2');
+    expect(outputs.source_tag_version).toBe('0.0.43-beta.2');
+  });
+
+  it('rejects unsupported build source values', () => {
+    const { result } = runSourceResolver(fixture.dir, {
+      MAKER_BUILD_SOURCE: 'invalid-source',
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Unsupported build source');
+  });
+
   it('resolves short commit SHAs', () => {
     const { result, outputs } = runSourceResolver(fixture.dir, {
       MAKER_SOURCE_REF: fixture.initialSha.slice(0, 7),

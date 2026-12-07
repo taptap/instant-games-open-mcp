@@ -297,11 +297,15 @@ describe('release PR required workflow guards', () => {
 
   it('creates a reviewable Maker version policy PR after Maker package publish', () => {
     const workflow = readWorkflow('publish-maker.yml');
+    const parsed = parse(workflow);
+    const dispatchInputs = parsed.on.workflow_dispatch.inputs as Record<string, { type: string }>;
 
+    expect(Object.values(dispatchInputs).every((input) => input.type !== 'string')).toBe(true);
     expect(workflow).toContain('contents: write');
     expect(workflow).toContain('pull-requests: write');
     expect(workflow).toContain('group: publish-maker-package');
-    expect(workflow).toContain('source_ref:');
+    expect(workflow).toContain('latest-beta-tag');
+    expect(workflow).toContain('bump:');
     expect(workflow).toContain('dry_run:');
     expect(workflow).toContain('node scripts/resolve-maker-source-ref.js');
     expect(workflow).toContain('ref: ${{ needs.resolve-version.outputs.target_sha }}');

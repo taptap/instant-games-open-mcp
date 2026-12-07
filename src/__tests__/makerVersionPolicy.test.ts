@@ -359,6 +359,56 @@ describe('Maker publish version policy', () => {
     expect(result.stderr).toContain('Manual alpha publish requires alpha prerelease version');
   });
 
+  it('supports minor and major auto bumps for both stable and beta channels', () => {
+    const minorStable = runResolver({
+      PATH: createFakeNpm('0.0.42', ['0.0.42']),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_VERSION_BUMP: 'minor',
+      MAKER_NPM_TAG: 'latest',
+      GITHUB_REF_NAME: 'main',
+    });
+    expect(minorStable.status).toBe(0);
+    expect(minorStable.stdout).toContain('Resolved @taptap/maker version: 0.1.0');
+    expect(minorStable.stdout).toContain('Major/minor changed: true');
+
+    const minorBeta = runResolver({
+      PATH: createFakeNpm('0.0.43-beta.2', ['0.0.42', '0.0.43-beta.2']),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_VERSION_BUMP: 'minor',
+      MAKER_NPM_TAG: 'beta',
+      GITHUB_REF_NAME: 'dev/0.1.0-beta',
+    });
+    expect(minorBeta.status).toBe(0);
+    expect(minorBeta.stdout).toContain('Resolved @taptap/maker version: 0.1.0-beta.1');
+    expect(minorBeta.stdout).toContain('Major/minor changed: true');
+
+    const majorStable = runResolver({
+      PATH: createFakeNpm('0.1.5', ['0.1.5']),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_VERSION_BUMP: 'major',
+      MAKER_NPM_TAG: 'latest',
+      GITHUB_REF_NAME: 'main',
+    });
+    expect(majorStable.status).toBe(0);
+    expect(majorStable.stdout).toContain('Resolved @taptap/maker version: 1.0.0');
+    expect(majorStable.stdout).toContain('Major/minor changed: true');
+  });
+
+  it('promotes a minor beta tag to its matching stable core version automatically', () => {
+    const result = runResolver({
+      PATH: createFakeNpm('0.0.42', ['0.0.42', '0.1.0-beta.1', '0.1.0-beta.2']),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_VERSION_BUMP: 'patch',
+      MAKER_NPM_TAG: 'latest',
+      MAKER_SOURCE_TAG_VERSION: '0.1.0-beta.2',
+      GITHUB_REF_NAME: 'main',
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Resolved @taptap/maker version: 0.1.0');
+    expect(result.stdout).toContain('Major/minor changed: true');
+  });
+
   it('rejects manual latest publishes with prerelease versions before npm publish', () => {
     const fakeBin = createFakeNpm('0.0.5');
     const result = runResolver({

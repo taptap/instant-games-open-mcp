@@ -4,10 +4,9 @@
  * Resolve the target Git commit for Publish Maker Package.
  *
  * Supports:
- * - empty source_ref: current checked-out HEAD (triggering branch HEAD)
- * - Maker tag or version shorthand: e.g. maker-v0.0.43-beta.2 or 0.0.43-beta.2
- * - branch name: e.g. dev/0.0.43-beta or main
- * - full or short commit SHA
+ * - MAKER_BUILD_SOURCE=current-branch (default): current checked-out HEAD (branch or tag selected in GitHub UI)
+ * - MAKER_BUILD_SOURCE=latest-beta-tag: online @taptap/maker@beta dist-tag -> maker-v<version> tag
+ * - Optional MAKER_SOURCE_REF (CLI/script compatibility): explicit tag, version shorthand, branch, or commit SHA
  *
  * Also computes:
  * - relationship against origin/main (for clear summary notices)
@@ -18,6 +17,8 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+const PACKAGE_NAME = '@taptap/maker';
+const NPM_VIEW_TIMEOUT_MS = 30 * 1000;
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const MAKER_TAG_PATTERN = /^maker-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/;
 
@@ -38,6 +39,18 @@ function git(args, cwd) {
 function tryGit(args, cwd) {
   try {
     return git(args, cwd);
+  } catch {
+    return '';
+  }
+}
+
+function readOnlineBetaVersion() {
+  try {
+    return execFileSync('npm', ['view', PACKAGE_NAME, 'dist-tags.beta'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: NPM_VIEW_TIMEOUT_MS,
+    }).trim();
   } catch {
     return '';
   }
@@ -185,11 +198,29 @@ function detectDemoResourcesChanged(targetSha, forceVerify, cwd) {
 
 export function resolveMakerSourceRef(options = {}) {
   const cwd = options.cwd || process.cwd();
-  const rawSourceRef = validateSourceRefInput((options.sourceRef || '').trim());
+  const buildSource = (options.buildSource || 'current-branch').trim();
   const branchName = (options.branchName || '').trim();
+  const refType = (options.refType || '').trim();
   const mainRef = (options.mainRef || 'origin/main').trim();
   const targetVersion = (options.targetVersion || '').trim();
   const forceDemoVerify = Boolean(options.forceDemoVerify);
+
+  if (!['current-branch', 'latest-beta-tag'].includes(buildSource)) {
+    throw new Error(
+      `Unsupported build source: "${buildSource}". Expected "current-branch" or "latest-beta-tag".`
+    );
+  }
+
+  let rawSourceRef = validateSourceRefInput((options.sourceRef || '').trim());
+  if (!rawSourceRef && buildSource === 'latest-beta-tag') {
+    const latestBeta = (options.latestBetaVersion || '').trim() || readOnlineBetaVersion();
+    if (!latestBeta) {
+      throw new Error(
+        `Cannot resolve latest-beta-tag: ${PACKAGE_NAME} has no online beta dist-tag.`
+      );
+    }
+    rawSourceRef = validateSourceRefInput(latestBeta);
+  }
 
   let resolved;
   if (!rawSourceRef) {
@@ -197,10 +228,11 @@ export function resolveMakerSourceRef(options = {}) {
     if (!headSha) {
       throw new Error('Unable to resolve current HEAD commit.');
     }
+    const isTagRef = refType === 'tag' || MAKER_TAG_PATTERN.test(branchName);
     resolved = {
       sha: headSha,
-      label: branchName ? `branch:${branchName}` : 'HEAD',
-      tagName: '',
+      label: branchName ? `${isTagRef ? 'tag' : 'branch'}:${branchName}` : 'HEAD',
+      tagName: isTagRef ? branchName : '',
     };
   } else {
     resolved = resolveCandidate(rawSourceRef, cwd);
@@ -255,8 +287,11 @@ function writeOutput(name, value) {
 
 function main() {
   const result = resolveMakerSourceRef({
+    buildSource: process.env.MAKER_BUILD_SOURCE || 'current-branch',
     sourceRef: process.env.MAKER_SOURCE_REF || '',
+    latestBetaVersion: process.env.MAKER_LATEST_BETA_VERSION || '',
     branchName: process.env.GITHUB_REF_NAME || '',
+    refType: process.env.GITHUB_REF_TYPE || '',
     mainRef: process.env.MAKER_MAIN_REF || 'origin/main',
     targetVersion: process.env.MAKER_TARGET_VERSION || '',
     forceDemoVerify: process.env.MAKER_FORCE_DEMO_VERIFY === 'true',

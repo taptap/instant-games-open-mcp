@@ -385,13 +385,14 @@ npx commitlint --from HEAD~1 --to HEAD
 
 - 不走旧包的 semantic-release。
 - 主包和 Maker 包都必须手动发版；workflow 配置了 `concurrency` 防止多人并发发版撞版本号。
-- 不限制触发分支：可直接从 `dev/<版本号>`、`develop`、`main` 等任意分支触发，也可在 `source_ref` 中指定 `maker-v*` tag、版本号简写（如 `0.0.43-beta.2`）、分支名或 commit SHA（例如从已验证的 beta tag 直接构建并发布 `latest` 正式版，不受 `main` 后续新提交影响）。
-- `source_ref` 留空时默认构建当前触发分支的最新提交。
+- 不限制触发分支且全程无文本输入框：可直接从 `dev/<版本号>`、`develop`、`main` 或顶部 `Tags` 中任意 `maker-v*` tag 触发；发正式版时把 `Build source` 选为 `latest-beta-tag` 即可自动锁定线上最新 beta 对应的 Git tag 源码，不受 `main` 后续新提交影响。
+- `Build source` 默认 `current-branch`（构建顶部选中的分支或 Tag 最新提交）。
+- `Version bump` 提供 `patch`（默认）/ `minor` / `major` 选择，无需手输版本号；从 `latest-beta-tag` 转 `latest` 时会自动对齐该 beta 的核心版本号。
 - `dry_run=true` 可只做完整校验、打包和 CLI 验证，不写 npm / tag / Release / PR。
 - `tag=latest` 自动递增稳定 patch，例如 `0.0.42` → `0.0.43`。
 - `tag=beta`、`tag=alpha` 和 `tag=next` 自动发布 prerelease，例如最高稳定版本为
   `0.0.42` 时发布 `0.0.43-beta.1`，后续同一条线发布 `0.0.43-beta.2`。
-- 如果目标提交尚未合入 `main`、或来源 beta tag 核心版本号与目标版本不一致、或手动修改了 major/minor，CI 会在 Actions Summary 显眼提示人工核对。
+- 如果目标提交尚未合入 `main`、或来源 beta tag 核心版本号与目标版本不一致、或发生 major/minor 变化，CI 会在 Actions Summary 显眼提示人工核对。
 - 发布 job 在实际 `npm publish` 前会再次检查目标版本是否仍未发布。
 
 ### 5.5 主包与 Maker 包发布隔离
@@ -407,16 +408,15 @@ npx commitlint --from HEAD~1 --to HEAD
 - PR 可以同时整理 root `README.md` 中的 Maker 对外使用说明；这不会自动触发主包发布。
 - 发布边界由手动 workflow 控制：主包只能从 `main` 运行
   `.github/workflows/release.yml`；Maker 包可从任意分支运行
-  `.github/workflows/publish-maker.yml`，也支持通过 `source_ref` 指定精确 tag/提交发布。
+  `.github/workflows/publish-maker.yml`，并可通过 `Build source = latest-beta-tag` 或顶部选择 `Tags` 直接基于已测 beta tag 发布。
 - `package.json`、`.releaserc.cjs` 和 release workflow 等共享发布配置仍建议单独 PR，
   但该限制作为团队流程要求，不再由 PR Check 自动拦截。
 
-Maker 包版本号使用 semver。`auto-last-number` 的 `tag=latest` 发布稳定三段版本；`tag=beta`、`tag=alpha` 和
-`tag=next` 发布 prerelease 版本。如果最高稳定版本为 `0.0.42`，下一次 beta 自动发布
-`0.0.43-beta.1`，后续同一条线递增为 `0.0.43-beta.2`；验证通过后在 `source_ref` 填入
-`0.0.43-beta.2`（或 `maker-v0.0.43-beta.2`）并选 `tag=latest`，即可基于同一提交原样发布正式版
-`0.0.43` 并给该提交打上 `maker-v0.0.43` tag。手动发布如果要改变 major 或 minor，CI 会在预检 job 的
-Actions Summary 展示当前线上 dist-tag 版本和目标版本，人工核对后继续发布。
+Maker 包版本号使用 semver。`tag=latest` 发布稳定三段版本；`tag=beta`、`tag=alpha` 和
+`tag=next` 发布 prerelease 版本；通过 `Version bump` 选择 `patch`（默认）、`minor` 或 `major`。如果最高稳定版本为 `0.0.42`，下一次 beta 自动发布
+`0.0.43-beta.1`，后续同一条线递增为 `0.0.43-beta.2`；验证通过后将 `Release channel` 选为 `latest`、`Build source` 选为 `latest-beta-tag`，即可基于同一提交原样发布正式版
+`0.0.43` 并给该提交打上 `maker-v0.0.43` tag。若发生 major 或 minor 变化，CI 会在预检 job 的
+Actions Summary 展示当前线上 dist-tag 版本和目标版本，供人工核对。
 
 ### 5.6 Maker 客户端插件发布工作流
 

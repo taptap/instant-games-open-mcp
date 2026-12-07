@@ -3,13 +3,9 @@ name: Publish Maker Package
 on:
   workflow_dispatch:
     inputs:
-      source_ref:
-        description: 'Optional Git tag, version (e.g. 0.0.43-beta.2), branch, or commit SHA to build (empty = current branch HEAD)'
-        required: false
-        type: string
       tag:
-        description: 'npm dist-tag'
-        required: false
+        description: 'Release channel'
+        required: true
         default: beta
         type: choice
         options:
@@ -17,20 +13,25 @@ on:
           - latest
           - next
           - alpha
-      version_mode:
-        description: 'Version mode: latest auto increments stable patch; beta/alpha/next auto publish prerelease'
+      source:
+        description: 'Build source'
         required: true
-        default: auto-last-number
+        default: current-branch
         type: choice
         options:
-          - auto-last-number
-          - manual
-      version:
-        description: 'Manual @taptap/maker version (only used when version_mode=manual), for example 0.0.43-beta.1 or 0.0.43'
-        required: false
-        type: string
+          - current-branch
+          - latest-beta-tag
+      bump:
+        description: 'Version bump'
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
       dry_run:
-        description: 'Dry run: validate and pack without publishing to npm, tagging, or creating PRs'
+        description: 'Dry run (no publish)'
         required: false
         default: false
         type: boolean
@@ -58,7 +59,7 @@ jobs:
       commit_subject: ${{ steps.source.outputs.commit_subject }}
       main_relation: ${{ steps.source.outputs.main_relation }}
       source_tag_version: ${{ steps.source.outputs.source_tag_version }}
-      version_core_mismatch: ${{ steps.source.outputs.version_core_mismatch }}
+      version_core_mismatch: ${{ steps.version.outputs.version_core_mismatch }}
       demo_resources_changed: ${{ steps.source.outputs.demo_resources_changed }}
       demo_resources_baseline_tag: ${{ steps.source.outputs.demo_resources_baseline_tag }}
     steps:
@@ -73,20 +74,20 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
-      - name: Resolve publish version
-        id: version
-        run: node scripts/resolve-maker-version.js
-        env:
-          MAKER_VERSION_MODE: ${{ inputs.version_mode }}
-          MAKER_MANUAL_VERSION: ${{ inputs.version }}
-          MAKER_NPM_TAG: ${{ inputs.tag }}
-
       - name: Resolve source commit
         id: source
         run: node scripts/resolve-maker-source-ref.js
         env:
-          MAKER_SOURCE_REF: ${{ inputs.source_ref }}
-          MAKER_TARGET_VERSION: ${{ steps.version.outputs.version }}
+          MAKER_BUILD_SOURCE: ${{ inputs.source }}
+
+      - name: Resolve publish version
+        id: version
+        run: node scripts/resolve-maker-version.js
+        env:
+          MAKER_VERSION_MODE: auto-last-number
+          MAKER_VERSION_BUMP: ${{ inputs.bump }}
+          MAKER_NPM_TAG: ${{ inputs.tag }}
+          MAKER_SOURCE_TAG_VERSION: ${{ steps.source.outputs.source_tag_version }}
 
       - name: Approval summary
         env:
@@ -101,7 +102,7 @@ jobs:
           COMMIT_SUBJECT: ${{ steps.source.outputs.commit_subject }}
           MAIN_RELATION: ${{ steps.source.outputs.main_relation }}
           SOURCE_TAG_VERSION: ${{ steps.source.outputs.source_tag_version }}
-          VERSION_CORE_MISMATCH: ${{ steps.source.outputs.version_core_mismatch }}
+          VERSION_CORE_MISMATCH: ${{ steps.version.outputs.version_core_mismatch }}
           DEMO_RESOURCES_CHANGED: ${{ steps.source.outputs.demo_resources_changed }}
           DEMO_RESOURCES_BASELINE_TAG: ${{ steps.source.outputs.demo_resources_baseline_tag }}
         run: |
