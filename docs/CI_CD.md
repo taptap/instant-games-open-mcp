@@ -371,27 +371,24 @@ npx commitlint --from HEAD~1 --to HEAD
 
 **执行步骤**：
 
-1. 在 `resolve-version` 阶段解析目标版本号（`scripts/resolve-maker-version.js`）和精确源码提交 `target_sha`（`scripts/resolve-maker-source-ref.js`），并在 Actions Summary 展示来源 ref、commit 标题、与 `main` 的同步关系以及版本核对提示。
-2. 检出精确的 `target_sha`，启用 npm cache 后执行 `npm ci`、`npm run lint`、`npm run maker:canvas:check`、`npm test`。
-3. 示例资源校验：始终执行本地 `maker-demo-resources.mjs check --release`；仅当相对上一个 `maker-v*` tag 改动了示例资源或预设清单时才重新拉取 GitHub / CDN 校验。
+1. 在 `resolve-version` 阶段检查当前分支 HEAD 与 `origin/main` 关系、示例资源有无变更（`scripts/resolve-maker-source-ref.js`），并按 npm 线上版本自动解析目标版本号（`scripts/resolve-maker-version.js`）。
+2. 检出本次 `target_sha`，启用 npm cache 后执行 `npm ci`、`npm run lint`、`npm run maker:canvas:check`、`npm test`。
+3. 示例资源校验：始终执行本地 `maker-demo-resources.mjs check --release`；仅当相对上一个 `maker-v*` tag 改动了示例资源、预设清单或动效资源映射表时才执行远端校验（未合入 `main` 的分支跳过指向 `main` 的 GitHub raw 校验，避免新文件 404，保留本地与 CDN 校验）。
 4. 构建 Maker-only bundle（安全压缩空白与语法并保留标识符，注入构建短 commit）并组装 `packages/maker`。
-5. `npm pack --dry-run`、生成 tarball 并验证 `taptap-maker help`；若开启 `dry_run=true`，在此结束不执行发布。
-6. `npm publish` 前再次查询目标版本，避免审批等待期间同版本被抢先发布。
+5. `npm pack --dry-run`、生成 tarball 并验证 `taptap-maker help`。
+6. `npm publish` 前再次查询目标版本，避免等待期间同版本被抢先发布。
 7. 使用 `npm publish --provenance` 发布到指定 dist-tag。
-8. 发布成功后，幂等推送指向真实构建节点 `target_sha` 的 Git tag `maker-v<version>`，并自动创建带 `--generate-notes` 的 GitHub Release（`--latest=false`，prerelease 带 `--prerelease`）。
+8. 发布成功后，幂等推送指向本次构建节点 `target_sha` 的 Git tag `maker-v<version>`，并自动创建带 `--generate-notes` 的 GitHub Release（`--latest=false`，prerelease 带 `--prerelease`）。
 9. 单独在隔离目录检出最新 `main`，只更新 `config/maker-version-policy.json` 并提 PR 到 `main`，同时自动尝试开启 `auto-merge`。
 
 **设计约束**：
 
 - 不走旧包的 semantic-release。
 - 主包和 Maker 包都必须手动发版；workflow 配置了 `concurrency` 防止多人并发发版撞版本号。
-- 不限制触发分支：可直接从 `dev/<版本号>`、`develop`、`main` 等任意分支触发，也可在 `source_ref` 中指定 `maker-v*` tag、版本号简写（如 `0.0.43-beta.2`）、分支名或 commit SHA（例如从已验证的 beta tag 直接构建并发布 `latest` 正式版，不受 `main` 后续新提交影响）。
-- `source_ref` 留空时默认构建当前触发分支的最新提交。
-- `dry_run=true` 可只做完整校验、打包和 CLI 验证，不写 npm / tag / Release / PR。
+- 不限制触发分支且全程无文本输入框：弹窗仅保留 1 个 `Release channel` 下拉框（`beta` / `latest`），顶部选择任意自定义分支（如 `dev/0.0.43-beta.3`）或 `main` 即可直接发布。
 - `tag=latest` 自动递增稳定 patch，例如 `0.0.42` → `0.0.43`。
-- `tag=beta`、`tag=alpha` 和 `tag=next` 自动发布 prerelease，例如最高稳定版本为
-  `0.0.42` 时发布 `0.0.43-beta.1`，后续同一条线发布 `0.0.43-beta.2`。
-- 如果目标提交尚未合入 `main`、或来源 beta tag 核心版本号与目标版本不一致、或手动修改了 major/minor，CI 会在 Actions Summary 显眼提示人工核对。
+- `tag=beta` 自动发布 prerelease，例如最高稳定版本为 `0.0.42` 时发布 `0.0.43-beta.1`，后续同一条线递增为 `0.0.43-beta.2`。
+- 如果当前分支尚未合入 `main`，CI 会在 Actions Summary 提醒发版后及时通过 PR 合回 `main`。
 - 发布 job 在实际 `npm publish` 前会再次检查目标版本是否仍未发布。
 
 ### 5.5 主包与 Maker 包发布隔离
@@ -406,17 +403,15 @@ npx commitlint --from HEAD~1 --to HEAD
   `fix(maker): repair local build`，便于审查和日报周报追踪。
 - PR 可以同时整理 root `README.md` 中的 Maker 对外使用说明；这不会自动触发主包发布。
 - 发布边界由手动 workflow 控制：主包只能从 `main` 运行
-  `.github/workflows/release.yml`；Maker 包可从任意分支运行
-  `.github/workflows/publish-maker.yml`，也支持通过 `source_ref` 指定精确 tag/提交发布。
+  `.github/workflows/release.yml`；Maker 包可从任意自定义分支或 `main` 运行
+  `.github/workflows/publish-maker.yml`。
 - `package.json`、`.releaserc.cjs` 和 release workflow 等共享发布配置仍建议单独 PR，
   但该限制作为团队流程要求，不再由 PR Check 自动拦截。
 
-Maker 包版本号使用 semver。`auto-last-number` 的 `tag=latest` 发布稳定三段版本；`tag=beta`、`tag=alpha` 和
-`tag=next` 发布 prerelease 版本。如果最高稳定版本为 `0.0.42`，下一次 beta 自动发布
-`0.0.43-beta.1`，后续同一条线递增为 `0.0.43-beta.2`；验证通过后在 `source_ref` 填入
-`0.0.43-beta.2`（或 `maker-v0.0.43-beta.2`）并选 `tag=latest`，即可基于同一提交原样发布正式版
-`0.0.43` 并给该提交打上 `maker-v0.0.43` tag。手动发布如果要改变 major 或 minor，CI 会在预检 job 的
-Actions Summary 展示当前线上 dist-tag 版本和目标版本，人工核对后继续发布。
+Maker 包版本号使用 semver，由 CI 按 npm 线上版本自动递增：`tag=latest` 发布稳定三段版本，
+`tag=beta` 发布 prerelease 版本。例如最高稳定版本为 `0.0.42` 时，下一次 beta 自动发布
+`0.0.43-beta.1`，后续同一条线递增为 `0.0.43-beta.2`；测完后在对应自定义分支或 `main` 上选
+`Release channel = latest` 即可自动发布稳定版 `0.0.43`。
 
 ### 5.6 Maker 客户端插件发布工作流
 

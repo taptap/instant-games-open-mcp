@@ -297,16 +297,23 @@ describe('release PR required workflow guards', () => {
 
   it('creates a reviewable Maker version policy PR after Maker package publish', () => {
     const workflow = readWorkflow('publish-maker.yml');
+    const parsed = parse(workflow);
+    const dispatchInputs = parsed.on.workflow_dispatch.inputs as Record<
+      string,
+      { type: string; options?: string[] }
+    >;
 
+    expect(Object.keys(dispatchInputs)).toEqual(['tag']);
+    expect(dispatchInputs.tag.type).toBe('choice');
+    expect(dispatchInputs.tag.options).toEqual(['beta', 'latest']);
     expect(workflow).toContain('contents: write');
     expect(workflow).toContain('pull-requests: write');
     expect(workflow).toContain('group: publish-maker-package');
-    expect(workflow).toContain('source_ref:');
-    expect(workflow).toContain('dry_run:');
     expect(workflow).toContain('node scripts/resolve-maker-source-ref.js');
     expect(workflow).toContain('ref: ${{ needs.resolve-version.outputs.target_sha }}');
     expect(workflow).toContain('npm run maker:canvas:check');
     expect(workflow).toContain('cache: npm');
+    expect(workflow).toContain('if [ "$ON_MAIN" = "true" ]; then');
     expect(workflow).toContain('git push origin "${TARGET_SHA}:refs/tags/${tag_name}"');
     expect(workflow).toContain('gh release create "$tag_name"');
     expect(workflow).toContain('path: .policy-pr-workspace');
