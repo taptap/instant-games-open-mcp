@@ -4,6 +4,15 @@
 共享源码以本包为准；两端分别接入自己的项目、素材、存储和服务。
 本包保持 private，不单独发布 npm。Web 可通过生成脚本导入产物，保留来源版本，更新时重新生成。
 
+## 双端协作与 AI 防互踩速查（Local / Web 共读）
+
+本节随 `.tgz` 一起分发。若在 Web 独立仓库使用 AI 开发，可在 Web 仓库的 `AGENTS.md` / `CLAUDE.md` 中加一行：`画布集成与升级遵循 node_modules/@taptap/maker-canvas/README.md 顶部的双端协作速查。`
+
+- **唯一端隔离机制**：宿主在 `store.platform` 显式声明 `'local' | 'web'`；页面功能的端归属统一登记在 `CANVAS_FEATURE_PLATFORMS`（`{}` 双端 / `{ platforms: ['web'] }` 仅 Web / `{ platforms: ['local'] }` 仅本地），由 `canvasFeatureEnabled(host, feature)` 自动屏蔽对端入口。`host.appearance: 'web'` 只控制外观，不用来隐藏业务能力。
+- **宿主接口按端分组**：`CanvasPageHost` 与 `CanvasDocumentStore` 类型声明（`dist/types/`）均已按 `@platform both` / `@platform web` / `@platform local` 分组；接新能力直接看对应分组的 JSDoc。
+- **新增单端功能（如本地加音频卡片、Web 加切图下载）**：① 在 `CANVAS_FEATURE_PLATFORMS` 标明适用端让对端自动屏蔽；② 宿主回调保持可选并放对应 `@platform` 分组；③ 节点新增字段保持可选，保证对端打开/保存同一画布不报错、不丢数据。
+- **改共享代码后自检**：在源码仓运行 `npm run maker:canvas:verify-dual`，一次覆盖类型、平台隔离、文档兼容与 `default` / `web` 双外观核心回归。
+
 ## 按任务阅读
 
 共享画布文档都在本目录内。先看本页，再按任务选择对应文档的章节，不需要每次通读全部文档。

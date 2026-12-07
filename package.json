@@ -28,6 +28,7 @@
     "maker:dsh-plugin:package": "node scripts/package-maker-dsh-plugin.js",
     "maker:proxy-schema:check": "tsx scripts/sync-maker-proxy-tool-snapshot.ts",
     "maker:canvas:check": "tsc -p packages/maker-canvas/tsconfig.domain.json && tsc -p packages/maker-canvas/tsconfig.json",
+    "maker:canvas:verify-dual": "node scripts/verify-maker-canvas-dual.mjs",
     "maker:proxy-schema:update": "tsx scripts/sync-maker-proxy-tool-snapshot.ts --write",
     "maker:resources:prepare": "node scripts/maker-demo-resources.mjs optimize && node scripts/maker-demo-resources.mjs check",
     "dev:legacy": "tsx watch legacy/open-api-mcp/server.ts",
