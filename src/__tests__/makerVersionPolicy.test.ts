@@ -409,6 +409,49 @@ describe('Maker publish version policy', () => {
     expect(result.stdout).toContain('Major/minor changed: true');
   });
 
+  it('resolves initial alpha, next, and latest channel versions when the dist-tag does not exist yet', () => {
+    const alphaFirst = runResolver({
+      PATH: createFakeNpm('', ['0.0.42', '0.0.43-beta.2']),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_VERSION_BUMP: 'patch',
+      MAKER_NPM_TAG: 'alpha',
+      GITHUB_REF_NAME: 'dev/alpha-test',
+    });
+    expect(alphaFirst.status).toBe(0);
+    expect(alphaFirst.stdout).toContain('Resolved @taptap/maker version: 0.0.43-alpha.1');
+
+    const nextMinorFirst = runResolver({
+      PATH: createFakeNpm('', ['0.0.42', '0.0.43-beta.2']),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_VERSION_BUMP: 'minor',
+      MAKER_NPM_TAG: 'next',
+      GITHUB_REF_NAME: 'dev/next-test',
+    });
+    expect(nextMinorFirst.status).toBe(0);
+    expect(nextMinorFirst.stdout).toContain('Resolved @taptap/maker version: 0.1.0-next.1');
+
+    const latestFirst = runResolver({
+      PATH: createFakeNpm('', ['0.0.1-beta.1', '0.0.1-beta.2']),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_VERSION_BUMP: 'patch',
+      MAKER_NPM_TAG: 'latest',
+      MAKER_SOURCE_TAG_VERSION: '0.0.1-beta.2',
+      GITHUB_REF_NAME: 'main',
+    });
+    expect(latestFirst.status).toBe(0);
+    expect(latestFirst.stdout).toContain('Resolved @taptap/maker version: 0.0.1');
+
+    const latestFirstWithoutSource = runResolver({
+      PATH: createFakeNpm('', ['0.0.1-beta.1', '0.0.1-beta.2']),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_VERSION_BUMP: 'patch',
+      MAKER_NPM_TAG: 'latest',
+      GITHUB_REF_NAME: 'main',
+    });
+    expect(latestFirstWithoutSource.status).toBe(0);
+    expect(latestFirstWithoutSource.stdout).toContain('Resolved @taptap/maker version: 0.0.1');
+  });
+
   it('rejects manual latest publishes with prerelease versions before npm publish', () => {
     const fakeBin = createFakeNpm('0.0.5');
     const result = runResolver({

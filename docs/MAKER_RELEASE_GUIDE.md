@@ -44,7 +44,7 @@
 
 结果：自动读取 npm 线上最新 `beta` 版本对应的 Git tag（如 `maker-v0.0.43-beta.2`），精确切回该节点构建 `0.0.43`、在**同一提交**打上 `maker-v0.0.43`，并基于最新 `main` 单独提 Policy PR（自动开启 `auto-merge`）。
 
-> 若极少数情况需要基于**更早的历史 Beta Tag** 发布：在顶部 **Use workflow from** 切到 **Tags** 选项卡直接点选该 `maker-v*` tag，`Build source` 保持 `current-branch`，`Release channel` 选 `latest` 即可，同样不需要任何手动输入。
+> **注意**：在顶部 **Use workflow from** 切到 **Tags** 会运行**该 tag 当时的 workflow 文件**。因此只有**包含当前新版 workflow 之后打出的新 tag** 才具备新选项和 Policy PR 隔离；早于本次改版的旧 tag（例如 `maker-v0.0.43-beta.2`）请始终在顶部保持 **`main`**，通过 **`Build source = latest-beta-tag`** 发布，不要从顶部直接切换旧 tag。
 
 ---
 

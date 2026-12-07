@@ -181,6 +181,19 @@ function maxStableCore(publishedVersions) {
   }, null);
 }
 
+function maxPublishedCore(publishedVersions) {
+  const cores = publishedVersions
+    .filter((version) => VERSION_PATTERN.test(version))
+    .map((version) => parseVersionCore(version));
+
+  return cores.reduce((maxCore, core) => {
+    if (!maxCore) {
+      return core;
+    }
+    return compareVersionCore(core, maxCore) > 0 ? core : maxCore;
+  }, null);
+}
+
 function maxStableCoreForCurrentLine(currentVersion, publishedVersions) {
   const current = parseVersionCore(currentVersion);
   const stableVersions = publishedVersions
@@ -244,21 +257,10 @@ function resolveStableAutoVersion(
 ) {
   if (!hasPublishedVersions) {
     throw new Error(
-      `${PACKAGE_NAME} has no published versions. First publish must use manual ${FIRST_BETA_VERSION}.`
+      `${PACKAGE_NAME} has no published versions. First publish must use tag=beta (${FIRST_BETA_VERSION}).`
     );
   }
 
-  if (!currentVersion) {
-    throw new Error(
-      [
-        `Cannot resolve current ${PACKAGE_NAME}@${tag} dist-tag for auto mode.`,
-        'Use manual mode for the first publish or when changing version shape.',
-      ].join('\n')
-    );
-  }
-
-  assertValidVersion(currentVersion);
-  assertStableThreeSegmentVersion(currentVersion);
   const highestStableCore = maxStableCore(publishedVersions);
 
   if (bump === 'patch' && sourceTagVersion) {
@@ -273,6 +275,25 @@ function resolveStableAutoVersion(
       return sourceStable;
     }
   }
+
+  if (!currentVersion) {
+    if (highestStableCore) {
+      const next = formatVersionCore(bumpVersionCore(highestStableCore, bump));
+      assertValidVersion(next);
+      return next;
+    }
+    const highestAnyCore = maxPublishedCore(publishedVersions);
+    if (!highestAnyCore) {
+      throw new Error(`Cannot determine initial stable version for ${PACKAGE_NAME}@${tag}.`);
+    }
+    const nextCore = bump === 'patch' ? highestAnyCore : bumpVersionCore(highestAnyCore, bump);
+    const next = formatVersionCore(nextCore);
+    assertValidVersion(next);
+    return next;
+  }
+
+  assertValidVersion(currentVersion);
+  assertStableThreeSegmentVersion(currentVersion);
 
   if (bump === 'minor' || bump === 'major') {
     const currentCore = parseVersionCore(currentVersion);
@@ -299,24 +320,37 @@ function resolvePrereleaseAutoVersion(
   bump = 'patch'
 ) {
   if (!hasPublishedVersions) {
+    if (tag === 'beta' && bump === 'patch') {
+      return FIRST_BETA_VERSION;
+    }
     throw new Error(
-      `${PACKAGE_NAME} has no published versions. First publish must use manual ${FIRST_BETA_VERSION}.`
+      `${PACKAGE_NAME} has no published versions. First publish must use tag=beta and version=${FIRST_BETA_VERSION}.`
     );
   }
 
+  const highestStableCore = maxStableCore(publishedVersions);
+
   if (!currentVersion) {
-    throw new Error(
-      [
-        `Cannot resolve current ${PACKAGE_NAME}@${tag} dist-tag for auto mode.`,
-        'Use manual mode for the first publish or when changing version shape.',
-      ].join('\n')
-    );
+    let nextBaseCore;
+    if (highestStableCore) {
+      nextBaseCore = bumpVersionCore(highestStableCore, bump);
+    } else {
+      const highestAnyCore = maxPublishedCore(publishedVersions);
+      if (!highestAnyCore) {
+        throw new Error(`Cannot determine initial prerelease version for ${PACKAGE_NAME}@${tag}.`);
+      }
+      nextBaseCore = bump === 'patch' ? highestAnyCore : bumpVersionCore(highestAnyCore, bump);
+    }
+    const baseVersion = formatVersionCore(nextBaseCore);
+    const prereleaseNumber = maxPrereleaseNumberForBase(baseVersion, tag, publishedVersions) + 1;
+    const next = `${baseVersion}-${tag}.${prereleaseNumber}`;
+    assertValidVersion(next);
+    return next;
   }
 
   assertValidVersion(currentVersion);
 
   const currentCore = parseVersionCore(currentVersion);
-  const highestStableCore = maxStableCore(publishedVersions);
   let nextBaseCore;
   if (bump === 'minor' || bump === 'major') {
     const baseCore =

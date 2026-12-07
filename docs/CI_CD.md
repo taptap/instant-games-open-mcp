@@ -385,7 +385,7 @@ npx commitlint --from HEAD~1 --to HEAD
 
 - 不走旧包的 semantic-release。
 - 主包和 Maker 包都必须手动发版；workflow 配置了 `concurrency` 防止多人并发发版撞版本号。
-- 不限制触发分支且全程无文本输入框：可直接从 `dev/<版本号>`、`develop`、`main` 或顶部 `Tags` 中任意 `maker-v*` tag 触发；发正式版时把 `Build source` 选为 `latest-beta-tag` 即可自动锁定线上最新 beta 对应的 Git tag 源码，不受 `main` 后续新提交影响。
+- 不限制触发分支且全程无文本输入框：可直接从 `dev/<版本号>`、`develop`、`main` 等任意分支触发；发正式版时在 `main` 上把 `Build source` 选为 `latest-beta-tag` 即可自动锁定线上最新 beta 对应的 Git tag 源码，始终运行最新 CI 逻辑与 Policy PR 隔离，不受 `main` 后续新提交影响（顶部切 `Tags` 仅适用于包含当前新版 workflow 之后打出的 tag）。
 - `Build source` 默认 `current-branch`（构建顶部选中的分支或 Tag 最新提交）。
 - `Version bump` 提供 `patch`（默认）/ `minor` / `major` 选择，无需手输版本号；从 `latest-beta-tag` 转 `latest` 时会自动对齐该 beta 的核心版本号。
 - `dry_run=true` 可只做完整校验、打包和 CLI 验证，不写 npm / tag / Release / PR。
@@ -408,7 +408,7 @@ npx commitlint --from HEAD~1 --to HEAD
 - PR 可以同时整理 root `README.md` 中的 Maker 对外使用说明；这不会自动触发主包发布。
 - 发布边界由手动 workflow 控制：主包只能从 `main` 运行
   `.github/workflows/release.yml`；Maker 包可从任意分支运行
-  `.github/workflows/publish-maker.yml`，并可通过 `Build source = latest-beta-tag` 或顶部选择 `Tags` 直接基于已测 beta tag 发布。
+  `.github/workflows/publish-maker.yml`，在 `main` 上通过 `Build source = latest-beta-tag` 即可直接基于线上最新 beta tag 原样发布正式版（顶部选择 `Tags` 仅适用于包含新版 workflow 之后的新 tag）。
 - `package.json`、`.releaserc.cjs` 和 release workflow 等共享发布配置仍建议单独 PR，
   但该限制作为团队流程要求，不再由 PR Check 自动拦截。
 
