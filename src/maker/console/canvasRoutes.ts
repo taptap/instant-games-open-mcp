@@ -1,3 +1,4 @@
+import { LOCAL_CANVAS_AUDIO_ENABLED } from '../canvas/audioAvailability.js';
 import { readCanvasMedia } from './canvasMedia.js';
 import { canvasImagePreview } from './canvasImagePreview.js';
 import { canvasImageModels } from './canvasImageModels.js';
@@ -710,6 +711,7 @@ export async function handleCanvasProjectRoute(options: {
       /^canvases\/([0-9a-f-]{36})\/audio\/(import|probe|analyze-segments|apply-edit|generate|separate|register-voice|delete-voice|preset-voices|export|request-status)$/i
     );
     if (audioRoute && method === 'POST') {
+      if (!LOCAL_CANVAS_AUDIO_ENABLED) throw new ConsoleError('当前版本已禁用画布音频卡。', 403);
       const canvasId = audioRoute[1];
       const action = audioRoute[2].toLowerCase();
       await files.load(canvasId);

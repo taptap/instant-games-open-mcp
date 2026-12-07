@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { MakerCanvasFiles } from '../maker/canvas/files';
 import { Script } from 'node:vm';
 import { ConsoleProjects } from '../maker/console/projects';
 import { startConsoleServer } from '../maker/console/server';
@@ -118,7 +119,9 @@ describe('Maker console canvas', () => {
     const html = getCanvasPageHtml();
     const script = html.match(/<script>([\s\S]*?)<\/script>/i)?.[1] || '';
     expect(script).toContain('function createCanvasHost()');
-    expect(script).toContain('return createLocalCanvasHost(projectKey)');
+    expect(script).toContain('return createLocalCanvasHost(projectKey, false)');
+    expect(html).not.toContain('id="import-audio"');
+    expect(html).not.toContain('createCanvasAudioUi(');
     expect(script).toContain(createLocalCanvasHost.toString());
     expect(script).toContain('const host = createCanvasHost()');
     expect(script).toContain('const store = host.store');
@@ -351,6 +354,56 @@ describe('Maker console canvas', () => {
     expect(markDirty).toHaveBeenCalledTimes(changed ? 1 : 0);
     if (error !== undefined) expect(setError).toHaveBeenCalledWith(error);
     else expect(setError).not.toHaveBeenCalled();
+  });
+
+  test('disabled audio card routes preserve saved audio and voice nodes', async () => {
+    const root = makeProject(directory, 'audio');
+    const key = registry.add(root).key;
+    const files = new MakerCanvasFiles(root);
+    const canvas = await files.create('已有音频');
+    const shape = { x: 0, y: 0, width: 300, height: 200 };
+    const audio = {
+      ...shape,
+      id: randomUUID(),
+      type: 'audio',
+      title: '旁白',
+      audioInfo: { category: 'voice', duration: 2 },
+    };
+    const voice = {
+      ...shape,
+      id: randomUUID(),
+      type: 'voice',
+      title: '角色',
+      voiceInfo: { name: '角色', source: 'preset', voiceUri: 'test' },
+    };
+    const edge = { id: randomUUID(), from: voice.id, to: audio.id, kind: 'voice-ref' };
+    const saved = await files.save(
+      canvas.id,
+      { ...canvas, nodes: [voice, audio], edges: [edge] },
+      canvas.revision
+    );
+    const server = await startConsoleServer({
+      registry,
+      execute: async () => ({ ok: true }),
+      html: '',
+      version: 'test',
+    });
+    try {
+      const url = server.origin + '/api/projects/' + key + '/canvases/' + canvas.id;
+      for (const action of ['import', 'generate', 'separate', 'register-voice', 'export']) {
+        const response = await fetch(url + '/audio/' + action, {
+          method: 'POST',
+          headers: { origin: server.origin },
+        });
+        expect(response.status).toBe(403);
+      }
+      const loaded = await (await fetch(url)).json();
+      const updated = await files.save(canvas.id, { ...loaded, title: '修改标题' }, saved.revision);
+      expect(updated.nodes).toEqual(saved.nodes);
+      expect(updated.edges).toEqual([edge]);
+    } finally {
+      await server.close();
+    }
   });
 
   test('imports video through the project route and serves it from the same project', async () => {

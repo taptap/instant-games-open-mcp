@@ -103,6 +103,20 @@ test('settings HTTP route works without a project, requires same origin and reda
     const display = await models.json();
     expect(JSON.stringify(display)).not.toContain(input.apiKey);
     expect(display.generation.source).toBe('maker');
+    expect(display).not.toHaveProperty('audio');
+    for (const action of ['save-audio', 'delete-audio']) {
+      const response = await fetch(modelsUrl, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({ action }),
+      });
+      expect(response.status).toBe(403);
+    }
+    const check = await fetch(modelsUrl + '/audio/check', {
+      method: 'POST',
+      headers: { origin: server.origin },
+    });
+    expect(check.status).toBe(403);
     const denied = await fetch(modelsUrl, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', origin: 'https://foreign.invalid' },

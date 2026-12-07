@@ -1,3 +1,4 @@
+import { LOCAL_CANVAS_AUDIO_ENABLED } from '../canvas/audioAvailability.js';
 import {
   uiRecognitionPrompt,
   uiTextRecognitionPrompt,
@@ -146,6 +147,7 @@ export async function resolvedModelSettingsForDisplay(root?: string, fetcher = f
   const source = configuredUiVisionModels()[0]?.source || settings.vision.source;
   return {
     ...settings,
+    audio: LOCAL_CANVAS_AUDIO_ENABLED ? settings.audio : undefined,
     vision: {
       ...settings.vision,
       selectedSource: source,
