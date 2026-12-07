@@ -224,6 +224,25 @@ export interface CanvasDocumentStore {
   // Local-only project UI delivery & workspace helpers (@platform local)
   // ---------------------------------------------------------------------------
 
+  /** @platform local Import an audio asset and read its waveform. */
+  importAudio?(
+    canvasId: string,
+    file: Blob,
+    contentType: string
+  ): Promise<{
+    relativePath: string;
+    duration?: number;
+    sampleRate?: number;
+    lufs?: number;
+    peaks?: number[];
+  }>;
+  /** @platform local Run a workbench audio action. */
+  audioAction?<T = unknown>(
+    canvasId: string,
+    action: string,
+    payload?: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<T>;
   /** @platform local Local UI delivery for a 015 resource bundle. Hosts without project files omit these. */
   uiDelivery?(canvasId: string, nodeId: string): Promise<CanvasUiDeliveryStatus>;
   /** @platform local Explicit user action: import, assemble, generate meta and check one archive version. */

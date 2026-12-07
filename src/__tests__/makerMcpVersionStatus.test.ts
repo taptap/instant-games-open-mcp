@@ -405,8 +405,8 @@ describe('maker MCP version status integration', () => {
     expect(handler).toBeDefined();
     const firstList = await listHandler({}, {});
     const secondList = await listHandler({}, {});
-    expect(firstList.tools).toHaveLength(20);
-    expect(secondList.tools).toHaveLength(20);
+    expect(firstList.tools).toHaveLength(22);
+    expect(secondList.tools).toHaveLength(22);
 
     const result = await handler(
       {
@@ -526,7 +526,10 @@ describe('maker MCP version status integration', () => {
       {
         params: {
           name: 'maker_build_current_directory',
-          arguments: { target_dir: '/tmp/maker-project' },
+          arguments: {
+            target_dir: '/tmp/maker-project',
+            build_trigger: 'explicit_remote_build',
+          },
         },
       },
       {}
@@ -707,12 +710,14 @@ describe('maker MCP version status integration', () => {
     const result = await listHandler({}, {});
     const names = result.tools.map((tool: { name: string }) => tool.name);
 
-    expect(names).toHaveLength(20);
+    expect(names).toHaveLength(22);
     expect(names).toEqual(
       expect.arrayContaining([
         'maker_status_lite',
         'maker_build_current_directory',
         'maker_open_workbench',
+        'maker_workflow_preferences',
+        'maker_local_preview',
         'generate_image',
       ])
     );

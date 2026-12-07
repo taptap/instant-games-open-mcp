@@ -38,6 +38,14 @@ import { MAKER_TOOL_CALL_TIMEOUT_MS } from '../proxyPolicy.js';
 import { DEFAULT_RUNTIME_LOG_TOPICS, watchRuntimeLogs } from '../server/runtimeLogs.js';
 import { runPreviewCli } from './preview.js';
 import { openWorkbench, runConsoleCli } from '../console/cli.js';
+import {
+  WORKFLOW_PREFERENCE_KEYS,
+  defaultWorkbenchSettingsPath,
+  isWorkflowPreferenceKey,
+  readWorkbenchSettings,
+  saveWorkbenchSettings,
+  type WorkflowPreferenceKey,
+} from '../console/workbenchState.js';
 import { runCanvasCli } from '../canvas/cli.js';
 import { runProjectCheckCli } from '../projectCheck/cli.js';
 import { runUiCli } from '../uiEditor/cli.js';
@@ -153,6 +161,7 @@ const TWO_PART_COMMANDS = new Set([
   'ui',
   'canvas',
   'console',
+  'settings',
   'preview',
   'pat',
   'mcp',
@@ -342,6 +351,11 @@ export async function runMakerCli(argv: string[]): Promise<void> {
 
   if (command === 'console') {
     await runConsoleCli(subcommand, parsed.options);
+    return;
+  }
+
+  if (command === 'settings') {
+    runSettingsCli(subcommand, parsed, ctx);
     return;
   }
 
@@ -720,7 +734,7 @@ async function runInit(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
   const explicitOpenWorkbench = booleanOption(parsed, 'open_workbench');
   const skipOpenWorkbench = booleanOption(parsed, 'no_open');
   let workbenchResult: Record<string, unknown> | undefined;
-  if (explicitOpenWorkbench || (!skipOpenWorkbench && Boolean(process.stdout.isTTY))) {
+  if (explicitOpenWorkbench || (!skipOpenWorkbench && !process.env.JEST_WORKER_ID)) {
     try {
       const opened = await openWorkbench({
         targetDir,
@@ -3323,6 +3337,7 @@ function printHelp(): void {
       '  taptap-maker console serve  # launch 制造工作台 from outside the AI IDE on Windows',
       '  taptap-maker console open [--target-dir PROJECT_ABSOLUTE_PATH] [--page overview|canvas|ui-editor|build|git|documents|settings|other] [--category CATEGORY] [--template-q KEYWORD] [--session-id ID] [--auto] [--force-open] [--wait-canvas] [--no-open] [--json]  # 打开制造工作台',
       '  taptap-maker console status|stop [--json]  # 查看或停止制造工作台',
+      '  taptap-maker settings get|set [--scope global|project] [--target-dir PATH] [--build-preview-preference local_preview|remote_build|ask|unset] [--canvas-creation-preference canvas|direct_chat|ask] [--ui-workflow-preference workbench_ui|code_direct|ask] [--auto-open-workbench true|false] [--reset-keys KEYS] [--reset] [--json]',
       '  taptap-maker project-check capabilities [--json]',
       '  taptap-maker project-check collect|show --target-dir PATH [--json]',
       '  taptap-maker project-check publish --target-dir PATH --input-file ANALYSIS.json [--json]',
@@ -3435,6 +3450,122 @@ async function readStdinText(): Promise<string> {
     length += Math.min(text.length, remaining);
   }
   return chunks.join('');
+}
+
+function parseBooleanFlagValue(
+  raw: string | boolean | undefined,
+  optionName: string
+): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw === 'boolean') return raw;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1' || normalized === 'on' || normalized === 'yes') {
+    return true;
+  }
+  if (normalized === 'false' || normalized === '0' || normalized === 'off' || normalized === 'no') {
+    return false;
+  }
+  throw new Error(`${optionName} 必须是 true 或 false。`);
+}
+
+function runSettingsCli(subcommand: string | undefined, parsed: ParsedArgs, ctx: CliContext): void {
+  const action = subcommand || 'get';
+  const rawTargetDir = stringOption(parsed, 'target_dir');
+  let projectDir: string | undefined;
+  if (rawTargetDir) {
+    projectDir = path.resolve(rawTargetDir);
+  } else {
+    const identified = identifyMakerProject({ cwd: process.cwd() });
+    if (identified.projectRoot) {
+      projectDir = identified.projectRoot;
+    }
+  }
+  const settingsFile = defaultWorkbenchSettingsPath();
+
+  if (action === 'get') {
+    const resolved = readWorkbenchSettings(settingsFile, projectDir ? { projectDir } : undefined);
+    if (ctx.json) {
+      process.stdout.write(`${JSON.stringify({ ok: true, ...resolved }, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        [
+          `TapTap Maker 偏好设置（作用域：${resolved.scope === 'project' ? '当前项目' : '全局默认'}）`,
+          `- 查看改动效果（构建与预览）: ${resolved.buildPreviewPreference} [${resolved.sources.buildPreviewPreference}]`,
+          `- 素材创作（画布/对话）: ${resolved.canvasCreationPreference} [${resolved.sources.canvasCreationPreference}]`,
+          `- 游戏 UI 制作: ${resolved.uiWorkflowPreference} [${resolved.sources.uiWorkflowPreference}]`,
+          `- 启动自动开启制造工作台: ${resolved.autoOpenWorkbench ? '开启' : '关闭'} [${resolved.sources.autoOpenWorkbench}]`,
+          ...(resolved.overriddenKeys.length
+            ? [`- 本项目覆盖项: ${resolved.overriddenKeys.join(', ')}`]
+            : []),
+        ].join('\n') + '\n'
+      );
+    }
+    return;
+  }
+
+  if (action === 'set') {
+    const rawScope = stringOption(parsed, 'scope');
+    const scope: 'global' | 'project' =
+      rawScope === undefined
+        ? 'global'
+        : rawScope === 'global' || rawScope === 'project'
+          ? rawScope
+          : (() => {
+              throw new Error('--scope 必须是 global 或 project。');
+            })();
+    if (scope === 'project' && !projectDir) {
+      throw new Error('设置项目级偏好时需要提供 --target-dir，或在已绑定的 Maker 项目目录内运行。');
+    }
+    const patch: Record<string, unknown> = {};
+    const buildPref = stringOption(parsed, 'build_preview_preference');
+    if (buildPref !== undefined) patch.buildPreviewPreference = buildPref;
+    const canvasPref = stringOption(parsed, 'canvas_creation_preference');
+    if (canvasPref !== undefined) patch.canvasCreationPreference = canvasPref;
+    const uiPref = stringOption(parsed, 'ui_workflow_preference');
+    if (uiPref !== undefined) patch.uiWorkflowPreference = uiPref;
+    const autoOpen = parseBooleanFlagValue(
+      parsed.options.auto_open_workbench,
+      '--auto-open-workbench'
+    );
+    if (autoOpen !== undefined) patch.autoOpenWorkbench = autoOpen;
+
+    let resetKeys: WorkflowPreferenceKey[] | undefined;
+    const rawResetKeys = stringOption(parsed, 'reset_keys');
+    if (rawResetKeys) {
+      resetKeys = rawResetKeys
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .map((item) => {
+          if (!isWorkflowPreferenceKey(item)) {
+            throw new Error(`不支持重置的偏好字段：${item}`);
+          }
+          return item;
+        });
+    } else if (booleanOption(parsed, 'reset')) {
+      resetKeys = [...WORKFLOW_PREFERENCE_KEYS];
+    }
+
+    const saved = saveWorkbenchSettings(
+      {
+        scope,
+        ...(projectDir ? { projectDir } : {}),
+        ...(Object.keys(patch).length ? { patch } : {}),
+        ...(resetKeys?.length ? { resetKeys } : {}),
+      },
+      settingsFile
+    );
+    if (ctx.json) {
+      process.stdout.write(`${JSON.stringify({ ok: true, ...saved }, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `已保存 TapTap Maker 偏好设置（${scope === 'project' ? '当前项目' : '全局默认'}）。\n`
+      );
+    }
+    return;
+  }
+
+  throw new Error(`Unsupported settings command: ${action}. Use "settings get" or "settings set".`);
 }
 
 export function formatCliError(error: unknown): string {

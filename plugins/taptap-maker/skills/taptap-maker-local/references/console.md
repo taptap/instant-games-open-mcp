@@ -27,9 +27,11 @@ The service tracks live browser tabs per project and deduplicates opens automati
   deduplication path). Pass `force_open=true` / `--force-open` only if the user explicitly asks
   for a new tab.
 - Proactive/onboarding opens must pass `auto=true` / `--auto` so the user setting
-  "自动开启 制造工作台" (Settings page, default on) and per-session deduplication are respected.
-  If the user disables that toggle, `auto=true` stays silent and only explicit user requests
-  (`auto=false`) open the browser.
+  "启动自动开启制造工作台" (Settings → 「偏好设置」 tab, default on) and per-session deduplication
+  are respected. If the user disables that toggle, `auto=true` stays silent and only explicit user
+  requests (`auto=false`) open the browser. Workflow preferences (`buildPreviewPreference`,
+  `canvasCreationPreference`, `uiWorkflowPreference`, `autoOpenWorkbench`) are shared across the
+  workbench Settings → 「偏好设置」 tab, `maker_workflow_preferences`, and `taptap-maker settings get|set`.
 - Headless / CI / SSH / `TAPTAP_MAKER_NO_BROWSER=1` environments start the service and return the
   loopback URL without launching a browser.
 - If another Maker version owns the running service (HTTP 409 `version_conflict`), never kill it

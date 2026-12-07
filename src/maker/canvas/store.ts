@@ -300,6 +300,49 @@ export function createBrowserCanvasDocumentStore(
       if (typeof body.relativePath !== 'string') throw new Error('视频导入结果缺少项目相对路径。');
       return { relativePath: body.relativePath };
     },
+    importAudio: async (canvasId: string, file: Blob, contentType: string) => {
+      const response = await fetcher(base + '/canvases/' + canvasId + '/audio/import', {
+        method: 'POST',
+        headers: { 'content-type': contentType || 'audio/mpeg' },
+        body: file,
+      });
+      const body = (await response.json().catch(() => ({}))) as {
+        relativePath?: string;
+        duration?: number;
+        sampleRate?: number;
+        lufs?: number;
+        peaks?: number[];
+        error?: string;
+      };
+      if (!response.ok) throw new Error(body.error || '音频导入失败 ' + response.status);
+      if (typeof body.relativePath !== 'string') throw new Error('音频导入结果缺少项目相对路径。');
+      return {
+        relativePath: body.relativePath,
+        duration: body.duration,
+        sampleRate: body.sampleRate,
+        lufs: body.lufs,
+        peaks: body.peaks,
+      };
+    },
+    audioAction: async <T = unknown>(
+      canvasId: string,
+      action: string,
+      payload?: Record<string, unknown>,
+      signal?: AbortSignal
+    ) => {
+      const response = await fetcher(
+        base + '/canvases/' + canvasId + '/audio/' + encodeURIComponent(action),
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload || {}),
+          signal: signal || AbortSignal.timeout(10 * 60 * 1000),
+        }
+      );
+      const body = (await response.json().catch(() => ({}))) as T & { error?: string };
+      if (!response.ok) throw new Error(body.error || '音频操作失败 ' + response.status);
+      return body as T;
+    },
     async mediaVersions(paths) {
       const result: Record<string, string> = {};
       for (let i = 0; i < paths.length; i += 3) {
