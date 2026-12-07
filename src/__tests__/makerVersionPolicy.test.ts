@@ -359,97 +359,24 @@ describe('Maker publish version policy', () => {
     expect(result.stderr).toContain('Manual alpha publish requires alpha prerelease version');
   });
 
-  it('supports minor and major auto bumps for both stable and beta channels', () => {
-    const minorStable = runResolver({
-      PATH: createFakeNpm('0.0.42', ['0.0.42']),
+  it('resolves initial latest and beta channel versions when a dist-tag does not exist yet', () => {
+    const betaFirst = runResolver({
+      PATH: createFakeNpm('', [], '[]'),
       MAKER_VERSION_MODE: 'auto-last-number',
-      MAKER_VERSION_BUMP: 'minor',
-      MAKER_NPM_TAG: 'latest',
-      GITHUB_REF_NAME: 'main',
-    });
-    expect(minorStable.status).toBe(0);
-    expect(minorStable.stdout).toContain('Resolved @taptap/maker version: 0.1.0');
-    expect(minorStable.stdout).toContain('Major/minor changed: true');
-
-    const minorBeta = runResolver({
-      PATH: createFakeNpm('0.0.43-beta.2', ['0.0.42', '0.0.43-beta.2']),
-      MAKER_VERSION_MODE: 'auto-last-number',
-      MAKER_VERSION_BUMP: 'minor',
       MAKER_NPM_TAG: 'beta',
-      GITHUB_REF_NAME: 'dev/0.1.0-beta',
+      GITHUB_REF_NAME: 'dev/first-beta',
     });
-    expect(minorBeta.status).toBe(0);
-    expect(minorBeta.stdout).toContain('Resolved @taptap/maker version: 0.1.0-beta.1');
-    expect(minorBeta.stdout).toContain('Major/minor changed: true');
-
-    const majorStable = runResolver({
-      PATH: createFakeNpm('0.1.5', ['0.1.5']),
-      MAKER_VERSION_MODE: 'auto-last-number',
-      MAKER_VERSION_BUMP: 'major',
-      MAKER_NPM_TAG: 'latest',
-      GITHUB_REF_NAME: 'main',
-    });
-    expect(majorStable.status).toBe(0);
-    expect(majorStable.stdout).toContain('Resolved @taptap/maker version: 1.0.0');
-    expect(majorStable.stdout).toContain('Major/minor changed: true');
-  });
-
-  it('promotes a minor beta tag to its matching stable core version automatically', () => {
-    const result = runResolver({
-      PATH: createFakeNpm('0.0.42', ['0.0.42', '0.1.0-beta.1', '0.1.0-beta.2']),
-      MAKER_VERSION_MODE: 'auto-last-number',
-      MAKER_VERSION_BUMP: 'patch',
-      MAKER_NPM_TAG: 'latest',
-      MAKER_SOURCE_TAG_VERSION: '0.1.0-beta.2',
-      GITHUB_REF_NAME: 'main',
-    });
-
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain('Resolved @taptap/maker version: 0.1.0');
-    expect(result.stdout).toContain('Major/minor changed: true');
-  });
-
-  it('resolves initial alpha, next, and latest channel versions when the dist-tag does not exist yet', () => {
-    const alphaFirst = runResolver({
-      PATH: createFakeNpm('', ['0.0.42', '0.0.43-beta.2']),
-      MAKER_VERSION_MODE: 'auto-last-number',
-      MAKER_VERSION_BUMP: 'patch',
-      MAKER_NPM_TAG: 'alpha',
-      GITHUB_REF_NAME: 'dev/alpha-test',
-    });
-    expect(alphaFirst.status).toBe(0);
-    expect(alphaFirst.stdout).toContain('Resolved @taptap/maker version: 0.0.43-alpha.1');
-
-    const nextMinorFirst = runResolver({
-      PATH: createFakeNpm('', ['0.0.42', '0.0.43-beta.2']),
-      MAKER_VERSION_MODE: 'auto-last-number',
-      MAKER_VERSION_BUMP: 'minor',
-      MAKER_NPM_TAG: 'next',
-      GITHUB_REF_NAME: 'dev/next-test',
-    });
-    expect(nextMinorFirst.status).toBe(0);
-    expect(nextMinorFirst.stdout).toContain('Resolved @taptap/maker version: 0.1.0-next.1');
+    expect(betaFirst.status).toBe(0);
+    expect(betaFirst.stdout).toContain('Resolved @taptap/maker version: 0.0.1-beta.1');
 
     const latestFirst = runResolver({
       PATH: createFakeNpm('', ['0.0.1-beta.1', '0.0.1-beta.2']),
       MAKER_VERSION_MODE: 'auto-last-number',
-      MAKER_VERSION_BUMP: 'patch',
       MAKER_NPM_TAG: 'latest',
-      MAKER_SOURCE_TAG_VERSION: '0.0.1-beta.2',
-      GITHUB_REF_NAME: 'main',
+      GITHUB_REF_NAME: 'dev/first-release',
     });
     expect(latestFirst.status).toBe(0);
     expect(latestFirst.stdout).toContain('Resolved @taptap/maker version: 0.0.1');
-
-    const latestFirstWithoutSource = runResolver({
-      PATH: createFakeNpm('', ['0.0.1-beta.1', '0.0.1-beta.2']),
-      MAKER_VERSION_MODE: 'auto-last-number',
-      MAKER_VERSION_BUMP: 'patch',
-      MAKER_NPM_TAG: 'latest',
-      GITHUB_REF_NAME: 'main',
-    });
-    expect(latestFirstWithoutSource.status).toBe(0);
-    expect(latestFirstWithoutSource.stdout).toContain('Resolved @taptap/maker version: 0.0.1');
   });
 
   it('rejects manual latest publishes with prerelease versions before npm publish', () => {

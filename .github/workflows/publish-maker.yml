@@ -11,30 +11,6 @@ on:
         options:
           - beta
           - latest
-          - next
-          - alpha
-      source:
-        description: 'Build source'
-        required: true
-        default: current-branch
-        type: choice
-        options:
-          - current-branch
-          - latest-beta-tag
-      bump:
-        description: 'Version bump'
-        required: true
-        default: patch
-        type: choice
-        options:
-          - patch
-          - minor
-          - major
-      dry_run:
-        description: 'Dry run (no publish)'
-        required: false
-        default: false
-        type: boolean
 
 concurrency:
   group: publish-maker-package
@@ -47,7 +23,7 @@ permissions:
 
 jobs:
   resolve-version:
-    name: Resolve @taptap/maker version & source
+    name: Resolve @taptap/maker version
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -58,8 +34,7 @@ jobs:
       source_label: ${{ steps.source.outputs.source_label }}
       commit_subject: ${{ steps.source.outputs.commit_subject }}
       main_relation: ${{ steps.source.outputs.main_relation }}
-      source_tag_version: ${{ steps.source.outputs.source_tag_version }}
-      version_core_mismatch: ${{ steps.version.outputs.version_core_mismatch }}
+      on_main: ${{ steps.source.outputs.on_main }}
       demo_resources_changed: ${{ steps.source.outputs.demo_resources_changed }}
       demo_resources_baseline_tag: ${{ steps.source.outputs.demo_resources_baseline_tag }}
     steps:
@@ -74,68 +49,47 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
-      - name: Resolve source commit
+      - name: Inspect source commit
         id: source
         run: node scripts/resolve-maker-source-ref.js
-        env:
-          MAKER_BUILD_SOURCE: ${{ inputs.source }}
 
       - name: Resolve publish version
         id: version
         run: node scripts/resolve-maker-version.js
         env:
           MAKER_VERSION_MODE: auto-last-number
-          MAKER_VERSION_BUMP: ${{ inputs.bump }}
           MAKER_NPM_TAG: ${{ inputs.tag }}
-          MAKER_SOURCE_TAG_VERSION: ${{ steps.source.outputs.source_tag_version }}
 
       - name: Approval summary
         env:
           NPM_TAG: ${{ inputs.tag }}
-          DRY_RUN: ${{ inputs.dry_run }}
           CURRENT_VERSION: ${{ steps.version.outputs.current_version }}
           TARGET_VERSION: ${{ steps.version.outputs.version }}
-          MAJOR_MINOR_CHANGED: ${{ steps.version.outputs.major_minor_changed }}
           SOURCE_LABEL: ${{ steps.source.outputs.source_label }}
           TARGET_SHA: ${{ steps.source.outputs.target_sha }}
           TARGET_SHORT_SHA: ${{ steps.source.outputs.target_short_sha }}
           COMMIT_SUBJECT: ${{ steps.source.outputs.commit_subject }}
           MAIN_RELATION: ${{ steps.source.outputs.main_relation }}
-          SOURCE_TAG_VERSION: ${{ steps.source.outputs.source_tag_version }}
-          VERSION_CORE_MISMATCH: ${{ steps.version.outputs.version_core_mismatch }}
           DEMO_RESOURCES_CHANGED: ${{ steps.source.outputs.demo_resources_changed }}
           DEMO_RESOURCES_BASELINE_TAG: ${{ steps.source.outputs.demo_resources_baseline_tag }}
         run: |
           {
             echo "## @taptap/maker publish preflight"
             echo ""
-            echo "- mode: \`$([ "$DRY_RUN" = "true" ] && echo "dry-run" || echo "publish")\`"
-            echo "- dist-tag: \`${NPM_TAG}\`"
+            echo "- channel: \`${NPM_TAG}\`"
             echo "- current online version: \`${CURRENT_VERSION:-none}\`"
             echo "- target version: \`${TARGET_VERSION}\`"
             echo "- source: \`${SOURCE_LABEL}\`"
             echo "- target commit: \`${TARGET_SHORT_SHA}\` (${COMMIT_SUBJECT:-no subject})"
-            echo "- full sha: \`${TARGET_SHA}\`"
             echo "- relation to main: \`${MAIN_RELATION}\`"
-            echo "- demo remote verify: \`$([ "$DEMO_RESOURCES_CHANGED" = "true" ] && echo "full (resources changed or no baseline)" || echo "skipped remote download (unchanged since ${DEMO_RESOURCES_BASELINE_TAG})")\`"
-            echo "- major/minor changed: \`${MAJOR_MINOR_CHANGED}\`"
+            echo "- demo remote verify: \`$([ "$DEMO_RESOURCES_CHANGED" = "true" ] && echo "required (resources changed or no baseline)" || echo "skipped remote download (unchanged since ${DEMO_RESOURCES_BASELINE_TAG})")\`"
 
             case "$MAIN_RELATION" in
               ahead_of_main:*|diverged:*)
                 echo ""
-                echo "> ⚠️ Target commit contains changes not yet merged into \`main\` (\`${MAIN_RELATION}\`)."
+                echo "> ⚠️ Target branch contains commits not yet merged into \`main\` (\`${MAIN_RELATION}\`). Remember to merge this branch back into \`main\` after releasing."
                 ;;
             esac
-
-            if [ "$VERSION_CORE_MISMATCH" = "true" ]; then
-              echo ""
-              echo "> ⚠️ Source tag version (\`${SOURCE_TAG_VERSION}\`) has a different core version than target version (\`${TARGET_VERSION}\`). Double check before approving."
-            fi
-
-            if [ "$MAJOR_MINOR_CHANGED" = "true" ]; then
-              echo ""
-              echo "> ⚠️ Major/minor changed. Review the current online version and target version above before continuing."
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
@@ -169,16 +123,21 @@ jobs:
         run: npm test
 
       - name: Verify demo resources before release
-        # Uploads are a separate maintenance step; release always checks local hashes & CDN links,
-        # and only re-downloads remote files when demo assets or preset manifests changed since the last maker-v* tag.
+        # Uploads are a separate maintenance step; release always verifies local hashes & CDN links.
+        # Remote GitHub raw verification only runs when the commit is already on main (raw URL points at main).
         env:
           DEMO_RESOURCES_CHANGED: ${{ needs.resolve-version.outputs.demo_resources_changed }}
           DEMO_RESOURCES_BASELINE_TAG: ${{ needs.resolve-version.outputs.demo_resources_baseline_tag }}
+          ON_MAIN: ${{ needs.resolve-version.outputs.on_main }}
         run: |
           set -euo pipefail
           node scripts/maker-demo-resources.mjs check --release
           if [ "$DEMO_RESOURCES_CHANGED" = "true" ]; then
-            node scripts/maker-demo-resources.mjs verify github --current
+            if [ "$ON_MAIN" = "true" ]; then
+              node scripts/maker-demo-resources.mjs verify github --current
+            else
+              echo "Branch is not yet merged into main; skipping GitHub main raw check (local hash & CDN verify still run)."
+            fi
             node scripts/maker-demo-resources.mjs verify cdn --current --allow-unreachable
           else
             echo "Demo resources unchanged since ${DEMO_RESOURCES_BASELINE_TAG}; skipped redundant remote downloads."
@@ -206,32 +165,13 @@ jobs:
         env:
           MAKER_PACKAGE_VERSION: ${{ needs.resolve-version.outputs.version }}
 
-      - name: Dry-run summary
-        if: ${{ inputs.dry_run == true }}
-        env:
-          MAKER_PACKAGE_VERSION: ${{ needs.resolve-version.outputs.version }}
-          TARGET_SHA: ${{ needs.resolve-version.outputs.target_sha }}
-          SOURCE_LABEL: ${{ needs.resolve-version.outputs.source_label }}
-        run: |
-          tarball="./packages/maker/taptap-maker-${MAKER_PACKAGE_VERSION}.tgz"
-          size="$(ls -lh "$tarball" | awk '{print $5}')"
-          {
-            echo "## Dry-run completed (nothing published)"
-            echo ""
-            echo "- version: \`@taptap/maker@${MAKER_PACKAGE_VERSION}\`"
-            echo "- source: \`${SOURCE_LABEL}\` (\`${TARGET_SHA}\`)"
-            echo "- tarball: \`${tarball}\` (${size})"
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Upgrade npm for trusted publishing
-        if: ${{ inputs.dry_run != true }}
         run: |
           npm install -g npm@11.5.1
           node --version
           npm --version
 
       - name: Verify version is still unpublished before npm publish
-        if: ${{ inputs.dry_run != true }}
         run: |
           set -euo pipefail
           if npm view "@taptap/maker@${MAKER_PACKAGE_VERSION}" version >/tmp/maker-version-check.txt 2>/dev/null; then
@@ -244,7 +184,6 @@ jobs:
           MAKER_PACKAGE_VERSION: ${{ needs.resolve-version.outputs.version }}
 
       - name: Publish package
-        if: ${{ inputs.dry_run != true }}
         run: |
           set -euo pipefail
           tarball="./packages/maker/taptap-maker-${MAKER_PACKAGE_VERSION}.tgz"
@@ -255,7 +194,6 @@ jobs:
           NPM_TAG: ${{ inputs.tag }}
 
       - name: Tag published Maker commit
-        if: ${{ inputs.dry_run != true }}
         env:
           MAKER_PACKAGE_VERSION: ${{ needs.resolve-version.outputs.version }}
           TARGET_SHA: ${{ needs.resolve-version.outputs.target_sha }}
@@ -275,12 +213,10 @@ jobs:
           git push origin "${TARGET_SHA}:refs/tags/${tag_name}"
 
       - name: Create GitHub Release
-        if: ${{ inputs.dry_run != true }}
         env:
           GH_TOKEN: ${{ github.token }}
           MAKER_PACKAGE_VERSION: ${{ needs.resolve-version.outputs.version }}
           TARGET_SHA: ${{ needs.resolve-version.outputs.target_sha }}
-          SOURCE_LABEL: ${{ needs.resolve-version.outputs.source_label }}
         run: |
           set -euo pipefail
           tag_name="maker-v${MAKER_PACKAGE_VERSION}"
@@ -300,7 +236,6 @@ jobs:
           gh release create "$tag_name" "${args[@]}"
 
       - name: Checkout main for version policy PR
-        if: ${{ inputs.dry_run != true }}
         uses: actions/checkout@v4
         with:
           ref: main
@@ -309,7 +244,6 @@ jobs:
           persist-credentials: false
 
       - name: Update Maker version policy
-        if: ${{ inputs.dry_run != true }}
         id: version-policy
         run: |
           node scripts/update-maker-version-policy.cjs \
@@ -322,7 +256,7 @@ jobs:
 
       - name: Generate version policy PR token
         id: version-policy-token
-        if: ${{ inputs.dry_run != true && steps.version-policy.outputs.changed == 'true' }}
+        if: ${{ steps.version-policy.outputs.changed == 'true' }}
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
@@ -330,7 +264,7 @@ jobs:
 
       - name: Create Maker version policy PR
         id: create-policy-pr
-        if: ${{ inputs.dry_run != true && steps.version-policy.outputs.changed == 'true' }}
+        if: ${{ steps.version-policy.outputs.changed == 'true' }}
         uses: peter-evans/create-pull-request@v6
         with:
           token: ${{ steps.version-policy-token.outputs.token }}
@@ -356,7 +290,7 @@ jobs:
             are preserved for review-driven changes.
 
       - name: Enable auto-merge for version policy PR
-        if: ${{ inputs.dry_run != true && steps.create-policy-pr.outputs.pull-request-number != '' }}
+        if: ${{ steps.create-policy-pr.outputs.pull-request-number != '' }}
         env:
           GH_TOKEN: ${{ steps.version-policy-token.outputs.token }}
           PR_NUMBER: ${{ steps.create-policy-pr.outputs.pull-request-number }}
@@ -372,23 +306,27 @@ jobs:
           fi
 
       - name: Publish summary
-        if: ${{ inputs.dry_run != true }}
         env:
           MAKER_PACKAGE_VERSION: ${{ needs.resolve-version.outputs.version }}
           NPM_TAG: ${{ inputs.tag }}
           SOURCE_LABEL: ${{ needs.resolve-version.outputs.source_label }}
           TARGET_SHA: ${{ needs.resolve-version.outputs.target_sha }}
+          MAIN_RELATION: ${{ needs.resolve-version.outputs.main_relation }}
           POLICY_PR_URL: ${{ steps.create-policy-pr.outputs.pull-request-url }}
         run: |
           {
             echo "## Published @taptap/maker@${MAKER_PACKAGE_VERSION}"
             echo ""
-            echo "- npm: \`@taptap/maker@${MAKER_PACKAGE_VERSION}\` (dist-tag: \`${NPM_TAG}\`)"
+            echo "- npm: \`@taptap/maker@${MAKER_PACKAGE_VERSION}\` (channel: \`${NPM_TAG}\`)"
             echo "- source: \`${SOURCE_LABEL}\` (\`${TARGET_SHA}\`)"
             echo "- git tag / release: \`maker-v${MAKER_PACKAGE_VERSION}\`"
             if [ -n "$POLICY_PR_URL" ]; then
               echo "- version policy PR: ${POLICY_PR_URL} (auto-merge requested)"
             fi
-            echo ""
-            echo "If you also need to ship updated client plugins (Codex / WorkBuddy / DSH), run their dedicated workflows manually."
+            case "$MAIN_RELATION" in
+              ahead_of_main:*|diverged:*)
+                echo ""
+                echo "> ⚠️ This release was built from a branch not yet merged into \`main\` (\`${MAIN_RELATION}\`). Remember to merge it back into \`main\` via PR."
+                ;;
+            esac
           } >> "$GITHUB_STEP_SUMMARY"

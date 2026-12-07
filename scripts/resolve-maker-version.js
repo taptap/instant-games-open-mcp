@@ -15,9 +15,8 @@ const PACKAGE_NAME = '@taptap/maker';
 const FIRST_BETA_VERSION = '0.0.1-beta.1';
 const NPM_VIEW_TIMEOUT_MS = 30 * 1000;
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-// Keep this set in sync with the prerelease tag choices in publish-maker.yml.
+// Keep this set in sync with prerelease channels.
 const PRERELEASE_TAGS = new Set(['alpha', 'beta', 'next']);
-const VALID_BUMPS = new Set(['patch', 'minor', 'major']);
 
 function readEnv(name, fallback = '') {
   return process.env[name] || fallback;
@@ -237,24 +236,7 @@ function maxPrereleaseNumberForBase(baseVersion, tag, publishedVersions) {
   }, 0);
 }
 
-function bumpVersionCore(core, bump) {
-  if (bump === 'major') {
-    return { major: core.major + 1, minor: 0, patch: 0 };
-  }
-  if (bump === 'minor') {
-    return { major: core.major, minor: core.minor + 1, patch: 0 };
-  }
-  return { major: core.major, minor: core.minor, patch: core.patch + 1 };
-}
-
-function resolveStableAutoVersion(
-  tag,
-  hasPublishedVersions,
-  publishedVersions,
-  currentVersion,
-  bump = 'patch',
-  sourceTagVersion = ''
-) {
+function resolveStableAutoVersion(tag, hasPublishedVersions, publishedVersions, currentVersion) {
   if (!hasPublishedVersions) {
     throw new Error(
       `${PACKAGE_NAME} has no published versions. First publish must use tag=beta (${FIRST_BETA_VERSION}).`
@@ -263,22 +245,9 @@ function resolveStableAutoVersion(
 
   const highestStableCore = maxStableCore(publishedVersions);
 
-  if (bump === 'patch' && sourceTagVersion) {
-    assertValidVersion(sourceTagVersion);
-    const sourceCore = parseVersionCore(sourceTagVersion);
-    const sourceStable = formatVersionCore(sourceCore);
-    if (
-      (!highestStableCore || compareVersionCore(sourceCore, highestStableCore) > 0) &&
-      !publishedVersions.includes(sourceStable)
-    ) {
-      assertValidVersion(sourceStable);
-      return sourceStable;
-    }
-  }
-
   if (!currentVersion) {
     if (highestStableCore) {
-      const next = formatVersionCore(bumpVersionCore(highestStableCore, bump));
+      const next = incrementFinalNumber(formatVersionCore(highestStableCore));
       assertValidVersion(next);
       return next;
     }
@@ -286,25 +255,13 @@ function resolveStableAutoVersion(
     if (!highestAnyCore) {
       throw new Error(`Cannot determine initial stable version for ${PACKAGE_NAME}@${tag}.`);
     }
-    const nextCore = bump === 'patch' ? highestAnyCore : bumpVersionCore(highestAnyCore, bump);
-    const next = formatVersionCore(nextCore);
+    const next = formatVersionCore(highestAnyCore);
     assertValidVersion(next);
     return next;
   }
 
   assertValidVersion(currentVersion);
   assertStableThreeSegmentVersion(currentVersion);
-
-  if (bump === 'minor' || bump === 'major') {
-    const currentCore = parseVersionCore(currentVersion);
-    const baseCore =
-      highestStableCore && compareVersionCore(highestStableCore, currentCore) > 0
-        ? highestStableCore
-        : currentCore;
-    const next = formatVersionCore(bumpVersionCore(baseCore, bump));
-    assertValidVersion(next);
-    return next;
-  }
 
   const autoBase = maxStablePatchForCurrentLine(currentVersion, publishedVersions);
   const next = incrementFinalNumber(autoBase);
@@ -316,11 +273,10 @@ function resolvePrereleaseAutoVersion(
   tag,
   hasPublishedVersions,
   publishedVersions,
-  currentVersion,
-  bump = 'patch'
+  currentVersion
 ) {
   if (!hasPublishedVersions) {
-    if (tag === 'beta' && bump === 'patch') {
+    if (tag === 'beta') {
       return FIRST_BETA_VERSION;
     }
     throw new Error(
@@ -331,15 +287,11 @@ function resolvePrereleaseAutoVersion(
   const highestStableCore = maxStableCore(publishedVersions);
 
   if (!currentVersion) {
-    let nextBaseCore;
-    if (highestStableCore) {
-      nextBaseCore = bumpVersionCore(highestStableCore, bump);
-    } else {
-      const highestAnyCore = maxPublishedCore(publishedVersions);
-      if (!highestAnyCore) {
-        throw new Error(`Cannot determine initial prerelease version for ${PACKAGE_NAME}@${tag}.`);
-      }
-      nextBaseCore = bump === 'patch' ? highestAnyCore : bumpVersionCore(highestAnyCore, bump);
+    const nextBaseCore = highestStableCore
+      ? parseVersionCore(incrementFinalNumber(formatVersionCore(highestStableCore)))
+      : maxPublishedCore(publishedVersions);
+    if (!nextBaseCore) {
+      throw new Error(`Cannot determine initial prerelease version for ${PACKAGE_NAME}@${tag}.`);
     }
     const baseVersion = formatVersionCore(nextBaseCore);
     const prereleaseNumber = maxPrereleaseNumberForBase(baseVersion, tag, publishedVersions) + 1;
@@ -351,19 +303,10 @@ function resolvePrereleaseAutoVersion(
   assertValidVersion(currentVersion);
 
   const currentCore = parseVersionCore(currentVersion);
-  let nextBaseCore;
-  if (bump === 'minor' || bump === 'major') {
-    const baseCore =
-      highestStableCore && compareVersionCore(highestStableCore, currentCore) > 0
-        ? highestStableCore
-        : currentCore;
-    nextBaseCore = bumpVersionCore(baseCore, bump);
-  } else {
-    nextBaseCore =
-      highestStableCore && compareVersionCore(highestStableCore, currentCore) >= 0
-        ? parseVersionCore(incrementFinalNumber(formatVersionCore(highestStableCore)))
-        : currentCore;
-  }
+  const nextBaseCore =
+    highestStableCore && compareVersionCore(highestStableCore, currentCore) >= 0
+      ? parseVersionCore(incrementFinalNumber(formatVersionCore(highestStableCore)))
+      : currentCore;
   const baseVersion = formatVersionCore(nextBaseCore);
   const prereleaseNumber = maxPrereleaseNumberForBase(baseVersion, tag, publishedVersions) + 1;
   const next = `${baseVersion}-${tag}.${prereleaseNumber}`;
@@ -371,31 +314,16 @@ function resolvePrereleaseAutoVersion(
   return next;
 }
 
-function resolveAutoVersion(
-  tag,
-  hasPublishedVersions,
-  publishedVersions,
-  currentVersion,
-  bump = 'patch',
-  sourceTagVersion = ''
-) {
+function resolveAutoVersion(tag, hasPublishedVersions, publishedVersions, currentVersion) {
   if (PRERELEASE_TAGS.has(tag)) {
     return resolvePrereleaseAutoVersion(
       tag,
       hasPublishedVersions,
       publishedVersions,
-      currentVersion,
-      bump
+      currentVersion
     );
   }
-  return resolveStableAutoVersion(
-    tag,
-    hasPublishedVersions,
-    publishedVersions,
-    currentVersion,
-    bump,
-    sourceTagVersion
-  );
+  return resolveStableAutoVersion(tag, hasPublishedVersions, publishedVersions, currentVersion);
 }
 
 function writeOutput(name, value) {
@@ -408,14 +336,9 @@ function writeOutput(name, value) {
 function main() {
   const mode = readEnv('MAKER_VERSION_MODE', 'auto-last-number');
   const tag = readEnv('MAKER_NPM_TAG', 'beta');
-  const bump = readEnv('MAKER_VERSION_BUMP', 'patch');
-  const sourceTagVersion = readEnv('MAKER_SOURCE_TAG_VERSION', '').trim();
 
   if (!['manual', 'auto-last-number'].includes(mode)) {
     throw new Error(`Unsupported version mode: ${mode}`);
-  }
-  if (!VALID_BUMPS.has(bump)) {
-    throw new Error(`Unsupported version bump: ${bump}. Expected patch, minor, or major.`);
   }
 
   const publishedVersions = readPublishedVersions();
@@ -424,24 +347,12 @@ function main() {
   const version =
     mode === 'manual'
       ? resolveManualVersion(currentVersion)
-      : resolveAutoVersion(
-          tag,
-          hasPublishedVersions,
-          publishedVersions,
-          currentVersion,
-          bump,
-          sourceTagVersion
-        );
+      : resolveAutoVersion(tag, hasPublishedVersions, publishedVersions, currentVersion);
   if (mode === 'manual') {
     assertVersionMatchesTag(tag, version);
   }
   const majorMinorChanged = Boolean(
-    currentVersion && changesMajorOrMinor(currentVersion, version)
-  );
-  const versionCoreMismatch = Boolean(
-    sourceTagVersion &&
-      formatVersionCore(parseVersionCore(sourceTagVersion)) !==
-        formatVersionCore(parseVersionCore(version))
+    mode === 'manual' && currentVersion && changesMajorOrMinor(currentVersion, version)
   );
 
   if (!hasPublishedVersions && (tag !== 'beta' || version !== FIRST_BETA_VERSION)) {
@@ -457,17 +368,11 @@ function main() {
   writeOutput('version', version);
   writeOutput('current_version', currentVersion);
   writeOutput('major_minor_changed', String(majorMinorChanged));
-  writeOutput('version_core_mismatch', String(versionCoreMismatch));
   console.log(`Resolved ${PACKAGE_NAME} version: ${version}`);
   if (currentVersion) {
     console.log(`Current online ${PACKAGE_NAME}@${tag} version: ${currentVersion}`);
   }
   console.log(`Major/minor changed: ${majorMinorChanged}`);
-  if (versionCoreMismatch) {
-    console.log(
-      `Warning: source tag version (${sourceTagVersion}) core differs from target version (${version}).`
-    );
-  }
 }
 
 try {
