@@ -4400,7 +4400,21 @@ try {
       'true',
       '1:1 默认开启单体模式'
     );
-    await panel.locator('select').nth(2).selectOption('16:9');
+    const ratio = panel.getByRole('combobox', { name: '比例' });
+    await ratio.focus();
+    await page.keyboard.press('Enter');
+    const widescreen = page.getByRole('listbox').getByRole('option', { name: '16:9', exact: true });
+    await widescreen.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await ratio.inputValue(), '16:9');
+    assert.equal(await ratio.evaluate((select) => document.activeElement === select), true);
+    await page.keyboard.press('Tab');
+    assert.equal(
+      await panel
+        .locator('.generation-asset-constraints')
+        .evaluate((pill) => document.activeElement === pill),
+      true
+    );
     assert.equal(
       await panel.locator('.generation-asset-constraints').getAttribute('aria-pressed'),
       'false',
@@ -4846,6 +4860,17 @@ try {
       '纯色背景',
       '无地面/阴影/文字',
     ]);
+    const gaps = await panel.locator('.generation-asset-tags').evaluate((tags) => {
+      tags.style.gap = '0';
+      const first = tags.children[0].getBoundingClientRect();
+      const second = tags.children[1].getBoundingClientRect();
+      tags.style.maxWidth = '120px';
+      const wrapped = tags.children[1].getBoundingClientRect();
+      tags.style.removeProperty('gap');
+      tags.style.removeProperty('max-width');
+      return { horizontal: second.left - first.right, vertical: wrapped.top - first.bottom };
+    });
+    assert.ok(gaps.horizontal > 0 && gaps.vertical > 0, JSON.stringify(gaps));
     // Focus inside the composer makes the page reuse it; the popover must still open.
     await panel.locator('textarea.generation-prompt').focus();
     await pill.click();

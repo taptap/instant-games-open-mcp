@@ -2899,20 +2899,10 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
           aspectRatio: imageRatio.value,
           assetConstraints: imageSettings.get(settingsKey)?.assetConstraints,
         });
-        // Without an explicit choice the 单体模式 default follows the ratio, so redraw the pill.
-        if (
-          options.web &&
-          event.target === imageRatio.querySelector('select') &&
-          typeof imageSettings.get(settingsKey)?.assetConstraints !== 'boolean' &&
-          typeof node.generationDraft?.parameters?.assetConstraints !== 'boolean'
-        ) {
-          composerView++;
-          options.render();
-        }
       });
       fields.append(imageModel, imageResolution, imageRatio);
       if (options.web && !node.mergeIcons && !workflow) {
-        const enabled = assetConstraintsEnabled(node, operation);
+        let enabled = assetConstraintsEnabled(node, operation);
         const toggleConstraints = () => {
           rememberInput(node);
           const latest =
@@ -2955,9 +2945,31 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         pill.setAttribute('aria-haspopup', 'dialog');
         pill.setAttribute('aria-expanded', String(open));
         wrap.append(pill);
-        if (open && !busy) wrap.append(constraintPopoverPanel(enabled, toggleConstraints));
+        let popover = open && !busy ? constraintPopoverPanel(enabled, toggleConstraints) : null;
+        if (popover) wrap.append(popover);
         fields.append(wrap);
-        if (enabled) panel.append(constraintTags());
+        let tags = enabled ? constraintTags() : null;
+        if (tags) panel.append(tags);
+        fields.addEventListener('change', (event: Event) => {
+          if (event.target !== imageRatio.querySelector('select')) return;
+          const next = assetConstraintsEnabled(node, operation);
+          if (enabled === next) return;
+          enabled = next;
+          pill.setAttribute('aria-pressed', String(enabled));
+          pill.title = (enabled ? '单体模式已开启：' : '单体模式已关闭：') + constraintText();
+          if (enabled) {
+            tags = constraintTags();
+            panel.append(tags);
+          } else {
+            tags?.remove();
+            tags = null;
+          }
+          if (popover) {
+            const updated = constraintPopoverPanel(enabled, toggleConstraints);
+            popover.replaceWith(updated);
+            popover = updated;
+          }
+        });
       }
       const sources = referenceSources(node, Boolean(workflow));
       const tool = canvasImageTool(
