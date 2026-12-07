@@ -1,4 +1,3 @@
-import { LOCAL_CANVAS_AUDIO_ENABLED } from '../canvas/audioAvailability.js';
 import http from 'node:http';
 import { getCanvasModelPreviewHtml } from '../canvas/modelPreviewPage.js';
 import { getUiMotionHtml, getUiMotionReference } from './uiMotion/page.js';
@@ -49,7 +48,6 @@ import {
   saveVisionSettings,
   deleteVisionSettings,
   updateModelSettings,
-  checkAudioConnection,
 } from './visionSettings.js';
 import {
   createMakerRemoteProxyManager,
@@ -482,23 +480,11 @@ export async function startConsoleServer(options: {
         json(200, { ok: true });
         return;
       }
-      if (request.method === 'POST' && url.pathname === '/api/settings/models/audio/check') {
-        if (!LOCAL_CANVAS_AUDIO_ENABLED) throw new ConsoleError('当前版本已禁用画布音频卡。', 403);
-        json(200, await checkAudioConnection(await readBody(request)));
-        return;
-      }
       if (url.pathname === '/api/settings/models') {
         const key = url.searchParams.get('project');
         const root = key ? options.registry.resolve(key).path : undefined;
-        if (request.method === 'PUT') {
-          const input = await readBody(request);
-          if (
-            !LOCAL_CANVAS_AUDIO_ENABLED &&
-            (input.action === 'save-audio' || input.action === 'delete-audio')
-          )
-            throw new ConsoleError('当前版本已禁用画布音频卡。', 403);
-          updateModelSettings(input);
-        } else if (request.method !== 'GET')
+        if (request.method === 'PUT') updateModelSettings(await readBody(request));
+        else if (request.method !== 'GET')
           throw new ConsoleError('模型设置接口不支持此操作。', 405);
         json(200, await resolvedModelSettingsForDisplay(root));
         return;

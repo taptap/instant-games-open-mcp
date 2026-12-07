@@ -119,7 +119,7 @@ describe('Maker console canvas', () => {
     const html = getCanvasPageHtml();
     const script = html.match(/<script>([\s\S]*?)<\/script>/i)?.[1] || '';
     expect(script).toContain('function createCanvasHost()');
-    expect(script).toContain('return createLocalCanvasHost(projectKey, false)');
+    expect(script).toContain('return createLocalCanvasHost(projectKey)');
     expect(html).not.toContain('id="import-audio"');
     expect(html).not.toContain('createCanvasAudioUi(');
     expect(script).toContain(createLocalCanvasHost.toString());
@@ -356,7 +356,7 @@ describe('Maker console canvas', () => {
     else expect(setError).not.toHaveBeenCalled();
   });
 
-  test('disabled audio card routes preserve saved audio and voice nodes', async () => {
+  test('absent audio card routes preserve saved audio and voice nodes', async () => {
     const root = makeProject(directory, 'audio');
     const key = registry.add(root).key;
     const files = new MakerCanvasFiles(root);
@@ -395,7 +395,7 @@ describe('Maker console canvas', () => {
           method: 'POST',
           headers: { origin: server.origin },
         });
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
       }
       const loaded = await (await fetch(url)).json();
       const updated = await files.save(canvas.id, { ...loaded, title: '修改标题' }, saved.revision);

@@ -1,5 +1,3 @@
-import { LOCAL_CANVAS_AUDIO_ENABLED } from './audioAvailability.js';
-import { applyAudioPagePatch } from './audioPagePatch.js';
 import { deliverCanvasExport } from './exportDelivery.js';
 import { createCanvasTemplateUi } from './templateUi.js';
 import { getCanvasPageHtml as createSharedCanvasPage } from '../../../packages/maker-canvas/src/browser/page.js';
@@ -79,9 +77,8 @@ export function getCanvasPageHtml(): string {
     createCanvasResourceExport.toString(),
     validateUiAtlasPlan.toString(),
     "const projectKey = new URLSearchParams(location.search).get('project') || '';",
-    'return createLocalCanvasHost(projectKey, ' + LOCAL_CANVAS_AUDIO_ENABLED + ');',
+    'return createLocalCanvasHost(projectKey);',
     '}',
   ].join('\n');
-  const page = createSharedCanvasPage({ hostScript, themeScript: consoleThemeScript });
-  return LOCAL_CANVAS_AUDIO_ENABLED ? applyAudioPagePatch(page) : page;
+  return createSharedCanvasPage({ hostScript, themeScript: consoleThemeScript });
 }

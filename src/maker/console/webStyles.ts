@@ -680,13 +680,6 @@ button.document-entry.document-featured{color:var(--text);font-weight:500}
 #ui-vision-settings>h2{margin:0 0 8px;font-size:18px}
 .model-settings-choice{display:grid;gap:14px;padding:20px 0}
 .model-settings-choice+.model-settings-choice{border-top:1px solid var(--border)}
-.model-audio-row{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px}
-.model-audio-details h3{margin:0;font-size:15px;font-weight:600}
-.model-audio-details p{margin:5px 0 0;overflow-wrap:anywhere}
-.model-audio-check{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
-.model-audio-check-result{margin:0;font-size:13px;line-height:1.5}
-.model-audio-check-result:empty{display:none}
-@media(max-width:520px){.model-audio-row{grid-template-columns:1fr}}
 .model-setting-field{display:grid;gap:8px;min-width:0}
 .model-setting-field>span{font-size:13px;font-weight:500;color:var(--muted);line-height:1.5}
 .model-setting-field>input,.model-setting-field>select{width:100%;min-width:0;min-height:40px;border-radius:var(--radius-sm);padding:8px 12px}

@@ -9,16 +9,11 @@ import {
   validateVisionEndpoint,
   visionChatCompletionsUrl,
   readModelSettings,
-  resolveAudioConnection,
-  checkAudioConnection,
-  SEED_AUDIO_MODEL,
   modelSettingsForDisplay,
   updateModelSettings,
 } from '../visionSettings.js';
 import { configuredUiVisionModels } from '../canvasRecognition.js';
 import { startConsoleServer } from '../server.js';
-import { CanvasAudioService } from '../canvasAudio.js';
-import { MakerCanvasFiles } from '../../canvas/files.js';
 import { ConsoleProjects } from '../projects.js';
 
 let home: string;
@@ -38,6 +33,16 @@ const input = {
   model: 'gpt-6.1-sol',
   apiKey: 'fixture-private-key',
 };
+
+test('updates other models without exposing or dropping saved audio settings', () => {
+  const file = path.join(home, 'ui-vision.json');
+  const audio = { name: 'Studio', baseUrl: 'https://audio.invalid', apiKey: 'fixture-audio-key' };
+  fs.writeFileSync(file, JSON.stringify({ ...readModelSettings(), audio }));
+  const display = updateModelSettings({ action: 'select', kind: 'generation', source: 'local' });
+  expect(display).not.toHaveProperty('audio');
+  expect(JSON.stringify(display)).not.toContain(audio.apiKey);
+  expect(JSON.parse(fs.readFileSync(file, 'utf8')).audio).toEqual(audio);
+});
 
 test.each(['local', 'chatgpt-web'] as const)(
   'retired %s settings resolve to server without rewriting profiles',
@@ -103,20 +108,6 @@ test('settings HTTP route works without a project, requires same origin and reda
     const display = await models.json();
     expect(JSON.stringify(display)).not.toContain(input.apiKey);
     expect(display.generation.source).toBe('maker');
-    expect(display).not.toHaveProperty('audio');
-    for (const action of ['save-audio', 'delete-audio']) {
-      const response = await fetch(modelsUrl, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json', origin: server.origin },
-        body: JSON.stringify({ action }),
-      });
-      expect(response.status).toBe(403);
-    }
-    const check = await fetch(modelsUrl + '/audio/check', {
-      method: 'POST',
-      headers: { origin: server.origin },
-    });
-    expect(check.status).toBe(403);
     const denied = await fetch(modelsUrl, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', origin: 'https://foreign.invalid' },
@@ -292,171 +283,4 @@ test('recognition uses the selected custom model instead of the old fixed model'
     profileId: profiles[0].id,
   });
   expect(configuredUiVisionModels()).toMatchObject([{ model: 'other-model', source: 'custom' }]);
-});
-
-test('audio settings preserve image profiles and bind saved keys to the chosen address', () => {
-  const env = process.env.ARK_AUDIO_API_KEY;
-  process.env.ARK_AUDIO_API_KEY = 'environment-fixture';
-  try {
-    const official = modelSettingsForDisplay().audio;
-    expect(official.source).toBe('environment');
-    const input = {
-      action: 'save-audio',
-      name: '工作室',
-      baseUrl: 'https://studio.invalid/ark/',
-      apiKey: 'audio-fixture',
-    };
-    expect(() => updateModelSettings({ ...input, apiKey: '' })).toThrow('API Key');
-    fs.writeFileSync(
-      path.join(home, 'ui-vision.json'),
-      JSON.stringify({
-        source: 'custom',
-        apiKey: 'image-fixture',
-        baseUrl: 'https://image.invalid/v1',
-      })
-    );
-    const saved = updateModelSettings(input);
-    for (const suffix of ['?', '#']) {
-      expect(
-        updateModelSettings({ ...input, baseUrl: input.baseUrl + suffix, apiKey: '' }).audio
-      ).toEqual(saved.audio);
-    }
-    expect(saved.audio).toEqual({
-      source: 'saved',
-      name: '工作室',
-      baseUrl: 'https://studio.invalid/ark',
-    });
-    expect(JSON.stringify(saved)).not.toContain('fixture');
-    expect(readVisionSettings()?.apiKey).toBe('image-fixture');
-    saveVisionSettings({ source: 'server' });
-    updateModelSettings({ action: 'select', kind: 'generation', source: 'local' });
-    updateModelSettings({ ...input, name: '录音室', apiKey: '' });
-    expect(resolveAudioConnection()).toEqual({
-      baseUrl: saved.audio.baseUrl,
-      apiKey: input.apiKey,
-    });
-    for (const baseUrl of ['https://other.invalid/ark', 'https://studio.invalid/new'])
-      expect(() => updateModelSettings({ ...input, baseUrl, apiKey: '' })).toThrow('重新填写');
-    expect(() =>
-      updateModelSettings({ ...input, baseUrl: 'https://studio.invalid?key=x' })
-    ).toThrow('Base URL');
-    expect(updateModelSettings({ action: 'delete-audio' }).audio).toEqual(official);
-    expect(resolveAudioConnection()).toEqual({
-      baseUrl: official.baseUrl,
-      apiKey: 'environment-fixture',
-    });
-    expect(readModelSettings().generation.source).toBe('local');
-  } finally {
-    if (env === undefined) delete process.env.ARK_AUDIO_API_KEY;
-    else process.env.ARK_AUDIO_API_KEY = env;
-  }
-});
-
-test('audio connection checks the draft or saved credentials without changing settings', async () => {
-  const baseUrl = 'https://ark.invalid/api/v3';
-  updateModelSettings({ action: 'save-audio', baseUrl, name: 'Studio', apiKey: 'saved-fixture' });
-  const original = readModelSettings();
-  const request = jest.spyOn(globalThis, 'fetch');
-  try {
-    await expect(checkAudioConnection({ baseUrl: baseUrl + '/other' })).rejects.toThrow('重新填写');
-    expect(request).not.toHaveBeenCalled();
-    request.mockResolvedValueOnce(Response.json({ data: [{ id: SEED_AUDIO_MODEL }] }));
-    await expect(checkAudioConnection({ baseUrl })).resolves.toEqual({ modelVisible: true });
-    expect(request).toHaveBeenLastCalledWith(
-      baseUrl + '/models',
-      expect.objectContaining({
-        headers: { Authorization: 'Bearer saved-fixture' },
-        redirect: 'error',
-      })
-    );
-    request.mockResolvedValueOnce(Response.json({ data: [{ id: 'other' }] }));
-    await expect(
-      checkAudioConnection({ baseUrl: baseUrl + '/draft', apiKey: 'draft-fixture' })
-    ).resolves.toEqual({ modelVisible: false });
-    expect(request).toHaveBeenLastCalledWith(
-      baseUrl + '/draft/models',
-      expect.objectContaining({
-        headers: { Authorization: 'Bearer draft-fixture' },
-        redirect: 'error',
-      })
-    );
-    expect(readModelSettings()).toEqual(original);
-  } finally {
-    request.mockRestore();
-  }
-});
-
-test.each([
-  [401, '鉴权失败'],
-  [403, '访问被拒绝'],
-  [404, '找不到模型目录'],
-  [429, '限流'],
-  [200, '有效的模型目录'],
-] as const)(
-  'audio probe diagnoses HTTP %s without disclosing the upstream body',
-  async (status, message) => {
-    const request = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json({ error: 'private-fixture' }, { status }));
-    try {
-      const check = checkAudioConnection({
-        baseUrl: 'https://ark.invalid',
-        apiKey: 'private-fixture',
-      });
-      await expect(check).rejects.toThrow(message);
-      await expect(check).rejects.not.toThrow('private-fixture');
-    } finally {
-      request.mockRestore();
-    }
-  }
-);
-
-test('dubbing pins its Ark credentials through upload, polling and generation, and masks reflected keys', async () => {
-  const first = {
-    action: 'save-audio',
-    name: 'A',
-    baseUrl: 'https://a.invalid/api/v3',
-    apiKey: 'audio-fixture-A',
-  };
-  const second = {
-    ...first,
-    name: 'B',
-    baseUrl: 'https://b.invalid/api/v3',
-    apiKey: 'audio-fixture-B',
-  };
-  updateModelSettings(first);
-  const file = path.join(home, 'clip.mp4');
-  fs.writeFileSync(file, 'fixture');
-  const files = new MakerCanvasFiles(home);
-  jest.spyOn(files, 'loadMedia').mockResolvedValue({ file, type: 'video/mp4' });
-  const service = new CanvasAudioService(files);
-  const calls: string[] = [];
-  const mock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-    calls.push(String(url));
-    const active = calls.length > 3 ? second : first;
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + active.apiKey);
-    if (calls.length === 1) {
-      updateModelSettings(second);
-      return Response.json({ id: 'file-fixture', status: 'processing' });
-    }
-    if (calls.length === 2) return Response.json({ status: 'active' });
-    return Response.json(
-      { error: { code: 'Denied', message: 'invalid ' + active.apiKey } },
-      { status: 403 }
-    );
-  });
-  try {
-    await expect(
-      service.generate('canvas', { mode: 'dubbing', videoAssetPath: 'clip.mp4' })
-    ).rejects.toThrow('[Denied] invalid [已隐藏]');
-    await expect(service.deleteVoice('file-fixture')).rejects.toThrow('[Denied] invalid [已隐藏]');
-    expect(calls).toEqual([
-      first.baseUrl + '/files',
-      first.baseUrl + '/files/file-fixture',
-      first.baseUrl + '/contents/generations',
-      second.baseUrl + '/files/file-fixture',
-    ]);
-  } finally {
-    mock.mockRestore();
-  }
 });

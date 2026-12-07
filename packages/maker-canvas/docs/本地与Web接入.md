@@ -98,7 +98,7 @@ fill-slot、replace-image 和 inspect，返回新文档，不使用 DOM 或浏�
   也不会禁用对应的 Agent 命令。
 - `store.capabilities`：某类服务是否已接通及不可用原因。
 
-默认外观保留本地既有分组与模板入口；`connectors`、`spriteGen`、`imageTools` 和 `audio` 需显式开启。
+默认外观保留本地既有分组与模板入口；`connectors`、`spriteGen` 和 `imageTools` 需显式开启。
 
 开启功能时需要接齐对应契约；`store.capabilities` 可声明 imageGeneration、
 videoGeneration、recognition、model、templateExchange、uiArchive 的 `{available, reason}`。
@@ -135,7 +135,6 @@ available/reason。平台适用性、服务是否接通与浏览器 API 支持�
 | spriteGen      | 默认关闭；`CANVAS_FEATURE_PLATFORMS` 声明为 Web 专属（本地自动屏蔽），设为 true 且宿主提供 `startSpriteGen` 才显示「生成精灵」 |
 | imageTools     | 默认关闭；`CANVAS_FEATURE_PLATFORMS` 声明为 Web 专属（本地自动屏蔽），控制裁剪、旋转与翻转                                     |
 | uiSplit        | `CANVAS_FEATURE_PLATFORMS` 声明为 Web 专属（本地自动屏蔽），控制「UI 切分」、切图 ZIP 下载及切分结果打开编辑器入口             |
-| audio          | 本地工作台的音频卡、音色卡与分段编辑；Web 页面不加载音频工作台                                                                 |
 
 开关按当前接入能力配置；关闭某功能是接入状态，不是后续开发的永久限制。
 `uiEditor` 只控制导出后的组装交接，不会自动引入独立 UI 编辑器。
@@ -148,20 +147,20 @@ available/reason。平台适用性、服务是否接通与浏览器 API 支持�
 
 下表列出宿主会用到的公开选项与钩子。宿主不提供时页面保持原有行为；签名以 [pageHost.ts](../src/browser/pageHost.ts) 为准。
 
-| 名称                              | 位置        | 宿主不提供时的默认行为                                                                                                                        |
-| --------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `features.*`                      | host        | 保留全部现有入口；`connectors`、`spriteGen`、`imageTools`、`audio` 默认关闭；`cutout` 未声明时跟随 `imageEditing`；只控制入口显示，不过滤命令 |
-| `appearance`                      | host        | 缺省或 `default` 为本地控制台外观；`web` 切换为 Web 外观与交互适配                                                                            |
-| `readOnly`                        | host        | 缺省可编辑。为 `true` 时页面拒绝编辑并提示当前画布为只读，禁用复制粘贴，隐藏 3D 模型生成与 UI 切分入口；平移缩放不标记未保存                  |
-| `persistViewport`                 | host        | 缺省或 `true`：视角随保存写入。`false`：保存保留打开时的视角，平移缩放不标记未保存                                                            |
-| `onDocumentChange`                | host        | 不通知。提供后每次修改收到文档副本（同轮合并，拖动在松手后一次，内容未变不重复）                                                              |
-| `nodeIdFor`                       | host        | 新生成结果卡使用 `crypto.randomUUID()`；提供后使用返回的 ID，已占用时回退随机 ID                                                              |
-| `history`                         | host        | 页面使用自带的整文档快照撤销栈；提供后页面不再保留自己的栈，由宿主 `record` / `undo` / `redo`                                                 |
-| `executeWithDocumentCommit`       | editor 方法 | 不调用则命令走页面普通保存流程；协作宿主调用后在保存前同步接收命令前后的文档副本，执行期间暂停普通文档通知（文档提交边界）                    |
-| `onSelectionChange`               | host        | 不回调；提供后打开画布和选中集合变化时回调 ID 副本，空数组表示未选中                                                                          |
-| `onBusyNodesChange`               | host        | 不回调；提供后回调被本地任务或草稿占用的卡片 ID 副本，同轮变化合并                                                                            |
-| `onViewportChange`                | host        | 不回调；提供后在平移、缩放、切换画布时回调当前视角                                                                                            |
-| `worldToScreen` / `screenToWorld` | editor 方法 | 无需宿主提供，由编辑器句柄给出；旧版页面可能缺失，宿主使用前先判空                                                                            |
+| 名称                              | 位置        | 宿主不提供时的默认行为                                                                                                               |
+| --------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `features.*`                      | host        | 保留全部现有入口；`connectors`、`spriteGen`、`imageTools` 默认关闭；`cutout` 未声明时跟随 `imageEditing`；只控制入口显示，不过滤命令 |
+| `appearance`                      | host        | 缺省或 `default` 为本地控制台外观；`web` 切换为 Web 外观与交互适配                                                                   |
+| `readOnly`                        | host        | 缺省可编辑。为 `true` 时页面拒绝编辑并提示当前画布为只读，禁用复制粘贴，隐藏 3D 模型生成与 UI 切分入口；平移缩放不标记未保存         |
+| `persistViewport`                 | host        | 缺省或 `true`：视角随保存写入。`false`：保存保留打开时的视角，平移缩放不标记未保存                                                   |
+| `onDocumentChange`                | host        | 不通知。提供后每次修改收到文档副本（同轮合并，拖动在松手后一次，内容未变不重复）                                                     |
+| `nodeIdFor`                       | host        | 新生成结果卡使用 `crypto.randomUUID()`；提供后使用返回的 ID，已占用时回退随机 ID                                                     |
+| `history`                         | host        | 页面使用自带的整文档快照撤销栈；提供后页面不再保留自己的栈，由宿主 `record` / `undo` / `redo`                                        |
+| `executeWithDocumentCommit`       | editor 方法 | 不调用则命令走页面普通保存流程；协作宿主调用后在保存前同步接收命令前后的文档副本，执行期间暂停普通文档通知（文档提交边界）           |
+| `onSelectionChange`               | host        | 不回调；提供后打开画布和选中集合变化时回调 ID 副本，空数组表示未选中                                                                 |
+| `onBusyNodesChange`               | host        | 不回调；提供后回调被本地任务或草稿占用的卡片 ID 副本，同轮变化合并                                                                   |
+| `onViewportChange`                | host        | 不回调；提供后在平移、缩放、切换画布时回调当前视角                                                                                   |
+| `worldToScreen` / `screenToWorld` | editor 方法 | 无需宿主提供，由编辑器句柄给出；旧版页面可能缺失，宿主使用前先判空                                                                   |
 
 ### 对话、UI 切分与页面状态
 

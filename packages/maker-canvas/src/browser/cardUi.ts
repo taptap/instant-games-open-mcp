@@ -30,8 +30,6 @@ export function decorateCanvasCard(
     model: '3D 模型',
     section: '工作流',
     note: '便签',
-    audio: '音频',
-    voice: '角色音色',
   };
   card.classList.add('canvas-card');
   const header = document.createElement('div');
@@ -51,23 +49,13 @@ export function decorateCanvasCard(
         ' · ' +
         node.videoInfo.duration.toFixed(1) +
         ' 秒'
-      : node.audioInfo
-        ? (node.audioInfo.category || 'audio').toUpperCase() +
-          (node.audioInfo.duration ? ' · ' + node.audioInfo.duration.toFixed(1) + 's' : '') +
-          (node.audioInfo.lufs !== undefined ? ' · ' + node.audioInfo.lufs.toFixed(1) + ' LUFS' : '')
-        : node.voiceInfo
-          ? (node.voiceInfo.source === 'registered'
-              ? '自有注册 file://'
-              : node.voiceInfo.source === 'preset'
-                ? '预置 speaker://'
-                : '参考样本') + (node.voiceInfo.sampleDuration ? ' · ' + node.voiceInfo.sampleDuration.toFixed(1) + 's' : '')
-          : node.mergeIcons
-            ? '二合图标生成器 · ' +
-              node.mergeIcons.series.length +
-              '系列 × ' +
-              node.mergeIcons.stageCount +
-              '阶段'
-            : kinds[node.type];
+      : node.mergeIcons
+        ? '二合图标生成器 · ' +
+          node.mergeIcons.series.length +
+          '系列 × ' +
+          node.mergeIcons.stageCount +
+          '阶段'
+        : kinds[node.type];
   heading.append(title);
   if (node.type !== 'note') heading.append(metadata);
   if (['model', 'model-views'].includes(node.type) && metadata.textContent === title.textContent)

@@ -15,11 +15,10 @@ import { connectCanvasAutomation } from './automationClient.js';
 import { createBrowserCanvasDocumentStore } from './store.js';
 import { gameUiHandoffText } from './uiWorkflowHandoff.js';
 
-export function createLocalCanvasHost(projectKey: string, audioEnabled: boolean): CanvasPageHost {
+export function createLocalCanvasHost(projectKey: string): CanvasPageHost {
   const store = createBrowserCanvasDocumentStore(projectKey);
   return {
     store,
-    features: { audio: audioEnabled },
     createCanvasTemplateUi,
     deliverExport: deliverCanvasExport,
     unavailableReason: projectKey ? undefined : '缺少项目标识。',

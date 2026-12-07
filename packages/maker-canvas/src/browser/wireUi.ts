@@ -90,15 +90,7 @@ export function createCanvasWireUi(options: {
   let hoverTimer = 0;
   const removable = (item: CanvasEdge) =>
     Boolean(options.remove) &&
-    [
-      'image-variant',
-      'first-frame',
-      'workflow-step',
-      'audio-sync',
-      'voice-ref',
-      'audio-source',
-      'audio-stem',
-    ].includes(item.kind);
+    ['image-variant', 'first-frame', 'workflow-step'].includes(item.kind);
   // Web draws every edge kind as the same curve; removable() alone decides which ones can be cut.
   const curved = (_item: CanvasEdge) => Boolean(options.web);
   function ends(doc: CanvasDocument, item: CanvasEdge) {

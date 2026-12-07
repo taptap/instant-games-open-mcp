@@ -14,7 +14,6 @@ import {
   templateAssetPaths,
 } from './templateArchive.js';
 import { randomUUID } from 'node:crypto';
-import { claimUiSaveLock } from '../uiEditor/saveLock.js';
 import fs from 'node:fs';
 import { validateUiAtlasPlan, validateUiAtlasGroup } from './uiAssetBindings.js';
 import { readImageDimensions } from './imageDimensions.js';
@@ -76,7 +75,6 @@ const VIDEO_RELATIVE =
 const AUDIO_RELATIVE =
   /^\.maker\/canvases\/[0-9a-f-]{36}\/audio\/audio-[0-9a-f-]{36}\.(?:mp3|wav|ogg|m4a)$/i;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 
 const UI015_ID = '7e1cb6ad-732f-4dc3-a951-000000000015';
 
@@ -244,12 +242,6 @@ function keepThumbhash(
   )
     return info;
   return { width: info.width, height: info.height, thumbhash: previous.thumbhash };
-}
-
-interface AudioReceipt {
-  id: string;
-  status: 'unconfirmed' | 'ready' | 'rejected';
-  result?: object;
 }
 
 export class MakerCanvasFiles {
@@ -1142,153 +1134,6 @@ export class MakerCanvasFiles {
     return this.writeVideo(canvasId, bytes, contentType);
   }
 
-  /** Per-card local receipts keep paid results available after a tab or console closes. */
-  private audioReceiptPath(canvasId: string, nodeId: unknown, action: unknown): string {
-    if (
-      !ID.test(canvasId) ||
-      typeof nodeId !== 'string' ||
-      !ID.test(nodeId) ||
-      (action !== 'generate' && action !== 'separate')
-    )
-      fail('缺少原音频卡标识。', 400, 'INVALID_ID');
-    return '.maker/canvases/' + canvasId + '/audio-requests/' + nodeId + '-' + action + '.json';
-  }
-
-  readAudioReceipt(canvasId: string, nodeId: unknown, action: unknown): AudioReceipt | undefined {
-    const relative = this.audioReceiptPath(canvasId, nodeId, action);
-    if (!fs.lstatSync(path.join(this.root, relative), { throwIfNoEntry: false })) return undefined;
-    return JSON.parse(fs.readFileSync(this.safeProjectFile(relative), 'utf8')) as AudioReceipt;
-  }
-
-  async recordAudioRequest(
-    canvasId: string,
-    nodeId: unknown,
-    action: unknown,
-    previousId: unknown,
-    run: () => Promise<object>
-  ) {
-    const relative = this.audioReceiptPath(canvasId, nodeId, action);
-    const folder = this.ensureDir(path.dirname(path.join(this.root, relative)));
-    const name = path.basename(relative);
-    const release = await claimUiSaveLock(
-      path.join(folder, name + '.lock'),
-      () => new CanvasStoreError('原请求仍在执行。稍后查看原结果。', 409, 'AUDIO_BUSY')
-    );
-    try {
-      const previous = this.readAudioReceipt(canvasId, nodeId, action);
-      if ((previous?.id || null) !== (previousId || null))
-        fail('已有新的请求记录，请先查看原结果。', 409, 'AUDIO_BUSY');
-      const id = randomUUID();
-      const write = (record: AudioReceipt) =>
-        this.atomicWrite(folder, name, Buffer.from(JSON.stringify(record)));
-      write({ id, status: 'unconfirmed' });
-      let result: object;
-      try {
-        result = await run();
-      } catch (error) {
-        const status = (error as { status?: number })?.status;
-        if (status && status >= 400 && status < 500) write({ id, status: 'rejected' });
-        throw error;
-      }
-      write({ id, status: 'ready', result });
-      return result;
-    } finally {
-      await release();
-    }
-  }
-
-  /** Allocate one basename for the clip and its sidecars, then append its project manifest entry. */
-  async exportAudioAsset(
-    category: string,
-    basename: string,
-    parts: Array<{ ext: string; bytes: Buffer }>,
-    entry: Record<string, unknown>
-  ) {
-    if (
-      !['sfx', 'voice', 'bgm', 'scene', 'stem'].includes(category) ||
-      !basename ||
-      /[/\\:]/u.test(basename) ||
-      Array.from(basename).some((ch) => ch.charCodeAt(0) < 32) ||
-      !parts.length ||
-      parts.some((part) => !['.mp3', '.ogg', '.wav', '.m4a', '.jsonl', '.srt'].includes(part.ext))
-    )
-      fail('音频导出路径无效。', 400, 'UNSAFE_PATH');
-    const lockDir = this.canvasDir(true)!;
-    const release = await claimUiSaveLock(
-      path.join(lockDir, 'audio-export.lock'),
-      () => new CanvasStoreError('另一批音频正在导出，请稍后重试。', 409, 'AUDIO_EXPORT_BUSY')
-    );
-    const created: string[] = [];
-    try {
-      const folder = this.ensureDir(path.join(this.root, 'assets', 'audio', category));
-      const manifestDir = path.dirname(folder);
-      const manifestFile = path.join(manifestDir, 'audio-manifest.json');
-      const manifest = fs.lstatSync(manifestFile, { throwIfNoEntry: false })
-        ? JSON.parse(
-            fs.readFileSync(this.safeProjectFile('assets/audio/audio-manifest.json'), 'utf8')
-          )
-        : { items: [] };
-      if (!Array.isArray(manifest?.items))
-        fail('音频清单格式无效，请检查已有清单。', 409, 'INVALID_MANIFEST');
-      const prefix = 'assets/audio/' + category + '/';
-      const used = new Set(
-        fs.readdirSync(folder).map((name) => path.parse(name).name.toLowerCase())
-      );
-      for (const item of manifest.items)
-        if (typeof item?.file === 'string' && item.file.startsWith(prefix))
-          used.add(path.parse(item.file).name.toLowerCase());
-      let name = basename;
-      for (let version = 2; used.has(name.toLowerCase()); version++)
-        name = basename + '-' + version;
-      for (const part of parts) {
-        const target = path.join(folder, name + part.ext);
-        const fd = fs.openSync(target, 'wx', 0o600);
-        created.push(target);
-        try {
-          fs.writeFileSync(fd, part.bytes);
-        } finally {
-          fs.closeSync(fd);
-        }
-      }
-      const [relativePath, ...sidecars] = parts.map((p) => prefix + name + p.ext);
-      manifest.items.push({ ...entry, file: relativePath, sidecars });
-      this.atomicWrite(
-        manifestDir,
-        'audio-manifest.json',
-        Buffer.from(JSON.stringify({ ...manifest, updatedAt: new Date().toISOString() }, null, 2))
-      );
-      return { relativePath, sidecars };
-    } catch (error) {
-      for (const file of created) fs.unlinkSync(file);
-      throw error;
-    } finally {
-      await release();
-    }
-  }
-
-  async importAudio(
-    canvasId: string,
-    bytes: Buffer,
-    contentType: string
-  ): Promise<{ relativePath: string }> {
-    this.assertStorageShape();
-    await this.assertIgnored();
-    await this.load(canvasId);
-    if (bytes.length < 16 || bytes.length > MAX_AUDIO_BYTES) {
-      fail('音频为空或超过 50 MiB。', 413, 'STORAGE_LIMIT');
-    }
-    const extension = audioExtension(bytes, contentType);
-    if (!extension) fail('只接受 MP3、WAV、OGG 或 M4A 音频。', 400, 'INVALID_AUDIO');
-    const folder = this.ensureDir(path.join(this.root, '.maker', 'canvases', canvasId, 'audio'));
-    const name = 'audio-' + randomUUID() + '.' + extension;
-    const relativePath = path
-      .relative(this.root, path.join(folder, name))
-      .split(path.sep)
-      .join('/');
-    this.atomicWrite(folder, name, bytes);
-    return { relativePath };
-  }
-
   private writeVideo(
     canvasId: string,
     bytes: Buffer,
@@ -1332,7 +1177,6 @@ export class MakerCanvasFiles {
     if (
       !isLocalCanvasImagePath(relativePath) &&
       !VIDEO_RELATIVE.test(relativePath) &&
-      !AUDIO_RELATIVE.test(relativePath) &&
       !RESOURCE_RELATIVE.test(relativePath)
     ) {
       fail('素材路径无效。', 400, 'UNSAFE_PATH');
@@ -1354,26 +1198,17 @@ export class MakerCanvasFiles {
     if ((!demo && !inside(this.root, real)) || !fs.statSync(real).isFile()) {
       fail('素材超出当前项目。', 400, 'UNSAFE_PATH');
     }
-    const lower = relativePath.toLowerCase();
-    const type = lower.endsWith('.png')
+    const type = relativePath.endsWith('.png')
       ? 'image/png'
-      : lower.endsWith('.webp')
+      : relativePath.endsWith('.webp')
         ? 'image/webp'
-        : lower.endsWith('.jpg')
+        : relativePath.endsWith('.jpg')
           ? 'image/jpeg'
-          : lower.endsWith('.mp3')
-            ? 'audio/mpeg'
-            : lower.endsWith('.wav')
-              ? 'audio/wav'
-              : lower.endsWith('.ogg')
-                ? 'audio/ogg'
-                : lower.endsWith('.m4a')
-                  ? 'audio/mp4'
-                  : lower.endsWith('.webm')
-                    ? 'video/webm'
-                    : lower.endsWith('.mov')
-                      ? 'video/quicktime'
-                      : 'video/mp4';
+          : relativePath.endsWith('.webm')
+            ? 'video/webm'
+            : relativePath.endsWith('.mov')
+              ? 'video/quicktime'
+              : 'video/mp4';
     return { file: real, type };
   }
 
@@ -2607,30 +2442,6 @@ function extensionOf(bytes: Buffer): 'png' | 'jpg' | 'webp' | undefined {
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg';
   if (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP')
     return 'webp';
-  return undefined;
-}
-
-function audioExtension(
-  bytes: Buffer,
-  contentType: string
-): 'mp3' | 'wav' | 'ogg' | 'm4a' | undefined {
-  const type = contentType.split(';', 1)[0].trim().toLowerCase();
-  if (
-    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    bytes.subarray(8, 12).toString('ascii') === 'WAVE'
-  )
-    return 'wav';
-  if (bytes.subarray(0, 4).toString('ascii') === 'OggS') return 'ogg';
-  if (bytes.subarray(4, 8).toString('ascii') === 'ftyp') return 'm4a';
-  if (
-    bytes.subarray(0, 3).toString('ascii') === 'ID3' ||
-    (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
-  )
-    return 'mp3';
-  if (type === 'audio/mpeg' || type === 'audio/mp3') return 'mp3';
-  if (type === 'audio/wav' || type === 'audio/x-wav' || type === 'audio/wave') return 'wav';
-  if (type === 'audio/ogg') return 'ogg';
-  if (type === 'audio/mp4' || type === 'audio/x-m4a' || type === 'audio/aac') return 'm4a';
   return undefined;
 }
 

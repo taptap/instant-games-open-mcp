@@ -27,7 +27,9 @@ function validateUrl(value: unknown): URL {
     if (typeof value !== 'string') throw new Error();
     url = new URL(value);
   } catch {
-    throw new ConsoleError('Base URL 无效：请输入完整的 HTTPS 接口地址。');
+    throw new ConsoleError(
+      'Base URL 无效：请输入完整的 HTTPS 地址，例如 https://api.openai.com/v1。'
+    );
   }
   if (
     url.username ||
@@ -208,13 +210,11 @@ export function deleteVisionSettings() {
   return visionSettingsForDisplay();
 }
 
-export interface ApiConnection {
+export interface ApiProfile {
+  id: string;
   name: string;
   baseUrl: string;
   apiKey: string;
-}
-export interface ApiProfile extends ApiConnection {
-  id: string;
   model: string;
 }
 export interface ModelSettings {
@@ -223,7 +223,6 @@ export interface ModelSettings {
   vision: { source: VisionSource; profileId?: string };
   generation: { source: 'maker' | 'local' | 'custom'; profileId?: string };
   profiles: ApiProfile[];
-  audio?: ApiConnection;
 }
 function emptyModelSettings(): ModelSettings {
   return {
@@ -244,83 +243,6 @@ function profileText(value: unknown, label: string, limit: number): string {
     throw new ConsoleError(label + ' 无效：请填写有效内容，且不能包含换行。');
   return value.trim();
 }
-const ARK_AUDIO_BASE = 'https://ark.cn-beijing.volces.com/api/v3';
-export const SEED_AUDIO_MODEL = 'doubao-seed-audio-1-5-261128';
-
-function audioBaseUrl(value: unknown): string {
-  const url = validateUrl(value);
-  return url.origin + url.pathname.replace(/\/+$/, '');
-}
-function audioConnection(input: Record<string, unknown>, previous?: ApiConnection): ApiConnection {
-  const baseUrl = audioBaseUrl(input.baseUrl);
-  if (previous && previous.baseUrl !== baseUrl && !input.apiKey)
-    throw new ConsoleError('修改接口地址时必须重新填写 API Key。');
-  return {
-    name: profileText(input.name, '名称', 80),
-    baseUrl,
-    apiKey: profileText(input.apiKey || previous?.apiKey, 'API Key', 4096),
-  };
-}
-function environmentAudioKey() {
-  return process.env.ARK_AUDIO_API_KEY?.trim() || process.env.VOLC_DOUBAO_AUDIO_API_KEY?.trim();
-}
-/** Resolve the address and key together at the start of an Ark operation. */
-export function resolveAudioConnection(): Pick<ApiConnection, 'apiKey' | 'baseUrl'> {
-  const saved = readModelSettings().audio;
-  if (saved) return { baseUrl: saved.baseUrl, apiKey: saved.apiKey };
-  const apiKey = environmentAudioKey();
-  if (apiKey) return { baseUrl: ARK_AUDIO_BASE, apiKey };
-  throw new ConsoleError('请先在制造工作台的「设置 → 模型设置 → 豆包音频」中配置 API Key。');
-}
-
-/** Check Ark authentication and model visibility without submitting a generation or saving the draft. */
-export async function checkAudioConnection(input: Record<string, unknown>) {
-  const baseUrl = audioBaseUrl(input.baseUrl);
-  let apiKey: string;
-  if (input.apiKey === '' || input.apiKey === undefined) {
-    const saved = resolveAudioConnection();
-    if (saved.baseUrl !== baseUrl) throw new ConsoleError('修改接口地址时必须重新填写 API Key。');
-    apiKey = saved.apiKey;
-  } else {
-    apiKey = profileText(input.apiKey, 'API Key', 4096);
-  }
-  const signal = AbortSignal.timeout(10_000);
-  try {
-    const response = await fetch(baseUrl + '/models', {
-      headers: { Authorization: 'Bearer ' + apiKey },
-      redirect: 'error',
-      signal,
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      const hints: Record<number, string> = {
-        401: '鉴权失败，请检查 API Key 是否正确或已失效。',
-        403: '访问被拒绝，请检查 Key 的项目和模型目录权限。',
-        404: '找不到模型目录，请检查 Base URL 是否包含正确的 API 路径。',
-        429: '服务限流，请稍后再检测。',
-      };
-      throw new ConsoleError(
-        (hints[response.status] || '模型目录请求失败。') + '（HTTP ' + response.status + '）'
-      );
-    }
-    const result = await response.json();
-    if (
-      !Array.isArray(result?.data) ||
-      !result.data.every((model: { id?: unknown } | null) => typeof model?.id === 'string')
-    )
-      throw new SyntaxError();
-    return {
-      modelVisible: result.data.some((model: { id: string }) => model.id === SEED_AUDIO_MODEL),
-    };
-  } catch (error) {
-    if (error instanceof ConsoleError) throw error;
-    if (signal.aborted) throw new ConsoleError('连接超时，请稍后重试。', 504);
-    if (error instanceof SyntaxError)
-      throw new ConsoleError('接口未返回有效的模型目录，请检查 Base URL。', 502);
-    throw new ConsoleError('无法连接模型目录，请检查网络及 Base URL。', 502);
-  }
-}
-
 export function readModelSettings(): ModelSettings {
   if (!fs.existsSync(filename())) return emptyModelSettings();
   try {
@@ -376,8 +298,9 @@ export function readModelSettings(): ModelSettings {
                 : input.vision.source,
             }
           : { source: 'server' },
+      // Retain existing audio credentials on disk when saving unrelated settings.
+      ...(input.audio !== undefined ? { audio: input.audio } : {}),
       generation: input.generation,
-      ...(input.audio !== undefined ? { audio: audioConnection(input.audio) } : {}),
       profiles,
     };
   } catch {
@@ -399,11 +322,6 @@ export function modelSettingsForDisplay() {
   return {
     vision: settings.vision,
     generation: settings.generation,
-    audio: {
-      source: settings.audio ? 'saved' : environmentAudioKey() ? 'environment' : 'none',
-      name: settings.audio?.name ?? '豆包音频',
-      baseUrl: settings.audio?.baseUrl ?? ARK_AUDIO_BASE,
-    },
     profiles: settings.profiles.map(({ id, name, baseUrl, model }) => ({
       id,
       name,
@@ -422,11 +340,7 @@ export function generationProvider() {
 }
 export function updateModelSettings(input: Record<string, unknown>) {
   const settings = readModelSettings();
-  if (input.action === 'save-audio') {
-    settings.audio = audioConnection(input, settings.audio);
-  } else if (input.action === 'delete-audio') {
-    delete settings.audio;
-  } else if (input.action === 'save-profile') {
+  if (input.action === 'save-profile') {
     const id = input.id === undefined ? randomUUID() : profileText(input.id, '配置 ID', 80);
     const previous = settings.profiles.find((profile) => profile.id === id);
     if (input.id !== undefined && !previous)
