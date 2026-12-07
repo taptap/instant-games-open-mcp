@@ -6,6 +6,7 @@
 
 ## 0.2.0
 
+- Web 生图的「素材规范」改名为「单体模式」。新建生图默认在 1:1 比例开启，显式开关优先。启用时显示效果标签，修改画布约束文案后立即更新标签。
 - `getCanvasModelPreviewHtml` 支持传入 `{ hostScript, script }`，将宿主脚本放在预览客户端之前。字符串参数继续覆盖客户端脚本。
 - `CanvasPageHost` 声明 `loadFailed`、`downloadUiSplit` 和 `openUiSplitEditor` 三个可选钩子，接入文档补充相关宿主契约。
 

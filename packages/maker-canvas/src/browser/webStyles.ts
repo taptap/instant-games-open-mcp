@@ -304,6 +304,9 @@ ${M} #selection-toolbar .generation-mode:hover:not(:disabled) { background: var(
 ${M} #selection-toolbar .generation-mode:disabled { opacity: .45; cursor: default; }
 ${M} #selection-toolbar .generation-asset-constraints { display: inline-flex; align-items: center; box-sizing: border-box; height: 32px; min-height: 30px; padding: 0 10px 0 8px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--web-composer-muted); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }
 ${M} #selection-toolbar .generation-asset-wrap { position: relative; display: inline-flex; }
+/* 单体模式 effect tags sit right under the prompt so the request-only constraint stays visible. */
+${M} #selection-toolbar .generation-asset-tags { order: 2; display: flex; flex-wrap: wrap; margin-top: 0; padding: 0 8px; }
+${M} #selection-toolbar .generation-asset-tags span { margin: 0 6px 6px 0; padding: 1px 8px; border: 1px solid var(--web-chip-line); border-radius: 999px; background: var(--web-chip-bg); color: var(--web-composer-muted); font-size: 11px; line-height: 18px; white-space: nowrap; }
 ${M} #selection-toolbar .generation-asset-constraints[aria-pressed="true"] { color: var(--web-composer-ink); }
 ${M} #selection-toolbar .generation-asset-constraints[aria-pressed="true"]::before { content: ''; flex: none; width: 12px; height: 12px; margin-right: 6px; background: currentColor; -webkit-mask: ${CHECK_ICON} center / 12px 12px no-repeat; mask: ${CHECK_ICON} center / 12px 12px no-repeat; }
 ${M} #selection-toolbar .generation-asset-constraints:hover:not(:disabled), ${M} #selection-toolbar .generation-asset-constraints[aria-expanded="true"] { background: var(--web-composer-hover); }

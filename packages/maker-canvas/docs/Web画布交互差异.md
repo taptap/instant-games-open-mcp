@@ -73,7 +73,7 @@
 Web 不显示默认外观中的分辨率说明、无参考图提示以及服务商/服务模型说明。
 
 - 模型、分辨率与比例按选项显示，不由展示文案改变提交值。
-- “素材规范”开关记录在 `generationDraft.parameters.assetConstraints`；弹层可编辑约束文本并恢复默认。
+- “单体模式”（游戏素材约束）开关记录在 `generationDraft.parameters.assetConstraints`；未记录时生图仅 1:1 默认开启，开启时提示词下方显示效果标签；弹层可编辑约束文本并恢复默认。
   文本保存在 `document.settings.assetConstraintText`，为空或等于默认时省略；仅启用后附加到请求，
   卡片 `generation.prompt` 只保留用户文本。发送或点击外部关闭弹层。
 - 输入 `@` 列出面板的输入图片，按发送顺序编号；可按编号或说明筛选，方向键选择，Enter / Tab 确认。
