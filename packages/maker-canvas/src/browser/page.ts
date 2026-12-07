@@ -1572,9 +1572,10 @@ function applyCardMenuPatches(source: string): string {
       '    return canvasClipboard.ids.filter(function (id) { return documentState.nodes.some(function (node) { return node.id === id; }); });',
       '  }',
       '  function pasteCanvasCards() {',
-      '    if (canvasDropBlocked()) return;',
       '    const source = canvasClipboardCards();',
       '    if (!source.length) return;',
+      '    clearCanvasPickerRequest();',
+      '    if (canvasDropBlocked()) return;',
       '    selected.clear(); source.forEach(function (id) { selected.add(id); }); duplicateSelected();',
       '  }',
       '  async function copyMirrorsAsPlain(nodes) {',
@@ -1685,6 +1686,9 @@ function applyMediaDropPatches(source: string): string {
       '  function canvasDropIgnored(event) {',
       "    return !event.dataTransfer || !Array.from(event.dataTransfer.types || []).some(function (type) { return type === 'Files' || (canvasWeb && type === 'application/x-asset'); }) || Boolean(event.target && event.target.closest && event.target.closest('dialog, .group-queue'));",
       '  }',
+      // Older Chromium closes file pickers without firing cancel. A new drop or paste
+      // supersedes that picker request, while pendingAssetImports still protects uploads.
+      '  function clearCanvasPickerRequest() { pendingImageImport = null; pendingVideoImport = null; }',
       '  async function importCanvasFiles(list, point, slot) {',
       '    const blocked = canvasDropBlocked(); if (blocked) { setError(blocked); return; }',
       '    const files = Array.from(list || []);',
@@ -1784,6 +1788,7 @@ function applyMediaDropPatches(source: string): string {
       '    if (canvasDropIgnored(event)) return;',
       '    event.preventDefault(); canvasMarkDropSlot(null);',
       '    if (!documentState) return;',
+      '    clearCanvasPickerRequest();',
       '    const slot = canvasDropSlot(event.target);',
       '    const point = worldPoint(event);',
       // A project asset wins: dragging an <img> (chat image, asset card) also hands over the
@@ -1818,6 +1823,7 @@ function applyMediaDropPatches(source: string): string {
       // A single selected empty slot takes the first pasted file, like a drop onto it.
       '    const only = selected.size === 1 ? documentState.nodes.find(function (node) { return selected.has(node.id); }) : null;',
       '    const slot = canvasFillableSlot(only);',
+      '    clearCanvasPickerRequest();',
       '    void importCanvasFiles(data.files, slot ? { x: slot.x + slot.width + 32, y: slot.y } : canvasPointer ? canvasDropPoint(worldPoint(canvasPointer), 220, 150) : null, slot);',
       '  });',
       '  const editorHandle = {\n',
