@@ -87,6 +87,55 @@ test('a paid response can be recovered by its original card and stale submission
   expect(reopened.readAudioReceipt(canvas, node, 'separate')?.status).toBe('unconfirmed');
 });
 
+test('missing FFmpeg tools keep the original import and explain edits and transcoding', async () => {
+  const canvas = await files.create('离线音效', 'empty');
+  const bytes = Buffer.alloc(46);
+  bytes.write('RIFF');
+  bytes.writeUInt32LE(38, 4);
+  bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8000, 24);
+  bytes.writeUInt32LE(16000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36);
+  bytes.writeUInt32LE(2, 40);
+  // Look for the executables in an empty directory, independently of the CI host's PATH.
+  const native = jest.requireActual<typeof import('node:child_process')>('node:child_process');
+  jest.doMock('node:child_process', () => ({
+    ...native,
+    execFile: (tool: string, args: string[], options: object, callback: () => void) =>
+      native.execFile(path.join(root, tool), args, options, callback),
+  }));
+  try {
+    let service!: CanvasAudioService;
+    jest.isolateModules(() => {
+      const isolated = jest.requireActual<typeof import('../canvasAudio.js')>('../canvasAudio.js');
+      service = new isolated.CanvasAudioService(files);
+    });
+    const imported = await service.importAudioBytes(canvas.id, bytes, 'audio/wav');
+    expect(imported.probeWarning).toMatch(/ffprobe.*ffmpeg.*PATH/);
+    expect(imported.peaks).toEqual([]);
+    const item = { title: '原音', assetPath: imported.relativePath };
+    const original = await service.exportToProject({ items: [item] });
+    expect(fs.readFileSync(path.join(root, original.exported[0].relativePath))).toEqual(bytes);
+    const edited = { ...item, edit: { gainDb: 3 } };
+    for (const run of [
+      () => service.applyEdit(canvas.id, edited),
+      () => service.exportToProject({ items: [edited] }),
+    ]) {
+      await expect(run()).rejects.toMatchObject({
+        status: 503,
+        message: expect.stringMatching(/找不到 ffmpeg.*PATH/),
+      });
+    }
+  } finally {
+    jest.dontMock('node:child_process');
+  }
+});
+
 const mediaTest = ['ffmpeg', 'ffprobe'].every((cmd) => spawnSync(cmd, ['-version']).status === 0)
   ? test
   : test.skip;

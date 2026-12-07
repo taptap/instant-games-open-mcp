@@ -235,6 +235,7 @@ export interface CanvasDocumentStore {
     duration?: number;
     sampleRate?: number;
     lufs?: number;
+    probeWarning?: string;
     peaks?: number[];
     segments?: CanvasAudioSegment[];
   }>;

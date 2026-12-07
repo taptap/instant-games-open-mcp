@@ -73,17 +73,29 @@ function resolveSegmentLlmConfig(): { baseUrl: string; apiKey: string; model: st
   return baseUrl && apiKey ? { baseUrl, apiKey, model } : undefined;
 }
 
+function missingAudioTool(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+}
+
+function audioToolHint(tools: string[]): string {
+  return (
+    '找不到 ' + tools.join('、') + '。请安装 FFmpeg，将其 bin 目录加入 PATH，重启制造工作台后重试。'
+  );
+}
+
 export interface AudioProbeResult {
   duration: number;
-  sampleRate: number;
-  lufs: number;
+  sampleRate?: number;
+  lufs?: number;
   peaks: number[];
+  probeWarning?: string;
 }
 
 /** Probe duration, sample rate, approximate LUFS and 96 real waveform peaks via ffprobe + ffmpeg. */
 export async function probeAudioFile(filePath: string, peakCount = 96): Promise<AudioProbeResult> {
   let duration = 0;
-  let sampleRate = 44100;
+  const missingTools: string[] = [];
+  let sampleRate: number | undefined;
   try {
     const { stdout } = await execFileAsync(
       'ffprobe',
@@ -105,12 +117,12 @@ export async function probeAudioFile(filePath: string, peakCount = 96): Promise<
     duration = Number(parsed.format?.duration || 0) || 0;
     const sr = Number(parsed.streams?.[0]?.sample_rate || 44100);
     if (Number.isFinite(sr) && sr > 0) sampleRate = sr;
-  } catch {
-    duration = 0;
+  } catch (error) {
+    if (missingAudioTool(error)) missingTools.push('ffprobe');
   }
 
   let peaks: number[] = [];
-  let lufs = -16;
+  let lufs: number | undefined;
   try {
     const { stdout } = await execFileAsync(
       'ffmpeg',
@@ -136,16 +148,19 @@ export async function probeAudioFile(filePath: string, peakCount = 96): Promise<
         peaks.push(Number(Math.min(1, peak).toFixed(3)));
       }
       const rms = Math.sqrt(sumSq / Math.max(1, sampleCount));
-      if (rms > 1e-6) {
-        lufs = Number(Math.max(-60, Math.min(0, 20 * Math.log10(rms) - 0.7)).toFixed(1));
-      }
+      lufs =
+        rms > 1e-6
+          ? Number(Math.max(-60, Math.min(0, 20 * Math.log10(rms) - 0.7)).toFixed(1))
+          : -16;
     }
-  } catch {
+  } catch (error) {
+    if (missingAudioTool(error)) missingTools.push('ffmpeg');
     peaks = [];
   }
   const maxPeak = Math.max(0.05, ...peaks);
   peaks = peaks.map((p) => Number(Math.min(1, p / maxPeak).toFixed(3)));
   return {
+    ...(missingTools.length ? { probeWarning: audioToolHint(missingTools) } : {}),
     duration: Number(duration.toFixed(2)),
     sampleRate,
     lufs,
@@ -476,7 +491,12 @@ export async function renderEditedAudio(
       args.push('-af', filters.join(','));
     }
     args.push('-codec:a', 'libmp3lame', '-b:a', '192k', tmpOut);
-    await execFileAsync('ffmpeg', args, { maxBuffer: 10 * 1024 * 1024 });
+    try {
+      await execFileAsync('ffmpeg', args, { maxBuffer: 10 * 1024 * 1024 });
+    } catch (error) {
+      if (missingAudioTool(error)) throw new ConsoleError(audioToolHint(['ffmpeg']), 503);
+      throw error;
+    }
     return fs.readFileSync(tmpOut);
   } finally {
     try {
@@ -879,15 +899,13 @@ export class CanvasAudioService {
     const rawAudios = resp.content?.audios || [];
     if (!rawAudios.length) throw new ConsoleError('分轨未返回独立音轨。', 502);
 
-    const stems: Array<{
-      relativePath: string;
-      stemType: 'speaker' | 'sfx' | 'bgm';
-      description: string;
-      duration: number;
-      sampleRate: number;
-      lufs: number;
-      peaks: number[];
-    }> = [];
+    const stems: Array<
+      AudioProbeResult & {
+        relativePath: string;
+        stemType: 'speaker' | 'sfx' | 'bgm';
+        description: string;
+      }
+    > = [];
     for (const item of rawAudios) {
       if (!item.url) continue;
       const bytes = await fetchBuffer(item.url);

@@ -1726,7 +1726,7 @@ function applyMediaDropPatches(source: string): string {
       "            if (target && target.type === 'audio' && !target.assetPath) {",
       '              target.assetPath = saved.relativePath;',
       "              target.title = (item.file.name.replace(/\\.[^.]+$/, '') || '音频').slice(0, 80);",
-      "              target.audioInfo = {category:target.audioInfo?.category || 'sfx', mode:'import', duration:saved.duration || 0, peaks:saved.peaks, sampleRate:saved.sampleRate, lufs:saved.lufs, segments:saved.segments};",
+      "              target.audioInfo = {category:target.audioInfo?.category || 'sfx', mode:'import', duration:saved.duration || 0, probeWarning:saved.probeWarning, peaks:saved.peaks, sampleRate:saved.sampleRate, lufs:saved.lufs, segments:saved.segments};",
       '              markDirty();',
       '            }',
       "          } else if (item.kind === 'video') await importVideoFile(item.file, item.route); else await importImageFile(item.file, item.route);",

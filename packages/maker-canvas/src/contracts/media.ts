@@ -158,6 +158,7 @@ export interface CanvasAudioInfo {
   stemType?: 'speaker' | 'sfx' | 'bgm';
   sourceAudioId?: string;
   targetLanguage?: string;
+  probeWarning?: string;
   peaks?: number[];
 }
 

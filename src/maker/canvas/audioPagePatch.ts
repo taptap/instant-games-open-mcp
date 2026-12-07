@@ -506,9 +506,14 @@ function createCanvasAudioUi(ctx) {
       if (current()?.id !== doc.id) return;
       const live = findNode(nodeId);
       if (live && live.assetPath === node.assetPath) {
+        if (res.probe?.probeWarning && !res.probe.peaks.length) {
+          setError(res.probe.probeWarning);
+          return;
+        }
         remember();
         live.audioInfo = Object.assign({}, live.audioInfo || { category: 'sfx', duration: 0 }, {
           duration: res.probe && res.probe.duration ? res.probe.duration : (live.audioInfo && live.audioInfo.duration) || 0,
+          probeWarning: res.probe?.probeWarning,
           sampleRate: res.probe && res.probe.sampleRate,
           lufs: res.probe && res.probe.lufs,
           peaks: (res.probe && res.probe.peaks) || (live.audioInfo && live.audioInfo.peaks),
@@ -587,6 +592,7 @@ function createCanvasAudioUi(ctx) {
           duration: res.duration || 0,
           sampleRate: res.sampleRate,
           lufs: res.lufs,
+          probeWarning: res.probeWarning,
           peaks: res.peaks,
           prompt: params.prompt,
           model: res.model || 'doubao-seed-audio-1-5-261128',
@@ -686,6 +692,7 @@ function createCanvasAudioUi(ctx) {
             duration: stem.duration || dur,
             sampleRate: stem.sampleRate,
             lufs: stem.lufs,
+            probeWarning: stem.probeWarning,
             peaks: stem.peaks,
             model: res.model,
             mode: 'separate',
@@ -742,6 +749,7 @@ function createCanvasAudioUi(ctx) {
             duration: res.duration,
             sampleRate: res.sampleRate,
             lufs: res.lufs,
+            probeWarning: res.probeWarning,
             peaks: res.peaks,
             description: info.description,
             prompt: info.prompt,
@@ -756,6 +764,7 @@ function createCanvasAudioUi(ctx) {
           duration: res.duration,
           sampleRate: res.sampleRate,
           lufs: res.lufs,
+          probeWarning: res.probeWarning,
           peaks: res.peaks,
           segments: res.segments || [], words: res.words, srt: res.srt, sourceSrt: res.sourceSrt,
           edit: { loop: Boolean(info.edit && info.edit.loop), syncOffsetMs: info.edit?.syncOffsetMs },
@@ -943,6 +952,13 @@ function createCanvasAudioUi(ctx) {
       const edit = info.edit || {};
       let trimStart = Math.max(0, Math.min(dur - 0.1, Number(edit.trimStart || 0)));
       let trimEnd = edit.trimEnd && edit.trimEnd > trimStart ? Math.min(dur, edit.trimEnd) : dur;
+
+      if (info.probeWarning) {
+        const warning = document.createElement('div');
+        warning.className = 'maker-audio-status';
+        warning.textContent = info.probeWarning;
+        body.append(warning);
+      }
 
       // Setup audio element
       let entry = liveAudios.get(node.id);
@@ -2051,7 +2067,7 @@ export function applyAudioPagePatch(source: string): string {
   page = replaceOnceAudio(
     page,
     '      positionSelectionToolbar();\n    }\n    decorateWebCards();',
-    '      if (canvasAudioUi) canvasAudioUi.renderSelection(chosen, selectionMenu, selectionToolbar);\n      positionSelectionToolbar();\n    }\n    decorateWebCards();'
+    '      if (typeof canvasAudioUi !== "undefined" && canvasAudioUi) canvasAudioUi.renderSelection(chosen, selectionMenu, selectionToolbar);\n      positionSelectionToolbar();\n    }\n    decorateWebCards();'
   );
 
   return page;
