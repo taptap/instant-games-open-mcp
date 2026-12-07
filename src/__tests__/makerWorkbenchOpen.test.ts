@@ -12,8 +12,14 @@ import {
   WORKBENCH_TAB_TTL_MS,
   WorkbenchPresenceTracker,
   readWorkbenchSettings,
+  saveWorkbenchSettings,
 } from '../maker/console/workbenchState';
-import { detectHeadlessBrowserReason, openBrowser } from '../maker/console/cli';
+import {
+  detectHeadlessBrowserReason,
+  isWorkbenchHostManaged,
+  openBrowser,
+} from '../maker/console/cli';
+import { evaluateMakerBuildPreferenceGate } from '../maker/server/mcp';
 import { CanvasAutomationBridge } from '../maker/canvas/automationBridge';
 import { getCanvasPageHtml } from '../maker/canvas/page';
 
@@ -67,7 +73,7 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
     });
 
     // Default autoOpenWorkbench is true
-    expect(readWorkbenchSettings(settingsFile)).toEqual({ autoOpenWorkbench: true });
+    expect(readWorkbenchSettings(settingsFile)).toMatchObject({ autoOpenWorkbench: true });
 
     // Concurrent open for same project -> only first gets shouldOpen=true
     const first = tracker.evaluateOpenIntent({
@@ -235,11 +241,13 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
       expect(savePref.status).toBe(200);
       const saveSettings = await put('/api/settings/workbench', { autoOpenWorkbench: false });
       expect(saveSettings.status).toBe(200);
-      expect(await saveSettings.json()).toEqual({ autoOpenWorkbench: false });
+      expect(await saveSettings.json()).toMatchObject({ autoOpenWorkbench: false });
       await put('/api/console-preferences', { selectedProjectKey: null });
 
       expect(JSON.parse(fs.readFileSync(openGuardFile, 'utf8')).autoOpenedSessions).toHaveLength(1);
-      expect(readWorkbenchSettings(workbenchSettingsFile)).toEqual({ autoOpenWorkbench: false });
+      expect(readWorkbenchSettings(workbenchSettingsFile)).toMatchObject({
+        autoOpenWorkbench: false,
+      });
 
       // Heartbeat + queued command via X-Maker-Tab-Id on /api/state
       await put('/api/settings/workbench', { autoOpenWorkbench: true });
@@ -478,6 +486,149 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
       expect(source).toContain('TapTap 制造工作台，保留 console 子命令兼容');
       expect(source).toContain('--page overview|canvas|ui-editor|build');
       expect(source).toContain('[--open-workbench] [--no-open]');
+      expect(source).toContain('taptap-maker settings get|set');
     }
+  });
+
+  test('workflow preferences support schema 1 migration, project inheritance, and reset', () => {
+    const dir = createTempDir('maker-wb-prefs-');
+    const settingsFile = path.join(dir, 'workbench-settings.json');
+    const projectA = createFakeMakerProject(path.join(dir, 'proj-a'), 'a');
+    const projectB = createFakeMakerProject(path.join(dir, 'proj-b'), 'b');
+
+    // Legacy schema 1 file migrates cleanly without losing autoOpenWorkbench=false.
+    fs.writeFileSync(settingsFile, JSON.stringify({ schema: 1, autoOpenWorkbench: false }), 'utf8');
+    const migrated = readWorkbenchSettings(settingsFile, { projectDir: projectA });
+    expect(migrated.autoOpenWorkbench).toBe(false);
+    expect(migrated.buildPreviewPreference).toBe('unset');
+    expect(migrated.canvasCreationPreference).toBe('canvas');
+    expect(migrated.uiWorkflowPreference).toBe('workbench_ui');
+
+    // Global update applies to both projects unless overridden.
+    saveWorkbenchSettings(
+      {
+        scope: 'global',
+        patch: {
+          buildPreviewPreference: 'local_preview',
+          canvasCreationPreference: 'canvas',
+          autoOpenWorkbench: true,
+        },
+      },
+      settingsFile
+    );
+    expect(readWorkbenchSettings(settingsFile, { projectDir: projectB })).toMatchObject({
+      buildPreviewPreference: 'local_preview',
+      autoOpenWorkbench: true,
+      overriddenKeys: [],
+    });
+
+    // Project override only affects project A.
+    const savedA = saveWorkbenchSettings(
+      {
+        scope: 'project',
+        projectDir: projectA,
+        patch: {
+          buildPreviewPreference: 'remote_build',
+          canvasCreationPreference: 'direct_chat',
+        },
+      },
+      settingsFile
+    );
+    expect(savedA.buildPreviewPreference).toBe('remote_build');
+    expect(savedA.canvasCreationPreference).toBe('direct_chat');
+    expect(savedA.sources.buildPreviewPreference).toBe('project');
+    expect(savedA.overriddenKeys).toEqual(
+      expect.arrayContaining(['buildPreviewPreference', 'canvasCreationPreference'])
+    );
+    expect(
+      readWorkbenchSettings(settingsFile, { projectDir: projectB }).buildPreviewPreference
+    ).toBe('local_preview');
+
+    // Resetting project A restores global inheritance.
+    const resetA = saveWorkbenchSettings(
+      {
+        scope: 'project',
+        projectDir: projectA,
+        resetKeys: ['buildPreviewPreference', 'canvasCreationPreference'],
+      },
+      settingsFile
+    );
+    expect(resetA.buildPreviewPreference).toBe('local_preview');
+    expect(resetA.canvasCreationPreference).toBe('canvas');
+    expect(resetA.overriddenKeys).toEqual([]);
+  });
+
+  test('isWorkbenchHostManaged recognizes TAPTAP_MAKER_WORKBENCH_OPEN_MODE=host', () => {
+    expect(isWorkbenchHostManaged({})).toBe(false);
+    expect(isWorkbenchHostManaged({ TAPTAP_MAKER_WORKBENCH_OPEN_MODE: 'browser' })).toBe(false);
+    expect(isWorkbenchHostManaged({ TAPTAP_MAKER_WORKBENCH_OPEN_MODE: 'host' })).toBe(true);
+    expect(isWorkbenchHostManaged({ TAPTAP_MAKER_WORKBENCH_OPEN_MODE: 'HOST' })).toBe(true);
+  });
+
+  test('evaluateMakerBuildPreferenceGate enforces unset/local_preview/ask for verify_or_preview and allows explicit remote builds', async () => {
+    const dir = createTempDir('maker-build-gate-');
+    const settingsFile = path.join(dir, 'workbench-settings.json');
+    const projectDir = createFakeMakerProject(path.join(dir, 'game'), 'mp-game');
+    fs.mkdirSync(path.join(projectDir, '.project'), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, '.project', 'settings.json'),
+      JSON.stringify({ '@runtime': { multiplayer: { enabled: true } } }),
+      'utf8'
+    );
+
+    // Explicit remote build always passes straight through.
+    const explicit = await evaluateMakerBuildPreferenceGate({
+      targetDir: projectDir,
+      buildTrigger: 'explicit_remote_build',
+      settingsFile,
+    });
+    expect(explicit.allowed).toBe(true);
+
+    // Unset preference intercepts verify_or_preview once with 3 concise options & multiplayer notice.
+    const unsetGate = await evaluateMakerBuildPreferenceGate({
+      targetDir: projectDir,
+      buildTrigger: 'verify_or_preview',
+      settingsFile,
+    });
+    expect(unsetGate.allowed).toBe(false);
+    expect(unsetGate.mode).toBe('preference_required');
+    expect(unsetGate.options?.map((o) => o.id)).toEqual(['local_preview', 'remote_build', 'ask']);
+    expect(unsetGate.multiplayerNotice).toContain('多人联机');
+
+    // local_preview guides to maker_local_preview.
+    saveWorkbenchSettings(
+      { scope: 'global', patch: { buildPreviewPreference: 'local_preview' } },
+      settingsFile
+    );
+    const localGate = await evaluateMakerBuildPreferenceGate({
+      targetDir: projectDir,
+      buildTrigger: 'verify_or_preview',
+      settingsFile,
+    });
+    expect(localGate.allowed).toBe(false);
+    expect(localGate.mode).toBe('prefer_local_preview');
+
+    // remote_build proceeds directly.
+    saveWorkbenchSettings(
+      { scope: 'project', projectDir, patch: { buildPreviewPreference: 'remote_build' } },
+      settingsFile
+    );
+    const remoteGate = await evaluateMakerBuildPreferenceGate({
+      targetDir: projectDir,
+      buildTrigger: 'verify_or_preview',
+      settingsFile,
+    });
+    expect(remoteGate.allowed).toBe(true);
+  });
+
+  test('console HTML includes Settings sub-tabs (偏好设置 & 模型设置) and build failure copy dialog', () => {
+    const html = getConsoleHtml('test-instance', '0.0.43');
+    expect(html).toContain('settings-tab-preferences');
+    expect(html).toContain('settings-tab-models');
+    expect(html).toContain('偏好设置');
+    expect(html).toContain('模型设置');
+    expect(html).toContain('showBuildFailureDialog');
+    expect(html).toContain('一键复制报错日志（发给 AI 修复）');
+    expect(html).toContain('buildErrorCopyPayload');
   });
 });

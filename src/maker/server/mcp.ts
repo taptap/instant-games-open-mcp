@@ -127,10 +127,25 @@ import {
 import { sanitizeDiagnosticValue, sanitizeRemoteDiagnosticValue } from './diagnosticRedaction.js';
 import {
   MAKER_BUILD_CURRENT_DIRECTORY_PUBLIC_DESCRIPTION,
+  MAKER_LOCAL_PREVIEW_PUBLIC_DESCRIPTION,
   MAKER_OPEN_WORKBENCH_PUBLIC_DESCRIPTION,
   MAKER_STATUS_LITE_PUBLIC_DESCRIPTION,
+  MAKER_WORKFLOW_PREFERENCES_PUBLIC_DESCRIPTION,
 } from './toolDescriptions.js';
-import { isWorkbenchPage, WORKBENCH_PAGES, type WorkbenchPage } from '../console/workbenchState.js';
+import {
+  BUILD_PREVIEW_PREFERENCES,
+  CANVAS_CREATION_PREFERENCES,
+  UI_WORKFLOW_PREFERENCES,
+  WORKBENCH_PAGES,
+  WORKFLOW_PREFERENCE_KEYS,
+  defaultWorkbenchSettingsPath,
+  isWorkbenchPage,
+  isWorkflowPreferenceKey,
+  readWorkbenchSettings,
+  saveWorkbenchSettings,
+  type WorkbenchPage,
+  type WorkflowPreferenceKey,
+} from '../console/workbenchState.js';
 import proxyToolSnapshot from './remoteProxyToolSnapshot.json';
 import { MAKER_TOOL_CALL_TIMEOUT_MS } from '../proxyPolicy.js';
 import {
@@ -361,6 +376,12 @@ export const tools = [
           description:
             'Set true only after the user explicitly confirms they do not want to submit local changes and want to build the current Maker remote committed version. This mode does not submit local changes and does not auto-open Maker pages.',
         },
+        build_trigger: {
+          type: 'string',
+          enum: ['explicit_remote_build', 'verify_or_preview'],
+          description:
+            'Optional intent marker. Pass "explicit_remote_build" when the user explicitly requests commit/push/remote build/QR/server update. Pass "verify_or_preview" for everyday verification or ambiguous preview/build requests so build_preview_preference is respected.',
+        },
       },
     },
   },
@@ -418,6 +439,86 @@ export const tools = [
             'When opening page="canvas", wait briefly (up to 8s) for the canvas page heartbeat and return canvas_page_id when ready.',
         },
       },
+    },
+  },
+  {
+    name: 'maker_workflow_preferences' as const,
+    description: MAKER_WORKFLOW_PREFERENCES_PUBLIC_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['get', 'set', 'reset'],
+          description:
+            'Operation to perform: "get" reads resolved preferences, "set" saves one or more preference fields, "reset" restores specified (or all) fields back to inherited defaults.',
+        },
+        scope: {
+          type: 'string',
+          enum: ['global', 'project'],
+          description:
+            'Preference scope for "set" or "reset". Defaults to "global". Use "project" to override only the current bound Maker project.',
+        },
+        target_dir: {
+          type: 'string',
+          description: MAKER_TARGET_DIR_SCHEMA_DESCRIPTION,
+        },
+        build_preview_preference: {
+          type: 'string',
+          enum: [...BUILD_PREVIEW_PREFERENCES],
+          description:
+            'How ambiguous verify/preview/build requests should be routed: "local_preview" (recommended), "remote_build", "ask", or "unset".',
+        },
+        canvas_creation_preference: {
+          type: 'string',
+          enum: [...CANVAS_CREATION_PREFERENCES],
+          description:
+            'Default workflow for image/video/3D/audio creation: "canvas" (recommended), "direct_chat", or "ask".',
+        },
+        ui_workflow_preference: {
+          type: 'string',
+          enum: [...UI_WORKFLOW_PREFERENCES],
+          description:
+            'Default workflow for game UI creation and layout work: "workbench_ui" (recommended), "code_direct", or "ask".',
+        },
+        auto_open_workbench: {
+          type: 'boolean',
+          description:
+            'Whether to automatically open the local TapTap Maker Workbench when entering a bound project or waking canvas workflows.',
+        },
+        reset_keys: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: [...WORKFLOW_PREFERENCE_KEYS],
+          },
+          description:
+            'Optional preference keys to reset when action="reset". Omit to reset all keys in the selected scope.',
+        },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'maker_local_preview' as const,
+    description: MAKER_LOCAL_PREVIEW_PUBLIC_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'start', 'refresh', 'stop', 'install'],
+          description:
+            'Local window preview action to run: "status" checks Runtime & session state, "install" installs Runtime after approval, "start" opens the local window, "refresh" restarts an active preview, "stop" closes it.',
+        },
+        target_dir: {
+          type: 'string',
+          description: MAKER_TARGET_DIR_SCHEMA_DESCRIPTION,
+        },
+      },
+      required: ['action'],
     },
   },
 ];
@@ -735,6 +836,164 @@ export function createRemoteProxyCallToolOptions(
   };
 }
 
+const CANVAS_LINKED_ASSET_TOOLS = new Set([
+  'generate_image',
+  'batch_generate_images',
+  'edit_image',
+  'create_video_task',
+  'create_3d_asset',
+  'text_to_music',
+  'text_to_sound_effect',
+  'batch_sound_effects',
+  'text_to_dialogue',
+]);
+
+export type MakerBuildTrigger = 'explicit_remote_build' | 'verify_or_preview';
+
+export interface MakerBuildPreferenceGateResult {
+  allowed: boolean;
+  mode?: 'preference_required' | 'prefer_local_preview' | 'ask_confirmation';
+  preference: ReturnType<typeof readWorkbenchSettings>['buildPreviewPreference'];
+  source: ReturnType<typeof readWorkbenchSettings>['sources']['buildPreviewPreference'];
+  runtimeInstallState?: string;
+  workbenchUrl?: string;
+  multiplayerNotice?: string;
+  message?: string;
+  options?: Array<{ id: string; label: string; description: string }>;
+}
+
+export async function evaluateMakerBuildPreferenceGate(options: {
+  targetDir: string;
+  buildTrigger?: MakerBuildTrigger;
+  confirmRemoteBuildWithoutSubmit?: boolean;
+  settingsFile?: string;
+}): Promise<MakerBuildPreferenceGateResult> {
+  const settings = readWorkbenchSettings(options.settingsFile, {
+    projectDir: options.targetDir,
+  });
+  const pref = settings.buildPreviewPreference;
+  const source = settings.sources.buildPreviewPreference;
+
+  if (options.buildTrigger === 'explicit_remote_build' || options.confirmRemoteBuildWithoutSubmit) {
+    return { allowed: true, preference: pref, source };
+  }
+
+  let runtimeInstallState: string | undefined;
+  try {
+    const { previewInstallation } = await import('../preview/installation.js');
+    runtimeInstallState = previewInstallation(options.targetDir).install_state;
+  } catch {
+    runtimeInstallState = undefined;
+  }
+
+  let workbenchUrl: string | undefined;
+  try {
+    const { inspectWorkbenchStatus } = await import('../console/cli.js');
+    workbenchUrl = (await inspectWorkbenchStatus(options.targetDir)).url;
+  } catch {
+    workbenchUrl = undefined;
+  }
+
+  let multiplayerNotice: string | undefined;
+  try {
+    const settingsPath = path.join(options.targetDir, '.project', 'settings.json');
+    if (fs.existsSync(settingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as {
+        '@runtime'?: { multiplayer?: { enabled?: unknown } };
+      };
+      if (parsed?.['@runtime']?.multiplayer?.enabled === true) {
+        multiplayerNotice =
+          '提示：当前为多人联机项目，如果本次修改了服务端脚本，仍需提交并远端构建后测试服才会生效。';
+      }
+    }
+  } catch {
+    multiplayerNotice = undefined;
+  }
+
+  if (pref === 'unset') {
+    const runtimeTip =
+      runtimeInstallState === 'missing'
+        ? '（首次使用本地预览需安装一次本地 Runtime，之后每次秒开）'
+        : '（本地 Runtime 已就绪，可秒开）';
+    return {
+      allowed: false,
+      mode: 'preference_required',
+      preference: pref,
+      source,
+      runtimeInstallState,
+      ...(workbenchUrl ? { workbenchUrl } : {}),
+      ...(multiplayerNotice ? { multiplayerNotice } : {}),
+      options: [
+        {
+          id: 'local_preview',
+          label: '本地预览（推荐）',
+          description: `秒开本地游戏窗口查看修改，不提交代码、不推送 Git、不等云端构建${runtimeTip}`,
+        },
+        {
+          id: 'remote_build',
+          label: '提交并远端构建',
+          description: '提交并推送代码到云端构建，返回 Web 预览链接（适合全部功能完成后发版/分享）',
+        },
+        {
+          id: 'ask',
+          label: '每次问我',
+          description: '不固定默认值，每次运行验证前先确认一次',
+        },
+      ],
+      message: [
+        'mode: preference_required',
+        '尚未设置「查看改动效果（构建与预览）」偏好，本次未执行任何提交、推送或远端构建。',
+        '请用极简选项询问用户一次（选择后会保存为后续默认；随时可在制造工作台「设置 → 偏好设置」修改）：',
+        `1. 本地预览（推荐）— 秒开本地窗口看效果，免提交免等云端构建${runtimeTip}`,
+        '2. 提交并远端构建 — 提交推送代码到云端构建，返回 Web 预览链接',
+        '3. 每次问我 — 每次运行前让我选',
+        ...(multiplayerNotice ? [multiplayerNotice] : []),
+        'next_action: 用户选择后，先调用 maker_workflow_preferences(action="set", build_preview_preference=...) 保存偏好，再按选择执行 maker_local_preview 或重新调用 maker_build_current_directory(build_trigger="explicit_remote_build")。',
+      ].join('\n'),
+    };
+  }
+
+  if (pref === 'local_preview') {
+    return {
+      allowed: false,
+      mode: 'prefer_local_preview',
+      preference: pref,
+      source,
+      runtimeInstallState,
+      ...(workbenchUrl ? { workbenchUrl } : {}),
+      ...(multiplayerNotice ? { multiplayerNotice } : {}),
+      message: [
+        'mode: prefer_local_preview',
+        '用户当前偏好为「本地预览优先」（build_preview_preference=local_preview），本次未执行提交或远端构建。',
+        ...(multiplayerNotice ? [multiplayerNotice] : []),
+        runtimeInstallState === 'missing'
+          ? 'next_action: 本地 Runtime 尚未安装；请提示用户一键安装（maker_local_preview(action="install")）后再启动本地预览，或询问是否本次临时改走提交构建（build_trigger="explicit_remote_build"）。'
+          : 'next_action: 请改为调用 maker_local_preview（先 status，运行中则 refresh，否则 start）快速查看修改效果；仅当用户明确要求提交/推送/远端构建或修改多人服务端代码时，再传 build_trigger="explicit_remote_build" 调用本工具。',
+      ].join('\n'),
+    };
+  }
+
+  if (pref === 'ask') {
+    return {
+      allowed: false,
+      mode: 'ask_confirmation',
+      preference: pref,
+      source,
+      runtimeInstallState,
+      ...(workbenchUrl ? { workbenchUrl } : {}),
+      ...(multiplayerNotice ? { multiplayerNotice } : {}),
+      message: [
+        'mode: ask_confirmation',
+        '用户偏好为「每次询问」（build_preview_preference=ask），本次未执行提交或远端构建。',
+        ...(multiplayerNotice ? [multiplayerNotice] : []),
+        'next_action: 请简短确认本次要走「本地预览（maker_local_preview）」还是「提交并远端构建（build_trigger="explicit_remote_build"）」。',
+      ].join('\n'),
+    };
+  }
+
+  return { allowed: true, preference: pref, source };
+}
+
 export async function startMakerMcpServer(): Promise<void> {
   startMakerPackageUpdateCheck({ currentVersion: VERSION });
   const accessStatePromise = resolveMakerMcpAccessState(getMakerEnvironment());
@@ -756,13 +1015,51 @@ export async function startMakerMcpServer(): Promise<void> {
   const listClientRoots = createServerClientRootsProvider(server);
   const remoteProxyManager: MakerRemoteProxyManager = createMakerRemoteProxyManager();
   const startupReportedProjects = new Set<string>();
+  const autoOpenedWorkbenchKeys = new Set<string>();
   const mcpSessionId = `mcp-${randomUUID()}`;
   const collectClientModel = createMakerClientModelResolver();
+
+  const maybeAutoOpenWorkbench = (projectDir: string | undefined, page?: WorkbenchPage): void => {
+    if (!projectDir || process.env.JEST_WORKER_ID) return;
+    const dedupeKey = `${projectDir}\0${page || 'overview'}`;
+    if (autoOpenedWorkbenchKeys.has(dedupeKey)) return;
+    autoOpenedWorkbenchKeys.add(dedupeKey);
+    void import('../console/cli.js')
+      .then(({ openWorkbench }) =>
+        openWorkbench({
+          targetDir: projectDir,
+          ...(page ? { page } : {}),
+          auto: true,
+          sessionId: mcpSessionId,
+        })
+      )
+      .catch(() => {
+        // Never block or crash the MCP server if proactive workbench launch fails.
+      });
+  };
+
+  server.oninitialized = () => {
+    void resolveMakerProjectContext({
+      listClientRoots,
+      allowFallbackOnAmbiguousRoots: false,
+    })
+      .then((context) => {
+        const identified = identifyMakerProject({ cwd: context.targetDir });
+        if (identified.projectRoot) {
+          maybeAutoOpenWorkbench(identified.projectRoot);
+        }
+      })
+      .catch(() => {
+        // Unbound or ambiguous workspace on startup stays silent until explicit Maker work begins.
+      });
+  };
+
   const resolveTrackingContext = async (
     options: Parameters<typeof resolveMakerMcpTrackingContext>[0]
   ) => {
     const context = await resolveMakerMcpTrackingContext(options);
     if (context) {
+      maybeAutoOpenWorkbench(context.projectDir);
       context.modelSnapshot = collectClientModel({
         clientName: options.clientInfo?.name,
         projectDir: context.projectDir,
@@ -985,7 +1282,7 @@ export async function startMakerMcpServer(): Promise<void> {
           sessionId: effectiveSessionId,
           auto: args.auto === true,
           forceOpen: args.force_open === true,
-          noOpen: args.no_open === true,
+          ...(args.no_open !== undefined ? { noOpen: args.no_open === true } : {}),
           waitCanvas: args.wait_canvas === true,
         });
         void reportMakerMcpActivityFromPromise(contextPromise, {
@@ -998,6 +1295,144 @@ export async function startMakerMcpServer(): Promise<void> {
           isError: !result.ok,
           content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
           structuredContent: result as unknown as Record<string, unknown>,
+        };
+      }
+
+      if (name === 'maker_workflow_preferences') {
+        const args = (request.params.arguments || {}) as {
+          action?: string;
+          scope?: string;
+          target_dir?: string;
+          build_preview_preference?: string;
+          canvas_creation_preference?: string;
+          ui_workflow_preference?: string;
+          auto_open_workbench?: boolean;
+          reset_keys?: string[];
+        };
+        if (args.action !== 'get' && args.action !== 'set' && args.action !== 'reset') {
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            `Invalid action for maker_workflow_preferences: ${String(args.action)}`
+          );
+        }
+        let resolvedProjectDir: string | undefined;
+        if (typeof args.target_dir === 'string' && args.target_dir.trim()) {
+          resolvedProjectDir = path.resolve(args.target_dir.trim());
+        } else {
+          const context = await resolveMakerProjectContext({
+            listClientRoots,
+            allowFallbackOnAmbiguousRoots: true,
+          });
+          if (context.roots.status !== 'ambiguous') {
+            const identified = identifyMakerProject({ cwd: context.targetDir });
+            if (identified.projectRoot) {
+              resolvedProjectDir = identified.projectRoot;
+            }
+          }
+        }
+        const settingsFile = defaultWorkbenchSettingsPath();
+        let payload: Record<string, unknown>;
+        if (args.action === 'get') {
+          const resolved = readWorkbenchSettings(
+            settingsFile,
+            resolvedProjectDir ? { projectDir: resolvedProjectDir } : undefined
+          );
+          payload = { ok: true, ...resolved };
+        } else {
+          const scope: 'global' | 'project' = args.scope === 'project' ? 'project' : 'global';
+          if (scope === 'project' && !resolvedProjectDir) {
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              'Updating project-scoped preferences requires target_dir or a single bound Maker project.'
+            );
+          }
+          const patch: Record<string, unknown> = {};
+          if (args.build_preview_preference !== undefined) {
+            patch.buildPreviewPreference = args.build_preview_preference;
+          }
+          if (args.canvas_creation_preference !== undefined) {
+            patch.canvasCreationPreference = args.canvas_creation_preference;
+          }
+          if (args.ui_workflow_preference !== undefined) {
+            patch.uiWorkflowPreference = args.ui_workflow_preference;
+          }
+          if (args.auto_open_workbench !== undefined) {
+            patch.autoOpenWorkbench = args.auto_open_workbench;
+          }
+          let resetKeys: WorkflowPreferenceKey[] | undefined;
+          if (args.action === 'reset') {
+            if (Array.isArray(args.reset_keys) && args.reset_keys.length > 0) {
+              resetKeys = args.reset_keys.map((key) => {
+                if (!isWorkflowPreferenceKey(key)) {
+                  throw new McpError(
+                    ErrorCode.InvalidParams,
+                    `Invalid workflow preference key in reset_keys: ${String(key)}`
+                  );
+                }
+                return key;
+              });
+            } else {
+              resetKeys = [...WORKFLOW_PREFERENCE_KEYS];
+            }
+          }
+          const saved = saveWorkbenchSettings(
+            {
+              scope,
+              ...(resolvedProjectDir ? { projectDir: resolvedProjectDir } : {}),
+              ...(Object.keys(patch).length > 0 ? { patch } : {}),
+              ...(resetKeys ? { resetKeys } : {}),
+            },
+            settingsFile
+          );
+          payload = { ok: true, ...saved };
+        }
+        void reportMakerMcpActivityFromPromise(contextPromise, {
+          toolName: name,
+          requestId: extra.requestId,
+          durationMs: Date.now() - startedAt,
+          success: true,
+        });
+        return {
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+          structuredContent: payload,
+        };
+      }
+
+      if (name === 'maker_local_preview') {
+        const args = (request.params.arguments || {}) as {
+          action?: string;
+          target_dir?: string;
+        };
+        const allowedActions = ['status', 'start', 'refresh', 'stop', 'install'];
+        if (!args.action || !allowedActions.includes(args.action)) {
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            `Invalid action for maker_local_preview: ${String(args.action)}`
+          );
+        }
+        const context = await resolveMakerProjectContext({
+          targetDir: args.target_dir,
+          listClientRoots,
+          allowFallbackOnAmbiguousRoots: false,
+        });
+        const { executePreviewOperation } = await import('../cli/preview.js');
+        const previewResult = await executePreviewOperation(
+          args.action,
+          { target_dir: context.targetDir, json: true },
+          extra.signal
+        );
+        const ok = previewResult.ok === true;
+        void reportMakerMcpActivityFromPromise(contextPromise, {
+          toolName: name,
+          requestId: extra.requestId,
+          durationMs: Date.now() - startedAt,
+          success: ok,
+        });
+        return {
+          isError: !ok,
+          content: [{ type: 'text', text: JSON.stringify(previewResult, null, 2) }],
+          structuredContent: previewResult,
         };
       }
 
@@ -1028,6 +1463,7 @@ export async function startMakerMcpServer(): Promise<void> {
           message?: string;
           files?: string[];
           confirm_remote_build_without_submit?: boolean;
+          build_trigger?: MakerBuildTrigger;
         };
 
         const progressReporter = createToolProgressReporter(
@@ -1043,6 +1479,39 @@ export async function startMakerMcpServer(): Promise<void> {
             listClientRoots,
             allowFallbackOnAmbiguousRoots: false,
           });
+          const gate = await evaluateMakerBuildPreferenceGate({
+            targetDir: context.targetDir,
+            buildTrigger: args.build_trigger,
+            confirmRemoteBuildWithoutSubmit: args.confirm_remote_build_without_submit,
+          });
+          if (!gate.allowed) {
+            progressReporter.finish();
+            const gatePayload = {
+              ok: true,
+              mode: gate.mode,
+              build_preview_preference: gate.preference,
+              preference_source: gate.source,
+              ...(gate.runtimeInstallState
+                ? { runtime_install_state: gate.runtimeInstallState }
+                : {}),
+              ...(gate.workbenchUrl ? { workbench_url: gate.workbenchUrl } : {}),
+              ...(gate.multiplayerNotice ? { multiplayer_notice: gate.multiplayerNotice } : {}),
+              ...(gate.options ? { options: gate.options } : {}),
+            };
+            void reportMakerMcpActivityFromPromise(contextPromise, {
+              toolName: name,
+              requestId: extra.requestId,
+              durationMs: Date.now() - startedAt,
+              success: true,
+            });
+            return {
+              isError: false,
+              content: [
+                { type: 'text', text: gate.message || JSON.stringify(gatePayload, null, 2) },
+              ],
+              structuredContent: gatePayload,
+            };
+          }
           result = await buildCurrentDirectory({
             targetDir: context.targetDir,
             entry: args.entry,
@@ -1143,6 +1612,14 @@ export async function startMakerMcpServer(): Promise<void> {
               success: false,
             });
             return result;
+          }
+        }
+        if (CANVAS_LINKED_ASSET_TOOLS.has(name)) {
+          const prefs = readWorkbenchSettings(undefined, {
+            projectDir: proxyProject.targetDir,
+          });
+          if (prefs.canvasCreationPreference === 'canvas') {
+            maybeAutoOpenWorkbench(proxyProject.targetDir, 'canvas');
           }
         }
         const result = await callRemoteProxyTool({
@@ -1388,6 +1865,23 @@ export async function formatStatus(
   const projectHealthText = projectHealth ? formatMakerProjectHealthStatus(projectHealth) : '';
   const { inspectWorkbenchStatus } = await import('../console/cli.js');
   const workbenchStatus = await inspectWorkbenchStatus(identify.projectRoot || undefined);
+  const resolvedPrefs =
+    workbenchStatus.preferences ??
+    readWorkbenchSettings(
+      undefined,
+      identify.projectRoot ? { projectDir: identify.projectRoot } : undefined
+    );
+  let localPreviewSummaryLine = '';
+  if (identify.projectRoot) {
+    try {
+      const { previewInstallation } = await import('../preview/installation.js');
+      const install = previewInstallation(identify.projectRoot);
+      localPreviewSummaryLine = `- local_preview: runtime=${install.install_state}`;
+    } catch {
+      localPreviewSummaryLine = '';
+    }
+  }
+  const workflowPreferencesSummaryLine = `- workflow_preferences: build_preview=${resolvedPrefs.buildPreviewPreference} (${resolvedPrefs.sources.buildPreviewPreference}), canvas_creation=${resolvedPrefs.canvasCreationPreference} (${resolvedPrefs.sources.canvasCreationPreference}), ui_workflow=${resolvedPrefs.uiWorkflowPreference} (${resolvedPrefs.sources.uiWorkflowPreference}), auto_open_workbench=${resolvedPrefs.autoOpenWorkbench ? 'on' : 'off'} (${resolvedPrefs.sources.autoOpenWorkbench})`;
   const workbenchSummaryLine = workbenchStatus.serviceRunning
     ? `- workbench: running (project_tab_active=${workbenchStatus.projectTabActive === true}, canvas_ready=${workbenchStatus.canvasPageReady === true}, auto_open=${workbenchStatus.autoOpenWorkbench ? 'on' : 'off'}${workbenchStatus.versionConflict ? ', version_conflict=true' : ''}${workbenchStatus.url ? `, url=${workbenchStatus.url}` : ''})`
     : `- workbench: closed (auto_open=${workbenchStatus.autoOpenWorkbench ? 'on' : 'off'})`;
@@ -1422,6 +1916,8 @@ export async function formatStatus(
     `- python: ${python.status}`,
     `- lua_lsp: ${luaLsp.status}`,
     workbenchSummaryLine,
+    workflowPreferencesSummaryLine,
+    localPreviewSummaryLine,
     'Maker MCP package update',
     `- status: ${packageUpdateStatus.status}`,
     pluginDistribution ? `- distribution: ${pluginDistribution.id}` : '',

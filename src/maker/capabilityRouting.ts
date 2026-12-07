@@ -4,9 +4,9 @@
 function formatMakerCapabilityRoutingIndex(options: { includeFeedback: boolean }): string {
   return [
     'TapTap Maker routing index:',
-    '- Start/resume/status: maker://status; fallback maker_status_lite.',
+    '- Start/resume/status: maker://status; fallback maker_status_lite; follow workflow_preferences.',
     '- Build/remote Web preview/submit/push: check status, use maker_build_current_directory.',
-    '- Local preview: taptap-maker preview --target-dir; no commit/remote build.',
+    '- Local preview: taptap-maker preview --target-dir / maker_local_preview; no commit/remote build.',
     '  Requested preview iteration only: status, refresh live game edits. Never revive stopped sessions.',
     '- 打开制造工作台/打开make mcp控制台: `maker_open_workbench` (or active distribution CLI `console open --target-dir <project> --json`); no web search. Built-in browser first (`no_open=true`).',
     '  run-lua-validate: preview validate via taptap-maker-local; network/server projects use --network.',

@@ -1,86 +1,292 @@
 export const modelSettingsScript = String.raw`
-function createWorkbenchSettingsCard(epoch) {
-  const workbenchPanel = node('section',undefined,'card');
-  workbenchPanel.id = 'workbench-settings';
-  workbenchPanel.append(node('h2','制造工作台'));
-  const workbenchRow = node('label',undefined,'checkbox-row');
-  workbenchRow.style.display = 'flex';
-  workbenchRow.style.alignItems = 'center';
-  workbenchRow.style.gap = '8px';
-  workbenchRow.style.cursor = 'pointer';
-  const autoOpenInput = node('input');
-  autoOpenInput.id = 'workbench-auto-open';
-  autoOpenInput.type = 'checkbox';
-  autoOpenInput.checked = true;
-  autoOpenInput.disabled = true;
-  workbenchRow.append(autoOpenInput, node('span','自动开启 制造工作台'));
-  const workbenchHint = node(
-    'p',
-    '默认开启。勾选时，初始化或在 AI 开发需要画布等能力时会自动打开制造工作台（同项目已打开则直接复用，不重复弹新标签页）；取消勾选后，仅在你主动对话要求打开时才会开启。',
-    'muted'
-  );
-  const workbenchStatus = node('p','','muted');
-  workbenchPanel.append(workbenchRow, workbenchHint, workbenchStatus);
+let activeSettingsTab = new URLSearchParams(location.search).get('tab') === 'models' ? 'models' : 'preferences';
+let activePreferenceScope = 'global';
 
-  void api('/api/settings/workbench').then(wb => {
-    if (page !== 'settings' || epoch !== viewEpoch) return;
-    autoOpenInput.checked = wb.autoOpenWorkbench !== false;
-    autoOpenInput.disabled = false;
-  }).catch(err => {
-    if (page !== 'settings' || epoch !== viewEpoch) return;
-    autoOpenInput.disabled = false;
-    workbenchStatus.className = 'bad';
-    workbenchStatus.textContent = err.message;
-  });
-  autoOpenInput.onchange = async () => {
-    const nextValue = autoOpenInput.checked;
-    autoOpenInput.disabled = true;
+function createWorkbenchSettingsCard(epoch) {
+  const workbenchPanel = node('section',undefined,'card settings-panel');
+  workbenchPanel.id = 'workbench-settings';
+  const head = node('div',undefined,'settings-panel-head');
+  const titleWrap = node('div');
+  titleWrap.append(
+    node('h2','偏好设置'),
+    node('p','按你的习惯一次设好，AI 在构建预览、素材创作和界面调整时自动按偏好执行。','muted')
+  );
+  head.append(titleWrap);
+
+  const scopeBar = node('div',undefined,'pref-scope-bar');
+  const scopeInfo = node('span','','muted pref-scope-info');
+  const scopeControls = node('div',undefined,'pref-scope-controls');
+  const resetAllBtn = button('恢复继承',() => {},{className:'link-btn pref-reset-btn'});
+  resetAllBtn.hidden = true;
+  const scopeSeg = node('div',undefined,'pref-seg');
+  const scopeProjectBtn = node('button','当前项目','pref-seg-btn');
+  scopeProjectBtn.type = 'button';
+  const scopeGlobalBtn = node('button','所有项目','pref-seg-btn');
+  scopeGlobalBtn.type = 'button';
+  scopeSeg.append(scopeProjectBtn, scopeGlobalBtn);
+  scopeControls.append(resetAllBtn, scopeSeg);
+  scopeBar.append(scopeInfo, scopeControls);
+
+  const list = node('div',undefined,'pref-list');
+  const workbenchStatus = node('p','','muted');
+  workbenchPanel.append(head, scopeBar, list, workbenchStatus);
+
+  const projectKey = selected || '';
+  if (!projectKey) activePreferenceScope = 'global';
+  else if (activePreferenceScope !== 'project' && activePreferenceScope !== 'global') activePreferenceScope = 'project';
+
+  let currentData = null;
+  let saving = false;
+
+  const PREF_ROWS = [
+    {
+      key: 'buildPreviewPreference',
+      title: '查看改动效果（构建与预览）',
+      desc: '日常改完看效果默认走秒级本地预览，全部完成后再提交构建；多人联机改服务端代码时仍需提交构建才生效。',
+      unsetNote: '尚未设置：首次在对话中看效果/构建时会提示选择一次',
+      options: [
+        { value: 'local_preview', label: '本地预览（推荐）' },
+        { value: 'remote_build', label: '提交构建' },
+        { value: 'ask', label: '每次询问' },
+      ],
+    },
+    {
+      key: 'canvasCreationPreference',
+      title: '素材创作（生图 / 视频 / 3D / 音频）',
+      desc: '决定优先拉起自由画布可视化创作，还是在对话中直接生成落盘。',
+      options: [
+        { value: 'canvas', label: '自由画布（推荐）' },
+        { value: 'direct_chat', label: '对话直出' },
+        { value: 'ask', label: '每次询问' },
+      ],
+    },
+    {
+      key: 'uiWorkflowPreference',
+      title: '游戏 UI 制作与布局',
+      desc: '新建整页界面或精调布局时，优先走画布拆分与 UI 编辑器，还是由 AI 直接改代码。',
+      options: [
+        { value: 'workbench_ui', label: '可视化 UI（推荐）' },
+        { value: 'code_direct', label: '直接改代码' },
+        { value: 'ask', label: '每次询问' },
+      ],
+    },
+  ];
+
+  const getApiUrl = () => '/api/settings/workbench' + (projectKey ? '?project=' + encodeURIComponent(projectKey) : '');
+
+  const currentScopeValues = () => {
+    if (!currentData) return {};
+    if (activePreferenceScope === 'project' && projectKey) {
+      return currentData.effective || currentData;
+    }
+    return currentData.global || currentData;
+  };
+
+  const isKeyOverridden = (key) =>
+    Boolean(projectKey && Array.isArray(currentData?.overriddenKeys) && currentData.overriddenKeys.includes(key));
+
+  const savePreference = async (payload, doneText) => {
+    if (saving) return;
+    saving = true;
     workbenchStatus.className = 'muted';
     workbenchStatus.textContent = '正在保存…';
+    renderRows();
     try {
-      const saved = await api('/api/settings/workbench', {
-        method: 'PUT',
-        body: { autoOpenWorkbench: nextValue },
-      });
+      const saved = await api(getApiUrl(), { method: 'PUT', body: payload });
       if (page !== 'settings' || epoch !== viewEpoch) return;
-      autoOpenInput.checked = saved.autoOpenWorkbench !== false;
+      currentData = saved;
       workbenchStatus.className = 'muted';
-      workbenchStatus.textContent = autoOpenInput.checked
-        ? '已开启自动打开制造工作台。'
-        : '已关闭自动打开，仅在你主动要求时开启。';
+      workbenchStatus.textContent = doneText || '偏好设置已保存。';
     } catch (err) {
       if (page !== 'settings' || epoch !== viewEpoch) return;
-      autoOpenInput.checked = !nextValue;
       workbenchStatus.className = 'bad';
       workbenchStatus.textContent = err.message;
     } finally {
-      if (page === 'settings' && epoch === viewEpoch) autoOpenInput.disabled = false;
+      saving = false;
+      if (page === 'settings' && epoch === viewEpoch) renderRows();
     }
   };
+
+  const renderRows = () => {
+    const hasProject = Boolean(projectKey);
+    const overrides = Array.isArray(currentData?.overriddenKeys) ? currentData.overriddenKeys : [];
+    scopeProjectBtn.hidden = !hasProject;
+    scopeProjectBtn.className = 'pref-seg-btn' + (activePreferenceScope === 'project' ? ' is-active' : '');
+    scopeGlobalBtn.className = 'pref-seg-btn' + (activePreferenceScope === 'global' ? ' is-active' : '');
+    scopeProjectBtn.textContent = overrides.length ? '当前项目 · ' + overrides.length : '当前项目';
+    scopeProjectBtn.disabled = saving || !hasProject;
+    scopeGlobalBtn.disabled = saving;
+
+    const showReset = hasProject && activePreferenceScope === 'project' && overrides.length > 0;
+    resetAllBtn.hidden = !showReset;
+    resetAllBtn.disabled = saving;
+    scopeInfo.textContent = !hasProject
+      ? '全局默认设置（对本机所有 Maker 项目生效）'
+      : activePreferenceScope === 'project'
+        ? (overrides.length ? '仅对当前项目生效，优先于全局默认' : '当前项目正继承全局默认，修改任意项将只覆盖本项目')
+        : '全局默认设置（未单独覆盖的项目都会继承此处设置）';
+
+    const vals = currentScopeValues();
+    const children = [];
+
+    for (const rowDef of PREF_ROWS) {
+      const row = node('div',undefined,'pref-row');
+      const meta = node('div',undefined,'pref-row-meta');
+      const titleLine = node('div',undefined,'pref-row-title');
+      titleLine.append(node('strong', rowDef.title));
+      if (activePreferenceScope === 'project' && isKeyOverridden(rowDef.key)) {
+        titleLine.append(node('span','本项目','pref-override-badge'));
+      }
+      meta.append(titleLine, node('p', rowDef.desc, 'muted pref-row-desc'));
+      const val = vals[rowDef.key];
+      if (rowDef.unsetNote && val === 'unset') {
+        meta.append(node('p', rowDef.unsetNote, 'pref-unset-note'));
+      }
+      const seg = node('div',undefined,'pref-seg');
+      for (const opt of rowDef.options) {
+        const btn = node('button', opt.label, 'pref-seg-btn' + (val === opt.value ? ' is-active' : ''));
+        btn.type = 'button';
+        btn.disabled = saving || !currentData;
+        btn.onclick = () => {
+          if (val === opt.value) return;
+          const scope = hasProject ? activePreferenceScope : 'global';
+          void savePreference({
+            scope,
+            ...(scope === 'project' ? { projectKey } : {}),
+            patch: { [rowDef.key]: opt.value },
+          }, '已更新「' + rowDef.title + '」为 ' + opt.label + '。');
+        };
+        seg.append(btn);
+      }
+      row.append(meta, seg);
+      children.push(row);
+    }
+
+    const autoRow = node('div',undefined,'pref-row');
+    const autoMeta = node('div',undefined,'pref-row-meta');
+    const autoTitleLine = node('div',undefined,'pref-row-title');
+    autoTitleLine.append(node('strong','自动开启 制造工作台'));
+    if (activePreferenceScope === 'project' && isKeyOverridden('autoOpenWorkbench')) {
+      autoTitleLine.append(node('span','本项目','pref-override-badge'));
+    }
+    autoMeta.append(
+      autoTitleLine,
+      node('p','默认开启。启动 Maker MCP 进入已绑定项目或需要画布时自动拉起工作台（已打开标签页自动复用）；关闭后仅主动要求时打开。','muted pref-row-desc')
+    );
+    const autoLabel = node('label',undefined,'checkbox-row pref-toggle-wrap');
+    const autoOpenInput = node('input');
+    autoOpenInput.id = 'workbench-auto-open';
+    autoOpenInput.type = 'checkbox';
+    autoOpenInput.checked = vals.autoOpenWorkbench !== false;
+    autoOpenInput.disabled = saving || !currentData;
+    autoOpenInput.onchange = () => {
+      const nextValue = autoOpenInput.checked;
+      const scope = hasProject ? activePreferenceScope : 'global';
+      void savePreference({
+        scope,
+        ...(scope === 'project' ? { projectKey } : {}),
+        patch: { autoOpenWorkbench: nextValue },
+      }, nextValue ? '已开启自动打开制造工作台。' : '已关闭自动打开，仅在你主动要求时开启。');
+    };
+    autoLabel.append(autoOpenInput, node('span', autoOpenInput.checked ? '已开启' : '已关闭'));
+    autoRow.append(autoMeta, autoLabel);
+    children.push(autoRow);
+
+    replace(list, children);
+  };
+
+  scopeProjectBtn.onclick = () => {
+    if (!projectKey || activePreferenceScope === 'project') return;
+    activePreferenceScope = 'project';
+    renderRows();
+  };
+  scopeGlobalBtn.onclick = () => {
+    if (activePreferenceScope === 'global') return;
+    activePreferenceScope = 'global';
+    renderRows();
+  };
+  resetAllBtn.onclick = () => {
+    const overrides = Array.isArray(currentData?.overriddenKeys) ? currentData.overriddenKeys : [];
+    if (!projectKey || !overrides.length) return;
+    void savePreference({
+      scope: 'project',
+      projectKey,
+      resetKeys: overrides,
+    }, '当前项目已恢复继承全局默认偏好。');
+  };
+
+  renderRows();
+  void api(getApiUrl()).then(wb => {
+    if (page !== 'settings' || epoch !== viewEpoch) return;
+    currentData = wb;
+    if (projectKey && Array.isArray(wb.overriddenKeys) && wb.overriddenKeys.length > 0) {
+      activePreferenceScope = 'project';
+    }
+    renderRows();
+  }).catch(err => {
+    if (page !== 'settings' || epoch !== viewEpoch) return;
+    workbenchStatus.className = 'bad';
+    workbenchStatus.textContent = err.message;
+  });
   return workbenchPanel;
 }
+
 async function renderSettingsPage() {
-  if ($('workbench-settings') && $('ui-vision-settings')) return;
+  const currentProjectKey = selected || '';
+  const existingShell = $('settings-shell');
+  if (existingShell && existingShell.dataset?.projectKey === currentProjectKey) return;
   const epoch = viewEpoch;
-  const workbenchPanel = createWorkbenchSettingsCard(epoch);
-  await renderVisionSettings();
-  if (page !== 'settings' || epoch !== viewEpoch) return;
-  if (!$('workbench-settings') && $('view')) {
-    const vision = $('ui-vision-settings');
-    if (vision && typeof $('view').prepend === 'function') {
-      $('view').prepend(workbenchPanel);
-    } else if (typeof $('view').append === 'function') {
-      $('view').append(workbenchPanel);
+  const shell = node('div',undefined,'settings-shell');
+  shell.id = 'settings-shell';
+  shell.dataset.projectKey = currentProjectKey;
+
+  const tabBar = node('div',undefined,'settings-tabs');
+  tabBar.setAttribute('role','tablist');
+  tabBar.setAttribute('aria-label','设置分类');
+
+  const prefTabBtn = node('button','偏好设置','settings-tab');
+  prefTabBtn.id = 'settings-tab-preferences';
+  prefTabBtn.type = 'button';
+  prefTabBtn.setAttribute('role','tab');
+
+  const modelTabBtn = node('button','模型设置','settings-tab');
+  modelTabBtn.id = 'settings-tab-models';
+  modelTabBtn.type = 'button';
+  modelTabBtn.setAttribute('role','tab');
+
+  tabBar.append(prefTabBtn, modelTabBtn);
+  const tabBody = node('div',undefined,'settings-tab-body');
+  tabBody.id = 'settings-tab-body';
+  shell.append(tabBar, tabBody);
+  replace($('view'),[shell]);
+
+  const showTab = async (tab) => {
+    activeSettingsTab = tab === 'models' ? 'models' : 'preferences';
+    const isPref = activeSettingsTab === 'preferences';
+    prefTabBtn.className = 'settings-tab' + (isPref ? ' is-active' : '');
+    prefTabBtn.setAttribute('aria-selected', String(isPref));
+    modelTabBtn.className = 'settings-tab' + (!isPref ? ' is-active' : '');
+    modelTabBtn.setAttribute('aria-selected', String(!isPref));
+    if (isPref) {
+      replace(tabBody, [createWorkbenchSettingsCard(epoch)]);
+    } else {
+      await renderVisionSettings(tabBody);
     }
-  }
+  };
+
+  prefTabBtn.onclick = () => { void showTab('preferences'); };
+  modelTabBtn.onclick = () => { void showTab('models'); };
+  await showTab(activeSettingsTab);
 }
-async function renderVisionSettings() {
-  if ($('ui-vision-settings')) return;
+
+async function renderVisionSettings(targetContainer) {
+  const host = targetContainer || $('view');
+  if (!targetContainer && $('ui-vision-settings')) return;
   const epoch = viewEpoch;
   const panel = node('section',undefined,'card');
   panel.id = 'ui-vision-settings';
   panel.append(node('h2','模型设置'));
-  replace($('view'),[panel]);
+  replace(host,[panel]);
   const status = node('p','','muted');
   const field = (title,input) => { const label = node('label',undefined,'model-setting-field'); label.append(node('span',title),input); return label; };
   try {

@@ -4,10 +4,16 @@
 明暗主题的共享颜色和圆角定义在 `src/maker/webThemeTokens.json`；打包时同样写入独立
 动效播放器和 Showcase，无需依赖工作台样式路由。
 
-侧边栏的齿轮「设置」顶部提供「自动开启 制造工作台」复选框（默认勾选，独立保存在本机
-`~/.taptap-maker/console/workbench-settings.json`，不与项目切换 `preferences.json` 混存）。
-取消勾选后，初始化和 AI 自动唤醒（`auto=true`）不会再主动弹出制造工作台或自由画布，
-仅在用户主动对话要求打开（`auto=false`）时开启。
+侧边栏的齿轮「设置」拆分为 **「偏好设置」** 与 **「模型设置」** 两个页签：
+
+- **「偏好设置」**（独立保存在本机 `~/.taptap-maker/console/workbench-settings.json`，`schema: 2` 向下兼容 `schema: 1`，支持 `当前项目 > 所有项目默认` 覆盖与一键「恢复继承」，同步提供 CLI `taptap-maker settings get|set` 与 MCP `maker_workflow_preferences` 接口）：
+  - **查看改动效果（构建与预览）**（`buildPreviewPreference`）：`本地预览（推荐）` / `提交构建` / `每次询问`（初始 `unset`，首次模糊验证时在对话中引导选择一次；显式提交/推送/二维码或多人联机修改服务端脚本仍直通提交构建）。
+  - **素材创作（生图 / 视频 / 3D / 音频）**（`canvasCreationPreference`）：`自由画布（推荐）` / `对话直出` / `每次询问`（默认走画布并在调用素材工具时后台按需拉起画布）。
+  - **游戏 UI 制作与布局**（`uiWorkflowPreference`）：`可视化 UI（推荐）` / `直接改代码` / `每次询问`。
+  - **启动自动开启制造工作台**（`autoOpenWorkbench`，默认开启）：在 Maker MCP 启动进入已绑定项目、初始化完成或需要画布时自动唤醒制造工作台；取消勾选后仅用户主动要求时开启。
+- **「模型设置」**：集中管理识图方式（Server API、自定义 API）与生图方式（Maker MCP、本地模型、自定义 API）及命名 API 配置。
+
+在制造工作台执行构建失败时，自动弹出「构建失败」错误弹窗展示脱敏裁剪后的报错日志，并提供大号 **「一键复制报错日志（发给 AI 修复）」** 按钮（自带定位修复提示头；同一任务 ID 仅自动弹出一次，失败记录卡片内亦提供同款复制按钮）。
 
 打开入口同时支持 MCP 工具 `maker_open_workbench` 与 CLI `console open`（与 `ui open`
 共用 `openWorkbench` 实现）：

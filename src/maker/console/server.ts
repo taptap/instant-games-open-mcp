@@ -389,10 +389,21 @@ export async function startConsoleServer(options: {
         return;
       }
       if (url.pathname === '/api/settings/workbench') {
+        const projectKey = url.searchParams.get('project') || undefined;
         if (request.method === 'GET') {
-          json(200, workbenchPresence.getSettings());
+          json(200, workbenchPresence.getSettings(projectKey));
         } else if (request.method === 'PUT') {
-          const saved = workbenchPresence.updateSettings(await bodyForMutation());
+          const body = await bodyForMutation();
+          const payload =
+            projectKey &&
+            body &&
+            typeof body === 'object' &&
+            !Array.isArray(body) &&
+            body.projectKey === undefined &&
+            body.projectDir === undefined
+              ? { ...body, projectKey }
+              : body;
+          const saved = workbenchPresence.updateSettings(payload);
           touch();
           json(200, saved);
         } else {

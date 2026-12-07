@@ -1001,6 +1001,82 @@ function showPendingIssueReport() {
   });
 }
 const windowDrafts = new Map();
+const handledBuildErrorTasks = new Set();
+function trimBuildErrorLog(rawText, maxChars = 12000) {
+  const normalized = String(rawText || '').trim();
+  if (normalized.length <= maxChars) return normalized;
+  const head = normalized.slice(0, Math.floor(maxChars * 0.35)).trimEnd();
+  const tail = normalized.slice(-Math.floor(maxChars * 0.6)).trimStart();
+  return head + '\n\n...（中间日志已省略，共 ' + normalized.length + ' 字符）...\n\n' + tail;
+}
+function buildErrorCopyPayload(task) {
+  const project = state.projects.find(item => item.key === task?.projectKey);
+  const title = buildFailureTitle(task);
+  const details = trimBuildErrorLog(buildFailureDetails(task) || text(task?.error, '未知构建错误'));
+  const lines = [
+    '我在 TapTap 制造工作台执行构建时报错，请帮我定位原因并修复：',
+    '',
+    '项目：' + text(project?.name || project?.path, '当前项目'),
+    '摘要：' + title,
+    '',
+    '报错日志：',
+    details,
+  ];
+  return lines.join('\n');
+}
+async function copyBuildErrorForAi(task, targetButton) {
+  const payload = buildErrorCopyPayload(task);
+  try {
+    if (!navigator?.clipboard?.writeText) throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(payload);
+    if (targetButton) {
+      const originalText = targetButton.dataset?.originalLabel || targetButton.textContent;
+      if (targetButton.dataset) targetButton.dataset.originalLabel = originalText;
+      const setButtonLabel = (label) => {
+        if (typeof targetButton.replaceChildren === 'function') {
+          targetButton.replaceChildren(icon('copy'), node('span', label));
+        } else {
+          targetButton.textContent = label;
+        }
+      };
+      targetButton.classList?.add('is-copied');
+      setButtonLabel('已复制报错日志 ✓ 直接粘贴给 AI 即可');
+      setTimeout(() => {
+        targetButton.classList?.remove('is-copied');
+        setButtonLabel(originalText);
+      }, 2500);
+    }
+    notify('已复制构建报错日志，可直接粘贴给 AI 修复。', 'success');
+  } catch (_) {
+    notify('自动复制失败，请手动选中上方报错日志复制。', 'warning');
+  }
+}
+function showBuildFailureDialog(task) {
+  if (!task || offline || disposed) return;
+  if (task.id && handledBuildErrorTasks.has(task.id)) return;
+  if (task.id) {
+    handledBuildErrorTasks.add(task.id);
+    while (handledBuildErrorTasks.size > 100) {
+      handledBuildErrorTasks.delete(handledBuildErrorTasks.values().next().value);
+    }
+  }
+  const title = buildFailureTitle(task);
+  const details = trimBuildErrorLog(buildFailureDetails(task) || text(task?.error, '构建失败，未返回详细错误日志。'));
+  const body = node('div', undefined, 'build-error-dialog-body');
+  const summary = node('p', title, 'build-error-summary');
+  const logPre = node('pre', details, 'build-error-log');
+  const copyBtn = button('一键复制报错日志（发给 AI 修复）', () => {
+    void copyBuildErrorForAi(task, copyBtn);
+  }, { className: 'primary build-error-copy-btn', icon: 'copy' });
+  body.append(summary, logPre, copyBtn);
+  void openConsoleDialog({
+    mode: 'alert',
+    title: '构建失败',
+    message: '复制下方报错日志发给 AI，可快速定位并修复问题：',
+    content: body,
+    confirmText: '关闭',
+  });
+}
 function rememberTask(task) {
   const previous = acceptedTasks.get(task.id);
   acceptedTasks.set(task.id,task);
@@ -1012,9 +1088,13 @@ function rememberTask(task) {
     .filter(item => item.projectKey === task.projectKey)
     .sort((a,b) => String(b.startedAt).localeCompare(String(a.startedAt)));
   projectTasks.slice(10).forEach(item => { if (item.status !== 'running') acceptedTasks.delete(item.id); });
-  if (task.projectKey === selected && task.status === 'failed' && previous?.status !== 'failed' &&
-      (task.action === 'preview.start' || task.action === 'preview.refresh'))
-    notify(text(nestedResult(task)?.error || task.error,'本地预览启动失败，请查看运行日志。'));
+  if (task.projectKey === selected && task.status === 'failed' && previous?.status !== 'failed') {
+    if (task.action === 'build') {
+      showBuildFailureDialog(task);
+    } else if (task.action === 'preview.start' || task.action === 'preview.refresh') {
+      notify(text(nestedResult(task)?.error || task.error,'本地预览启动失败，请查看运行日志。'));
+    }
+  }
   while (acceptedTasks.size > 100) {
     const oldest = Array.from(acceptedTasks.values()).find(item => item.status !== 'running');
     if (!oldest) break;
@@ -2144,7 +2224,15 @@ function taskBlock(task, open = false) {
   if (task.action === 'qrcode' && task.status === 'unknown' && !task.interaction)
     d.append(node('p','远端可能已完成上传。请先核实结果；再次生成可能上传新版本。','pending'));
   if (failed) {
-    if (task.action === 'build') d.append(failureBanner(buildFailureTitle(task), buildFailureDetails(task)));
+    if (task.action === 'build') {
+      d.append(failureBanner(buildFailureTitle(task), buildFailureDetails(task)));
+      const copyRow = node('div', undefined, 'build-error-inline-actions');
+      const inlineCopyBtn = button('复制报错日志给 AI', () => {
+        void copyBuildErrorForAi(task, inlineCopyBtn);
+      }, { icon: 'copy' });
+      copyRow.append(inlineCopyBtn);
+      d.append(copyRow);
+    }
     else if (task.action !== 'lua-lsp.check') d.append(failureBanner(text(task.error,'操作失败'), ''));
   }
   const previewUrl = taskPreviewUrl(task);

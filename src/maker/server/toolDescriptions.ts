@@ -24,10 +24,28 @@ export const MAKER_OPEN_WORKBENCH_PUBLIC_DESCRIPTION = [
   'Opening the workbench or browsing templates has no paid or remote build side effects; paid generation still requires explicit user confirmation.',
 ].join(' ');
 
+export const MAKER_WORKFLOW_PREFERENCES_PUBLIC_DESCRIPTION = [
+  'Read, update, or reset TapTap Maker workflow preferences stored in the local workbench settings file.',
+  'Supports global defaults and optional per-project overrides (with one-click reset back to inherited global defaults) for:',
+  'build_preview_preference (unset | local_preview | remote_build | ask), canvas_creation_preference (canvas | direct_chat | ask),',
+  'ui_workflow_preference (workbench_ui | code_direct | ask), and auto_open_workbench (boolean).',
+  'Use action="get" for read-only inspection, action="set" after the user states or selects a preference, and action="reset" to restore inherited defaults.',
+  'This tool only updates local preference settings and never commits, pushes, builds, or incurs remote generation charges.',
+].join(' ');
+
+export const MAKER_LOCAL_PREVIEW_PUBLIC_DESCRIPTION = [
+  'Manage the local TapTap Maker UrhoX window preview (status, start, refresh, stop, install) for a bound Maker project without committing, pushing, or remotely building.',
+  'Prefer local preview for everyday gameplay, UI, and script verification when build_preview_preference is local_preview or when the user asks to preview/test locally.',
+  'Run action="status" first to inspect Runtime installation and active session state; if install_state is "missing", explain the one-time Runtime download and get host/user approval before calling action="install".',
+  'Use action="start" to open a local window, action="refresh" only when an active preview session is already running (note: refresh restarts Runtime and loses in-memory state), and action="stop" to close it.',
+  'Multiplayer server Lua changes still require an explicit remote build via maker_build_current_directory to take effect on the remote test server.',
+  'Process launch alone does not prove gameplay correctness; never silently substitute remote build or commit/push.',
+].join(' ');
+
 export const MAKER_BUILD_CURRENT_DIRECTORY_PUBLIC_DESCRIPTION = [
   'Submit and remotely build the current bound Maker project. First read maker://status or maker_status_lite and resolve exactly one bound Maker project.',
   '`Need to call maker_build_current_directory` is a normal project build prerequisite, not an MCP connectivity failure or issue-report trigger.',
-  'Use this tool for explicit Maker build, remote Web preview, submit, or push requests. Local window preview uses taptap-maker preview CLI and never this commit/push workflow. Clarify ambiguous preview/run requests; code tests and lint do not trigger a remote build.',
+  'Use this tool for explicit Maker build, remote Web preview, submit, or push requests (pass build_trigger="explicit_remote_build"). Local window preview uses taptap-maker preview CLI or maker_local_preview and never this commit/push workflow. Clarify ambiguous preview/run requests (pass build_trigger="verify_or_preview" so build_preview_preference applies: if unset, present one concise 3-option choice and save via maker_workflow_preferences); code tests and lint do not trigger a remote build.',
   'Normal mode commits local changes when needed, pushes existing or new commits, and then starts the remote build; a clean workspace creates the required wake-up commit.',
   'Before submitting, make one advisory review of the intended files and all unpushed commits for unrelated/generated bulk and duplicate assets. For assets/ only, 80+ added/modified files (including .meta) warrant a brief suggestion to submit and push in batches of at most 80 asset files, keeping assets and required .meta together. File-count advice does not apply to code outside assets/. Also note assets/ files >=20 MiB or combined added/modified assets/ file sizes >=200 MiB. These are optional suggestions, not limits; see the taptap-maker-local Git reference.',
   'Briefly mention any concerns once. The agent may optimize the submission or proceed as-is within the user request, without extra confirmation or an override parameter for this advisory. Do not block, repeatedly warn, or recheck the same accepted content on retries. This review does not apply when building only the already committed remote version.',
