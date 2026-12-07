@@ -1,32 +1,19 @@
 # Maker Canvas 双端开发规则（本地 Maker 工作台 / Maker Web）
 
-本包同时服务 `local`（本地工作台）与 `web`（Maker Web）。修改 `packages/maker-canvas/` 时先看清双端边界，按下面 3 个剧本执行；完整契约见 [README.md](README.md) 与 [docs/本地与Web接入.md](docs/本地与Web接入.md)。
+本包同时服务 `local`（本地工作台）与 `web`（Maker Web）。修改 `packages/maker-canvas/` 前遵循以下 4 条核心规则；完整接入说明见 [README.md](README.md) 与 [docs/本地与Web接入.md](docs/本地与Web接入.md)。
 
-## 唯一边界地图
+## 4 条双端铁律
 
-- **平台身份**：`store.platform`（`'local' | 'web'`，见 [src/contracts/platform.ts](src/contracts/platform.ts)）。
-- **功能端归属表**：[src/browser/capabilities.ts](src/browser/capabilities.ts) 的 `CANVAS_FEATURE_PLATFORMS`：
-  - `{}` = 双端共享；`{ platforms: ['web'] }` = 仅 Web（本地自动屏蔽）；`{ platforms: ['local'] }` = 仅本地（Web 自动屏蔽）。
-- **宿主接口分组**：[src/browser/pageHost.ts](src/browser/pageHost.ts) 与 [src/browser/store.ts](src/browser/store.ts) 全部字段均按 `@platform both` / `@platform web` / `@platform local` 分组。
-- **外观红线**：`host.appearance === 'web'`（`canvasWeb` / `options.web`）**只管皮肤样式与交互壳子，禁止拿它隐藏新业务功能**。
-
-## 3 个开发剧本（双向对称）
-
-### 剧本 1：新增单端独占功能（例：本地加音频卡片 / Web 加切图下载）
-
-1. 在 `CANVAS_FEATURE_PLATFORMS` 登记 `{ platforms: ['local'] }` 或 `{ platforms: ['web'] }`，页面入口统一走 `canvasFeatureEnabled(host, feature)`，让对端自动屏蔽。
-2. 宿主回调与 Store 方法一律可选，放入 `pageHost.ts` / `store.ts` 对应的 `@platform` 区块，并用 JSDoc 写明依赖。
-3. **数据不互踩**：节点扩展字段保持可选；若新增节点类型（`CanvasNodeType`），同步核对 `contracts/document.ts` 与本地 `src/maker/canvas/files.ts` 校验，确保对端打开、保存含该数据的画布时不报错、不丢字段。
-
-### 剧本 2：修改双端公共代码（拖拽、生成面板、保存、撤销、连线、模板）
-
-1. 同步考虑 `default`（本地）和 `web` 两端状态，不凭单端形态假设交互。
-2. 改完直接跑 `npm run maker:canvas:verify-dual`（涵盖类型、平台隔离、文档兼容与双外观浏览器回归）。
-
-### 剧本 3：把对端已有的单端功能接过来
-
-1. 看 `CANVAS_FEATURE_PLATFORMS` 和 `pageHost.ts` / `store.ts` 对应 `@platform` 区块注释，确认需补齐的宿主接口。
-2. 宿主接齐后将 `CANVAS_FEATURE_PLATFORMS` 中对应项放开为 `{}`，跑 `npm run maker:canvas:verify-dual` 验证两端。
+1. **一级功能默认双端一致**
+   - 画布一级功能本地和 Web 都要有，不做永久单端分叉；底层 100% 不同的部分（文件读写、存储、鉴权、对话侧栏）通过 [src/browser/pageHost.ts](src/browser/pageHost.ts) 与 [src/browser/store.ts](src/browser/store.ts) 注入（接口已按 `@platform both` / `web` / `local` 分组）。
+2. **小业务细节差异用平台判断原地隔离**
+   - 只改当前端的小业务细节（默认参数、小按钮显隐、弹框、文案等）时，直接用 `store.platform === 'web' | 'local'` 就地包住，**不得修改或破坏另一端的默认逻辑**。
+   - `host.appearance === 'web'`（`canvasWeb`）只管皮肤外观与交互壳子，不要拿它藏业务判断；零碎差异不要强行抽重型抽象，也不需要事无巨细都往开关表里塞。
+   - 仅当一方先上了依赖宿主的新流程、另一端暂未接齐宿主回调时，可先在 [src/browser/capabilities.ts](src/browser/capabilities.ts) 的 `CANVAS_FEATURE_PLATFORMS` 临时标单端做过渡屏蔽，接齐后放开为 `{}`。
+3. **任意一端先加新功能，必须补另一端的 TODO（保持双端最终一致）**
+   - 只要本端新增了功能、而另一端本次未同步适配，**必须在对应代码位置写明 `// TODO(local): ...` 或 `// TODO(web): ...`**（并在 PR 说明里列一句），写清另一端需要补什么；节点新增字段保持可选，不破坏对端读写保存。
+4. **动公共逻辑必跑双端自检**
+   - 改动拖拽、生成面板、保存、撤销、连线、模板等共用代码后，运行 `npm run maker:canvas:verify-dual`（涵盖类型、平台隔离、文档兼容与 `default` / `web` 双外观核心浏览器回归）。
 
 ## 工程约束
 
