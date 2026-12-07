@@ -245,6 +245,7 @@ describe('Maker console canvas', () => {
       new Script('(function () {' + handler![1] + '})();').runInNewContext({
         canvasUploadingCards: new Set(),
         document,
+        canvasAudioUi: { renderSelection: jest.fn() },
         // Page-scope state the handler reads: default (local) host, no drag or cutout.
         host: {},
         canvasWeb: false,

@@ -48,6 +48,7 @@ import {
   saveVisionSettings,
   deleteVisionSettings,
   updateModelSettings,
+  checkAudioConnection,
 } from './visionSettings.js';
 import {
   createMakerRemoteProxyManager,
@@ -467,6 +468,10 @@ export async function startConsoleServer(options: {
         const body = await readBody(request);
         workbenchPresence.recordOpenFailed(body.projectKey);
         json(200, { ok: true });
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/settings/models/audio/check') {
+        json(200, await checkAudioConnection(await readBody(request)));
         return;
       }
       if (url.pathname === '/api/settings/models') {

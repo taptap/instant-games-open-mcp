@@ -14,6 +14,7 @@ import type { ConsoleProjects } from './projects.js';
 import { CanvasGenerationService } from './canvasGeneration.js';
 import { CanvasModelService } from './canvasModels.js';
 import { CanvasRecognitionService } from './canvasRecognition.js';
+import { CanvasAudioService, SEED_AUDIO_PRESET_VOICES } from './canvasAudio.js';
 import type { MakerRemoteProxyManager } from '../server/remoteProxyManager.js';
 import {
   formatMakerPythonEnvironmentStatus,
@@ -704,6 +705,129 @@ export async function handleCanvasProjectRoute(options: {
       );
       send(response, 201, saved);
       return true;
+    }
+    const audioRoute = suffix.match(
+      /^canvases\/([0-9a-f-]{36})\/audio\/(import|probe|analyze-segments|apply-edit|generate|separate|register-voice|delete-voice|preset-voices|export|request-status)$/i
+    );
+    if (audioRoute && method === 'POST') {
+      const canvasId = audioRoute[1];
+      const action = audioRoute[2].toLowerCase();
+      await files.load(canvasId);
+      const service = new CanvasAudioService(files);
+      if (action === 'import') {
+        const contentType =
+          typeof request.headers['content-type'] === 'string'
+            ? request.headers['content-type']
+            : 'audio/mpeg';
+        const saved = await service.importAudioBytes(
+          canvasId,
+          await readBytes(request, 50 * 1024 * 1024),
+          contentType
+        );
+        send(response, 201, saved);
+        return true;
+      }
+      if (action === 'preset-voices') {
+        send(response, 200, { presets: SEED_AUDIO_PRESET_VOICES });
+        return true;
+      }
+      const body = JSON.parse(
+        (await readBytes(request, 2 * 1024 * 1024)).toString('utf8') || '{}'
+      ) as Record<string, unknown>;
+      if (action === 'probe') {
+        if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
+        send(response, 200, await service.probe(body.assetPath));
+        return true;
+      }
+      if (action === 'analyze-segments') {
+        if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
+        send(
+          response,
+          200,
+          await service.analyzeSegments({
+            assetPath: body.assetPath,
+            title: typeof body.title === 'string' ? body.title : undefined,
+            prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+            srt: typeof body.srt === 'string' ? body.srt : undefined,
+            category: typeof body.category === 'string' ? body.category : undefined,
+            semantic: body.semantic === true,
+          })
+        );
+        return true;
+      }
+      if (action === 'apply-edit') {
+        if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
+        send(
+          response,
+          200,
+          await service.applyEdit(canvasId, {
+            assetPath: body.assetPath,
+            edit: (body.edit as Record<string, unknown>) || {},
+            segments: Array.isArray(body.segments) ? body.segments : undefined,
+            words: Array.isArray(body.words) ? body.words : undefined,
+            srt: typeof body.srt === 'string' ? body.srt : undefined,
+            sourceSrt: typeof body.sourceSrt === 'string' ? body.sourceSrt : undefined,
+          })
+        );
+        return true;
+      }
+      if (action === 'request-status') {
+        send(response, 200, {
+          record: files.readAudioReceipt(canvasId, body.nodeId, body.operation) || null,
+        });
+        return true;
+      }
+      if (action === 'generate' || action === 'separate') {
+        const run = async () => {
+          if (action === 'generate') {
+            const result = await service.generate(
+              canvasId,
+              body as Parameters<CanvasAudioService['generate']>[1]
+            );
+            return {
+              ...result,
+              draft: {
+                mode: body.mode,
+                prompt: body.prompt,
+                category: body.category,
+                targetLanguage: body.targetLanguage,
+              },
+            };
+          }
+          if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
+          return service.separate(canvasId, {
+            assetPath: body.assetPath,
+            prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+          });
+        };
+        // Legacy programmatic callers submit without a card. Canvas UI always binds a receipt.
+        const result =
+          body.nodeId === undefined
+            ? await run()
+            : await files.recordAudioRequest(canvasId, body.nodeId, action, body.previousId, run);
+        send(response, 200, result);
+        return true;
+      }
+      if (action === 'register-voice') {
+        if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少参考音频路径。');
+        send(response, 200, await service.registerVoice(body.assetPath));
+        return true;
+      }
+      if (action === 'delete-voice') {
+        if (typeof body.fileId !== 'string') throw new ConsoleError('缺少音色 fileId。');
+        send(response, 200, await service.deleteVoice(body.fileId));
+        return true;
+      }
+      if (action === 'export') {
+        send(
+          response,
+          200,
+          await service.exportToProject(
+            body as Parameters<CanvasAudioService['exportToProject']>[0]
+          )
+        );
+        return true;
+      }
     }
     throw new ConsoleError('Not found.', 404);
   } catch (error) {
