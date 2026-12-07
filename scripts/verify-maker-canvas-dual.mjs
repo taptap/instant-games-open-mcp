@@ -11,7 +11,6 @@
  */
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import path from 'node:path';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const skipBrowser = process.argv.includes('--skip-browser');
@@ -24,6 +23,28 @@ function run(label, file, args, extraEnv = {}) {
     stdio: 'inherit',
     env: { ...process.env, ...extraEnv },
   });
+}
+
+function runBrowserCheck(check) {
+  console.log(`\n▶ 5/5 浏览器双外观冒烟（${check}）`);
+  const stdout = execFileSync(
+    process.execPath,
+    ['scripts/tests/test-maker-canvas-web-basics.mjs'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+      env: { ...process.env, CANVAS_CHECK: check },
+    }
+  );
+  process.stdout.write(stdout);
+  const match = stdout.match(/全部通过：(\d+)\s*项/u);
+  const matchedCount = match ? Number(match[1]) : 0;
+  if (!matchedCount) {
+    throw new Error(
+      `浏览器筛选条件「${check}」未命中任何用例（matched=${matchedCount}），请检查用例名称是否已变更。`
+    );
+  }
 }
 
 function runNpm(label, script) {
@@ -55,12 +76,7 @@ if (skipBrowser) {
   console.log('\n↷ 5/5 已按 --skip-browser 跳过浏览器双外观冒烟');
 } else {
   for (const check of ['默认宿主', '拖拽图片', '裁剪']) {
-    run(
-      `5/5 浏览器双外观冒烟（${check}）`,
-      process.execPath,
-      ['scripts/tests/test-maker-canvas-web-basics.mjs'],
-      { CANVAS_CHECK: check }
-    );
+    runBrowserCheck(check);
   }
 }
 

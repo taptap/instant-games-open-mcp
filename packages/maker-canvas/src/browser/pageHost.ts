@@ -258,8 +258,10 @@ export interface CanvasPageHost {
   ): ReturnType<typeof createCanvasResourceExportWithHost>;
 
   // ---------------------------------------------------------------------------
-  // Web-only collaboration, chat, sidebar & mirrored workflows (@platform web)
-  // Local hosts omit these; page entries are hidden/blocked on `platform: 'local'`.
+  // Optional hooks currently used by Web (@platform web)
+  // Local hosts omit these. Collaboration/chat hooks run whenever provided by a host;
+  // only entries backed by CANVAS_FEATURE_PLATFORMS (spriteGen / uiSplit) are runtime-blocked
+  // when `store.platform === 'local'`.
   // ---------------------------------------------------------------------------
 
   /**
