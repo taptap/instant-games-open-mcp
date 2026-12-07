@@ -48,46 +48,63 @@ export interface CanvasTemplateStore {
   prepareTemplate?(id: string, canvasId: string): Promise<CanvasWorkflowTemplate>;
 }
 
+/**
+ * Storage and service contract supplied by each canvas host.
+ *
+ * Members are grouped by platform ownership (`@platform both`, `@platform web`, `@platform local`)
+ * so both Local and Web agents can identify required shared methods vs single-platform optional APIs.
+ */
 export interface CanvasDocumentStore {
-  readUiSplitProgress?(name: string): Promise<unknown>;
-  /**
-   * Optional: fetches media bytes so mediaUrl(path) can serve them (`refresh` re-reads changed
-   * bytes). Rejects when the file is missing or not readable. The sprite mirror calls it for
-   * `.build/sprite-gen/...`, `assets/sprites/...` and Agent candidate paths before showing a card.
-   * If a timeout is supplied, abort the underlying request on expiry.
-   */
-  prepareMedia?(path: string, refresh?: boolean, timeoutMs?: number): Promise<void>;
-  /**
-   * Optional, read-only: parsed JSON of a workspace-relative project file. Rejects with an Error
-   * whose `status` is 404 when the file does not exist. Used by features.spriteGen for
-   * `.build/sprite-gen/<name>/_progress.json`, `assets/sprites/<name>/sprite.json` and
-   * `assets/sprites/<name>/<animId>/spritesheet.json`; the page never writes those trees.
-   */
-  readProjectJson?(path: string): Promise<unknown>;
+  // ---------------------------------------------------------------------------
+  // Shared platform identity, storage & core services (@platform both)
+  // ---------------------------------------------------------------------------
+
+  /** @platform both Explicitly declare `'local'` or `'web'`; drives platform feature gating. */
   platform?: CanvasPlatform;
-  /** Local UI delivery for a 015 resource bundle. Hosts without project files omit these. */
-  uiDelivery?(canvasId: string, nodeId: string): Promise<CanvasUiDeliveryStatus>;
-  /** Explicit user action: import, assemble, generate meta and check one archive version. */
-  assembleUi?(
-    canvasId: string,
-    nodeId: string,
-    newVersion?: boolean,
-    /** Base64 PNG of a JPEG/WebP design, sent inline for the editor reference only. */
-    designPng?: string,
-    /** 'cli' when a CLI run drives this assembly; recorded on the delivery. */
-    source?: 'canvas' | 'cli'
-  ): Promise<CanvasUiDeliveryStatus>;
-  /** Prepare the shared Maker Python environment needed by resource meta generation. */
-  setupPython?(): Promise<{ ready: boolean; message?: string }>;
-  uiEditorUrl?(file: string): string;
-  /** Refresh content identities and the media URLs used for the same bytes. */
-  mediaVersions?(paths: string[]): Promise<Record<string, string>>;
+  /** @platform both */
   capabilities?: CanvasHostCapabilities;
+  /** @platform both */
+  templates?: CanvasTemplateStore;
+  /** @platform both */
+  list(): Promise<CanvasSummary[]>;
+  /** @platform both */
+  load(canvasId: string): Promise<CanvasDocument>;
+  /** @platform both */
+  create(title?: string, template?: CanvasCreateTemplate): Promise<CanvasDocument>;
+  /** @platform both */
+  save(
+    document: CanvasDocument & { overwrite?: boolean; baseLayout?: string }
+  ): Promise<CanvasDocument>;
+  /** @platform both */
+  importImage(
+    canvasId: string,
+    bytes: ArrayBuffer,
+    contentType: string,
+    purpose?: 'resource'
+  ): Promise<{ relativePath: string }>;
+  /** @platform both */
+  importVideo(canvasId: string, file: Blob, contentType: string): Promise<{ relativePath: string }>;
+  /** @platform both */
+  mediaUrl(assetPath: string): string;
+  /** @platform both Optional display-only URL; may relocate missing images without changing document references. */
+  previewMediaUrl?(assetPath: string): string;
+  /** @platform both Refresh content identities and the media URLs used for the same bytes. */
+  mediaVersions?(paths: string[]): Promise<Record<string, string>>;
+  /** @platform both */
+  imageInfo?(assetPath: string): Promise<{ width: number; height: number } | undefined>;
+  /** @platform both */
+  getActiveCanvasId(): Promise<string | undefined>;
+  /** @platform both */
+  setActiveCanvasId(canvasId: string): Promise<void>;
+  /** @platform both */
   modelSettings?(): Promise<CanvasModelSettings>;
+  /** @platform both */
   imageModels?(tool: 'generate_image' | 'edit_image'): Promise<CanvasImageModels>;
+  /** @platform both */
   recognitionModels?(): Promise<
     Array<{ id: string; model: string; source?: 'local' | 'server' | 'custom' | 'chatgpt-web' }>
   >;
+  /** @platform both */
   recognizeUi?(
     canvasId: string,
     input: {
@@ -101,10 +118,15 @@ export interface CanvasDocumentStore {
       recover?: boolean;
     }
   ): Promise<RecognitionAttempt>;
+  /** @platform both */
   recognitionStatus?(canvasId: string, id: string): Promise<RecognitionAttempt>;
+  /** @platform both */
   modelPreviewUrl?(canvasId: string, nodeId: string): string;
+  /** @platform both */
   listModels?(canvasId: string): Promise<CanvasModelAttempt[]>;
+  /** @platform both */
   exportModel?(canvasId: string, nodeId: string): Promise<Blob>;
+  /** @platform both */
   modelAction?(
     canvasId: string,
     input: {
@@ -115,28 +137,11 @@ export interface CanvasDocumentStore {
     },
     signal?: AbortSignal
   ): Promise<CanvasModelAttempt>;
-  templates?: CanvasTemplateStore;
+  /** @platform both */
   videoHistory?(offset?: number, limit?: number): Promise<CanvasVideoHistory>;
-  list(): Promise<CanvasSummary[]>;
-  load(canvasId: string): Promise<CanvasDocument>;
-  create(title?: string, template?: CanvasCreateTemplate): Promise<CanvasDocument>;
-  save(
-    document: CanvasDocument & { overwrite?: boolean; baseLayout?: string }
-  ): Promise<CanvasDocument>;
-  importImage(
-    canvasId: string,
-    bytes: ArrayBuffer,
-    contentType: string,
-    purpose?: 'resource'
-  ): Promise<{ relativePath: string }>;
-  importVideo(canvasId: string, file: Blob, contentType: string): Promise<{ relativePath: string }>;
-  mediaUrl(assetPath: string): string;
-  /** Optional display-only URL; may relocate missing images without changing document references. */
-  previewMediaUrl?(assetPath: string): string;
-  imageInfo?(assetPath: string): Promise<{ width: number; height: number } | undefined>;
-  getActiveCanvasId(): Promise<string | undefined>;
-  setActiveCanvasId(canvasId: string): Promise<void>;
+  /** @platform both */
   listGeneration(canvasId: string): Promise<CanvasGenerationAttempt[]>;
+  /** @platform both */
   generateImage(
     canvasId: string,
     input: {
@@ -155,7 +160,7 @@ export interface CanvasDocumentStore {
       sourceImagePaths?: string[];
       sourceImageIds?: string[];
       referenceImagePaths?: string[];
-      /** Web-only rasterized inputs; source paths still identify the editable image nodes. */
+      /** @platform web Rasterized inputs; source paths still identify the editable image nodes. */
       referenceSnapshotPaths?: string[];
       targetNodeId?: string;
       /** Base64 PNG of a non-PNG design, sent inline for art-text prelayout only. */
@@ -163,6 +168,7 @@ export interface CanvasDocumentStore {
     },
     signal?: AbortSignal
   ): Promise<CanvasGenerationAttempt>;
+  /** @platform both */
   createVideo(
     canvasId: string,
     input: {
@@ -183,12 +189,57 @@ export interface CanvasDocumentStore {
     },
     signal?: AbortSignal
   ): Promise<CanvasGenerationAttempt>;
+  /** @platform both */
   generationAction(
     canvasId: string,
     attemptId: string,
     action: 'query' | 'retry' | 'cancel',
     signal?: AbortSignal
   ): Promise<CanvasGenerationAttempt>;
+
+  // ---------------------------------------------------------------------------
+  // Web-only mirror & async media preparation (@platform web)
+  // ---------------------------------------------------------------------------
+
+  /** @platform web Read published UI-split manifest used by `CANVAS_FEATURE_PLATFORMS.uiSplit`. */
+  readUiSplitProgress?(name: string): Promise<unknown>;
+  /**
+   * @platform web
+   * Optional: fetches media bytes so mediaUrl(path) can serve them (`refresh` re-reads changed
+   * bytes). Rejects when the file is missing or not readable. The sprite mirror calls it for
+   * `.build/sprite-gen/...`, `assets/sprites/...` and Agent candidate paths before showing a card.
+   * If a timeout is supplied, abort the underlying request on expiry.
+   */
+  prepareMedia?(path: string, refresh?: boolean, timeoutMs?: number): Promise<void>;
+  /**
+   * @platform web
+   * Optional, read-only: parsed JSON of a workspace-relative project file. Rejects with an Error
+   * whose `status` is 404 when the file does not exist. Used by features.spriteGen for
+   * `.build/sprite-gen/<name>/_progress.json`, `assets/sprites/<name>/sprite.json` and
+   * `assets/sprites/<name>/<animId>/spritesheet.json`; the page never writes those trees.
+   */
+  readProjectJson?(path: string): Promise<unknown>;
+
+  // ---------------------------------------------------------------------------
+  // Local-only project UI delivery & workspace helpers (@platform local)
+  // ---------------------------------------------------------------------------
+
+  /** @platform local Local UI delivery for a 015 resource bundle. Hosts without project files omit these. */
+  uiDelivery?(canvasId: string, nodeId: string): Promise<CanvasUiDeliveryStatus>;
+  /** @platform local Explicit user action: import, assemble, generate meta and check one archive version. */
+  assembleUi?(
+    canvasId: string,
+    nodeId: string,
+    newVersion?: boolean,
+    /** Base64 PNG of a JPEG/WebP design, sent inline for the editor reference only. */
+    designPng?: string,
+    /** 'cli' when a CLI run drives this assembly; recorded on the delivery. */
+    source?: 'canvas' | 'cli'
+  ): Promise<CanvasUiDeliveryStatus>;
+  /** @platform local Prepare the shared Maker Python environment needed by resource meta generation. */
+  setupPython?(): Promise<{ ready: boolean; message?: string }>;
+  /** @platform local Open a local project `.ui.json` file in the local UI editor. */
+  uiEditorUrl?(file: string): string;
 }
 
 export interface CanvasStoreResponse {
