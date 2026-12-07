@@ -296,6 +296,26 @@ const AUDIO_STYLES = `<style id="maker-audio-styles">
   background: rgba(56, 189, 248, 0.12);
 }
 
+/* Keep the segment ruler aligned with source time, including silent gaps. */
+.maker-audio-segs{flex:none;height:26px}
+.maker-audio-seg{position:absolute;top:0;min-width:0;display:block;padding:0 3px;text-align:center;border-right:2px solid #161b26}
+.maker-audio-count{color:#9ba9b6;font-size:11px}
+.maker-audio-wave{height:42px;padding-inline:0;border-radius:5px}
+.maker-audio-tools{padding-top:5px;border-top:1px solid rgba(148,163,184,.24)}
+.maker-audio-clip{display:inline-flex;min-width:0;align-items:center;gap:6px;font-size:11px}
+.maker-audio-clip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.maker-audio-clip button{background:transparent;border:0;padding:1px 3px;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}
+.maker-audio-clip[hidden]{display:none}
+.maker-audio-controls button:focus-visible,.maker-audio-seg:focus-visible{outline:2px solid #e6b15c;outline-offset:-2px}
+.maker-audio-seg[aria-pressed="true"]{box-shadow:inset 0 -3px 0 #fff}
+.card.audio .canvas-card-meta,.card.voice .canvas-card-meta{overflow:visible;line-height:1.4}
+.card.audio .canvas-card-header,.card.voice .canvas-card-header{min-height:36px}
+.maker-audio-controls{gap:6px}.maker-audio-btn{padding:5px 9px}
+.maker-audio-body{gap:8px}.maker-audio-clip button{flex:none}
+@media (max-height:650px) {
+  .card.audio .maker-audio-body{gap:5px;padding-top:5px}
+  .card.audio .maker-audio-wave{height:30px}
+}
 /* Light theme compatibility */
 :root[data-theme="light"] .card.audio,
 :root[data-theme="light"] .card.voice {
@@ -344,10 +364,14 @@ function createCanvasAudioUi(ctx) {
 
   function stopAllAudio(exceptId) {
     if (uiState.syncActive) {
-      try { clearTimeout(uiState.syncActive.timer); } catch (_) {}
-      try { uiState.syncActive.audioEl && uiState.syncActive.audioEl.pause(); } catch (_) {}
-      try { uiState.syncActive.videoEl && uiState.syncActive.videoEl.pause(); } catch (_) {}
+      const session = uiState.syncActive;
       uiState.syncActive = null;
+      session.controller.abort();
+      clearTimeout(session.timer);
+      session.audioEl.pause();
+      if (session.videoEl) { session.videoEl.pause(); session.videoEl.muted = session.muted; }
+      const button = liveAudios.get(session.nodeId)?.syncButton;
+      if (button) button.textContent = '音画同播';
     }
     if (uiState.mixActive) {
       uiState.mixActive.els.forEach(function (a) { try { a.pause(); a.currentTime = 0; } catch (_) {} });
@@ -389,7 +413,7 @@ function createCanvasAudioUi(ctx) {
     const doc = current();
     if (!doc) return null;
     remember();
-    const pos = opts.pos || nextPlacement('image');
+    const pos = opts.pos || nextPlacement('audio');
     const id = crypto.randomUUID();
     const node = {
       id: id,
@@ -463,58 +487,25 @@ function createCanvasAudioUi(ctx) {
     return node;
   }
 
-  async function importAudioFiles(filesList, pos) {
-    const doc = current();
-    if (!doc || !store.importAudio) return;
-    let offsetY = 0;
-    for (const file of Array.from(filesList || [])) {
-      try {
-        setError('正在导入音频：' + file.name + ' …');
-        const res = await store.importAudio(doc.id, file, file.type || 'audio/mpeg');
-        if (current()?.id !== doc.id) return;
-        const basePos = pos || nextPlacement('image');
-        const title = file.name.replace(/\\.[^.]+$/, '').slice(0, 60) || '导入音频';
-        const node = addAudioNode({
-          title: title,
-          assetPath: res.relativePath,
-          pos: { x: basePos.x, y: basePos.y + offsetY },
-          audioInfo: {
-            category: 'sfx',
-            duration: res.duration || 0,
-            sampleRate: res.sampleRate,
-            lufs: res.lufs,
-            peaks: res.peaks,
-            mode: 'import',
-          },
-        });
-        offsetY += 260;
-        if (node) void runAnalyzeSegments(node.id, true);
-      } catch (err) {
-        setError('导入音频失败：' + (err && err.message ? err.message : String(err)));
-        return;
-      }
-    }
-    setError('');
-  }
-
-  async function runAnalyzeSegments(nodeId, silent) {
+  async function runAnalyzeSegments(nodeId) {
     const doc = current();
     const node = findNode(nodeId);
     if (!doc || !node || !node.assetPath || !store.audioAction) return;
     uiState.busy[nodeId] = '正在解析音频分段…';
-    if (!silent) render();
+    render();
     try {
       const info = node.audioInfo || { category: 'sfx', duration: 0 };
       const res = await store.audioAction(doc.id, 'analyze-segments', {
         assetPath: node.assetPath,
         title: node.title,
+        semantic: true,
         prompt: info.prompt || info.description || '',
         srt: info.srt || '',
         category: info.category || 'sfx',
       });
       if (current()?.id !== doc.id) return;
       const live = findNode(nodeId);
-      if (live) {
+      if (live && live.assetPath === node.assetPath) {
         remember();
         live.audioInfo = Object.assign({}, live.audioInfo || { category: 'sfx', duration: 0 }, {
           duration: res.probe && res.probe.duration ? res.probe.duration : (live.audioInfo && live.audioInfo.duration) || 0,
@@ -524,19 +515,36 @@ function createCanvasAudioUi(ctx) {
           segments: res.segments || [],
         });
         markDirty();
+        setError(res.source ? '分段已更新 · ' + res.source : '未检测到可用分段。');
       }
     } catch (err) {
-      if (!silent) setError('智能分段失败：' + (err && err.message ? err.message : String(err)));
+      setError('分段失败：' + (err && err.message ? err.message : String(err)));
     } finally {
       delete uiState.busy[nodeId];
       render();
     }
   }
 
+  async function paidAudioAction(doc,node,operation,payload,description,lookupOnly) {
+    const { record } = await store.audioAction(doc.id,'request-status',{nodeId:node.id,operation});
+    if (current()?.id !== doc.id || !findNode(node.id)) return null;
+    if (record?.status === 'ready') {
+      const prior = record.result;
+      const active = current();
+      const applied = operation === 'generate' ? findNode(node.id)?.assetPath === prior.relativePath && (!prior.videoRelativePath || active.nodes.some(n => n.assetPath === prior.videoRelativePath)) : prior.stems?.every(stem => active.nodes.some(n => n.assetPath === stem.relativePath));
+      if (!applied) return prior;
+    }
+    if (lookupOnly) { setError(record?.status === 'unconfirmed' ? '原请求仍在执行或结果待核对。稍后可再取回，也可核对方舟用量。' : record?.status === 'ready' ? '该结果已在当前画布中。' : '这张卡还没有可取回的结果。'); return null; }
+    const caution = record?.status === 'unconfirmed' ? '上一次请求尚未确认。请先核对方舟用量及产物。再次提交可能重复计费。' : '';
+    if (!window.confirm([caution, description,'将使用已配置的方舟 Key，按供应商规则计费。确认提交？'].filter(Boolean).join('\\n'))) return null;
+    try { return await store.audioAction(doc.id,operation,Object.assign({},payload,{nodeId:node.id,previousId:record?.id || null})); }
+    catch(error) { throw new Error((error.message || '连接中断') + '。再次操作会先检查原卡片的本地结果。'); }
+  }
+
   async function runGenerateAudio(nodeId, params) {
-    const doc = current();
+    let doc = current();
     const node = findNode(nodeId);
-    if (!doc || !node || !store.audioAction) return;
+    if (!doc || !node || !store.audioAction || uiState.busy[nodeId]) return;
     uiState.busy[nodeId] = '正在调用 Seed Audio 1.5 生成…';
     setError('');
     render();
@@ -556,8 +564,8 @@ function createCanvasAudioUi(ctx) {
       const imgSource = sources.find(function (s) { return s.type === 'image' && s.assetPath; });
       const vidSource = sources.find(function (s) { return s.type === 'video-source' && s.assetPath; });
 
-      const mode = params.mode || (vidSource ? 'tav2a' : imgSource ? 'ti2a' : 'timeline');
-      const res = await store.audioAction(doc.id, 'generate', {
+      let mode = params.mode || (vidSource ? 'tav2a' : imgSource ? 'ti2a' : 'timeline');
+      const res = await paidAudioAction(doc, node, 'generate', {
         mode: mode,
         prompt: params.prompt,
         voiceRefs: voiceRefs,
@@ -566,9 +574,10 @@ function createCanvasAudioUi(ctx) {
         targetLanguage: params.targetLanguage || 'en',
         includeSubtitles: mode !== 'ti2a',
         category: params.category || (mode === 'voice' ? 'voice' : mode === 'ti2a' ? 'sfx' : 'scene'),
-      });
-
-      if (current()?.id !== doc.id) return;
+      }, '发送生成描述' + (sources.length ? '及关联素材（' + sources.map(s=>s.title).join('、') + '）' : '') + '到方舟。',params.lookupOnly);
+      if (!res || current()?.id !== doc.id) return;
+      doc = current();
+      if (res.draft) { params = res.draft; mode = params.mode; }
       const live = findNode(nodeId);
       if (live) {
         remember();
@@ -588,7 +597,7 @@ function createCanvasAudioUi(ctx) {
           segments: res.segments || [],
           targetLanguage: mode === 'dubbing' ? (params.targetLanguage || 'en') : undefined,
         });
-        if (res.videoRelativePath) {
+        if (res.videoRelativePath && !doc.nodes.some(n => n.assetPath === res.videoRelativePath)) {
           const vidNodeId = crypto.randomUUID();
           doc.nodes.push({
             id: vidNodeId,
@@ -612,31 +621,26 @@ function createCanvasAudioUi(ctx) {
         markDirty({ immediate: true });
       }
     } catch (err) {
-      setError('Seed Audio 1.5 生成失败：' + (err && err.message ? err.message : String(err)));
+      setError('音频生成：' + (err && err.message ? err.message : String(err)));
     } finally {
       delete uiState.busy[nodeId];
       render();
     }
   }
 
-  async function runSeparateStems(nodeId) {
-    const doc = current();
+  async function runSeparateStems(nodeId,lookupOnly) {
+    let doc = current();
     const node = findNode(nodeId);
     if (!doc || !node || !node.assetPath || !store.audioAction) return;
     const dur = (node.audioInfo && node.audioInfo.duration) || 15;
-    const customPrompt = window.prompt(
-      'Seed Audio 1.5 原生音频分轨（按输出各轨累计时长计费，约 3~4 倍时长）：\\n请输入要拆出的音轨描述（留空则自动拆人声/音效/BGM）：',
-      '请将该音频拆分为独立的人声轨、音效与环境声轨、背景音乐轨。'
-    );
-    if (customPrompt === null) return;
+    if (uiState.busy[nodeId]) return;
     uiState.busy[nodeId] = '正在执行 1.5 原生分轨（约 30s）…';
     render();
     try {
-      const res = await store.audioAction(doc.id, 'separate', {
-        assetPath: node.assetPath,
-        prompt: customPrompt,
-      });
-      const stems = res.stems || [];
+      const res = await paidAudioAction(doc,node,'separate',{assetPath:node.assetPath},'将上传「' + node.title + '」并拆分人声、音效和配乐，费用按输出各轨累计。',lookupOnly);
+      if (!res || current()?.id !== doc.id) return;
+      doc = current();
+      const stems = (res.stems || []).filter(stem => !doc.nodes.some(n => n.assetPath === stem.relativePath));
       if (!stems.length) throw new Error('未返回独立音轨');
       if (current()?.id !== doc.id) return;
       const live = findNode(nodeId);
@@ -698,36 +702,39 @@ function createCanvasAudioUi(ctx) {
       select([groupId]);
       markDirty({ immediate: true });
     } catch (err) {
-      setError('分轨失败：' + (err && err.message ? err.message : String(err)));
+      setError('音频分轨：' + (err && err.message ? err.message : String(err)));
     } finally {
       delete uiState.busy[nodeId];
       render();
     }
   }
 
-  async function runApplyEdit(nodeId, asNewCard, normalizeLufs) {
+  async function runApplyEdit(nodeId, asNewCard, normalizeLufs, clip) {
     const doc = current();
     const node = findNode(nodeId);
-    if (!doc || !node || !node.assetPath || !store.audioAction) return;
+    if (!doc || !node || !node.assetPath || !store.audioAction || uiState.busy[nodeId]) return;
     uiState.busy[nodeId] = '正在应用裁切与调音…';
     render();
     try {
       const info = node.audioInfo || { category: 'sfx', duration: 0 };
       const edit = Object.assign({}, info.edit || {}, normalizeLufs ? { normalizeLufs: true } : {});
+      if (clip) Object.assign(edit, {trimStart: clip.start, trimEnd: clip.end});
       const res = await store.audioAction(doc.id, 'apply-edit', {
         assetPath: node.assetPath,
         edit: edit,
-        segments: info.segments || [],
+        segments: info.segments || [], words: info.words, srt: info.srt, sourceSrt: info.sourceSrt,
       });
       if (current()?.id !== doc.id) return;
       const live = findNode(nodeId);
       if (!live) return;
-      remember();
       if (asNewCard) {
+        let x = live.x + live.width + 32;
+        const others = doc.nodes.filter(n => n.type !== 'section' && n.y < live.y + 240 && n.y + n.height > live.y);
+        for (const n of others.sort((a,b) => a.x-b.x)) if (x < n.x+n.width+16 && x+380+16 > n.x) x = n.x+n.width+32;
         addAudioNode({
-          title: live.title + ' (已裁切)',
+          title: clip ? clip.label : live.title + ' · 裁切',
           assetPath: res.relativePath,
-          pos: { x: live.x + live.width + 44, y: live.y },
+          pos: { x: x, y: live.y },
           edgeFrom: live.id,
           edgeKind: 'audio-source',
           audioInfo: {
@@ -738,19 +745,20 @@ function createCanvasAudioUi(ctx) {
             peaks: res.peaks,
             description: info.description,
             prompt: info.prompt,
-            segments: res.segments || [],
+            segments: res.segments || [], words: res.words, srt: res.srt, sourceSrt: res.sourceSrt,
             edit: { loop: Boolean(info.edit && info.edit.loop) },
           },
         });
       } else {
+        remember();
         live.assetPath = res.relativePath;
         live.audioInfo = Object.assign({}, info, {
           duration: res.duration,
           sampleRate: res.sampleRate,
           lufs: res.lufs,
           peaks: res.peaks,
-          segments: res.segments || [],
-          edit: { loop: Boolean(info.edit && info.edit.loop) },
+          segments: res.segments || [], words: res.words, srt: res.srt, sourceSrt: res.sourceSrt,
+          edit: { loop: Boolean(info.edit && info.edit.loop), syncOffsetMs: info.edit?.syncOffsetMs },
         });
         uiState.openPanel[nodeId] = null;
         markDirty({ immediate: true });
@@ -787,49 +795,61 @@ function createCanvasAudioUi(ctx) {
         items: items,
         normalizeLufs: Boolean(normalizeLufs),
       });
-      setError('已导出 ' + (res.exported ? res.exported.length : items.length) + ' 条音频到 assets/audio/ 及 audio-manifest.json');
+      const paths = res.exported.map(item => item.relativePath.slice('assets/'.length));
+      setError('已导出至项目 assets/，游戏资源路径：' + paths.join('、'));
     } catch (err) {
       setError('导出失败：' + (err && err.message ? err.message : String(err)));
     }
   }
 
+  function videoPartner(node) {
+    for (const edge of current().edges) {
+      if (!['audio-sync','audio-source'].includes(edge.kind)) continue;
+      const id = edge.to === node.id ? edge.from : edge.from === node.id ? edge.to : null;
+      if (!id) continue;
+      const partner = findNode(id);
+      if (partner?.type === 'video-source' && partner.assetPath) return partner;
+    }
+    return null;
+  }
+
   function startSyncPlay(visualNode, audioNode) {
     stopAllAudio();
-    if (!audioNode || !audioNode.assetPath) return;
-    const audioEl = new Audio(store.mediaUrl(audioNode.assetPath));
-    const info = audioNode.audioInfo || {};
-    const edit = info.edit || {};
-    audioEl.volume = Math.min(1, Math.max(0.05, Math.pow(10, (edit.gainDb || 0) / 20)));
-    audioEl.playbackRate = edit.speed || 1;
-    const offsetMs = Number(edit.syncOffsetMs || 0);
-
+    if (!audioNode?.assetPath) return;
     const visualCard = world.querySelector('.card[data-id="' + CSS.escape(visualNode.id) + '"]');
-    const videoEl = visualCard ? visualCard.querySelector('video') : null;
-    if (videoEl) {
-      videoEl.currentTime = 0;
-      videoEl.muted = true;
-    }
-
-    const trimStart = Math.max(0, Number(edit.trimStart || 0));
-    audioEl.currentTime = trimStart;
-
-    let timer = 0;
-    if (offsetMs >= 0) {
-      if (videoEl) void videoEl.play().catch(function () {});
-      timer = setTimeout(function () {
-        void audioEl.play().catch(function () {});
-      }, offsetMs);
-    } else {
-      void audioEl.play().catch(function () {});
-      timer = setTimeout(function () {
-        if (videoEl) void videoEl.play().catch(function () {});
-      }, -offsetMs);
-    }
-    uiState.syncActive = { audioEl: audioEl, videoEl: videoEl, timer: timer };
-    audioEl.addEventListener('ended', function () {
-      if (videoEl) try { videoEl.pause(); } catch (_) {}
-      uiState.syncActive = null;
-    });
+    const videoEl = visualCard?.querySelector('video');
+    if (!videoEl) { setError('请选用含视频素材的卡片进行音画同播。'); return; }
+    const audioEl = new Audio(store.mediaUrl(audioNode.assetPath));
+    const edit = audioNode.audioInfo?.edit || {};
+    audioEl.volume = Math.min(1, Math.pow(10,(edit.gainDb || 0)/20));
+    audioEl.playbackRate = edit.speed || 1;
+    const offset = edit.syncOffsetMs || 0;
+    const controller = new AbortController();
+    const session = {nodeId:audioNode.id, audioEl, videoEl, muted:videoEl.muted, timer:0, controller};
+    uiState.syncActive = session;
+    const button = liveAudios.get(audioNode.id)?.syncButton;
+    if (button) button.textContent = '停止同播';
+    videoEl.muted = true;
+    videoEl.currentTime = 0;
+    audioEl.currentTime = edit.trimStart || 0;
+    const stop = () => { if (uiState.syncActive === session) stopAllAudio(); };
+    const failed = () => { if (uiState.syncActive === session) { stop(); setError('同播未能启动，请确认两份素材可播放后重试。'); } };
+    const options = {signal:controller.signal};
+    for (const el of [audioEl,videoEl]) { el.addEventListener('error',failed,options); el.addEventListener('ended',stop,options); }
+    audioEl.addEventListener('timeupdate',()=>{ if (edit.trimEnd && audioEl.currentTime >= edit.trimEnd) stop(); },options);
+    const start = () => {
+      if (uiState.syncActive !== session || audioEl.readyState < 3 || videoEl.readyState < 3 || session.started) return;
+      session.started = true;
+      clearTimeout(session.timer);
+      const first = offset >= 0 ? videoEl : audioEl;
+      const second = offset >= 0 ? audioEl : videoEl;
+      first.play().then(()=>{
+        if (uiState.syncActive === session) session.timer = setTimeout(()=>{ void second.play().catch(failed); },Math.abs(offset));
+      }).catch(failed);
+    };
+    for (const el of [audioEl,videoEl]) { el.addEventListener('canplay',start,options); el.preload='auto'; }
+    session.timer = setTimeout(failed,15000);
+    start();
   }
 
   function startMixPlay(audioNodes) {
@@ -864,6 +884,7 @@ function createCanvasAudioUi(ctx) {
     if (cat === 'stem') {
       card.classList.toggle('audio-stem-muted', Boolean(uiState.stemMuted[node.id]));
     }
+    if (node.assetPath && uiState.openPanel[node.id] === 'generate') delete uiState.openPanel[node.id];
     if (uiState.openPanel[node.id] || !node.assetPath) {
       card.style.height = 'auto';
       card.style.minHeight = node.height + 'px';
@@ -877,38 +898,30 @@ function createCanvasAudioUi(ctx) {
     // Top pills
     const badges = document.createElement('div');
     badges.className = 'maker-audio-badges';
-    const catNames = { sfx: 'SFX 音效', voice: 'VOICE 语音', bgm: 'BGM 配乐', scene: 'SCENE 演出', stem: 'STEM 分轨' };
+    const catNames = { sfx: '音效', voice: '对白', bgm: '配乐', scene: '场景', stem: '分轨' };
     const pill = document.createElement('span');
     pill.className = 'maker-audio-pill ' + cat;
-    pill.textContent = catNames[cat] || cat.toUpperCase();
+    const parentEdge = current().edges.find(edge => edge.to === node.id && edge.kind === 'audio-source' && findNode(edge.from)?.type === 'audio');
+    pill.textContent = parentEdge ? '截取片段' : catNames[cat] || cat.toUpperCase();
+    if (parentEdge) pill.title = '来源：' + findNode(parentEdge.from).title;
     badges.append(pill);
 
-    if (info.edit && info.edit.loop) {
-      const lp = document.createElement('span');
-      lp.className = 'maker-audio-pill muted';
-      lp.textContent = '↻ Loop';
-      badges.append(lp);
+    if (info.segments?.length) {
+      const count = document.createElement('span'); count.className = 'maker-audio-count';
+      count.textContent = info.segments.length + ' 段'; badges.append(count);
     }
-    if (info.edit && info.edit.syncOffsetMs) {
-      const off = document.createElement('span');
-      off.className = 'maker-audio-pill muted';
-      off.textContent = '⏱ ' + (info.edit.syncOffsetMs > 0 ? '+' : '') + info.edit.syncOffsetMs + 'ms';
-      badges.append(off);
-    }
-    if (info.model) {
-      const mp = document.createElement('span');
-      mp.className = 'maker-audio-pill muted';
-      mp.textContent = info.model.includes('1-5') ? 'Seed Audio 1.5' : info.model;
-      badges.append(mp);
-    }
+    if (info.duration) { const duration = document.createElement('span'); duration.className='maker-audio-count'; duration.textContent=formatSec(info.duration); badges.append(duration); }
+    if (info.model || info.description) badges.title = [info.model, info.description].filter(Boolean).join(' · ');
     if (info.targetLanguage) {
       const lang = document.createElement('span');
       lang.className = 'maker-audio-pill voice';
       lang.textContent = '🌍 ' + info.targetLanguage.toUpperCase();
       badges.append(lang);
     }
-    body.append(badges);
+    const meta = card.querySelector('.canvas-card-meta');
+    if (meta) { meta.replaceChildren(badges); meta.title = info.model || ''; } else body.append(badges);
 
+    if (canvasUploadingCards.has(node.id)) return;
     if (uiState.busy[node.id]) {
       const st = document.createElement('div');
       st.className = 'maker-audio-status';
@@ -916,7 +929,7 @@ function createCanvasAudioUi(ctx) {
       body.append(st);
     }
 
-    if (info.description || info.prompt) {
+    if (!node.assetPath && (info.description || info.prompt)) {
       const desc = document.createElement('p');
       desc.className = 'maker-audio-desc';
       desc.textContent = info.description || info.prompt;
@@ -928,47 +941,57 @@ function createCanvasAudioUi(ctx) {
     if (node.assetPath) {
       const dur = Math.max(0.1, Number(info.duration) || 1);
       const edit = info.edit || {};
-      const trimStart = Math.max(0, Math.min(dur - 0.1, Number(edit.trimStart || 0)));
-      const trimEnd = edit.trimEnd && edit.trimEnd > trimStart ? Math.min(dur, edit.trimEnd) : dur;
+      let trimStart = Math.max(0, Math.min(dur - 0.1, Number(edit.trimStart || 0)));
+      let trimEnd = edit.trimEnd && edit.trimEnd > trimStart ? Math.min(dur, edit.trimEnd) : dur;
 
       // Setup audio element
       let entry = liveAudios.get(node.id);
       const srcUrl = store.mediaUrl(node.assetPath);
       if (!entry || entry.assetPath !== node.assetPath) {
-        if (entry) entry.audio.pause();
+        if (entry) { entry.audio.pause(); clearTimeout(entry.boundaryTimer); }
         const audio = new Audio(srcUrl);
         audio.preload = 'metadata';
         entry = { audio: audio, assetPath: node.assetPath, updateUi: function () {} };
         liveAudios.set(node.id, entry);
       }
       const audioEl = entry.audio;
-      audioEl.loop = Boolean(edit.loop);
+      audioEl.loop = false;
       audioEl.volume = Math.min(1, Math.max(0.05, Math.pow(10, (edit.gainDb || 0) / 20)));
       audioEl.playbackRate = Math.max(0.5, Math.min(2, Number(edit.speed || 1)));
 
       // 1. Visual Timeline Segments Strip
       const segments = Array.isArray(info.segments) ? info.segments : [];
+      function selectedClip() {
+        const segment = segments.find(item => item.id === entry.selectedSegmentId);
+        if (!segment) return null;
+        const start = Math.max(trimStart, segment.start);
+        const end = Math.min(trimEnd, segment.end);
+        return end > start ? { id:segment.id, label:segment.label, start, end } : null;
+      }
+      let clip = selectedClip();
+      if (entry.selectedSegmentId && !clip) { entry.selectedSegmentId = null; audioEl.pause(); }
       const segDomList = [];
       if (segments.length) {
         const segBar = document.createElement('div');
         segBar.className = 'maker-audio-segs';
         stopDrag(segBar);
         segments.forEach(function (seg, idx) {
-          const span = Math.max(0.1, seg.end - seg.start);
           const segBtn = document.createElement('button');
           segBtn.type = 'button';
           segBtn.className = 'maker-audio-seg';
-          segBtn.style.flex = String(span);
-          segBtn.style.background = (seg.color || SEG_COLORS[idx % SEG_COLORS.length]) + 'cc';
+          segBtn.style.left = (100 * Math.max(0, seg.start) / dur) + '%';
+          segBtn.style.width = (100 * Math.max(0, Math.min(dur, seg.end) - seg.start) / dur) + '%';
+          segBtn.style.backgroundColor = seg.color || SEG_COLORS[idx % SEG_COLORS.length];
           segBtn.textContent = seg.label;
-          segBtn.title = seg.start.toFixed(1) + 's–' + seg.end.toFixed(1) + 's · ' + seg.label + (seg.note ? '：' + seg.note : '');
-          segBtn.addEventListener('click', function (e) {
+          segBtn.title = seg.label + ' · ' + formatSec(seg.start) + ' – ' + formatSec(seg.end);
+          segBtn.setAttribute('aria-label','试听' + segBtn.title);
+          segBtn.onclick = function (e) {
             e.stopPropagation();
-            stopAllAudio(node.id);
-            audioEl.currentTime = seg.start;
-            void audioEl.play().catch(function () {});
-            entry.updateUi();
-          });
+            if (seg.end <= trimStart || seg.start >= trimEnd || seg.end <= seg.start) { setError('该分段在当前裁切范围之外。'); return; }
+            entry.selectedSegmentId = seg.id;
+            clip = selectedClip();
+            playFrom(clip.start);
+          };
           segBar.append(segBtn);
           segDomList.push({ el: segBtn, seg: seg });
         });
@@ -978,10 +1001,12 @@ function createCanvasAudioUi(ctx) {
       // 2. Interactive Real Waveform
       const wave = document.createElement('div');
       wave.className = 'maker-audio-wave';
+      wave.title = '点击波形，从该位置试听';
       stopDrag(wave);
       const peaks = Array.isArray(info.peaks) && info.peaks.length
         ? info.peaks
-        : Array.from({ length: 72 }, function (_, i) { return 0.22 + 0.55 * Math.abs(Math.sin(i * 0.4 + 1)); });
+        : [];
+      if (!peaks.length) wave.textContent = '暂无波形数据';
       const barEls = [];
       peaks.forEach(function (p, idx) {
         const bar = document.createElement('div');
@@ -1009,10 +1034,9 @@ function createCanvasAudioUi(ctx) {
         e.stopPropagation();
         const rect = wave.getBoundingClientRect();
         const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-        stopAllAudio(node.id);
-        audioEl.currentTime = frac * dur;
-        void audioEl.play().catch(function () {});
-        entry.updateUi();
+        entry.selectedSegmentId = null;
+        clip = null;
+        playFrom(Math.min(trimEnd, Math.max(trimStart, frac * dur)));
       });
       body.append(wave);
 
@@ -1058,25 +1082,22 @@ function createCanvasAudioUi(ctx) {
           entry.updateUi();
           return;
         }
-        stopAllAudio(node.id);
-        if (audioEl.currentTime < trimStart || audioEl.currentTime >= trimEnd - 0.05) {
-          audioEl.currentTime = trimStart;
-        }
-        void audioEl.play().catch(function () {});
-        entry.updateUi();
+        const start = clip ? clip.start : trimStart;
+        const end = clip ? clip.end : trimEnd;
+        const time = audioEl.currentTime;
+        playFrom(audioEl.ended || time < start || time >= end - 0.012 ? start : time);
       });
 
       const loopBtn = document.createElement('button');
       loopBtn.type = 'button';
       loopBtn.className = 'maker-audio-btn' + (edit.loop ? ' active' : '');
-      loopBtn.textContent = '↻';
+      loopBtn.textContent = '循环'; loopBtn.setAttribute('aria-pressed', String(Boolean(edit.loop)));
       loopBtn.title = '切换循环试听';
       loopBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         remember();
-        node.audioInfo = Object.assign({}, info, {
-          edit: Object.assign({}, edit, { loop: !edit.loop }),
-        });
+        const latest = node.audioInfo || info;
+        node.audioInfo = Object.assign({}, latest, { edit: Object.assign({}, latest.edit, {loop: !latest.edit?.loop}) });
         markDirty();
         render();
       });
@@ -1084,22 +1105,16 @@ function createCanvasAudioUi(ctx) {
       const segBtn = document.createElement('button');
       segBtn.type = 'button';
       segBtn.className = 'maker-audio-btn' + (uiState.openPanel[node.id] === 'segments' ? ' active' : '');
-      segBtn.textContent = segments.length ? '✨ 分段(' + segments.length + ')' : '✨ 智能分段';
+      segBtn.textContent = '编辑分段';
       segBtn.addEventListener('click', function (e) {
         e.stopPropagation();
-        if (!segments.length && uiState.openPanel[node.id] !== 'segments') {
-          uiState.openPanel[node.id] = 'segments';
-          void runAnalyzeSegments(node.id, false);
-        } else {
-          uiState.openPanel[node.id] = uiState.openPanel[node.id] === 'segments' ? null : 'segments';
-          render();
-        }
+        uiState.openPanel[node.id] = uiState.openPanel[node.id] === 'segments' ? 'tools' : 'segments'; render();
       });
 
       const trimBtn = document.createElement('button');
       trimBtn.type = 'button';
       trimBtn.className = 'maker-audio-btn' + (uiState.openPanel[node.id] === 'trim' ? ' active' : '');
-      trimBtn.textContent = '✂ 裁切';
+      trimBtn.textContent = '裁切与调音';
       trimBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         uiState.openPanel[node.id] = uiState.openPanel[node.id] === 'trim' ? null : 'trim';
@@ -1109,7 +1124,7 @@ function createCanvasAudioUi(ctx) {
       const sepBtn = document.createElement('button');
       sepBtn.type = 'button';
       sepBtn.className = 'maker-audio-btn';
-      sepBtn.textContent = '🎚️ 分轨';
+      sepBtn.textContent = 'AI 分轨';
       sepBtn.title = 'Seed Audio 1.5 原生拆成独立人声/音效/BGM轨';
       sepBtn.disabled = Boolean(uiState.busy[node.id]);
       sepBtn.addEventListener('click', function (e) {
@@ -1120,17 +1135,70 @@ function createCanvasAudioUi(ctx) {
       const expBtn = document.createElement('button');
       expBtn.type = 'button';
       expBtn.className = 'maker-audio-btn';
-      expBtn.textContent = '⬇ 导出';
+      expBtn.textContent = (edit.trimStart > 0 || (edit.trimEnd > 0 && edit.trimEnd < dur)) ? '导出裁区' : parentEdge ? '导出片段' : '导出整条';
       expBtn.title = '导出到项目 assets/audio/（带字幕与分段清单）';
       expBtn.addEventListener('click', function (e) {
         e.stopPropagation();
-        void runExportNodes([node], true);
+        void runExportNodes([node], false);
       });
 
-      controls.append(playBtn, loopBtn, segBtn, trimBtn);
-      if (cat !== 'stem') controls.append(sepBtn);
-      controls.append(expBtn);
-      body.append(controls);
+      function playFrom(time) {
+        stopAllAudio(node.id);
+        if (audioEl.currentTime !== time) audioEl.currentTime = time;
+        void audioEl.play().catch(function (err) { if (err.name !== 'AbortError') setError('无法试听，请重新载入素材。'); });
+        entry.updateUi();
+      }
+      const toolsBtn = document.createElement('button');
+      toolsBtn.type = 'button'; toolsBtn.className = 'maker-audio-btn'; toolsBtn.textContent = '编辑';
+      toolsBtn.setAttribute('aria-expanded',String(Boolean(uiState.openPanel[node.id])));
+      toolsBtn.onclick = e => { e.stopPropagation(); uiState.openPanel[node.id] = uiState.openPanel[node.id] ? null : 'tools'; render(); };
+      controls.append(playBtn, loopBtn);
+      const linkedVideo = videoPartner(node);
+      if (linkedVideo) {
+        const sync = document.createElement('button'); sync.type = 'button'; sync.className = 'maker-audio-btn';
+        sync.textContent = '音画同播'; sync.title = linkedVideo.title;
+        sync.onclick = e => { e.stopPropagation(); if (uiState.syncActive?.nodeId === node.id) stopAllAudio(); else startSyncPlay(linkedVideo,node); };
+        entry.syncButton = sync;
+        if (uiState.syncActive?.nodeId === node.id) sync.textContent = '停止同播';
+        controls.append(sync);
+      }
+      controls.append(toolsBtn, expBtn); body.append(controls);
+      const clipRow = document.createElement('span'); clipRow.className = 'maker-audio-clip'; stopDrag(clipRow);
+      const clipLabel = document.createElement('span');
+      const full = document.createElement('button'); full.type = 'button'; full.textContent = '听全段';
+      full.title = '退出选段，从起裁点试听';
+      full.onclick = e => { e.stopPropagation(); entry.selectedSegmentId = null; clip = null; playFrom(trimStart); };
+      const extract = document.createElement('button'); extract.type = 'button'; extract.className = 'maker-audio-btn'; extract.textContent = '截为新卡';
+      extract.onclick = e => { e.stopPropagation(); if (clip) void runApplyEdit(node.id,true,false,clip); };
+      controls.insertBefore(extract,loopBtn);
+      const summaryFields = Array.from(badges.querySelectorAll('.maker-audio-count'));
+      clipRow.append(clipLabel,full); badges.append(clipRow);
+      if (uiState.openPanel[node.id]) {
+        const tools = document.createElement('div'); tools.className = 'maker-audio-controls maker-audio-tools'; stopDrag(tools);
+        if (cat !== 'stem') {
+          const usage = document.createElement('select'); usage.setAttribute('aria-label','导出分类'); usage.title='导出分类';
+          for (const value of ['sfx','voice','bgm','scene']) { const opt=document.createElement('option'); opt.value=value; opt.textContent=catNames[value]; usage.append(opt); }
+          usage.value=cat; usage.onchange=()=>{remember();node.audioInfo=Object.assign({},node.audioInfo,{category:usage.value});markDirty();render();}; tools.append(usage);
+        }
+        tools.append(trimBtn,segBtn);
+        if (['timeline','voice','ti2a','tav2a','dubbing'].includes(info.mode)) {
+          const recover = document.createElement('button'); recover.type='button'; recover.className='maker-audio-btn'; recover.textContent='取回上次生成';
+          recover.onclick=e=>{e.stopPropagation();void runGenerateAudio(node.id,{lookupOnly:true});}; tools.append(recover);
+        }
+        if (cat !== 'stem') {
+          const recover = document.createElement('button'); recover.type='button'; recover.className='maker-audio-btn'; recover.textContent='取回上次分轨';
+          recover.onclick=e=>{e.stopPropagation();void runSeparateStems(node.id,true);}; tools.append(sepBtn,recover);
+        }
+        body.append(tools);
+        if (linkedVideo) {
+          const label = document.createElement('label'); label.className='maker-audio-row'; stopDrag(label);
+          const offset = document.createElement('input'); offset.type='range'; offset.min='-1000'; offset.max='1000'; offset.step='10'; offset.value=String(edit.syncOffsetMs || 0);
+          offset.setAttribute('aria-label','音画偏移'); const value = document.createElement('span');
+          const show = ()=>{ const n=Number(offset.value); value.textContent=n===0?'同步':(n>0?'晚 ':'早 ')+Math.abs(n)+' ms'; }; show();
+          offset.oninput=()=>{ node.audioInfo.edit=Object.assign({},node.audioInfo.edit,{syncOffsetMs:Number(offset.value)}); show(); markDirty(); };
+          label.append('声音起点',offset,value); body.append(label);
+        }
+      }
 
       // Stem Solo/Mute footer
       if (cat === 'stem') {
@@ -1174,30 +1242,36 @@ function createCanvasAudioUi(ctx) {
 
       // Live playback progress animation
       entry.updateUi = function () {
+        clearTimeout(entry.boundaryTimer);
+        clipRow.hidden = extract.hidden = !clip;
+        summaryFields.forEach(field => { field.hidden = Boolean(clip); });
+        if (clip) clipLabel.textContent = clip.label + ' · ' + formatSec(clip.start) + ' – ' + formatSec(clip.end);
         const t = audioEl.currentTime || 0;
+        const start = clip ? clip.start : trimStart;
+        const end = clip ? clip.end : trimEnd;
         const pct = Math.min(1, Math.max(0, t / dur));
         head.style.left = (pct * 100).toFixed(2) + '%';
         timeLabel.textContent = formatSec(t) + ' / ' + formatSec(dur);
-        playBtn.textContent = audioEl.paused ? '▶ 播放' : '⏸ 暂停';
+        playBtn.textContent = !audioEl.paused ? '⏸ 暂停' : clip ? (audioEl.ended || t >= end - 0.012 ? '▶ 重听本段' : '▶ 继续本段') : '▶ 播放';
         barEls.forEach(function (b, i) { b.classList.toggle('played', i / barEls.length <= pct); });
         segDomList.forEach(function (item) {
+          item.el.setAttribute('aria-pressed', String(Boolean(clip && item.seg.id === clip.id)));
           item.el.classList.toggle('active', !audioEl.paused && t >= item.seg.start && t < item.seg.end);
         });
         kSpans.forEach(function (ks) {
           ks.el.classList.toggle('on', !audioEl.paused && t >= ks.s && t <= ks.e + 0.08);
           ks.el.classList.toggle('done', t > ks.e + 0.08);
         });
-        if (!audioEl.paused) {
-          if (t >= trimEnd - 0.03 && trimEnd < dur - 0.05) {
-            if (edit.loop) audioEl.currentTime = trimStart;
-            else audioEl.pause();
-          }
-
+        if (!audioEl.paused && !audioEl.seeking) {
+          if (t < start - 0.012) audioEl.currentTime = start;
+          else if (t >= end - 0.012) {
+            if (edit.loop) audioEl.currentTime = start;
+            else { audioEl.pause(); if (t > end) audioEl.currentTime = end; }
+          } else entry.boundaryTimer = setTimeout(entry.updateUi,Math.max(20,(end-t)*1000/audioEl.playbackRate));
         }
       };
-      audioEl.ontimeupdate = audioEl.onplaying = function () { entry.updateUi(); };
-      audioEl.onended = function () { entry.updateUi(); };
-      audioEl.onpause = function () { entry.updateUi(); };
+      audioEl.ontimeupdate = audioEl.onplaying = audioEl.onseeked = audioEl.onpause = function () { entry.updateUi(); };
+      audioEl.onended = function () { if (edit.loop && !uiState.syncActive) playFrom(clip ? clip.start : trimStart); else entry.updateUi(); };
       entry.updateUi();
 
       // 5. Expandable Trim / Edit Drawer
@@ -1212,7 +1286,7 @@ function createCanvasAudioUi(ctx) {
           const l = document.createElement('label');
           l.textContent = label;
           const inp = document.createElement('input');
-          inp.type = 'range';
+          inp.type = 'range'; inp.setAttribute('aria-label',label);
           inp.min = String(min);
           inp.max = String(max);
           inp.step = String(step);
@@ -1226,7 +1300,7 @@ function createCanvasAudioUi(ctx) {
             onChange(v);
           });
           row.append(l, inp, out);
-          drawer.append(row);
+          drawer.append(row); return inp;
         }
 
         const updateEdit = function (patch) {
@@ -1238,14 +1312,20 @@ function createCanvasAudioUi(ctx) {
           const e2 = node.audioInfo.edit;
           const ts = Math.max(0, Number(e2.trimStart || 0));
           const te = e2.trimEnd && e2.trimEnd > ts ? Math.min(dur, e2.trimEnd) : dur;
+          trimStart = ts; trimEnd = te;
+          clip = selectedClip();
+          if (entry.selectedSegmentId && !clip) { entry.selectedSegmentId = null; audioEl.pause(); }
+          barEls.forEach((bar, i) => { bar.classList.toggle('trimmed', i / peaks.length < ts / dur || i / peaks.length > te / dur); });
           shadeL.style.width = ((ts / dur) * 100).toFixed(1) + '%';
           shadeR.style.width = (((dur - te) / dur) * 100).toFixed(1) + '%';
           audioEl.volume = Math.min(1, Math.max(0.05, Math.pow(10, (e2.gainDb || 0) / 20)));
           audioEl.playbackRate = Math.max(0.5, Math.min(2, Number(e2.speed || 1)));
+          expBtn.textContent = ts > 0 || te < dur ? '导出裁区' : parentEdge ? '导出片段' : '导出整条';
+          entry.updateUi();
         };
 
-        addSlider('起裁点', 0, Math.max(0.1, dur - 0.2), 0.1, trimStart, formatSec, function (v) { updateEdit({ trimStart: v }); });
-        addSlider('终裁点', 0.2, dur, 0.1, trimEnd, formatSec, function (v) { updateEdit({ trimEnd: v }); });
+        const startSlider = addSlider('起裁点', 0, Math.max(0, trimEnd - 0.05), 0.01, trimStart, formatSec, function (v) { endSlider.min=String(v+0.05); updateEdit({ trimStart: v }); });
+        const endSlider = addSlider('终裁点', Math.min(dur, trimStart+0.05), dur, 0.01, trimEnd, formatSec, function (v) { startSlider.max=String(Math.max(0,v-0.05)); updateEdit({ trimEnd: v }); });
         addSlider('淡入', 0, Math.min(3, dur / 2), 0.1, Number(edit.fadeIn || 0), formatSec, function (v) { updateEdit({ fadeIn: v }); });
         addSlider('淡出', 0, Math.min(3, dur / 2), 0.1, Number(edit.fadeOut || 0), formatSec, function (v) { updateEdit({ fadeOut: v }); });
         addSlider('音量', -12, 12, 0.5, Number(edit.gainDb || 0), function (v) { return (v > 0 ? '+' : '') + v + 'dB'; }, function (v) { updateEdit({ gainDb: v }); });
@@ -1287,8 +1367,8 @@ function createCanvasAudioUi(ctx) {
         const aiSeg = document.createElement('button');
         aiSeg.type = 'button';
         aiSeg.className = 'maker-audio-btn primary';
-        aiSeg.textContent = '✨ AI 重新解析分段';
-        aiSeg.onclick = function (e) { e.stopPropagation(); void runAnalyzeSegments(node.id, false); };
+        aiSeg.textContent = '重新分析分段'; aiSeg.title = '如配置了语义服务，会使用标题、描述、字幕和能量摘要';
+        aiSeg.onclick = function (e) { e.stopPropagation(); void runAnalyzeSegments(node.id); };
 
         const splitNow = document.createElement('button');
         splitNow.type = 'button';
@@ -1296,10 +1376,13 @@ function createCanvasAudioUi(ctx) {
         splitNow.textContent = '+ 在当前播放点切一刀';
         splitNow.onclick = function (e) {
           e.stopPropagation();
-          const t = Number(Math.max(0.2, Math.min(dur - 0.2, audioEl.currentTime || dur / 2)).toFixed(2));
-          remember();
+          const t = Number(audioEl.currentTime.toFixed(2));
           const list = (node.audioInfo && node.audioInfo.segments ? node.audioInfo.segments.slice() : []);
-          const idx = list.findIndex(function (s) { return t > s.start + 0.1 && t < s.end - 0.1; });
+          const idx = list.findIndex(s => t > s.start && t < s.end);
+          if (t <= 0 || t >= dur || (list.length && idx < 0)) {
+            setError('请点波形，把播放头移到要拆分的段内。', 'info'); return;
+          }
+          remember(); setError('');
           if (idx >= 0) {
             const orig = list[idx];
             list.splice(idx, 1,
@@ -1338,12 +1421,25 @@ function createCanvasAudioUi(ctx) {
           del.type = 'button'; del.className = 'maker-audio-btn'; del.textContent = '×';
           del.style.padding = '2px 4px';
 
+          sIn.setAttribute('aria-label', '分段起点'); eIn.setAttribute('aria-label', '分段终点');
+          lIn.setAttribute('aria-label', '分段名称'); lIn.maxLength = 80;
+          del.setAttribute('aria-label', '删除分段 ' + seg.label);
           const commit = function () {
+            const start = sIn.valueAsNumber, end = eIn.valueAsNumber;
+            const label = lIn.value.trim() || '分段';
+            if (start === seg.start && end === seg.end && label === seg.label) return;
+            if (start !== seg.start || end !== seg.end) {
+              if (!(start >= 0 && start < end && end <= dur)) {
+                setError('起点须早于终点，且两者须在音频时长内。'); return;
+              }
+              if (segments.some((other, i) => i !== idx && start < other.end && end > other.start)) {
+                setError('时间与其他分段重叠，请调整分界。'); return;
+              }
+            }
+            remember(); setError('');
             const next = segments.slice();
             next[idx] = Object.assign({}, seg, {
-              start: Math.max(0, Number(sIn.value) || 0),
-              end: Math.min(dur, Math.max(0.1, Number(eIn.value) || dur)),
-              label: lIn.value.trim() || '分段',
+              start, end, label,
             });
             node.audioInfo = Object.assign({}, info, { segments: next });
             markDirty();
@@ -1387,48 +1483,52 @@ function createCanvasAudioUi(ctx) {
       const modeRow = document.createElement('div');
       modeRow.className = 'maker-audio-row';
       const modeSel = document.createElement('select');
-      modeSel.style.flex = '1';
-      [
-        ['timeline', '时间轴 / 多人演出 (1.5)'],
-        ['voice', '角色台词 + 字级字幕 (1.5)'],
-        ['ti2a', '看图生音 (1.5 TI2A)'],
-        ['tav2a', '视频配声 (1.5 TAV2A)'],
-        ['dubbing', '视频出海翻配 (1.5 Dubbing)'],
-      ].forEach(function (pair) {
+      modeSel.style.flex = '1'; modeSel.setAttribute('aria-label', '生成方式');
+      const hasImage = sources.some(s => s.type === 'image' && s.assetPath);
+      const hasVideo = sources.some(s => s.type === 'video-source' && s.assetPath);
+      const modes = [
+        ['timeline', '音效与时间轴', true], ['voice', '角色台词', true],
+        ['ti2a', '看图生音', hasImage], ['tav2a', '视频配声', hasVideo], ['dubbing', '视频翻配', hasVideo],
+      ];
+      for (const [value, label, available] of modes) {
+        if (!available && info.mode !== value) continue;
         const opt = document.createElement('option');
-        opt.value = pair[0];
-        opt.textContent = pair[1];
-        if ((info.mode || 'timeline') === pair[0]) opt.selected = true;
+        opt.value = value; opt.textContent = label + (available ? '' : value === 'ti2a' ? '（需连接图片）' : '（需连接视频）');
         modeSel.append(opt);
-      });
-      const langSel = document.createElement('select');
-      langSel.hidden = modeSel.value !== 'dubbing';
-      [['en', '英语 EN'], ['ja', '日语 JA'], ['ko', '韩语 KO'], ['zh', '中文 ZH']].forEach(function (p) {
-        const opt = document.createElement('option');
-        opt.value = p[0]; opt.textContent = p[1];
-        langSel.append(opt);
-      });
+        opt.selected = info.mode === value;
+      }
+      const langSel = document.createElement('select'); langSel.setAttribute('aria-label', '翻配语言');
+      for (const [value, label] of [['en', '英语'], ['ja', '日语'], ['ko', '韩语'], ['zh', '中文']]) {
+        const opt = document.createElement('option'); opt.value = value; opt.textContent = label; langSel.append(opt);
+      }
+      langSel.value = info.targetLanguage || 'en';
+      langSel.onchange = () => { node.audioInfo.targetLanguage = langSel.value; markDirty(); };
       modeSel.onchange = function () {
-        langSel.hidden = modeSel.value !== 'dubbing';
-        node.audioInfo = Object.assign({}, info, { mode: modeSel.value });
-        markDirty();
+        node.audioInfo = Object.assign({}, node.audioInfo, { mode: modeSel.value });
+        updateComposer(); markDirty();
       };
       modeRow.append(modeSel, langSel);
-
       const promptArea = document.createElement('textarea');
-      promptArea.placeholder = '输入时间轴脚本或音效/台词描述，例如：[0-3s] 雷电蓄力嗡鸣，[3-4.8s] 喊招「雷霆裁决，降临！」，[4.8-7s] 雷霆爆发轰鸣，[7-10s] 余波消散';
+      promptArea.setAttribute('aria-label','生成描述');
       promptArea.value = info.prompt || '';
       promptArea.oninput = function () {
-        node.audioInfo = Object.assign({}, info, { prompt: promptArea.value });
+        node.audioInfo = Object.assign({}, node.audioInfo, { prompt: promptArea.value }); updateComposer(); markDirty();
       };
+      function updateComposer() {
+        const mode = modeSel.value;
+        const available = modes.find(item => item[0] === mode)?.[2];
+        langSel.hidden = mode !== 'dubbing';
+        promptArea.placeholder = mode === 'voice' ? '输入角色要说的台词' : mode === 'timeline' ? '描述音效，也可标时间，如「0–2 秒蓄力，2–3 秒落雷」' : '补充声音要求（可选）';
+        genBtn.disabled = Boolean(uiState.busy[node.id]) || !available || (['voice','timeline'].includes(mode) && !promptArea.value.trim());
+      }
 
       const actRow = document.createElement('div');
       actRow.className = 'maker-audio-controls';
       const genBtn = document.createElement('button');
       genBtn.type = 'button';
       genBtn.className = 'maker-audio-btn primary';
-      genBtn.textContent = '✨ 1.5 生成音频';
-      genBtn.disabled = Boolean(uiState.busy[node.id]);
+      genBtn.textContent = '生成音频'; genBtn.title = '使用方舟生成，已有本地结果时优先取回';
+      updateComposer();
       genBtn.onclick = function (e) {
         e.stopPropagation();
         void runGenerateAudio(node.id, {
@@ -1442,46 +1542,26 @@ function createCanvasAudioUi(ctx) {
       const impBtn = document.createElement('button');
       impBtn.type = 'button';
       impBtn.className = 'maker-audio-btn';
-      impBtn.textContent = '📂 本地导入 MP3/WAV';
+      impBtn.textContent = '导入音频文件';
       impBtn.onclick = function (e) {
         e.stopPropagation();
         const picker = document.createElement('input');
         picker.type = 'file';
-        picker.accept = 'audio/*,.mp3,.wav,.ogg,.m4a';
-        picker.onchange = async function () {
-          const f = picker.files && picker.files[0];
-          if (!f || !store.importAudio) return;
-          uiState.busy[node.id] = '正在导入音频…';
-          render();
-          try {
-            const doc = current();
-            const res = await store.importAudio(doc.id, f, f.type || 'audio/mpeg');
-            remember();
-            node.assetPath = res.relativePath;
-            node.title = f.name.replace(/\\.[^.]+$/, '').slice(0, 60) || node.title;
-            node.audioInfo = Object.assign({}, info, {
-              duration: res.duration || 0,
-              sampleRate: res.sampleRate,
-              lufs: res.lufs,
-              peaks: res.peaks,
-              mode: 'import',
-            });
-            markDirty({ immediate: true });
-            void runAnalyzeSegments(node.id, true);
-          } catch (err) {
-            setError('导入失败：' + (err && err.message ? err.message : String(err)));
-          } finally {
-            delete uiState.busy[node.id];
-            render();
-          }
+        picker.accept = '.mp3,.wav,.ogg,.m4a';
+        picker.onchange = function () {
+          if (picker.files?.length && findNode(node.id) === node) void ctx.importFiles(picker.files, null, node);
         };
         picker.click();
       };
+      const recover = document.createElement('button'); recover.type='button'; recover.className='maker-audio-btn'; recover.textContent='取回上次生成';
+      recover.onclick=e=>{e.stopPropagation();void runGenerateAudio(node.id,{lookupOnly:true});};
+      const more = document.createElement('details');
+      const summary = document.createElement('summary'); summary.textContent = '恢复生成结果'; more.append(summary,recover);
       actRow.append(genBtn, impBtn);
 
       const box = document.createElement('div');
       box.className = 'maker-audio-drawer';
-      box.append(modeRow, promptArea, actRow);
+      box.append(modeRow, promptArea, actRow, more);
       empty.append(box);
       body.append(empty);
     }
@@ -1504,13 +1584,15 @@ function createCanvasAudioUi(ctx) {
     const srcPill = document.createElement('span');
     srcPill.className = 'maker-audio-pill ' + (info.source === 'registered' ? 'stem' : 'voice');
     srcPill.textContent = info.source === 'registered'
-      ? '自有注册 file://'
+      ? '已注册音色'
       : info.source === 'preset'
-        ? '预置 speaker:// · 0槽位'
+        ? '预置音色'
         : '本地样本（未注册）';
     badges.append(srcPill);
-    body.append(badges);
+    const meta = card.querySelector('.canvas-card-meta');
+    if (meta) meta.replaceChildren(badges); else body.append(badges);
 
+    if (canvasUploadingCards.has(node.id)) return;
     if (uiState.busy[node.id]) {
       const st = document.createElement('div');
       st.className = 'maker-audio-status';
@@ -1520,7 +1602,8 @@ function createCanvasAudioUi(ctx) {
 
     const desc = document.createElement('p');
     desc.className = 'maker-audio-desc';
-    desc.textContent = info.description || info.voiceUri;
+    desc.textContent = info.description || ''; desc.title = info.voiceUri || '';
+    if (!desc.textContent) desc.hidden = true;
     body.append(desc);
 
     if (node.assetPath) {
@@ -1530,7 +1613,8 @@ function createCanvasAudioUi(ctx) {
       stopDrag(wave);
       const peaks = Array.isArray(info.peaks) && info.peaks.length
         ? info.peaks
-        : Array.from({ length: 48 }, function (_, i) { return 0.25 + 0.5 * Math.abs(Math.sin(i * 0.5)); });
+        : [];
+      if (!peaks.length) wave.textContent = '音色样本';
       peaks.forEach(function (p) {
         const b = document.createElement('div');
         b.className = 'maker-audio-bar';
@@ -1705,7 +1789,7 @@ function createCanvasAudioUi(ctx) {
         const expAll = document.createElement('button');
         expAll.type = 'button';
         expAll.textContent = '⬇ 导出全组 (-16 LUFS)';
-        expAll.onclick = function (e) { e.stopPropagation(); void runExportNodes(members, true); };
+        expAll.onclick = function (e) { e.stopPropagation(); void runExportNodes(members, false); };
 
         actions.append(playMix, stopMix, allOn, expAll);
         return;
@@ -1763,7 +1847,7 @@ function createCanvasAudioUi(ctx) {
       const expAll = document.createElement('button');
       expAll.type = 'button';
       expAll.textContent = '⬇ 批量导出 (-16 LUFS)';
-      expAll.onclick = function (e) { e.stopPropagation(); void runExportNodes(audioPicked, true); };
+      expAll.onclick = function (e) { e.stopPropagation(); void runExportNodes(audioPicked, false); };
       actions.append(playMix, stopMix, expAll);
       return;
     }
@@ -1771,12 +1855,8 @@ function createCanvasAudioUi(ctx) {
     // Case 4: Single audio card with linked video/animation -> Sync-Play + Offset slider!
     if (chosen.length === 1 && chosen[0].type === 'audio' && chosen[0].assetPath) {
       const aud = chosen[0];
-      const linkedEdge = doc.edges.find(function (ed) {
-        return (ed.to === aud.id || ed.from === aud.id) && ['audio-sync', 'audio-source'].includes(ed.kind);
-      });
-      const partnerId = linkedEdge ? (linkedEdge.to === aud.id ? linkedEdge.from : linkedEdge.to) : null;
-      const partner = partnerId ? findNode(partnerId) : null;
-      if (partner && ['video-source', 'animation', 'image'].includes(partner.type)) {
+      const partner = videoPartner(aud);
+      if (partner) {
         const actions = ensureActions();
         const syncBtn = document.createElement('button');
         syncBtn.type = 'button';
@@ -1878,12 +1958,18 @@ function createCanvasAudioUi(ctx) {
   return {
     addAudioNode: addAudioNode,
     addVoiceNode: addVoiceNode,
-    importAudioFiles: importAudioFiles,
+    isBusy: function (nodeId) { return Boolean(uiState.busy[nodeId]); },
     renderCard: function (card, node) {
       if (node.type === 'audio') renderAudioCard(card, node);
       else if (node.type === 'voice') renderVoiceCard(card, node);
     },
     renderSelection: renderSelection,
+    beforeRender: function (doc) {
+      if (uiState.canvasId !== doc.id) { stopAllAudio(); liveAudios.clear(); uiState.canvasId = doc.id; }
+      const ids = new Set(doc.nodes.filter(n => n.type === 'audio' || n.type === 'voice').map(n=>n.id));
+      if (uiState.syncActive && !ids.has(uiState.syncActive.nodeId)) stopAllAudio();
+      for (const [id, entry] of liveAudios) if (!ids.has(id)) { entry.audio.pause(); clearTimeout(entry.boundaryTimer); liveAudios.delete(id); }
+    },
     stopAll: stopAllAudio,
   };
 }
@@ -1900,9 +1986,9 @@ export function applyAudioPagePatch(source: string): string {
     page,
     '<button id="add-note" type="button">便签</button>',
     '<button id="add-note" type="button">便签</button>\n' +
-      '  <button id="add-audio" type="button" hidden>🔊 音频卡</button>\n' +
-      '  <button id="add-voice" type="button" hidden>🎭 音色卡</button>\n' +
-      '  <button id="import-audio" type="button" hidden>导入音频</button>\n' +
+      '  <button id="add-audio" type="button" hidden>生成音频</button>\n' +
+      '  <button id="add-voice" type="button" hidden>角色音色</button>\n' +
+      '  <button id="import-audio" type="button" hidden>导入音频文件</button>\n' +
       '  <input id="audio-file" type="file" accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp3,.wav,.ogg,.m4a" multiple hidden>'
   );
 
@@ -1913,6 +1999,7 @@ export function applyAudioPagePatch(source: string): string {
     AUDIO_CONTROLLER_SOURCE +
       "\n  const canvasAudioUi = canvasFeatureEnabled(host, 'audio') ? createCanvasAudioUi({\n" +
       '    store: store,\n' +
+      '    importFiles: importCanvasFiles,\n' +
       '    current: function () { return documentState; },\n' +
       '    remember: remember,\n' +
       '    markDirty: markDirty,\n' +
@@ -1923,19 +2010,33 @@ export function applyAudioPagePatch(source: string): string {
       '    world: world,\n' +
       '  }) : null;\n' +
       '  if (canvasAudioUi) {\n' +
+      '    window.addEventListener("pagehide", () => canvasAudioUi.stopAll());\n' +
       "    const addAudioBtn = document.getElementById('add-audio');\n" +
       "    const addVoiceBtn = document.getElementById('add-voice');\n" +
       "    const importAudioBtn = document.getElementById('import-audio');\n" +
       "    const audioFileInput = document.getElementById('audio-file');\n" +
+      "    document.getElementById('add-note').before(importAudioBtn, addAudioBtn, addVoiceBtn);\n" +
       '    if (addAudioBtn) { addAudioBtn.hidden = false; addAudioBtn.addEventListener("click", function () { canvasAudioUi.addAudioNode({}); }); }\n' +
       '    if (addVoiceBtn) { addVoiceBtn.hidden = false; addVoiceBtn.addEventListener("click", function () { canvasAudioUi.addVoiceNode({}); }); }\n' +
       '    if (importAudioBtn && audioFileInput) {\n' +
       '      importAudioBtn.hidden = false;\n' +
       '      importAudioBtn.addEventListener("click", function () { audioFileInput.value = ""; audioFileInput.click(); });\n' +
-      '      audioFileInput.addEventListener("change", function () { if (audioFileInput.files && audioFileInput.files.length) void canvasAudioUi.importAudioFiles(audioFileInput.files); });\n' +
+      '      audioFileInput.addEventListener("change", function () { if (audioFileInput.files && audioFileInput.files.length) void importCanvasFiles(audioFileInput.files); });\n' +
       '    }\n' +
       '  }\n' +
       '  wireUi = createCanvasWireUi({'
+  );
+
+  page = replaceOnceAudio(
+    page,
+    '    animationCards.beginRender(documentState.nodes);',
+    '    if (canvasAudioUi) canvasAudioUi.beforeRender(documentState);\n    animationCards.beginRender(documentState.nodes);'
+  );
+
+  page = replaceOnceAudio(
+    page,
+    '  function canvasFillableSlot(node) {',
+    '  function canvasFillableSlot(node) {\n    if (node?.type === "audio" && canvasAudioUi?.isBusy(node.id)) return null;'
   );
 
   // 4. Render audio & voice cards inside render()

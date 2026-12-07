@@ -10,12 +10,12 @@ import type {
   CanvasAudioWord,
 } from '../../../packages/maker-canvas/src/contracts.js';
 import type { MakerCanvasFiles } from '../canvas/files.js';
+import { resolveAudioConnection, SEED_AUDIO_MODEL } from './visionSettings.js';
 import { ConsoleError } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
-const ARK_BASE = 'https://ark.cn-beijing.volces.com/api/v3';
-const SEED_AUDIO_MODEL = 'doubao-seed-audio-1-5-261128';
+type ArkConnection = ReturnType<typeof resolveAudioConnection>;
 
 const SEGMENT_COLORS = ['#a855f7', '#3b82f6', '#f59e0b', '#06b6d4', '#10b981', '#ec4899'];
 
@@ -64,17 +64,6 @@ export const SEED_AUDIO_PRESET_VOICES: PresetVoiceItem[] = [
     tags: ['男声', '厚重', '零槽位'],
   },
 ];
-
-/** Resolve Volcengine Ark Seed Audio 1.5 API key from environment; never logged or echoed. */
-function resolveArkAudioKey(): string {
-  const fromEnv =
-    process.env.ARK_AUDIO_API_KEY?.trim() || process.env.VOLC_DOUBAO_AUDIO_API_KEY?.trim();
-  if (fromEnv) return fromEnv;
-  throw new ConsoleError(
-    '未找到 Seed Audio 1.5 的方舟 API Key，请配置 ARK_AUDIO_API_KEY 或 VOLC_DOUBAO_AUDIO_API_KEY。',
-    400
-  );
-}
 
 /** Resolve optional OpenAI-compatible chat gateway from environment for semantic segment labeling. */
 function resolveSegmentLlmConfig(): { baseUrl: string; apiKey: string; model: string } | undefined {
@@ -152,9 +141,7 @@ export async function probeAudioFile(filePath: string, peakCount = 96): Promise<
       }
     }
   } catch {
-    peaks = Array.from({ length: peakCount }, (_, i) =>
-      Number((0.2 + 0.5 * Math.abs(Math.sin(i * 0.35))).toFixed(3))
-    );
+    peaks = [];
   }
   const maxPeak = Math.max(0.05, ...peaks);
   peaks = peaks.map((p) => Number(Math.min(1, p / maxPeak).toFixed(3)));
@@ -199,7 +186,7 @@ export function parseSegmentsFromSrt(srt: string): CanvasAudioSegment[] {
   const toSec = (ts: string) => {
     const m = ts.trim().match(/(\d+):(\d+):(\d+)[,.](\d+)/);
     if (!m) return 0;
-    return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+    return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number('0.' + m[4]);
   };
   blocks.forEach((block, idx) => {
     const lines = block
@@ -214,13 +201,13 @@ export function parseSegmentsFromSrt(srt: string): CanvasAudioSegment[] {
     const textIdx = lines.indexOf(timeLine);
     const caption = lines
       .slice(textIdx + 1)
-      .join(' ')
+      .join('\n')
       .trim();
     if (end > start) {
       result.push({
         id: randomUUID(),
-        start: Number(start.toFixed(2)),
-        end: Number(end.toFixed(2)),
+        start,
+        end,
         label: caption.slice(0, 22) || `对白 ${idx + 1}`,
         color: SEGMENT_COLORS[idx % SEGMENT_COLORS.length],
         note: caption,
@@ -261,14 +248,16 @@ export async function analyzeAudioSegments(options: {
   prompt?: string;
   srt?: string;
   category?: string;
-}): Promise<{ segments: CanvasAudioSegment[]; probe: AudioProbeResult }> {
+  semantic?: boolean;
+}): Promise<{ segments: CanvasAudioSegment[]; probe: AudioProbeResult; source?: string }> {
   const probe = await probeAudioFile(options.filePath, 96);
-  const dur = Math.max(0.5, probe.duration || 1);
+  const dur = probe.duration;
+  if (!dur) return { segments: [], probe };
 
   // 1. Explicit timeline in prompt
   const fromPrompt = parseSegmentsFromPrompt(options.prompt || '', dur);
   if (fromPrompt.length >= 2) {
-    return { segments: fromPrompt, probe };
+    return { segments: fromPrompt, probe, source: '时间脚本' };
   }
 
   // 2. Build acoustic windows from peaks (12 slices summary)
@@ -287,7 +276,7 @@ export async function analyzeAudioSegments(options: {
   }
 
   // 3. Try LLM semantic segmentation if configured via environment
-  const gw = resolveSegmentLlmConfig();
+  const gw = options.semantic ? resolveSegmentLlmConfig() : undefined;
   if (gw && (options.prompt || options.title || options.srt)) {
     try {
       const promptText = [
@@ -304,6 +293,7 @@ export async function analyzeAudioSegments(options: {
         .join('\n');
       const res = await fetch(gw.baseUrl + '/v1/chat/completions', {
         method: 'POST',
+        redirect: 'error',
         headers: {
           Authorization: 'Bearer ' + gw.apiKey,
           'Content-Type': 'application/json',
@@ -346,7 +336,7 @@ export async function analyzeAudioSegments(options: {
               color: SEGMENT_COLORS[idx % SEGMENT_COLORS.length],
               note: typeof item.note === 'string' ? item.note.trim().slice(0, 120) : undefined,
             }));
-          if (valid.length >= 2) return { segments: valid, probe };
+          if (valid.length >= 2) return { segments: valid, probe, source: '语义分析' };
         }
       }
     } catch {
@@ -356,9 +346,15 @@ export async function analyzeAudioSegments(options: {
 
   // 4. SRT fallback
   const fromSrt = parseSegmentsFromSrt(options.srt || '');
-  if (fromSrt.length >= 1) return { segments: fromSrt, probe };
+  if (fromSrt.length >= 1) return { segments: fromSrt, probe, source: '字幕' };
 
   // 5. Pure acoustic peak-energy phase segmentation fallback
+  if (!probe.peaks.length) return { segments: [], probe };
+  if (dur <= 0.5)
+    return {
+      segments: [{ id: randomUUID(), start: 0, end: dur, label: '全段', color: SEGMENT_COLORS[0] }],
+      probe,
+    };
   let maxIdx = 0;
   for (let i = 1; i < probe.peaks.length; i++) {
     if (probe.peaks[i] > probe.peaks[maxIdx]) maxIdx = i;
@@ -369,18 +365,64 @@ export async function analyzeAudioSegments(options: {
     const mid = Number(Math.max(0.25, Math.min(dur - 0.25, peakTime || dur * 0.4)).toFixed(2));
     segs.push(
       { id: randomUUID(), start: 0, end: mid, label: '起音/触发', color: SEGMENT_COLORS[0] },
-      { id: randomUUID(), start: mid, end: dur, label: '爆发/衰减', color: SEGMENT_COLORS[2] }
+      { id: randomUUID(), start: mid, end: dur, label: '后段', color: SEGMENT_COLORS[2] }
     );
   } else {
     const t1 = Number(Math.max(0.4, Math.min(dur * 0.35, peakTime * 0.7)).toFixed(2));
     const t2 = Number(Math.max(t1 + 0.5, Math.min(dur * 0.75, peakTime + dur * 0.18)).toFixed(2));
     segs.push(
-      { id: randomUUID(), start: 0, end: t1, label: '前奏/蓄力', color: SEGMENT_COLORS[0] },
-      { id: randomUUID(), start: t1, end: t2, label: '主体/高潮爆发', color: SEGMENT_COLORS[2] },
-      { id: randomUUID(), start: t2, end: dur, label: '尾音/环境余波', color: SEGMENT_COLORS[3] }
+      { id: randomUUID(), start: 0, end: t1, label: '起音', color: SEGMENT_COLORS[0] },
+      { id: randomUUID(), start: t1, end: t2, label: '强音段', color: SEGMENT_COLORS[2] },
+      { id: randomUUID(), start: t2, end: dur, label: '尾音', color: SEGMENT_COLORS[3] }
     );
   }
-  return { segments: segs, probe };
+  return { segments: segs, probe, source: '本地能量分析' };
+}
+
+interface AudioTimeline {
+  segments?: CanvasAudioSegment[];
+  words?: CanvasAudioWord[];
+  srt?: string;
+  sourceSrt?: string;
+}
+
+/** Map every timed track from source seconds to the exported clip's clock. */
+function editTimeline(source: AudioTimeline, edit: CanvasAudioEdit) {
+  const from = Math.max(0, edit.trimStart || 0);
+  const to = edit.trimEnd && edit.trimEnd > from ? edit.trimEnd : Infinity;
+  const speed = Math.max(0.5, Math.min(2, edit.speed || 1));
+  const map = <T extends { start: number; end: number }>(items: T[]): T[] =>
+    items.flatMap((item) => {
+      const start = Math.round(((Math.max(from, item.start) - from) / speed) * 1000) / 1000;
+      const end = Math.round(((Math.min(to, item.end) - from) / speed) * 1000) / 1000;
+      return end > start ? [{ ...item, start, end }] : [];
+    });
+  const stamp = (seconds: number) => {
+    const ms = Math.round(seconds * 1000);
+    return (
+      [Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60]
+        .map((n) => String(n).padStart(2, '0'))
+        .join(':') +
+      ',' +
+      String(ms % 1000).padStart(3, '0')
+    );
+  };
+  const subtitles = (text?: string) => {
+    if (!text || (!from && to === Infinity && speed === 1)) return text;
+    return map(parseSegmentsFromSrt(text))
+      .map((cue, i) =>
+        [String(i + 1), stamp(cue.start) + ' --> ' + stamp(cue.end), cue.note || cue.label].join(
+          '\n'
+        )
+      )
+      .join('\n\n');
+  };
+  return {
+    segments: map(source.segments || []),
+    words: map(source.words || []),
+    srt: subtitles(source.srt),
+    sourceSrt: subtitles(source.sourceSrt),
+  };
 }
 
 /** Apply non-destructive edit parameters with ffmpeg and produce a baked MP3 file. */
@@ -403,7 +445,7 @@ export async function renderEditedAudio(
       trimEnd > trimStart ? trimEnd - trimStart : Math.max(0.1, (probe.duration || 1) - trimStart);
 
     const speed = typeof edit.speed === 'number' && Number.isFinite(edit.speed) ? edit.speed : 1;
-    if (Math.abs(speed - 1) > 0.01) {
+    if (speed !== 1) {
       const clamped = Math.max(0.5, Math.min(2.0, speed));
       filters.push(`atempo=${clamped.toFixed(3)}`);
     }
@@ -457,19 +499,35 @@ async function fetchText(url: string, timeoutMs = 30_000): Promise<string> {
   return res.text();
 }
 
+function arkRequestError(
+  body: { error?: { code?: string; message?: string } },
+  status: number,
+  fallback: string,
+  apiKey: string
+) {
+  const code = body?.error?.code ? '[' + body.error.code + '] ' : '';
+  const message = code + (body?.error?.message || fallback + ' (' + status + ')');
+  return new ConsoleError(
+    message.split(apiKey).join('[已隐藏]'),
+    status >= 400 && status < 500 ? 400 : 502
+  );
+}
+
 /** Upload local file to Ark Files API (`purpose=voice` or `purpose=video`). */
 export async function uploadArkFile(
   filePath: string,
   purpose: 'voice' | 'user_data',
-  mimeType: string
+  mimeType: string,
+  connection = resolveAudioConnection()
 ): Promise<{ fileId: string; status: string }> {
-  const apiKey = resolveArkAudioKey();
+  const { baseUrl, apiKey } = connection;
   const bytes = fs.readFileSync(filePath);
   const form = new FormData();
   form.append('purpose', purpose);
   form.append('file', new Blob([bytes], { type: mimeType }), path.basename(filePath));
-  const res = await fetch(ARK_BASE + '/files', {
+  const res = await fetch(baseUrl + '/files', {
     method: 'POST',
+    redirect: 'error',
     headers: { Authorization: 'Bearer ' + apiKey },
     body: form,
     signal: AbortSignal.timeout(120_000),
@@ -480,36 +538,45 @@ export async function uploadArkFile(
     error?: { message?: string };
   };
   if (!res.ok || !body.id) {
-    throw new ConsoleError(body.error?.message || `上传方舟文件失败 (${res.status})。`, 502);
+    throw arkRequestError(body, res.status, '上传方舟文件失败', apiKey);
   }
   const fileId = body.id;
   let status = body.status || 'processing';
   const deadline = Date.now() + 90_000;
   while (status !== 'active' && status !== 'failed' && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 2000));
-    const poll = await fetch(ARK_BASE + '/files/' + encodeURIComponent(fileId), {
+    const poll = await fetch(baseUrl + '/files/' + encodeURIComponent(fileId), {
+      redirect: 'error',
       headers: { Authorization: 'Bearer ' + apiKey },
       signal: AbortSignal.timeout(15_000),
     });
-    const polled = (await poll.json().catch(() => ({}))) as { status?: string };
+    const polled = (await poll.json().catch(() => ({}))) as {
+      status?: string;
+      error?: { message?: string };
+    };
+    if (!poll.ok) throw arkRequestError(polled, poll.status, '查询方舟文件状态失败', apiKey);
     if (polled.status) status = polled.status;
   }
   if (status !== 'active') {
-    throw new ConsoleError(`方舟文件处理未就绪 (status=${status})。`, 502);
+    throw new ConsoleError(
+      '方舟文件处理未就绪 (' + String(status).split(apiKey).join('[已隐藏]') + ')。',
+      502
+    );
   }
   return { fileId, status };
 }
 
 export async function deleteArkFile(fileId: string): Promise<{ deleted: boolean }> {
-  const apiKey = resolveArkAudioKey();
-  const res = await fetch(ARK_BASE + '/files/' + encodeURIComponent(fileId), {
+  const { baseUrl, apiKey } = resolveAudioConnection();
+  const res = await fetch(baseUrl + '/files/' + encodeURIComponent(fileId), {
     method: 'DELETE',
+    redirect: 'error',
     headers: { Authorization: 'Bearer ' + apiKey },
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-    throw new ConsoleError(body.error?.message || `回收音色槽位失败 (${res.status})。`, 502);
+    throw arkRequestError(body, res.status, '回收音色槽位失败', apiKey);
   }
   return { deleted: true };
 }
@@ -530,11 +597,12 @@ interface ArkAudioGenResponse {
 
 async function callSeedAudio15(
   payload: Record<string, unknown>,
-  timeoutMs = 600_000
+  connection: ArkConnection
 ): Promise<ArkAudioGenResponse> {
-  const apiKey = resolveArkAudioKey();
-  const res = await fetch(ARK_BASE + '/contents/generations', {
+  const { baseUrl, apiKey } = connection;
+  const res = await fetch(baseUrl + '/contents/generations', {
     method: 'POST',
+    redirect: 'error',
     headers: {
       Authorization: 'Bearer ' + apiKey,
       'Content-Type': 'application/json',
@@ -545,13 +613,11 @@ async function callSeedAudio15(
       audio_config: { sample_rate: 44100 },
       ...payload,
     }),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: AbortSignal.timeout(600_000),
   });
   const body = (await res.json().catch(() => ({}))) as ArkAudioGenResponse;
   if (!res.ok) {
-    const code = body.error?.code ? `[${body.error.code}] ` : '';
-    const msg = body.error?.message || `Seed Audio 1.5 请求失败 (${res.status})`;
-    throw new ConsoleError(code + msg, res.status >= 400 && res.status < 500 ? 400 : 502);
+    throw arkRequestError(body, res.status, 'Seed Audio 1.5 请求失败', apiKey);
   }
   return body;
 }
@@ -562,8 +628,9 @@ export class CanvasAudioService {
   async importAudioBytes(canvasId: string, bytes: Buffer, contentType: string) {
     const saved = await this.files.importAudio(canvasId, bytes, contentType);
     const media = this.files.readMedia(saved.relativePath);
-    const probe = await probeAudioFile(media.file);
+    const { segments, probe } = await analyzeAudioSegments({ filePath: media.file });
     return {
+      segments,
       relativePath: saved.relativePath,
       ...probe,
     };
@@ -580,6 +647,7 @@ export class CanvasAudioService {
     prompt?: string;
     srt?: string;
     category?: string;
+    semantic?: boolean;
   }) {
     const media = await this.files.loadMedia(input.assetPath);
     return analyzeAudioSegments({
@@ -588,15 +656,15 @@ export class CanvasAudioService {
       prompt: input.prompt,
       srt: input.srt,
       category: input.category,
+      semantic: input.semantic,
     });
   }
 
   async applyEdit(
     canvasId: string,
-    input: {
+    input: AudioTimeline & {
       assetPath: string;
       edit: CanvasAudioEdit & { normalizeLufs?: boolean };
-      segments?: CanvasAudioSegment[];
     }
   ) {
     const media = await this.files.loadMedia(input.assetPath);
@@ -605,30 +673,7 @@ export class CanvasAudioService {
     const newMedia = this.files.readMedia(saved.relativePath);
     const probe = await probeAudioFile(newMedia.file);
 
-    // Remap segments to the new trimmed & speed-adjusted timeline
-    const trimStart = Math.max(0, input.edit.trimStart || 0);
-    const trimEnd =
-      input.edit.trimEnd && input.edit.trimEnd > trimStart ? input.edit.trimEnd : undefined;
-    const speed = Math.max(0.5, Math.min(2.0, input.edit.speed || 1));
-    const remapped = (input.segments || [])
-      .map((seg): CanvasAudioSegment | null => {
-        const s = Math.max(seg.start, trimStart);
-        const e = trimEnd ? Math.min(seg.end, trimEnd) : seg.end;
-        if (e <= s) return null;
-        return {
-          ...seg,
-          id: randomUUID(),
-          start: Number(((s - trimStart) / speed).toFixed(2)),
-          end: Number(Math.min(probe.duration, (e - trimStart) / speed).toFixed(2)),
-        };
-      })
-      .filter((s): s is CanvasAudioSegment => Boolean(s && s.end > s.start));
-
-    return {
-      relativePath: saved.relativePath,
-      ...probe,
-      segments: remapped,
-    };
+    return { relativePath: saved.relativePath, ...probe, ...editTimeline(input, input.edit) };
   }
 
   /** Unified Seed Audio 1.5 generation: timeline/voice/multi-role, TI2A, TAV2A, Dubbing. */
@@ -646,33 +691,37 @@ export class CanvasAudioService {
       category?: string;
     }
   ) {
+    const connection = resolveAudioConnection();
     const content: Array<Record<string, unknown>> = [];
 
     if (input.mode === 'dubbing') {
       if (!input.videoAssetPath) throw new ConsoleError('视频翻配需要连接一张视频卡。', 400);
       const vidMedia = await this.files.loadMedia(input.videoAssetPath);
-      const uploaded = await uploadArkFile(vidMedia.file, 'user_data', vidMedia.type);
+      const uploaded = await uploadArkFile(vidMedia.file, 'user_data', vidMedia.type, connection);
       content.push({
         type: 'video_url',
         role: 'dubbing_video',
         video_url: { url: 'file://' + uploaded.fileId },
       });
-      const resp = await callSeedAudio15({
-        content,
-        include: ['video_url'],
-        dubbing_config: {
-          target_language: input.targetLanguage || 'en',
-          dialogue_enhancement: 'medium',
-          ...(input.glossaries?.length ? { glossaries: input.glossaries } : {}),
+      const resp = await callSeedAudio15(
+        {
+          content,
+          include: ['video_url'],
+          dubbing_config: {
+            target_language: input.targetLanguage || 'en',
+            dialogue_enhancement: 'medium',
+            ...(input.glossaries?.length ? { glossaries: input.glossaries } : {}),
+          },
         },
-      });
+        connection
+      );
       return this.materializeSeedAudioResult(canvasId, resp, 'dubbing', input.prompt || '');
     }
 
     if (input.mode === 'tav2a') {
       if (!input.videoAssetPath) throw new ConsoleError('视频配声需要连接一张视频卡。', 400);
       const vidMedia = await this.files.loadMedia(input.videoAssetPath);
-      const uploaded = await uploadArkFile(vidMedia.file, 'user_data', vidMedia.type);
+      const uploaded = await uploadArkFile(vidMedia.file, 'user_data', vidMedia.type, connection);
       content.push({
         type: 'video_url',
         role: 'reference_video',
@@ -717,14 +766,30 @@ export class CanvasAudioService {
     const include: string[] = [];
     if (input.mode === 'tav2a') include.push('video_url');
 
-    const resp = await callSeedAudio15({
-      content,
-      ...(include.length ? { include } : {}),
-    });
+    const resp = await callSeedAudio15(
+      {
+        content,
+        ...(include.length ? { include } : {}),
+      },
+      connection
+    );
     return this.materializeSeedAudioResult(canvasId, resp, input.mode, input.prompt || '');
   }
 
   private async materializeSeedAudioResult(
+    canvasId: string,
+    resp: ArkAudioGenResponse,
+    mode: string,
+    prompt: string
+  ) {
+    try {
+      return await this.importSeedResult(canvasId, resp, mode, prompt);
+    } catch {
+      throw new ConsoleError('方舟已返回生成结果，本地下载或导入未完成。请核对原产物。', 502);
+    }
+  }
+
+  private async importSeedResult(
     canvasId: string,
     resp: ArkAudioGenResponse,
     mode: string,
@@ -802,7 +867,15 @@ export class CanvasAudioService {
         text: '请将该音频拆分为独立的人声轨、音效与环境声轨、背景音乐轨。',
       });
     }
-    const resp = await callSeedAudio15({ content }, 600_000);
+    const resp = await callSeedAudio15({ content }, resolveAudioConnection());
+    try {
+      return await this.importStems(canvasId, resp);
+    } catch {
+      throw new ConsoleError('方舟已返回分轨结果，本地下载或导入未完成。请核对原产物。', 502);
+    }
+  }
+
+  private async importStems(canvasId: string, resp: ArkAudioGenResponse) {
     const rawAudios = resp.content?.audios || [];
     if (!rawAudios.length) throw new ConsoleError('分轨未返回独立音轨。', 502);
 
@@ -863,7 +936,6 @@ export class CanvasAudioService {
   }) {
     if (!input.items?.length) throw new ConsoleError('没有可导出的音频卡片。', 400);
     const exported: Array<{ title: string; relativePath: string; sidecars: string[] }> = [];
-    const manifestEntries: Array<Record<string, unknown>> = [];
 
     for (const item of input.items) {
       const media = await this.files.loadMedia(item.assetPath);
@@ -876,7 +948,9 @@ export class CanvasAudioService {
           .replace(/^_+|_+$/g, '')
           .slice(0, 48) || 'audio';
 
+      // UrhoX reads M4A bytes as raw PCM. Export them through the same MP3 encoder as edits.
       const needsProcess =
+        media.type === 'audio/mp4' ||
         Boolean(input.normalizeLufs) ||
         Boolean(
           item.edit &&
@@ -885,7 +959,7 @@ export class CanvasAudioService {
               (item.edit.fadeIn && item.edit.fadeIn > 0) ||
               (item.edit.fadeOut && item.edit.fadeOut > 0) ||
               (item.edit.gainDb && Math.abs(item.edit.gainDb) > 0.1) ||
-              (item.edit.speed && Math.abs(item.edit.speed - 1) > 0.01))
+              (item.edit.speed && item.edit.speed !== 1))
         );
 
       const bytes = needsProcess
@@ -896,35 +970,25 @@ export class CanvasAudioService {
         : fs.readFileSync(media.file);
 
       const ext = needsProcess ? '.mp3' : path.extname(media.file) || '.mp3';
-      const prefix = 'assets/audio/' + subDir + '/' + safeName;
-      const rel = this.files.writeAudioExport(prefix + ext, bytes);
-      const sidecars: string[] = [];
-      if (item.srt?.trim()) {
-        sidecars.push(this.files.writeAudioExport(prefix + '.srt', Buffer.from(item.srt)));
-      }
-      if (item.words?.length) {
-        const jsonl = item.words.map((word) => JSON.stringify(word)).join('\n') + '\n';
-        sidecars.push(this.files.writeAudioExport(prefix + '.jsonl', Buffer.from(jsonl)));
-      }
-      exported.push({ title: item.title, relativePath: rel, sidecars });
-      manifestEntries.push({
+      const timeline = editTimeline(item, item.edit || {});
+      const parts = [{ ext, bytes }];
+      if (timeline.srt?.trim()) parts.push({ ext: '.srt', bytes: Buffer.from(timeline.srt) });
+      if (timeline.words.length)
+        parts.push({
+          ext: '.jsonl',
+          bytes: Buffer.from(timeline.words.map((word) => JSON.stringify(word)).join('\n') + '\n'),
+        });
+      const result = await this.files.exportAudioAsset(subDir, safeName, parts, {
         title: item.title,
         category: subDir,
-        file: rel,
         loop: Boolean(item.edit?.loop),
         gainDb: item.edit?.gainDb ?? 0,
         syncOffsetMs: item.edit?.syncOffsetMs ?? 0,
-        segments: item.segments || [],
-        sidecars,
+        segments: timeline.segments,
       });
+      exported.push({ title: item.title, ...result });
     }
-
-    const manifestPath = this.files.writeAudioExport(
-      'assets/audio/audio-manifest.json',
-      Buffer.from(
-        JSON.stringify({ updatedAt: new Date().toISOString(), items: manifestEntries }, null, 2)
-      )
-    );
+    const manifestPath = 'assets/audio/audio-manifest.json';
     return { exported, manifestPath };
   }
 }

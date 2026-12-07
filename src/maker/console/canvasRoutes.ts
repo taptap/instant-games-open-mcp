@@ -707,7 +707,7 @@ export async function handleCanvasProjectRoute(options: {
       return true;
     }
     const audioRoute = suffix.match(
-      /^canvases\/([0-9a-f-]{36})\/audio\/(import|probe|analyze-segments|apply-edit|generate|separate|register-voice|delete-voice|preset-voices|export)$/i
+      /^canvases\/([0-9a-f-]{36})\/audio\/(import|probe|analyze-segments|apply-edit|generate|separate|register-voice|delete-voice|preset-voices|export|request-status)$/i
     );
     if (audioRoute && method === 'POST') {
       const canvasId = audioRoute[1];
@@ -750,6 +750,7 @@ export async function handleCanvasProjectRoute(options: {
             prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
             srt: typeof body.srt === 'string' ? body.srt : undefined,
             category: typeof body.category === 'string' ? body.category : undefined,
+            semantic: body.semantic === true,
           })
         );
         return true;
@@ -763,28 +764,48 @@ export async function handleCanvasProjectRoute(options: {
             assetPath: body.assetPath,
             edit: (body.edit as Record<string, unknown>) || {},
             segments: Array.isArray(body.segments) ? body.segments : undefined,
+            words: Array.isArray(body.words) ? body.words : undefined,
+            srt: typeof body.srt === 'string' ? body.srt : undefined,
+            sourceSrt: typeof body.sourceSrt === 'string' ? body.sourceSrt : undefined,
           })
         );
         return true;
       }
-      if (action === 'generate') {
-        send(
-          response,
-          200,
-          await service.generate(canvasId, body as Parameters<CanvasAudioService['generate']>[1])
-        );
+      if (action === 'request-status') {
+        send(response, 200, {
+          record: files.readAudioReceipt(canvasId, body.nodeId, body.operation) || null,
+        });
         return true;
       }
-      if (action === 'separate') {
-        if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
-        send(
-          response,
-          200,
-          await service.separate(canvasId, {
+      if (action === 'generate' || action === 'separate') {
+        const run = async () => {
+          if (action === 'generate') {
+            const result = await service.generate(
+              canvasId,
+              body as Parameters<CanvasAudioService['generate']>[1]
+            );
+            return {
+              ...result,
+              draft: {
+                mode: body.mode,
+                prompt: body.prompt,
+                category: body.category,
+                targetLanguage: body.targetLanguage,
+              },
+            };
+          }
+          if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
+          return service.separate(canvasId, {
             assetPath: body.assetPath,
             prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
-          })
-        );
+          });
+        };
+        // Legacy programmatic callers submit without a card. Canvas UI always binds a receipt.
+        const result =
+          body.nodeId === undefined
+            ? await run()
+            : await files.recordAudioRequest(canvasId, body.nodeId, action, body.previousId, run);
+        send(response, 200, result);
         return true;
       }
       if (action === 'register-voice') {

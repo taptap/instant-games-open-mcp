@@ -299,15 +299,40 @@ async function renderVisionSettings(targetContainer) {
       settings = await api(settingsUrl,{method:'PUT',body:input});
       status.textContent = '';
     };
+    const audioCheck = readFields => {
+      let revision = 0;
+      const feedback = node('p','','model-audio-check-result');
+      feedback.setAttribute('role','status');
+      const check = button('检测连接',async()=>{
+        const current = ++revision;
+        check.disabled = true;
+        feedback.className = 'model-audio-check-result muted';
+        feedback.textContent = '正在查询模型目录…';
+        try {
+          const result = await api('/api/settings/models/audio/check',{method:'POST',body:readFields()});
+          if(current !== revision) return;
+          feedback.className = 'model-audio-check-result ' + (result.modelVisible ? 'good' : 'pending');
+          feedback.textContent = result.modelVisible ? '连接成功，已查到 Seed Audio 1.5。' : '连接成功，但模型目录未列出 Seed Audio 1.5。';
+        } catch(failure) {
+          if(current !== revision) return;
+          feedback.className = 'model-audio-check-result bad';
+          feedback.textContent = failure.message;
+        } finally { if(current === revision) check.disabled = false; }
+      });
+      check.title = '只查询模型目录，不生成音频';
+      return {check,feedback,clear:()=>{ revision++; feedback.textContent=''; check.disabled=false; }};
+    };
     const editProfile = (profile,kind) => {
+      const audio = kind === 'audio';
+      const dialogTitle = audio ? (profile ? '编辑豆包音频' : '配置豆包音频') : (profile ? '编辑 API' : '新增 API');
       const dialog = node('dialog',undefined,'model-api-dialog');
-      dialog.setAttribute('aria-label',profile ? '编辑 API' : '新增 API');
+      dialog.setAttribute('aria-label',dialogTitle);
       const form = node('form');
-      const title = node('h2',profile ? '编辑 API' : '新增 API');
-      const name = node('input'); name.value = profile?.name || ''; name.maxLength = 80; name.required = true; name.placeholder = '例如 GPT';
-      const base = node('input'); base.value = profile?.baseUrl || ''; base.type = 'url'; base.required = true; base.placeholder = 'https://api.example.com/v1';
+      const title = node('h2',dialogTitle);
+      const name = node('input'); name.value = profile?.name || (audio ? settings.audio.name : ''); name.maxLength = 80; name.required = true; name.placeholder = audio ? '给这个连接起个名字' : '例如 GPT';
+      const base = node('input'); base.value = profile?.baseUrl || (audio ? settings.audio.baseUrl : ''); base.type = 'url'; base.required = true; base.placeholder = audio ? settings.audio.baseUrl : 'https://api.example.com/v1';
       const key = node('input'); key.type = 'password'; key.autocomplete = 'new-password'; key.maxLength = 4096; key.required = !profile; key.placeholder = profile ? '已保存，留空不修改' : 'API Key';
-      const model = node('input'); model.value = profile?.model || ''; model.maxLength = 120; model.required = true; model.placeholder = '填写模型 ID';
+      const model = node('input'); model.value = profile?.model || ''; model.maxLength = 120; model.required = !audio; model.placeholder = '填写模型 ID';
       const error = node('p','','bad');
       const actions = node('div',undefined,'actions model-api-actions');
       const submit = button('保存',()=>{},{className:'primary'}); submit.type = 'submit';
@@ -319,25 +344,41 @@ async function renderVisionSettings(targetContainer) {
       if(profile) actions.prepend(button('删除',async()=>{
         if(!await consoleConfirm({title:'删除 API 配置？',message:'确定删除 API 配置「'+profile.name+'」？删除后无法恢复。',confirmText:'确认删除',tone:'danger',allowNested:true})) return;
         busy = true; Array.from(form.elements).forEach(item=>item.disabled=true);
-        try { await save({action:'delete-profile',id:profile.id}); dialog.close(); renderChoices(); }
+        try { await save(audio ? {action:'delete-audio'} : {action:'delete-profile',id:profile.id}); dialog.close(); renderChoices(); }
         catch(failure) { error.textContent = failure.message; }
         finally { busy=false; Array.from(form.elements).forEach(item=>item.disabled=false); }
       },{className:'model-api-delete'}));
       const modelHint = node('p','填写服务商提供的准确模型 ID。API Key 本身不能确定模型名称；画布会使用此配置中的模型。','muted');
-      form.append(title,field('名称',name),field('Base URL',base),field('API Key',key),field('模型名称',model),modelHint,error,actions);
+      form.append(title,field('名称',name),field('Base URL',base),field('API Key',key));
+      if(audio) {
+        const probe = audioCheck(()=>({baseUrl:base.value.trim(),apiKey:key.value}));
+        const testRow = node('div',undefined,'model-audio-check');
+        testRow.append(probe.check,probe.feedback); form.append(testRow);
+        base.addEventListener('input',probe.clear); key.addEventListener('input',probe.clear);
+      }
+      if(!audio) form.append(field('模型名称',model),modelHint);
+      form.append(error,actions);
+      if(audio && profile) base.oninput = () => {
+        const changed = base.value.trim().replace(/\/+$/, '') !== profile.baseUrl;
+        key.required = changed;
+        key.placeholder = changed ? '地址已更改，请重新填写 API Key' : '已保存，留空不修改';
+      };
       form.onsubmit = async event => {
         event.preventDefault(); if(busy) return;
         busy=true; Array.from(form.elements).forEach(item=>item.disabled=true);
         try {
-          await save({action:'save-profile',...(profile ? {id:profile.id} : {}),name:name.value.trim(),baseUrl:base.value.trim(),apiKey:key.value,model:model.value.trim()});
+          const fields = {name:name.value.trim(),baseUrl:base.value.trim(),apiKey:key.value};
+          await save(audio ? {action:'save-audio',...fields} : {action:'save-profile',...(profile ? {id:profile.id} : {}),...fields,model:model.value.trim()});
           key.value = '';
-          const saved = profile || settings.profiles.find(item=>item.name===name.value.trim());
-          if(!profile && saved) await save({action:'select',kind,source:'custom',profileId:saved.id});
+          if(!audio && !profile) {
+            const saved = settings.profiles.find(item=>item.name===name.value.trim());
+            if(saved) await save({action:'select',kind,source:'custom',profileId:saved.id});
+          }
           dialog.close(); renderChoices();
         } catch(failure) { error.textContent = failure.message; }
         finally { busy=false; Array.from(form.elements).forEach(item=>item.disabled=false); }
       };
-      dialog.append(form); document.body.append(dialog); dialog.showModal(); name.focus();
+      dialog.append(form); document.body.append(dialog); dialog.showModal(); (audio && !profile ? key : name).focus();
     };
     const renderChoices = () => {
       body.replaceChildren();
@@ -374,6 +415,22 @@ async function renderVisionSettings(targetContainer) {
         // Retired website guidance, retained but not rendered.
         // if(kind==='vision' && selection.source==='chatgpt-web') section.append(node('p','由当前 AI 使用已有浏览器完成 ChatGPT 网页识图，无需安装执行器。登录可选：未登录时可选择直接识图，或登录后识图；未登录无法选择模型，识别质量和 Bbox 准确度可能有偏差。已登录则沿用当前模型和思考程度。图片会上传至 ChatGPT，受网页额度限制。','muted'));
         body.append(section);sync();
+      }
+      if(settings.audio) {
+        const audio = settings.audio;
+        const saved = audio.source === 'saved';
+        const row = node('div',undefined,'model-settings-choice model-audio-row');
+        const details = node('div',undefined,'model-audio-details');
+        const label = node('h3','豆包音频');
+        const summary = saved ? audio.name + ' · ' + new URL(audio.baseUrl).host : audio.source === 'environment' ? '使用本机环境变量' : '尚未配置';
+        details.append(label,node('p','Seed Audio 1.5 · '+summary,'muted'));
+        const configure = button(saved ? '编辑配置' : '配置 API',()=>editProfile(saved ? audio : null,'audio'));
+        const buttons = node('div',undefined,'actions');
+        if(audio.source !== 'none') {
+          const probe = audioCheck(()=>({baseUrl:audio.baseUrl}));
+          buttons.append(probe.check); details.append(probe.feedback);
+        }
+        buttons.append(configure); row.append(details,buttons); body.append(row);
       }
     };
     renderChoices();

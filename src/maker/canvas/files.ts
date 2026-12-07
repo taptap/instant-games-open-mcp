@@ -14,6 +14,7 @@ import {
   templateAssetPaths,
 } from './templateArchive.js';
 import { randomUUID } from 'node:crypto';
+import { claimUiSaveLock } from '../uiEditor/saveLock.js';
 import fs from 'node:fs';
 import { validateUiAtlasPlan, validateUiAtlasGroup } from './uiAssetBindings.js';
 import { readImageDimensions } from './imageDimensions.js';
@@ -243,6 +244,12 @@ function keepThumbhash(
   )
     return info;
   return { width: info.width, height: info.height, thumbhash: previous.thumbhash };
+}
+
+interface AudioReceipt {
+  id: string;
+  status: 'unconfirmed' | 'ready' | 'rejected';
+  result?: object;
 }
 
 export class MakerCanvasFiles {
@@ -1135,17 +1142,128 @@ export class MakerCanvasFiles {
     return this.writeVideo(canvasId, bytes, contentType);
   }
 
-  writeAudioExport(relativePath: string, bytes: Buffer): string {
+  /** Per-card local receipts keep paid results available after a tab or console closes. */
+  private audioReceiptPath(canvasId: string, nodeId: unknown, action: unknown): string {
     if (
-      !/^assets\/audio\/(?:(?:sfx|voice|bgm|scene|stem)\/[^/\\:]+\.(?:mp3|wav|ogg|m4a|srt|jsonl)|audio-manifest\.json)$/u.test(
-        relativePath
-      )
-    ) {
-      fail('音频导出路径无效。', 400, 'UNSAFE_PATH');
+      !ID.test(canvasId) ||
+      typeof nodeId !== 'string' ||
+      !ID.test(nodeId) ||
+      (action !== 'generate' && action !== 'separate')
+    )
+      fail('缺少原音频卡标识。', 400, 'INVALID_ID');
+    return '.maker/canvases/' + canvasId + '/audio-requests/' + nodeId + '-' + action + '.json';
+  }
+
+  readAudioReceipt(canvasId: string, nodeId: unknown, action: unknown): AudioReceipt | undefined {
+    const relative = this.audioReceiptPath(canvasId, nodeId, action);
+    if (!fs.lstatSync(path.join(this.root, relative), { throwIfNoEntry: false })) return undefined;
+    return JSON.parse(fs.readFileSync(this.safeProjectFile(relative), 'utf8')) as AudioReceipt;
+  }
+
+  async recordAudioRequest(
+    canvasId: string,
+    nodeId: unknown,
+    action: unknown,
+    previousId: unknown,
+    run: () => Promise<object>
+  ) {
+    const relative = this.audioReceiptPath(canvasId, nodeId, action);
+    const folder = this.ensureDir(path.dirname(path.join(this.root, relative)));
+    const name = path.basename(relative);
+    const release = await claimUiSaveLock(
+      path.join(folder, name + '.lock'),
+      () => new CanvasStoreError('原请求仍在执行。稍后查看原结果。', 409, 'AUDIO_BUSY')
+    );
+    try {
+      const previous = this.readAudioReceipt(canvasId, nodeId, action);
+      if ((previous?.id || null) !== (previousId || null))
+        fail('已有新的请求记录，请先查看原结果。', 409, 'AUDIO_BUSY');
+      const id = randomUUID();
+      const write = (record: AudioReceipt) =>
+        this.atomicWrite(folder, name, Buffer.from(JSON.stringify(record)));
+      write({ id, status: 'unconfirmed' });
+      let result: object;
+      try {
+        result = await run();
+      } catch (error) {
+        const status = (error as { status?: number })?.status;
+        if (status && status >= 400 && status < 500) write({ id, status: 'rejected' });
+        throw error;
+      }
+      write({ id, status: 'ready', result });
+      return result;
+    } finally {
+      await release();
     }
-    const dir = this.ensureDir(path.dirname(path.join(this.root, relativePath)));
-    this.atomicWrite(dir, path.basename(relativePath), bytes);
-    return relativePath;
+  }
+
+  /** Allocate one basename for the clip and its sidecars, then append its project manifest entry. */
+  async exportAudioAsset(
+    category: string,
+    basename: string,
+    parts: Array<{ ext: string; bytes: Buffer }>,
+    entry: Record<string, unknown>
+  ) {
+    if (
+      !['sfx', 'voice', 'bgm', 'scene', 'stem'].includes(category) ||
+      !basename ||
+      /[/\\:]/u.test(basename) ||
+      Array.from(basename).some((ch) => ch.charCodeAt(0) < 32) ||
+      !parts.length ||
+      parts.some((part) => !['.mp3', '.ogg', '.wav', '.m4a', '.jsonl', '.srt'].includes(part.ext))
+    )
+      fail('音频导出路径无效。', 400, 'UNSAFE_PATH');
+    const lockDir = this.canvasDir(true)!;
+    const release = await claimUiSaveLock(
+      path.join(lockDir, 'audio-export.lock'),
+      () => new CanvasStoreError('另一批音频正在导出，请稍后重试。', 409, 'AUDIO_EXPORT_BUSY')
+    );
+    const created: string[] = [];
+    try {
+      const folder = this.ensureDir(path.join(this.root, 'assets', 'audio', category));
+      const manifestDir = path.dirname(folder);
+      const manifestFile = path.join(manifestDir, 'audio-manifest.json');
+      const manifest = fs.lstatSync(manifestFile, { throwIfNoEntry: false })
+        ? JSON.parse(
+            fs.readFileSync(this.safeProjectFile('assets/audio/audio-manifest.json'), 'utf8')
+          )
+        : { items: [] };
+      if (!Array.isArray(manifest?.items))
+        fail('音频清单格式无效，请检查已有清单。', 409, 'INVALID_MANIFEST');
+      const prefix = 'assets/audio/' + category + '/';
+      const used = new Set(
+        fs.readdirSync(folder).map((name) => path.parse(name).name.toLowerCase())
+      );
+      for (const item of manifest.items)
+        if (typeof item?.file === 'string' && item.file.startsWith(prefix))
+          used.add(path.parse(item.file).name.toLowerCase());
+      let name = basename;
+      for (let version = 2; used.has(name.toLowerCase()); version++)
+        name = basename + '-' + version;
+      for (const part of parts) {
+        const target = path.join(folder, name + part.ext);
+        const fd = fs.openSync(target, 'wx', 0o600);
+        created.push(target);
+        try {
+          fs.writeFileSync(fd, part.bytes);
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      const [relativePath, ...sidecars] = parts.map((p) => prefix + name + p.ext);
+      manifest.items.push({ ...entry, file: relativePath, sidecars });
+      this.atomicWrite(
+        manifestDir,
+        'audio-manifest.json',
+        Buffer.from(JSON.stringify({ ...manifest, updatedAt: new Date().toISOString() }, null, 2))
+      );
+      return { relativePath, sidecars };
+    } catch (error) {
+      for (const file of created) fs.unlinkSync(file);
+      throw error;
+    } finally {
+      await release();
+    }
   }
 
   async importAudio(

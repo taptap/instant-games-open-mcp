@@ -2,6 +2,7 @@ import type { CanvasHostCapabilities } from './capabilities.js';
 import type { CanvasPlatform } from '../contracts/platform.js';
 import type { CanvasImageModels, CanvasUiDeliveryStatus } from '../contracts.js';
 import type {
+  CanvasAudioSegment,
   CanvasCreateTemplate,
   CanvasDocument,
   CanvasSummary,
@@ -235,6 +236,7 @@ export interface CanvasDocumentStore {
     sampleRate?: number;
     lufs?: number;
     peaks?: number[];
+    segments?: CanvasAudioSegment[];
   }>;
   /** @platform local */
   audioAction?<T = unknown>(

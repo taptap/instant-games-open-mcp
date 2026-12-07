@@ -311,6 +311,7 @@ export function createBrowserCanvasDocumentStore(
         duration?: number;
         sampleRate?: number;
         lufs?: number;
+        segments?: import('../../../packages/maker-canvas/src/contracts.js').CanvasAudioSegment[];
         peaks?: number[];
         error?: string;
       };
@@ -322,6 +323,7 @@ export function createBrowserCanvasDocumentStore(
         sampleRate: body.sampleRate,
         lufs: body.lufs,
         peaks: body.peaks,
+        segments: body.segments,
       };
     },
     audioAction: async <T = unknown>(
