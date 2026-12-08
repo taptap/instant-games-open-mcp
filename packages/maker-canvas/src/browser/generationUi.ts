@@ -1281,7 +1281,13 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   }
   function applyAttempt(attempt: any, persist = true, replace = false): boolean {
     const documentState = options.getDocument();
-    if (!documentState || attempt.status !== 'succeeded' || !attempt.resultAssetPath) return false;
+    if (
+      !documentState ||
+      attempt.backfill ||
+      attempt.status !== 'succeeded' ||
+      !attempt.resultAssetPath
+    )
+      return false;
     if (documentState.deletedGenerationIds?.includes(attempt.id)) return false;
     if (
       attempt.targetNodeId &&
@@ -1544,7 +1550,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       templateRun?: boolean;
       retryOf?: string;
     } = {}
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const unavailable =
       !node.uiAtlasPrelayout && canvasCapabilityReason(options.store, 'imageGeneration');
     if (unavailable) {
@@ -1921,9 +1927,11 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         if (await options.flush()) {
           imageFailures.delete(node.id);
           retryableImages.delete(node.id);
-          const result = documentState.nodes.find(
-            (item: any) => item.generation?.attemptId === attempt.id
-          );
+          const current = options.getDocument();
+          const result =
+            current?.id === documentState.id
+              ? current.nodes.find((item: CanvasNode) => item.generation?.attemptId === attempt.id)
+              : undefined;
           inFlight.delete(node.id);
           if (targetId) inFlight.delete(targetId);
           if (result?.assetPath)
@@ -1932,7 +1940,10 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
               'info',
               documentState.id
             );
-          if (result) await options.onGenerated?.(result.id, 'image');
+          if (result) {
+            await options.onGenerated?.(result.id, 'image');
+            return attempt.id;
+          }
         }
       } else {
         if (
@@ -2280,18 +2291,23 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       options.setError('此图片没有已保存的提示词，请先编辑提示词。');
       return false;
     }
-    await runImage(node, { value: prompt }, node.generation?.operation || 'variant', {
-      ...generationParameters(recorded || {}, node),
-      ...node.generation?.parameters,
-      ...node.generationDraft?.parameters,
-      refreshSource: true,
-      templateRun: true,
-      retryOf,
-    });
+    const generated = await runImage(
+      node,
+      { value: prompt },
+      node.generation?.operation || 'variant',
+      {
+        ...generationParameters(recorded || {}, node),
+        ...node.generation?.parameters,
+        ...node.generationDraft?.parameters,
+        refreshSource: true,
+        templateRun: true,
+        retryOf,
+      }
+    );
     return Boolean(
-      !imageSizeBlockReason(attempts.get(node.generation?.attemptId)) &&
-        node.generation?.attemptId &&
-        node.generation.attemptId !== previous &&
+      generated &&
+        generated !== previous &&
+        !imageSizeBlockReason(attempts.get(generated)) &&
         (await options.flush())
     );
   }
@@ -3256,17 +3272,13 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
           return completed;
         }
         const previous = submitNode.generation?.attemptId;
-        await runImage(submitNode, input, operation, {
+        const generated = await runImage(submitNode, input, operation, {
           model: imageModel?.value === 'auto' ? undefined : imageModel?.value,
           resolution: imageResolution?.value,
           aspectRatio: imageRatio?.value,
           templateRun: Boolean(workflow),
         });
-        return Boolean(
-          submitNode.generation?.attemptId &&
-            previous !== submitNode.generation.attemptId &&
-            (await options.flush())
-        );
+        return Boolean(generated && generated !== previous && (await options.flush()));
       };
       startGeneration();
       if (workflow) await workflow.submit(execute);

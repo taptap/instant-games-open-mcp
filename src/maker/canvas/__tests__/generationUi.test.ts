@@ -825,6 +825,29 @@ test.each([false, true])(
   }
 );
 
+test('restore leaves a host-owned completed image result for explicit refresh', async () => {
+  const { document, attempt, options } = fixture();
+  delete document.templateFlow;
+  const slot = document.nodes[0];
+  delete slot.assetPath;
+  slot.generationDraft = { operation: 'generate', prompt: 'current draft' };
+  options.store.listGeneration.mockResolvedValue([
+    {
+      ...attempt,
+      kind: 'image',
+      targetNodeId: slot.id,
+      resultAssetPath: 'old.png',
+      backfill: 'skipped',
+    } as typeof attempt,
+  ]);
+
+  await createCanvasGenerationUi(options).restore();
+
+  expect(slot.assetPath).toBeUndefined();
+  expect(slot.generationDraft.prompt).toBe('current draft');
+  expect(options.flush).not.toHaveBeenCalled();
+});
+
 test('video logs distinguish generation from a saved canvas result and retain the canvas id', async () => {
   const { document, options } = fixture();
   delete document.templateFlow;
