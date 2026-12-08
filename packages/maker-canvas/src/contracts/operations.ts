@@ -38,6 +38,7 @@ export interface CanvasGenerationAttempt {
   referenceImagePaths?: string[];
   targetNodeId?: string;
   targetAssetPath?: string;
+  backfill?: 'skipped' | 'unconfirmed';
   remoteStatus?: 'pending' | 'succeeded' | 'failed';
   failureStage?: 'submission' | 'remote' | 'query' | 'download';
   localWaitCanceledAt?: string;

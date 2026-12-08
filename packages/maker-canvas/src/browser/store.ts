@@ -190,6 +190,7 @@ export interface CanvasDocumentStore {
     signal?: AbortSignal
   ): Promise<CanvasGenerationAttempt>;
   /** @platform both */
+  refreshGenerationResult?(canvasId: string, attemptId: string): Promise<{ applied: boolean }>;
   generationAction(
     canvasId: string,
     attemptId: string,

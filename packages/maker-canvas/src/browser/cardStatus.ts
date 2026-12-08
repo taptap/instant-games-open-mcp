@@ -1,5 +1,12 @@
 /** `missing` is set by the page when a card's file can't be read; canvasCardStatus never returns it. */
-export type CanvasCardStatus = 'loading' | 'waiting' | 'paused' | 'failed' | 'unknown' | 'missing';
+export type CanvasCardStatus =
+  | 'result-ready'
+  | 'loading'
+  | 'waiting'
+  | 'paused'
+  | 'failed'
+  | 'unknown'
+  | 'missing';
 
 export function canvasCardStatus(input: {
   busy?: boolean;
@@ -8,6 +15,7 @@ export function canvasCardStatus(input: {
   template?: string;
 }): CanvasCardStatus | undefined {
   if (input.busy) return 'loading';
+  if (input.generation === 'result-ready') return 'result-ready';
   if (input.generation === 'timedout') return 'paused';
   if (input.generation === 'unknown') return 'unknown';
   if (input.generation === 'failed' || input.sequence === 'failed') return 'failed';
@@ -44,6 +52,7 @@ export function renderCanvasCardStatus(
 ): void {
   if (!state) return;
   const labels = {
+    'result-ready': ['待生成', '原图片已生成，可以刷新结果'],
     loading: ['处理中', '正在处理，请勿重复操作'],
     waiting: ['待处理', '来源已变化或此步骤尚未执行，旧结果暂时保留'],
     paused: ['等待继续', '选择卡片，继续处理或调整参数'],
@@ -118,18 +127,19 @@ export function renderCanvasCardStatus(
     const query = document.createElement('button');
     query.type = 'button';
     query.className = 'card-state-query';
-    query.textContent = '查询原任务';
+    const queryLabel = state === 'result-ready' ? '刷新结果' : '查询原任务';
+    query.textContent = queryLabel;
     query.addEventListener('pointerdown', (event) => event.stopPropagation());
     query.addEventListener('click', async (event) => {
       event.stopPropagation();
       if (query.disabled) return;
       query.disabled = true;
-      query.textContent = '查询中…';
+      query.textContent = state === 'result-ready' ? '刷新中…' : '查询中…';
       try {
         await options.query!();
       } finally {
         query.disabled = false;
-        query.textContent = '查询原任务';
+        query.textContent = queryLabel;
       }
     });
     overlay.append(query);
