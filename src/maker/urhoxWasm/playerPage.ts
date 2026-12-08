@@ -1,0 +1,318 @@
+import { LOCAL_WASM_CDN_ROUTE_PREFIX, OFFICIAL_WASM_CDN_ORIGIN, OFFICIAL_WASM_CDN_PREFIX } from './cdnProxy.js';
+
+export interface WasmPlayerPageOptions {
+  title: string;
+  sessionId?: string;
+  effects?: Array<{ id: string; label: string; path: string }>;
+  embed?: boolean;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Render the console-hosted UrhoX official WASM + WebGL2 player page.
+ * Preserves the exact DOM IDs expected by TapTap Maker's official `web/src/index.min.js`
+ * while transparently proxying `tapcode-sce.spark.xd.com/src/` requests through the local
+ * disk-cached `/api/urhox-wasm/cdn/` endpoint.
+ */
+export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): string {
+  const safeTitle = escapeHtml(options.title || 'UrhoX WASM 实时预览');
+  const officialBase = OFFICIAL_WASM_CDN_ORIGIN + OFFICIAL_WASM_CDN_PREFIX;
+  const effectsJson = JSON.stringify(options.effects ?? []).replace(/</g, '\\u003c');
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>${safeTitle} · UrhoX WASM</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #131519;
+    color: #e6ecf5;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+    user-select: none;
+  }
+  #canvas {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    display: block;
+    background: #131519;
+    border: 0;
+    outline: none;
+  }
+  #loading-screen {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    background: radial-gradient(circle at 50% 45%, #1c2028 0%, #0f1116 100%);
+    z-index: 10000;
+    transition: opacity 0.45s ease-out;
+  }
+  #loading-screen.hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+  #loading-logo {
+    width: 160px;
+    height: auto;
+    opacity: 0.9;
+  }
+  #loading-container {
+    width: min(360px, 78vw);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  #loading-progress-bg {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.12);
+    overflow: hidden;
+  }
+  #loading-progress-bar {
+    height: 100%;
+    width: 4%;
+    background: linear-gradient(90deg, #00d9c5 0%, #38bdf8 100%);
+    border-radius: 999px;
+    transition: width 0.15s ease-out;
+  }
+  #loading-status {
+    font-size: 13px;
+    color: rgba(230,236,245,0.92);
+    text-align: center;
+  }
+  #loading-percent {
+    font-size: 12px;
+    color: rgba(230,236,245,0.62);
+    font-variant-numeric: tabular-nums;
+  }
+  #wasm-hud-bar {
+    position: fixed;
+    top: 10px;
+    right: 12px;
+    z-index: 10002;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 10px;
+    background: rgba(18, 21, 27, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(10px);
+    font-size: 12px;
+  }
+  .wasm-pill {
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(0, 217, 197, 0.14);
+    border: 1px solid rgba(0, 217, 197, 0.35);
+    color: #5eead4;
+    font-weight: 600;
+    font-size: 11px;
+  }
+  .wasm-btn {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.06);
+    color: #e6ecf5;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .wasm-btn:hover {
+    background: rgba(255,255,255,0.12);
+    border-color: rgba(0,217,197,0.45);
+  }
+  #wasm-error-banner {
+    display: none;
+    position: fixed;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20001;
+    padding: 8px 14px;
+    border-radius: 8px;
+    background: rgba(127, 29, 29, 0.92);
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    color: #fecaca;
+    font-size: 12px;
+    max-width: 85vw;
+  }
+  #watermark-logo, #version-info { display: none; }
+  #dialog-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 20000;
+    opacity: 0;
+    visibility: hidden;
+  }
+  #dialog-overlay.visible { opacity: 1; visibility: visible; }
+  #dialog-box {
+    min-width: 280px;
+    max-width: 440px;
+    padding: 20px;
+    border-radius: 12px;
+    background: #1b1f27;
+    border: 1px solid rgba(255,255,255,0.12);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  #dialog-title { margin: 0; font-size: 15px; }
+  #dialog-message { margin: 0; font-size: 13px; color: #cbd5e1; line-height: 1.5; }
+  #dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+  .dialog-btn {
+    padding: 6px 14px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.15);
+    background: #00d9c5;
+    color: #091014;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  #dialog-cancel.hidden { display: none; }
+</style>
+</head>
+<body oncontextmenu="return false;">
+<div id="loading-screen">
+  <img id="loading-logo" src="${LOCAL_WASM_CDN_ROUTE_PREFIX}web/src/LogoLarge.png" alt="TapTap Maker" onerror="this.style.display='none'">
+  <div id="loading-container">
+    <div id="loading-progress-bg"><div id="loading-progress-bar"></div></div>
+    <div id="loading-status">正在启动官方 UrhoX WASM 引擎…</div>
+    <div id="loading-percent">0%</div>
+  </div>
+</div>
+<canvas id="canvas"></canvas>
+<div id="wasm-hud-bar">
+  <span class="wasm-pill" id="wasm-mode-pill">UrhoX WASM</span>
+  <button type="button" class="wasm-btn" id="btn-replay" title="重播粒子 (Space)">重播</button>
+  <button type="button" class="wasm-btn" id="btn-orbit" title="切换运动发射测试拖尾 (M)">运动测试</button>
+  <button type="button" class="wasm-btn" id="btn-camera" title="切换 2D 正交 / 3D 透视 (C)">2D / 3D</button>
+  <button type="button" class="wasm-btn" id="btn-reload" title="重新加载当前 WASM 视口">刷新</button>
+</div>
+<div id="wasm-error-banner"></div>
+<img id="watermark-logo" src="${LOCAL_WASM_CDN_ROUTE_PREFIX}web/src/Logo.png" alt="" onerror="this.style.display='none'">
+<div id="dialog-overlay">
+  <div id="dialog-box">
+    <h2 id="dialog-title">提示</h2>
+    <p id="dialog-message"></p>
+    <div id="dialog-buttons">
+      <button id="dialog-confirm" class="dialog-btn">确定</button>
+      <button id="dialog-cancel" class="dialog-btn hidden">取消</button>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var OFFICIAL_PREFIX = ${JSON.stringify(officialBase)};
+  var LOCAL_PREFIX = location.origin + ${JSON.stringify(LOCAL_WASM_CDN_ROUTE_PREFIX)};
+  var EFFECTS = ${effectsJson};
+
+  function rewriteUrl(input) {
+    if (typeof input === 'string' && input.indexOf(OFFICIAL_PREFIX) === 0) {
+      return LOCAL_PREFIX + input.slice(OFFICIAL_PREFIX.length);
+    }
+    return input;
+  }
+
+  // Intercept fetch() calls targeting the official CDN and route them through local disk cache.
+  var origFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    if (typeof input === 'string') {
+      return origFetch(rewriteUrl(input), init);
+    }
+    if (input && typeof input.url === 'string' && input.url.indexOf(OFFICIAL_PREFIX) === 0) {
+      return origFetch(new Request(rewriteUrl(input.url), input), init);
+    }
+    return origFetch(input, init);
+  };
+
+  // Intercept XHR as well in case Emscripten data preload uses XHR.
+  var origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    var args = Array.prototype.slice.call(arguments);
+    if (typeof url === 'string') args[1] = rewriteUrl(url);
+    return origOpen.apply(this, args);
+  };
+
+  // Report runtime errors visibly instead of silent blank screens.
+  function showBanner(msg) {
+    var el = document.getElementById('wasm-error-banner');
+    if (!el) return;
+    el.textContent = String(msg || 'UrhoX WASM 加载异常');
+    el.style.display = 'block';
+  }
+  window.addEventListener('error', function (ev) {
+    if (ev && ev.message) showBanner(ev.message);
+  });
+  window.addEventListener('unhandledrejection', function (ev) {
+    if (ev && ev.reason) showBanner(ev.reason.message || String(ev.reason));
+  });
+
+  var pill = document.getElementById('wasm-mode-pill');
+  var params = new URLSearchParams(location.search);
+  var isSingle = params.get('single_thread') === 'true' || typeof SharedArrayBuffer === 'undefined';
+  if (pill) {
+    pill.textContent = isSingle ? 'UrhoX WASM · 单线程' : 'UrhoX WASM · 多线程';
+  }
+
+  function sendKey(code, key, keyCode) {
+    var canvas = document.getElementById('canvas');
+    var target = canvas || window;
+    target.focus && target.focus();
+    var down = new KeyboardEvent('keydown', { code: code, key: key, keyCode: keyCode, which: keyCode, bubbles: true });
+    var up = new KeyboardEvent('keyup', { code: code, key: key, keyCode: keyCode, which: keyCode, bubbles: true });
+    window.dispatchEvent(down);
+    setTimeout(function () { window.dispatchEvent(up); }, 40);
+  }
+
+  var btnReplay = document.getElementById('btn-replay');
+  var btnOrbit = document.getElementById('btn-orbit');
+  var btnCamera = document.getElementById('btn-camera');
+  var btnReload = document.getElementById('btn-reload');
+  if (btnReplay) btnReplay.onclick = function () { sendKey('Space', ' ', 32); };
+  if (btnOrbit) btnOrbit.onclick = function () { sendKey('KeyM', 'm', 77); };
+  if (btnCamera) btnCamera.onclick = function () { sendKey('KeyC', 'c', 67); };
+  if (btnReload) btnReload.onclick = function () { location.reload(); };
+
+  if (EFFECTS.length > 1) {
+    var bar = document.getElementById('wasm-hud-bar');
+    var nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'wasm-btn';
+    nextBtn.textContent = '切换效果 (' + EFFECTS.length + ')';
+    nextBtn.onclick = function () { sendKey('Tab', 'Tab', 9); };
+    bar && bar.insertBefore(nextBtn, btnReload);
+  }
+})();
+</script>
+<script src="${LOCAL_WASM_CDN_ROUTE_PREFIX}web/src/index.min.js"></script>
+</body>
+</html>`;
+}

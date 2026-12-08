@@ -96,6 +96,8 @@ function readConsolePreferences(filename?: string): ConsolePreferences {
 
 import { SVG_BOARD_RUNTIME_PATH } from '../svgEditor/boardRuntime.js';
 import { SVG_PARTICLE_RUNTIME_PATH } from '../svgEditor/particleContract.js';
+import { handleUrhoXWasmRoute } from '../urhoxWasm/routes.js';
+import { UrhoXWasmSessionManager } from '../urhoxWasm/virtualPackage.js';
 
 export function consoleSessionIdentity(
   origin: string,
@@ -147,6 +149,7 @@ export async function startConsoleServer(options: {
   const documents = new ConsoleDocuments(options.packageRoot || '');
   const canvasAutomation = new CanvasAutomationBridge();
   const uiRender = new UiRenderBridge();
+  const urhoxWasmSessions = new UrhoXWasmSessionManager();
   const remoteProxyManager = options.remoteProxyManager || createMakerRemoteProxyManager();
   let preferences = readConsolePreferences(options.preferencesFile);
   function savePreferences(next: ConsolePreferences) {
@@ -295,6 +298,23 @@ export async function startConsoleServer(options: {
         serve(response, request.method ?? 'GET');
         return;
       }
+      if (
+        url.pathname === '/urhox-wasm/player' ||
+        url.pathname.startsWith('/api/urhox-wasm/')
+      ) {
+        const handled = await handleUrhoXWasmRoute(request, response, url.pathname, url, {
+          origin,
+          sessions: urhoxWasmSessions,
+          resolveProjectRoot: (key) => {
+            try {
+              return options.registry.resolve(key).path;
+            } catch {
+              return undefined;
+            }
+          },
+        });
+        if (handled) return;
+      }
       if (request.method === 'GET' && url.pathname === '/ui-motion/runtime-reference') {
         json(200, bundledRuntimeReference());
         return;
@@ -417,7 +437,16 @@ export async function startConsoleServer(options: {
             "frame-ancestors 'self'",
           ].join('; ')
         );
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        const pageHeaders: Record<string, string> = {
+          'Content-Type': 'text/html; charset=utf-8',
+        };
+        // Enable cross-origin isolation on /svg-editor/ so embedded official UrhoX WASM
+        // preview modals can use multithreaded SharedArrayBuffer directly inside the iframe.
+        if (url.pathname === '/svg-editor/') {
+          pageHeaders['Cross-Origin-Opener-Policy'] = 'same-origin';
+          pageHeaders['Cross-Origin-Embedder-Policy'] = 'credentialless';
+        }
+        response.writeHead(200, pageHeaders);
         response.end(html);
         return;
       }
@@ -992,6 +1021,7 @@ export async function startConsoleServer(options: {
             await options.closePreviews?.();
             previewsClosed = true;
           }
+          urhoxWasmSessions.disposeAll();
         })(),
       ]);
       await Promise.allSettled(readers);

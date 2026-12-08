@@ -1,0 +1,289 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { SvgAssetSpec } from '../svgEditor/controls.js';
+import {
+  LOCAL_WASM_CDN_ROUTE_PREFIX,
+  serveWasmCdnProxy,
+} from './cdnProxy.js';
+import { renderUrhoXWasmPlayerHtml } from './playerPage.js';
+import {
+  UrhoXWasmSessionManager,
+  type CreateWasmSessionInput,
+} from './virtualPackage.js';
+
+export const URHOX_WASM_PLAYER_PATH = '/urhox-wasm/player';
+export const URHOX_WASM_SESSIONS_PREFIX = '/api/urhox-wasm/sessions';
+
+export interface UrhoXWasmRouteContext {
+  origin: string;
+  sessions: UrhoXWasmSessionManager;
+  resolveProjectRoot: (projectKey: string) => string | undefined;
+  readCanvasArtboard?: (options: {
+    projectKey?: string;
+    canvasId: string;
+    nodeId: string;
+  }) => Promise<{ title: string; svg: string; spec?: SvgAssetSpec } | undefined>;
+}
+
+const MAX_SESSION_BODY_BYTES = 4 * 1024 * 1024;
+
+function sendJson(
+  response: ServerResponse,
+  status: number,
+  payload: unknown,
+  extraHeaders?: Record<string, string>
+): void {
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    ...extraHeaders,
+  });
+  response.end(JSON.stringify(payload));
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of request) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_SESSION_BODY_BYTES) {
+      throw new Error('Request payload exceeds 4 MiB limit.');
+    }
+    chunks.push(buf);
+  }
+  const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Request body must be a JSON object.');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+export async function handleUrhoXWasmRoute(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+  url: URL,
+  context: UrhoXWasmRouteContext
+): Promise<boolean> {
+  // 1. Official CDN reverse proxy with local disk caching
+  if (pathname.startsWith(LOCAL_WASM_CDN_ROUTE_PREFIX)) {
+    const rel = pathname.slice(LOCAL_WASM_CDN_ROUTE_PREFIX.length);
+    await serveWasmCdnProxy(request, response, rel);
+    return true;
+  }
+
+  // 2. Hosted UrhoX WASM H5 player page
+  if (pathname === URHOX_WASM_PLAYER_PATH) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { Allow: 'GET, HEAD' }).end();
+      return true;
+    }
+    const sessionId = url.searchParams.get('session') ?? '';
+    const session = sessionId ? context.sessions.get(sessionId) : undefined;
+    const isEmbed = url.searchParams.get('embed') === '1';
+    const html = renderUrhoXWasmPlayerHtml({
+      title: session?.title ?? 'UrhoX WASM 预览',
+      sessionId: session?.id,
+      effects: session?.effects,
+      embed: isEmbed,
+    });
+    const headers: Record<string, string> = {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'credentialless',
+      'Content-Security-Policy': [
+        "default-src 'self' blob: data:",
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:",
+        "worker-src 'self' blob:",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "connect-src 'self' blob: data:",
+        "frame-ancestors 'self'",
+      ].join('; '),
+    };
+    response.writeHead(200, headers);
+    response.end(request.method === 'HEAD' ? undefined : html);
+    return true;
+  }
+
+  // 3. Create dynamic virtual WASM package session
+  if (pathname === URHOX_WASM_SESSIONS_PREFIX && request.method === 'POST') {
+    try {
+      const body = await readJsonBody(request);
+      const mode = String(body.mode ?? 'svg-board');
+      const origin = context.origin.replace(/\/+$/, '');
+      let input: CreateWasmSessionInput;
+
+      if (mode === 'svg-board') {
+        let svg = typeof body.svg === 'string' ? body.svg : '';
+        let spec = body.spec as SvgAssetSpec | undefined;
+        let title = typeof body.title === 'string' ? body.title : 'SVG 粒子预览';
+        if (!svg && typeof body.canvasId === 'string' && typeof body.nodeId === 'string') {
+          const loaded = await context.readCanvasArtboard?.({
+            projectKey: typeof body.projectKey === 'string' ? body.projectKey : undefined,
+            canvasId: body.canvasId,
+            nodeId: body.nodeId,
+          });
+          if (!loaded) {
+            sendJson(response, 404, { ok: false, error: '找不到指定的画板。' });
+            return true;
+          }
+          svg = loaded.svg;
+          spec = loaded.spec;
+          title = loaded.title || title;
+        }
+        if (!svg) {
+          sendJson(response, 400, { ok: false, error: '缺少 SVG 内容或画板标识。' });
+          return true;
+        }
+        input = {
+          mode: 'svg-board',
+          origin,
+          title,
+          svg,
+          spec,
+          defaultEffectId:
+            typeof body.defaultEffectId === 'string' ? body.defaultEffectId : undefined,
+          cameraMode: body.cameraMode === '3d' ? '3d' : '2d',
+          orbitMotion: body.orbitMotion === true,
+        };
+      } else if (mode === 'project-effects') {
+        const projectKey = typeof body.projectKey === 'string' ? body.projectKey : '';
+        const projectRoot = projectKey ? context.resolveProjectRoot(projectKey) : undefined;
+        if (!projectRoot) {
+          sendJson(response, 400, { ok: false, error: '需要已登记的 projectKey。' });
+          return true;
+        }
+        const effectDirs = Array.isArray(body.effectDirs)
+          ? body.effectDirs.filter((x): x is string => typeof x === 'string')
+          : ['assets/Effects'];
+        input = {
+          mode: 'project-effects',
+          origin,
+          projectRoot,
+          title: typeof body.title === 'string' ? body.title : '项目粒子预览',
+          effectDirs,
+          defaultEffectPath:
+            typeof body.defaultEffectPath === 'string' ? body.defaultEffectPath : undefined,
+          cameraMode: body.cameraMode === '3d' ? '3d' : '2d',
+          orbitMotion: body.orbitMotion === true,
+        };
+      } else if (mode === 'project-entry') {
+        const projectKey = typeof body.projectKey === 'string' ? body.projectKey : '';
+        const projectRoot = projectKey ? context.resolveProjectRoot(projectKey) : undefined;
+        if (!projectRoot) {
+          sendJson(response, 400, { ok: false, error: '需要已登记的 projectKey。' });
+          return true;
+        }
+        const entry = typeof body.entry === 'string' ? body.entry : '';
+        if (!entry) {
+          sendJson(response, 400, { ok: false, error: 'project-entry 模式必须提供 entry 入口脚本。' });
+          return true;
+        }
+        const includePaths = Array.isArray(body.includePaths)
+          ? body.includePaths.filter((x): x is string => typeof x === 'string')
+          : undefined;
+        const params =
+          body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+            ? (body.params as Record<string, string | number | boolean>)
+            : undefined;
+        input = {
+          mode: 'project-entry',
+          origin,
+          projectRoot,
+          title: typeof body.title === 'string' ? body.title : '项目演武场预览',
+          entry,
+          includePaths,
+          params,
+        };
+      } else {
+        sendJson(response, 400, { ok: false, error: `不支持的预览模式：${mode}` });
+        return true;
+      }
+
+      const session = await context.sessions.create(input);
+      const gameUrl = `${origin}${URHOX_WASM_SESSIONS_PREFIX}/${session.id}/`;
+      const baseQuery = `session=${encodeURIComponent(session.id)}&game_url=${encodeURIComponent(gameUrl)}&skip_login`;
+      sendJson(response, 200, {
+        ok: true,
+        sessionId: session.id,
+        gameUrl,
+        playerUrl: `${origin}${URHOX_WASM_PLAYER_PATH}?${baseQuery}`,
+        embedPlayerUrl: `${origin}${URHOX_WASM_PLAYER_PATH}?${baseQuery}&embed=1`,
+        effects: session.effects,
+        entry: session.entry,
+      });
+    } catch (error) {
+      sendJson(response, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return true;
+  }
+
+  // 4. Serve dynamic virtual package endpoints: latest.json, project.json, <ver>/engine-*.json, <ver>/manifest-*.json, assets/*
+  if (pathname.startsWith(URHOX_WASM_SESSIONS_PREFIX + '/')) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { Allow: 'GET, HEAD' }).end();
+      return true;
+    }
+    const rest = pathname.slice(URHOX_WASM_SESSIONS_PREFIX.length + 1);
+    const slashIdx = rest.indexOf('/');
+    const sessionId = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+    const subPath = slashIdx >= 0 ? rest.slice(slashIdx + 1) : '';
+    const session = context.sessions.get(sessionId);
+    if (!session) {
+      sendJson(response, 404, { ok: false, error: 'WASM preview session not found.' });
+      return true;
+    }
+
+    const writeBytes = (bytes: Buffer | string, contentType: string, cache = 'no-store') => {
+      const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, 'utf8');
+      response.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': buf.length,
+        'Cache-Control': cache,
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'Access-Control-Allow-Origin': '*',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      response.end(request.method === 'HEAD' ? undefined : buf);
+    };
+
+    if (subPath === 'latest.json') {
+      writeBytes(session.latestJson, 'application/json; charset=utf-8');
+      return true;
+    }
+    if (subPath === 'project.json') {
+      writeBytes(session.projectJson, 'application/json; charset=utf-8');
+      return true;
+    }
+    if (subPath === `${session.version}/engine-${session.engineHash}.json`) {
+      writeBytes(session.engineJson, 'application/json; charset=utf-8');
+      return true;
+    }
+    if (subPath === `${session.version}/manifest-${session.clientHash}.json`) {
+      writeBytes(session.manifestJson, 'application/json; charset=utf-8');
+      return true;
+    }
+    if (subPath.startsWith('assets/')) {
+      const key = subPath.slice('assets/'.length);
+      const asset = session.assetsByKey.get(key);
+      if (!asset || !asset.buffer) {
+        sendJson(response, 404, { ok: false, error: 'Virtual package asset not found.' });
+        return true;
+      }
+      writeBytes(asset.buffer, asset.contentType, 'public, max-age=3600');
+      return true;
+    }
+    sendJson(response, 404, { ok: false, error: 'Unknown virtual package path.' });
+    return true;
+  }
+
+  return false;
+}

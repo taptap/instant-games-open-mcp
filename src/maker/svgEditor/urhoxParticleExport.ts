@@ -361,7 +361,7 @@ function removeDirectory(root: string, relative: string) {
 export async function exportUrhoXParticlePackage(
   svg: string,
   spec: SvgAssetSpec | undefined,
-  options: UrhoXParticleExportOptions & { projectRoot: string }
+  options: UrhoXParticleExportOptions & { projectRoot: string; skipProjectLock?: boolean }
 ): Promise<UrhoXParticleExportResult> {
   const effective = resolveEffectiveParticleSpec(spec?.particle, svg);
   if (!effective) throw new SvgStoreError('画板没有可交付的粒子配置。', 400, 'NO_PARTICLE_SPEC');
@@ -450,10 +450,12 @@ export async function exportUrhoXParticlePackage(
   });
 
   const buildTexture = textureSource(svg);
-  const release = await claimRecoveryMutex(
-    path.join(root, '.maker', 'svg-sprite-export.lock'),
-    () => new SvgStoreError('该项目正在交付画板资源。', 409, 'ARTBOARD_BUSY')
-  );
+  const release = options.skipProjectLock
+    ? async () => {}
+    : await claimRecoveryMutex(
+        path.join(root, '.maker', 'svg-sprite-export.lock'),
+        () => new SvgStoreError('该项目正在交付画板资源。', 409, 'ARTBOARD_BUSY')
+      );
   let stage: string | undefined;
   let shaderStage: string | undefined;
   try {

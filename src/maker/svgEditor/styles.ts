@@ -10584,6 +10584,68 @@ export const svgCanvasStyles = String.raw`
     color: #fbbf24;
     font: 400 11px/1.4 var(--font-ui);
   }
+  .wasm-preview-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(8, 10, 14, 0.78);
+    backdrop-filter: blur(8px);
+  }
+  .wasm-preview-modal {
+    width: min(1120px, 94vw);
+    height: min(740px, 88vh);
+    display: flex;
+    flex-direction: column;
+    border-radius: 14px;
+    overflow: hidden;
+    background: #131519;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 24px 72px rgba(0, 0, 0, 0.65);
+  }
+  .wasm-preview-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: #181c22;
+  }
+  .wasm-preview-title {
+    font: 600 13px/1.3 var(--font-ui);
+    color: var(--ink-emphasis);
+  }
+  .wasm-preview-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .wasm-preview-body {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #101216;
+  }
+  .wasm-preview-loading {
+    padding: 16px 20px;
+    font: 500 13px/1.5 var(--font-ui);
+    color: var(--ink-secondary);
+    text-align: center;
+  }
+  .wasm-preview-iframe {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    display: block;
+    background: #101216;
+  }
 
   @media (max-width: 600px) {
     .canvas-id-copy { bottom: 12px; left: 12px; }
