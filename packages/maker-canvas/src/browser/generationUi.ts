@@ -1637,7 +1637,12 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       [node.id, targetId, ...sourceNodes.map((source) => source.id)]
         .map((id) => {
           const item = doc.nodes.find((candidate) => candidate.id === id);
-          return item ? canvasComposerKey(doc, item, [savedPrompt(item)]) : null;
+          if (!item) return null;
+          // The preview decoder can populate a thumbnail while the material is loading.
+          const imageInfo = item.imageInfo
+            ? { ...item.imageInfo, thumbhash: undefined }
+            : undefined;
+          return canvasComposerKey(doc, { ...item, imageInfo }, [savedPrompt(item)]);
         })
         .join('|');
     let expectedInputs = inputKey(documentState);

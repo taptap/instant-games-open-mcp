@@ -862,6 +862,25 @@ test.each([false, true])(
   }
 );
 
+test('a preview thumbnail can finish decoding while reference versions load', async () => {
+  const { document, options } = fixture();
+  const slot = document.nodes[0];
+  slot.generation = { prompt: '小猫', operation: 'variant' };
+  slot.imageInfo = { width: 300, height: 200 };
+  options.store.generateImage.mockResolvedValue({ status: 'failed', error: 'fixture failure' });
+  const mediaVersions = jest.fn(async () => {
+    slot.imageInfo.thumbhash = 'preview';
+    return { [slot.assetPath]: 'content-v2' };
+  });
+
+  await createCanvasGenerationUi({
+    ...options,
+    store: { ...options.store, mediaVersions },
+  }).runTemplateImage(slot.id);
+
+  expect(options.store.generateImage).toHaveBeenCalledTimes(1);
+});
+
 test('restore leaves a host-owned completed image result for explicit refresh', async () => {
   const { document, attempt, options } = fixture();
   delete document.templateFlow;
