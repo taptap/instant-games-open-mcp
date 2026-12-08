@@ -99,6 +99,61 @@ jobs:
       - name: Run tests
         run: npm test
 
+  maker-canvas-web-basics:
+    name: Maker Canvas Web Basics
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_VERSION: '1.64.1'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared packages
+        run: npm run maker:shared:build
+
+      - name: Configure browser test paths
+        run: |
+          {
+            echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/maker-playwright-browsers"
+            echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/maker-playwright/node_modules/playwright/index.mjs"
+            echo "CANVAS_SCREENSHOT_DIR=$RUNNER_TEMP/maker-canvas-web-basics/screenshots"
+          } >> "$GITHUB_ENV"
+
+      - name: Install pinned Playwright
+        run: npm install --prefix "$RUNNER_TEMP/maker-playwright" --no-save "playwright@$PLAYWRIGHT_VERSION"
+
+      - name: Cache Chromium
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: maker-canvas-chromium-${{ runner.os }}-${{ runner.arch }}-ubuntu-latest-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install Chromium and system dependencies
+        run: node "$RUNNER_TEMP/maker-playwright/node_modules/playwright/cli.js" install --with-deps chromium
+
+      - name: Run Maker Canvas Web Basics
+        run: |
+          set -o pipefail
+          mkdir -p "$CANVAS_SCREENSHOT_DIR"
+          node scripts/tests/test-maker-canvas-web-basics.mjs 2>&1 | tee "$RUNNER_TEMP/maker-canvas-web-basics/test.log"
+
+      - name: Upload browser test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maker-canvas-web-basics-diagnostics
+          path: ${{ runner.temp }}/maker-canvas-web-basics/
+          if-no-files-found: ignore
+
   # Commit 消息检查
   commitlint:
     name: Check Commit Messages
