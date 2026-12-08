@@ -302,7 +302,11 @@ export async function startConsoleServer(options: {
         url.pathname === '/urhox-wasm/player' ||
         url.pathname.startsWith('/api/urhox-wasm/')
       ) {
-        const handled = await handleUrhoXWasmRoute(request, response, url.pathname, url, {
+        const mutatesSession = request.method === 'POST' || request.method === 'DELETE';
+        if (mutatesSession && request.headers.origin !== origin) {
+          throw new ConsoleError('Same-origin writes are required.', 403);
+        }
+        const pending = handleUrhoXWasmRoute(request, response, url.pathname, url, {
           origin,
           sessions: urhoxWasmSessions,
           resolveProjectRoot: (key) => {
@@ -313,6 +317,7 @@ export async function startConsoleServer(options: {
             }
           },
         });
+        const handled = await (mutatesSession ? trackCanvasOperation(pending) : pending);
         if (handled) return;
       }
       if (request.method === 'GET' && url.pathname === '/ui-motion/runtime-reference') {
@@ -754,7 +759,7 @@ export async function startConsoleServer(options: {
         ['architecture', 'project-check'].includes(suffix ?? '')
       ) {
         if (url.search) throw new ConsoleError('项目检查仅支持当前项目，不接受自定义路径参数。');
-        const saved = await read(() => readProjectCheck(options.registry.resolve(key).path));
+        const saved = await read(async () => readProjectCheck(options.registry.resolve(key).path));
         json(
           200,
           suffix === 'architecture' ? (saved ? architectureView(saved) : null) : { result: saved }

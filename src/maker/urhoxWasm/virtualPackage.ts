@@ -69,8 +69,10 @@ export interface CreateProjectEntryWasmSessionInput {
   projectRoot: string;
   title?: string;
   entry: string;
+  includeDirs?: string[];
   includePaths?: string[];
   params?: Record<string, string | number | boolean>;
+  extraFiles?: Array<{ fsPath: string; content: string }>;
 }
 
 export type CreateWasmSessionInput =
@@ -79,8 +81,9 @@ export type CreateWasmSessionInput =
   | CreateProjectEntryWasmSessionInput;
 
 const MAX_SESSIONS = 12;
-const MAX_VIRTUAL_FILES = 2000;
-const MAX_VIRTUAL_BYTES = 128 * 1024 * 1024;
+const MAX_VIRTUAL_FILES = 1500;
+const MAX_VIRTUAL_BYTES = 64 * 1024 * 1024;
+const MAX_EXTRA_BYTES = 2 * 1024 * 1024;
 const ALLOWED_ASSET_EXTS = new Set([
   '.lua',
   '.effect',
@@ -98,8 +101,26 @@ const ALLOWED_ASSET_EXTS = new Set([
   '.mdl',
   '.ani',
   '.ttf',
+  '.otf',
+  '.fnt',
   '.ogg',
   '.wav',
+  '.mp3',
+  '.svg',
+  '.txt',
+]);
+const TEXT_ASSET_EXTS = new Set([
+  '.lua',
+  '.json',
+  '.svg',
+  '.xml',
+  '.effect',
+  '.material',
+  '.shader',
+  '.glsl',
+  '.sc',
+  '.fnt',
+  '.txt',
 ]);
 
 // Standard IEEE 802.3 CRC32 fallback for Node versions without zlib.crc32.
@@ -154,9 +175,45 @@ function normalizeRelFsPath(rel: string): string {
   return rel.replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
-function isSafeSubpath(root: string, candidate: string): boolean {
-  const resolved = path.resolve(root, candidate);
-  return resolved === root || resolved.startsWith(root + path.sep);
+function safeRelativePath(raw: string): string {
+  const clean = raw.replace(/\\/g, '/');
+  if (
+    clean.length > 1024 ||
+    /[<>:"|?*\x00-\x1f\x7f]/.test(clean) ||
+    clean
+      .split('/')
+      .some(
+        (part) =>
+          !part ||
+          part.startsWith('.') ||
+          /[ .]$/.test(part) ||
+          /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part)
+      )
+  )
+    throw new Error('无效的虚拟资源相对路径。');
+  return clean;
+}
+
+/** Check each component so an intermediate directory cannot redirect a package read. */
+function projectResource(
+  root: string,
+  relative: string
+): { file: string; stat: fs.Stats } | undefined {
+  let current = root;
+  let stat: fs.Stats | undefined;
+  const parts = relative.split('/');
+  for (const [index, part] of parts.entries()) {
+    current = path.join(current, part);
+    stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) return undefined;
+    if (
+      (index < parts.length - 1 ? !stat.isDirectory() : !stat.isDirectory() && !stat.isFile()) ||
+      path.relative(current, fs.realpathSync(current))
+    ) {
+      throw new Error('虚拟资源路径必须位于项目的普通目录内。');
+    }
+  }
+  return stat && { file: current, stat };
 }
 
 function collectProjectFiles(
@@ -166,58 +223,63 @@ function collectProjectFiles(
 ): void {
   const seen = new Set<string>();
   let totalBytes = 0;
-  const walk = (absDir: string, prefixDir: 'assets' | 'scripts', baseDir: string, depth: number) => {
-    if (depth > 16 || out.length >= MAX_VIRTUAL_FILES) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(absDir, { withFileTypes: true });
-    } catch {
-      return;
+  const add = (filePath: string, base: string, bytes: number) => {
+    if (!ALLOWED_ASSET_EXTS.has(path.extname(filePath).toLowerCase())) return;
+    const fsPath = safeRelativePath(path.relative(base, filePath));
+    if (seen.has(fsPath)) return;
+    totalBytes += bytes;
+    if (out.length >= MAX_VIRTUAL_FILES || totalBytes > MAX_VIRTUAL_BYTES) {
+      throw new Error('虚拟资源包超过 1500 个文件或 64 MiB。请缩小包含范围。');
     }
-    for (const entry of entries) {
+    seen.add(fsPath);
+    out.push({ fsPath, filePath });
+  };
+  const walk = (absDir: string, baseDir: string, depth: number) => {
+    if (depth > 24) throw new Error('虚拟资源目录嵌套过深。');
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
       if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
       const full = path.join(absDir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full, prefixDir, baseDir, depth + 1);
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      if (entry.name.endsWith('.meta')) continue;
-      const ext = path.extname(entry.name).toLowerCase();
-      if (!ALLOWED_ASSET_EXTS.has(ext)) continue;
-      const st = fs.statSync(full);
-      totalBytes += st.size;
-      if (totalBytes > MAX_VIRTUAL_BYTES || out.length >= MAX_VIRTUAL_FILES) return;
-      const fsPath = normalizeRelFsPath(path.relative(baseDir, full));
-      if (!fsPath || seen.has(fsPath)) continue;
-      seen.add(fsPath);
-      out.push({ fsPath, filePath: full });
+      const resource = projectResource(
+        projectRoot,
+        safeRelativePath(path.relative(projectRoot, full))
+      );
+      if (resource?.stat.isDirectory()) walk(full, baseDir, depth + 1);
+      else if (resource?.stat.isFile()) add(full, baseDir, resource.stat.size);
     }
   };
 
   for (const rawRel of relPaths) {
-    const clean = normalizeRelFsPath(rawRel);
-    if (!clean || clean.includes('..')) continue;
-    const abs = path.resolve(projectRoot, clean);
-    if (!isSafeSubpath(projectRoot, clean) || !fs.existsSync(abs)) continue;
-    const st = fs.lstatSync(abs);
-    if (st.isSymbolicLink()) continue;
-    const top = clean.split('/')[0];
-    const prefixDir: 'assets' | 'scripts' = top === 'scripts' ? 'scripts' : 'assets';
-    const baseDir = path.join(projectRoot, prefixDir);
-    if (!fs.existsSync(baseDir)) continue;
-    if (st.isDirectory()) {
-      walk(abs, prefixDir, baseDir, 0);
-    } else if (st.isFile()) {
-      const ext = path.extname(abs).toLowerCase();
-      if (!ALLOWED_ASSET_EXTS.has(ext)) continue;
-      const fsPath = normalizeRelFsPath(path.relative(baseDir, abs));
-      if (fsPath && !fsPath.startsWith('..') && !seen.has(fsPath)) {
-        seen.add(fsPath);
-        out.push({ fsPath, filePath: abs });
-      }
-    }
+    const clean = safeRelativePath(rawRel);
+    const prefix = clean.split('/')[0];
+    if (prefix !== 'assets' && prefix !== 'scripts')
+      throw new Error('仅可包含 assets/ 或 scripts/ 内的资源。');
+    const resource = projectResource(projectRoot, clean);
+    if (!resource) continue;
+    const base = path.join(projectRoot, prefix);
+    if (resource.stat.isDirectory()) walk(resource.file, base, 0);
+    else if (clean !== prefix) add(resource.file, base, resource.stat.size);
   }
+}
+
+function readExtraFiles(input: unknown): Map<string, Buffer> {
+  const extras = new Map<string, Buffer>();
+  if (input === undefined) return extras;
+  if (!Array.isArray(input) || input.length > 16)
+    throw new Error('extraFiles 最多包含 16 个文件。');
+  let bytes = 0;
+  for (const item of input) {
+    if (!item || typeof item.fsPath !== 'string' || typeof item.content !== 'string') {
+      throw new Error('extraFiles 需要 fsPath 和文本 content。');
+    }
+    const fsPath = safeRelativePath(item.fsPath);
+    if (!TEXT_ASSET_EXTS.has(path.extname(fsPath).toLowerCase()) || extras.has(fsPath)) {
+      throw new Error('extraFiles 必须使用唯一的文本资源路径。');
+    }
+    bytes += Buffer.byteLength(item.content);
+    if (bytes > MAX_EXTRA_BYTES) throw new Error('extraFiles 的文本总量不能超过 2 MiB。');
+    extras.set(fsPath, Buffer.from(item.content));
+  }
+  return extras;
 }
 
 function buildLuaParamsPrelude(params: Record<string, string | number | boolean>): string {
@@ -267,21 +329,28 @@ export class UrhoXWasmSessionManager {
   }
 
   async create(input: CreateWasmSessionInput): Promise<VirtualWasmSession> {
-    this.evictIfNeeded();
     const id = randomUUID().replace(/-/g, '').slice(0, 16);
     const version = '1.0.0';
     const engineResEntries: EngineResManifestEntry[] = await getBaselineEngineResEntries();
 
     const fileEntries: VirtualPackageFileEntry[] = [];
-    const assetsByKey = new Map<string, { buffer?: Buffer; filePath?: string; contentType: string }>();
+    const assetsByKey = new Map<
+      string,
+      { buffer?: Buffer; filePath?: string; contentType: string }
+    >();
     let tempDir: string | undefined;
     let entryLuaPath = 'MakerParticleStage.lua';
     let effects: Array<{ id: string; label: string; path: string }> = [];
     let title = input.title || 'UrhoX WASM 预览';
     let cameraMode: '2d' | '3d' = '2d';
     let orbitMotion = false;
+    let virtualBytes = 0;
 
     const addBufferFile = (fsPath: string, buffer: Buffer, uuid?: string) => {
+      virtualBytes += buffer.length;
+      if (fileEntries.length >= MAX_VIRTUAL_FILES || virtualBytes > MAX_VIRTUAL_BYTES) {
+        throw new Error('虚拟资源包超过 1500 个文件或 64 MiB。请缩小包含范围。');
+      }
       const cleanPath = normalizeRelFsPath(fsPath);
       const ext = path.extname(cleanPath);
       const hash = computeCrc32Hex(buffer);
@@ -327,8 +396,7 @@ export class UrhoXWasmSessionManager {
       }
       effects = exported.effects.map((e) => ({
         id: e.id,
-        label:
-          input.spec?.particle?.effects.find((item) => item.id === e.id)?.label ?? e.id,
+        label: input.spec?.particle?.effects.find((item) => item.id === e.id)?.label ?? e.id,
         path: normalizeRelFsPath(e.path.replace(/^assets\//, '')),
       }));
       const stageLua = buildParticleStageLua({
@@ -373,28 +441,33 @@ export class UrhoXWasmSessionManager {
       addBufferFile(entryLuaPath, Buffer.from(stageLua, 'utf8'));
     } else {
       const root = fs.realpathSync(input.projectRoot);
-      const cleanEntry = normalizeRelFsPath(input.entry.replace(/^scripts\//, ''));
-      const absEntry = path.resolve(root, 'scripts', cleanEntry);
-      if (!isSafeSubpath(path.join(root, 'scripts'), cleanEntry) || !fs.existsSync(absEntry)) {
+      const cleanEntry = safeRelativePath(input.entry).replace(/^scripts\//, '');
+      const entryResource = projectResource(root, 'scripts/' + cleanEntry);
+      if (!entryResource?.stat.isFile() || path.extname(cleanEntry).toLowerCase() !== '.lua') {
         throw new Error(`找不到入口脚本：scripts/${cleanEntry}`);
       }
       entryLuaPath = cleanEntry;
-      const includePaths = input.includePaths?.length
-        ? input.includePaths
-        : ['scripts', 'assets/Shaders', 'assets/Effects'];
+      const extras = readExtraFiles(input.extraFiles);
+      const includePaths = input.includeDirs ?? input.includePaths ?? ['scripts', 'assets'];
       const collected: Array<{ fsPath: string; filePath: string }> = [];
       collectProjectFiles(root, includePaths, collected);
-      const entryFound = collected.some((item) => item.fsPath === cleanEntry);
-      if (!entryFound) collected.unshift({ fsPath: cleanEntry, filePath: absEntry });
+      const entryIndex = collected.findIndex((item) => item.fsPath === cleanEntry);
+      if (entryIndex < 0) collected.unshift({ fsPath: cleanEntry, filePath: entryResource.file });
+      else collected[entryIndex].filePath = entryResource.file;
       for (const item of collected) {
+        const draft = extras.get(item.fsPath);
+        extras.delete(item.fsPath);
         if (item.fsPath === cleanEntry && input.params && Object.keys(input.params).length > 0) {
-          const orig = fs.readFileSync(item.filePath, 'utf8');
+          const orig = draft?.toString('utf8') ?? fs.readFileSync(item.filePath, 'utf8');
           const injected = Buffer.from(buildLuaParamsPrelude(input.params) + orig, 'utf8');
           addBufferFile(item.fsPath, injected, tryReadMetaUuid(item.filePath));
+        } else if (draft) {
+          addBufferFile(item.fsPath, draft, tryReadMetaUuid(item.filePath));
         } else {
           addDiskFile(item.fsPath, item.filePath);
         }
       }
+      for (const [fsPath, buffer] of extras) addBufferFile(fsPath, buffer);
     }
 
     const origin = input.origin.replace(/\/+$/, '');
@@ -456,6 +529,7 @@ export class UrhoXWasmSessionManager {
       assetsByKey,
       tempDir,
     };
+    this.evictIfNeeded();
     this.sessions.set(id, session);
     return session;
   }

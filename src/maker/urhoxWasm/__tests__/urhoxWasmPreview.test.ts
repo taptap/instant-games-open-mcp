@@ -2,9 +2,30 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import vm from 'node:vm';
+import { ConsoleProjects } from '../../console/projects.js';
+import { startConsoleServer } from '../../console/server.js';
+import { SvgCanvasFiles } from '../../svgEditor/files.js';
 import { sanitizeCdnRelPath } from '../cdnProxy.js';
 import { computeCrc32Hex, UrhoXWasmSessionManager } from '../virtualPackage.js';
-import { handleUrhoXWasmRoute, URHOX_WASM_PLAYER_PATH, URHOX_WASM_SESSIONS_PREFIX } from '../routes.js';
+import {
+  handleUrhoXWasmRoute,
+  URHOX_WASM_PLAYER_PATH,
+  URHOX_WASM_SESSIONS_PREFIX,
+} from '../routes.js';
+
+jest.mock('../cdnProxy.js', () => ({
+  ...jest.requireActual('../cdnProxy.js'),
+  getBaselineEngineResEntries: async () => [],
+}));
+
+function jsonPost(origin: string, url: string, body: unknown) {
+  return fetch(origin + url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify(body),
+  });
+}
 
 describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
   test('sanitizes CDN relative paths and blocks traversal', () => {
@@ -20,7 +41,7 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
   });
 
   test('builds a dynamic virtual manifest from project effects and serves all UrhoX boot endpoints', async () => {
-    const tmpProject = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-wasm-proj-'));
+    const tmpProject = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-wasm-proj-')));
     const sessions = new UrhoXWasmSessionManager();
     const server = http.createServer(async (req, res) => {
       const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -79,7 +100,9 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
         effects: Array<{ id: string; path: string }>;
       };
       expect(created.ok).toBe(true);
-      expect(created.effects).toEqual([{ id: 'Spark', label: 'Spark', path: 'Effects/Demo/Spark.effect' }]);
+      expect(created.effects).toEqual([
+        { id: 'Spark', label: 'Spark', path: 'Effects/Demo/Spark.effect' },
+      ]);
 
       // Verify latest.json -> engine-*.json -> manifest-*.json -> asset bytes
       const latest = (await (await fetch(created.gameUrl + 'latest.json')).json()) as {
@@ -121,11 +144,238 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
       expect(embedPlayer.status).toBe(200);
       expect(embedPlayer.headers.get('cross-origin-opener-policy')).toBe('same-origin');
       expect(embedPlayer.headers.get('cross-origin-embedder-policy')).toBe('credentialless');
-      expect(embedPlayer.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
+      expect(embedPlayer.headers.get('content-security-policy')).toContain(
+        "frame-ancestors 'self'"
+      );
+
+      fs.mkdirSync(path.join(tmpProject, 'scripts/ui'), { recursive: true });
+      fs.writeFileSync(path.join(tmpProject, 'scripts/ui/main.lua'), 'return 1');
+      fs.mkdirSync(path.join(tmpProject, 'assets/Config'), { recursive: true });
+      fs.writeFileSync(path.join(tmpProject, 'assets/Config/view.json'), '{"value":1}');
+      fs.writeFileSync(path.join(tmpProject, 'assets/Config/view.svg'), '<svg/>');
+      const request = {
+        mode: 'project-entry',
+        projectKey: 'proj1',
+        entry: 'scripts/ui/main.lua',
+        minimalChrome: true,
+        extraFiles: [
+          { fsPath: 'Config/view.json', content: '{"value":2}' },
+          { fsPath: 'Config/new.txt', content: 'draft' },
+        ],
+      };
+      const entryResponse = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, request);
+      expect(entryResponse.status).toBe(200);
+      const entry = (await entryResponse.json()) as typeof created & { entry: string };
+      expect(entry.entry).toBe('ui/main.lua');
+      expect(new URL(entry.embedPlayerUrl).searchParams.get('chrome')).toBe('0');
+      expect(new URL(entry.playerUrl).searchParams.has('chrome')).toBe(false);
+      const session = sessions.get(entry.sessionId)!;
+      const manifestFiles = JSON.parse(session.manifestJson).files as typeof manifest.files;
+      expect(manifestFiles.map(({ fs_path }) => fs_path)).toEqual(
+        expect.arrayContaining([
+          'ui/main.lua',
+          'Config/view.json',
+          'Config/view.svg',
+          'Config/new.txt',
+        ])
+      );
+      expect(manifestFiles.filter(({ fs_path }) => fs_path === 'Config/view.json')).toHaveLength(1);
+      const draft = manifestFiles.find(({ fs_path }) => fs_path === 'Config/view.json')!;
+      expect(
+        await (
+          await fetch(entry.gameUrl + 'assets/' + draft.uuid + '-' + draft.hash + draft.ext)
+        ).text()
+      ).toBe('{"value":2}');
+      expect(fs.readFileSync(path.join(tmpProject, 'assets/Config/view.json'), 'utf8')).toBe(
+        '{"value":1}'
+      );
+
+      const subset = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
+        ...request,
+        entry: 'ui/main.lua',
+        includeDirs: ['assets/Config'],
+        extraFiles: [],
+      });
+      expect(subset.status).toBe(200);
+      const subsetEntry = (await subset.json()) as typeof entry;
+      expect(
+        JSON.parse(sessions.get(subsetEntry.sessionId)!.manifestJson)
+          .files.map((file: { fs_path: string }) => file.fs_path)
+          .sort()
+      ).toEqual(['Config/view.json', 'Config/view.svg', 'ui/main.lua']);
+      expect(
+        (
+          await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
+            ...request,
+            extraFiles: [{ fsPath: '../bad.json', content: '{}' }],
+          })
+        ).status
+      ).toBe(400);
+      fs.symlinkSync(
+        path.join(tmpProject, 'assets/Config'),
+        path.join(tmpProject, 'scripts/linked'),
+        'junction'
+      );
+      expect(
+        (
+          await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
+            ...request,
+            includeDirs: ['scripts/linked/view.json'],
+          })
+        ).status
+      ).toBe(400);
+
+      const html = await (await fetch(entry.embedPlayerUrl)).text();
+      const hud = { hidden: false };
+      const loading = { hidden: false, classList: { contains: () => false } };
+      const listeners = new Map<string, (ev: unknown) => void>();
+      const messages = jest.fn();
+      const parent = { postMessage: messages };
+      const consoleApi = { log: jest.fn() };
+      const writeFile = jest.fn();
+      const tick = jest.fn();
+      const window = {
+        parent,
+        fetch: jest.fn(),
+        Module: { FS: undefined as { writeFile: typeof writeFile } | undefined },
+        addEventListener: (type: string, listener: (ev: unknown) => void) =>
+          listeners.set(type, listener),
+      };
+      vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], {
+        window,
+        location: new URL(entry.embedPlayerUrl),
+        URLSearchParams,
+        console: consoleApi,
+        document: {
+          getElementById: (id: string) =>
+            id === 'wasm-hud' ? hud : id === 'loading-screen' ? loading : null,
+        },
+        XMLHttpRequest: class {},
+        MutationObserver: class {
+          observe() {}
+          disconnect() {}
+        },
+        setInterval: (cb: () => void) => tick.mockImplementation(cb),
+        clearInterval: jest.fn(),
+      });
+      expect(hud.hidden).toBe(true);
+      const command = (payload: unknown) => ({
+        protocol: 'maker-wasm-player-v1',
+        type: 'maker-wasm-command',
+        payload,
+      });
+      listeners.get('message')!({ origin, source: parent, data: command('first') });
+      listeners.get('message')!({ origin, source: parent, data: command('latest') });
+      window.Module.FS = { writeFile };
+      loading.hidden = true;
+      tick();
+      tick();
+      expect(writeFile.mock.calls).toEqual([
+        ['/maker_bridge_in.json', '{"seq":2,"payload":"latest"}\n'],
+        ['/Data/maker_bridge_in.json', '{"seq":2,"payload":"latest"}\n'],
+        ['/Res/maker_bridge_in.json', '{"seq":2,"payload":"latest"}\n'],
+        ['/tmp/maker_bridge_in.json', '{"seq":2,"payload":"latest"}\n'],
+      ]);
+      expect(messages).toHaveBeenCalledTimes(1);
+      expect(messages).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'maker-wasm-ready', sessionId: entry.sessionId }),
+        origin
+      );
+      listeners.get('message')!({ origin, source: {}, data: command('ignored') });
+      listeners.get('message')!({ origin, source: parent, data: command('ready') });
+      expect(writeFile).toHaveBeenCalledWith(
+        '/Data/maker_bridge_in.json',
+        '{"seq":3,"payload":"ready"}\n'
+      );
+      consoleApi.log('line\n__MAKER_WASM_EVENT__:{"state":"ready"}\n__MAKER_WASM_EVENT__:invalid');
+      expect(messages).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'maker-wasm-event', event: { state: 'ready' } }),
+        origin
+      );
+
+      expect(
+        (
+          await fetch(origin + URHOX_WASM_SESSIONS_PREFIX + '/' + entry.sessionId, {
+            method: 'DELETE',
+          })
+        ).status
+      ).toBe(204);
+      expect((await fetch(entry.gameUrl + 'latest.json')).status).toBe(404);
     } finally {
       sessions.disposeAll();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpProject, { recursive: true, force: true });
+    }
+  });
+
+  test('writes project resources through the console and rejects invalid paths and unbound canvases', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-stage-sync-')));
+    const previousHome = process.env.TAPTAP_MAKER_HOME;
+    process.env.TAPTAP_MAKER_HOME = path.join(root, 'home');
+    let consoleServer: Awaited<ReturnType<typeof startConsoleServer>> | undefined;
+    try {
+      const projectRoot = path.join(root, 'project');
+      fs.mkdirSync(path.join(projectRoot, '.maker-mcp'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, '.maker-mcp/config.json'),
+        '{"project_id":"fixture"}'
+      );
+      const registry = new ConsoleProjects(path.join(root, 'registry.json'));
+      const project = registry.add(projectRoot);
+      const store = new SvgCanvasFiles({ mode: 'project', projectRoot });
+      const canvas = await store.create('Preview');
+      consoleServer = await startConsoleServer({
+        registry,
+        html: '',
+        version: 'test',
+        execute: async () => ({ ok: true }),
+      });
+      const { origin } = consoleServer;
+      const suffix = '/svg-editor/canvases/' + canvas.id + '/plugin-sync';
+      const route = '/api/projects/' + project.key + suffix;
+      const pathName = 'assets/Config/view.json';
+      const resource = (path: string, content = '{"value":"测试"}') => ({ path, content });
+      const valid = resource(pathName);
+      const write = (files: (typeof valid)[]) => jsonPost(origin, route, { files });
+      const first = await write([valid]);
+      expect(first.status).toBe(200);
+      expect(await first.json()).toEqual({
+        ok: true,
+        written: [{ path: pathName, bytes: Buffer.byteLength(valid.content) }],
+      });
+      const disk = path.join(projectRoot, pathName);
+      expect(fs.readFileSync(disk, 'utf8')).toBe(valid.content);
+      expect((await write([resource(pathName, '{}')])).status).toBe(200);
+      expect(fs.readFileSync(disk, 'utf8')).toBe('{}');
+      fs.mkdirSync(path.join(root, 'outside'));
+      fs.symlinkSync(path.join(root, 'outside'), path.join(projectRoot, 'assets/link'), 'junction');
+      for (const invalid of [
+        'assets/../bad.json',
+        'Config/bad.json',
+        'assets/bad.exe',
+        'assets/link/bad.json',
+      ]) {
+        const result = await write([resource(pathName, 'changed'), resource(invalid)]);
+        expect(result.status).toBe(400);
+        expect(await result.json()).toMatchObject({ code: 'UNSAFE_PATH' });
+        expect(fs.readFileSync(disk, 'utf8')).toBe('{}');
+      }
+      expect(fs.readdirSync(path.dirname(disk))).toEqual(['view.json']);
+      expect(fs.readdirSync(path.join(root, 'outside'))).toEqual([]);
+      const standalone = await jsonPost(origin, '/api' + suffix, { files: [valid] });
+      expect(standalone.status).toBe(400);
+      expect(await standalone.json()).toMatchObject({ code: 'NO_PROJECT' });
+      const opaque = await fetch(origin + route, {
+        method: 'POST',
+        headers: { Origin: 'null', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files: [valid] }),
+      });
+      expect(opaque.status).toBe(403);
+    } finally {
+      await consoleServer?.close();
+      if (previousHome === undefined) delete process.env.TAPTAP_MAKER_HOME;
+      else process.env.TAPTAP_MAKER_HOME = previousHome;
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

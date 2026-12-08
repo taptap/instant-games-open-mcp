@@ -1,14 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SvgAssetSpec } from '../svgEditor/controls.js';
-import {
-  LOCAL_WASM_CDN_ROUTE_PREFIX,
-  serveWasmCdnProxy,
-} from './cdnProxy.js';
+import { LOCAL_WASM_CDN_ROUTE_PREFIX, serveWasmCdnProxy } from './cdnProxy.js';
 import { renderUrhoXWasmPlayerHtml } from './playerPage.js';
-import {
-  UrhoXWasmSessionManager,
-  type CreateWasmSessionInput,
-} from './virtualPackage.js';
+import { UrhoXWasmSessionManager, type CreateWasmSessionInput } from './virtualPackage.js';
 
 export const URHOX_WASM_PLAYER_PATH = '/urhox-wasm/player';
 export const URHOX_WASM_SESSIONS_PREFIX = '/api/urhox-wasm/sessions';
@@ -24,7 +18,19 @@ export interface UrhoXWasmRouteContext {
   }) => Promise<{ title: string; svg: string; spec?: SvgAssetSpec } | undefined>;
 }
 
-const MAX_SESSION_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_SESSION_BODY_BYTES = 16 * 1024 * 1024;
+
+function pathList(input: unknown): string[] | undefined {
+  if (input === undefined) return undefined;
+  if (
+    !Array.isArray(input) ||
+    input.length > 256 ||
+    input.some((item) => typeof item !== 'string')
+  ) {
+    throw new Error('资源范围必须是相对路径数组。');
+  }
+  return input;
+}
 
 function sendJson(
   response: ServerResponse,
@@ -42,13 +48,16 @@ function sendJson(
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
+    throw new Error('请求体必须为 application/json。');
+  }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of request) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > MAX_SESSION_BODY_BYTES) {
-      throw new Error('Request payload exceeds 4 MiB limit.');
+      throw new Error('Request payload exceeds 16 MiB limit.');
     }
     chunks.push(buf);
   }
@@ -158,9 +167,7 @@ export async function handleUrhoXWasmRoute(
           sendJson(response, 400, { ok: false, error: '需要已登记的 projectKey。' });
           return true;
         }
-        const effectDirs = Array.isArray(body.effectDirs)
-          ? body.effectDirs.filter((x): x is string => typeof x === 'string')
-          : ['assets/Effects'];
+        const effectDirs = pathList(body.effectDirs) ?? ['assets/Effects'];
         input = {
           mode: 'project-effects',
           origin,
@@ -181,24 +188,40 @@ export async function handleUrhoXWasmRoute(
         }
         const entry = typeof body.entry === 'string' ? body.entry : '';
         if (!entry) {
-          sendJson(response, 400, { ok: false, error: 'project-entry 模式必须提供 entry 入口脚本。' });
+          sendJson(response, 400, {
+            ok: false,
+            error: 'project-entry 模式必须提供 entry 入口脚本。',
+          });
           return true;
         }
-        const includePaths = Array.isArray(body.includePaths)
-          ? body.includePaths.filter((x): x is string => typeof x === 'string')
-          : undefined;
+        const includeDirs = pathList(body.includeDirs);
+        const includePaths = pathList(body.includePaths);
         const params =
           body.params && typeof body.params === 'object' && !Array.isArray(body.params)
             ? (body.params as Record<string, string | number | boolean>)
             : undefined;
+        if (
+          body.params !== undefined &&
+          (!params ||
+            Object.values(params).some(
+              (value) =>
+                typeof value !== 'string' && typeof value !== 'boolean' && !Number.isFinite(value)
+            ))
+        )
+          throw new Error('params 只接受字符串、有限数值和布尔值。');
         input = {
           mode: 'project-entry',
           origin,
           projectRoot,
-          title: typeof body.title === 'string' ? body.title : '项目演武场预览',
+          title: typeof body.title === 'string' ? body.title : '项目入口预览',
           entry,
+          includeDirs,
           includePaths,
           params,
+          extraFiles: body.extraFiles as Extract<
+            CreateWasmSessionInput,
+            { mode: 'project-entry' }
+          >['extraFiles'],
         };
       } else {
         sendJson(response, 400, { ok: false, error: `不支持的预览模式：${mode}` });
@@ -213,7 +236,7 @@ export async function handleUrhoXWasmRoute(
         sessionId: session.id,
         gameUrl,
         playerUrl: `${origin}${URHOX_WASM_PLAYER_PATH}?${baseQuery}`,
-        embedPlayerUrl: `${origin}${URHOX_WASM_PLAYER_PATH}?${baseQuery}&embed=1`,
+        embedPlayerUrl: `${origin}${URHOX_WASM_PLAYER_PATH}?${baseQuery}&embed=1${body.minimalChrome === true ? '&chrome=0' : ''}`,
         effects: session.effects,
         entry: session.entry,
       });
@@ -228,6 +251,13 @@ export async function handleUrhoXWasmRoute(
 
   // 4. Serve dynamic virtual package endpoints: latest.json, project.json, <ver>/engine-*.json, <ver>/manifest-*.json, assets/*
   if (pathname.startsWith(URHOX_WASM_SESSIONS_PREFIX + '/')) {
+    const deleteMatch =
+      request.method === 'DELETE' && /^\/api\/urhox-wasm\/sessions\/([a-f0-9]{16})$/.exec(pathname);
+    if (deleteMatch) {
+      context.sessions.delete(deleteMatch[1]);
+      response.writeHead(204, { 'Cache-Control': 'no-store' }).end();
+      return true;
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       response.writeHead(405, { Allow: 'GET, HEAD' }).end();
       return true;
@@ -248,8 +278,8 @@ export async function handleUrhoXWasmRoute(
         'Content-Type': contentType,
         'Content-Length': buf.length,
         'Cache-Control': cache,
-        'Cross-Origin-Resource-Policy': 'cross-origin',
-        'Access-Control-Allow-Origin': '*',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Content-Security-Policy': "sandbox; default-src 'none'",
         'X-Content-Type-Options': 'nosniff',
       });
       response.end(request.method === 'HEAD' ? undefined : buf);

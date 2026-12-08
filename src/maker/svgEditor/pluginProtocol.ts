@@ -2,6 +2,13 @@ import type { SvgArtboardNode, SvgAssetKind, SvgCanvasDocument, SvgReviewStatus 
 import type { SvgSandboxSpec } from './sandbox.js';
 
 export const MAKER_SVG_PLUGIN_PROTOCOL = 'maker-svg-canvas-v1';
+export const MAKER_WASM_PLAYER_PROTOCOL = 'maker-wasm-player-v1';
+export const MAKER_PLUGIN_SYNC_MAX_FILES = 16;
+export const MAKER_PLUGIN_SYNC_MAX_BYTES = 4 * 1024 * 1024;
+
+export interface SvgWasmSlotRect { left: number; top: number; width: number; height: number }
+export interface SvgPluginSyncFile { path: string; content: string }
+export interface SvgPluginSyncReceipt { path: string; bytes: number }
 export const MAKER_SVG_HOST_CAPABILITIES = [
   'board-spec-v1', 'board-review-state', 'incremental-node-updates',
   'board-runtime-v1', 'controlled-board-writeback', 'dynamic-stage-binding',
@@ -73,6 +80,7 @@ type CanvasContext = {
   canvasId: string;
   artboards: SvgPluginArtboard[];
   hostCapabilities: readonly string[];
+  capabilities: { urhoxWasmSlot: boolean; projectSync: boolean; projectBound: boolean };
   spec: SvgSandboxSpec;
   mode?: 'cover' | 'modal';
   theme?: 'light' | 'dark';
@@ -89,6 +97,11 @@ export type HostToPluginMessage =
   | PluginMessage<'maker:writeback-result', { requestId: string; nodeId: string; ok: boolean; cancelled?: boolean; mutationRevision?: number; error?: string }>
   | PluginMessage<'maker:prepare-reload', { nextBundleVersion: string }>
   | PluginMessage<'maker:lifecycle', { active: boolean; mode?: 'cover' | 'modal' }>
+  | PluginMessage<'maker:wasm-status', {
+      requestId?: string;
+    } & ({ status: 'ready'; sessionId: string; playerUrl: string } | { status: 'error'; error: string } | { status: 'unmounted' })>
+  | PluginMessage<'maker:wasm-event', { sessionId: string; event: unknown }>
+  | PluginMessage<'maker:project-sync-result', { requestId: string; ok: boolean; written?: SvgPluginSyncReceipt[]; error?: string }>
   | PluginMessage<
       'maker:svg-response',
       {
@@ -99,6 +112,25 @@ export type HostToPluginMessage =
 
 export type PluginToHostMessage =
   | PluginMessage<'maker:ready', { launchToken: string }>
+  | PluginMessage<'maker:wasm-mount', {
+      requestId: string;
+      mode: 'svg-board' | 'project-entry' | 'project-effects';
+      entry?: string;
+      includeDirs?: string[];
+      effectDirs?: string[];
+      svg?: string;
+      spec?: SvgArtboardNode['spec'];
+      title?: string;
+      params?: Record<string, string | number | boolean>;
+      minimalChrome?: boolean;
+      extraFiles?: Array<{ fsPath: string; content: string }>;
+      rect: SvgWasmSlotRect;
+      visible?: boolean;
+    }>
+  | PluginMessage<'maker:wasm-rect', { rect: SvgWasmSlotRect; visible: boolean }>
+  | PluginMessage<'maker:wasm-command', { payload: unknown }>
+  | PluginMessage<'maker:wasm-unmount'>
+  | PluginMessage<'maker:project-sync', { requestId: string; files: SvgPluginSyncFile[] }>
   | PluginMessage<'maker:commit-board-anchors', { requestId: string; nodeId: string } & SvgBoardVersion & Omit<Extract<SvgBoardWriteback, { type: 'maker:commit-board-anchors' }>, 'type'>>
   | PluginMessage<'maker:patch-board-meta', { requestId: string; nodeId: string } & SvgBoardVersion & Omit<Extract<SvgBoardWriteback, { type: 'maker:patch-board-meta' }>, 'type'>>
   | PluginMessage<

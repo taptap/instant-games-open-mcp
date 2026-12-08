@@ -1,11 +1,12 @@
 import { parseBoardVersion } from './boardWriteback.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { marked } from 'marked';
 import { getMakerHome } from '../storage.js';
 import type { ConsoleProjects } from '../console/projects.js';
+import { claimRecoveryMutex } from '../system/recoveryMutex.js';
 import { SvgCanvasFiles } from './files.js';
 import {
   generateSvgCanvasVideo,
@@ -29,6 +30,8 @@ import {
 import {
   MAX_SVG_CANVAS_BUNDLE_BYTES,
   MAX_SVG_CANVAS_PLUGIN_BYTES,
+  MAKER_PLUGIN_SYNC_MAX_BYTES,
+  MAKER_PLUGIN_SYNC_MAX_FILES,
   validatePluginId,
   type SvgCanvasPluginManifest,
 } from './pluginProtocol.js';
@@ -216,6 +219,8 @@ async function servePluginFile(
     'Content-Security-Policy': policy,
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
+    'Cross-Origin-Embedder-Policy': 'credentialless',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
     ...(bundleVersion ? { 'X-Maker-Plugin-Version': bundleVersion } : {}),
     ...(request.headers.origin === 'null'
       ? { 'Access-Control-Allow-Origin': 'null', Vary: 'Origin' }
@@ -274,6 +279,130 @@ interface SvgEditorRouteOptions {
   trackOperation?: <T>(pending: Promise<T>) => Promise<T>;
 }
 
+const pluginSyncExtensions = new Set(['.json', '.lua', '.svg', '.effect', '.material']);
+
+function unsafePluginSyncPath(): never {
+  throw new SvgStoreError('插件写回须使用 assets/ 下的普通资源文件。', 400, 'UNSAFE_PATH');
+}
+
+function pluginSyncFiles(input: unknown) {
+  if (!Array.isArray(input) || !input.length || input.length > MAKER_PLUGIN_SYNC_MAX_FILES) {
+    throw new SvgStoreError('插件写回必须包含 1 至 16 个文件。', 400, 'INVALID_ARGS');
+  }
+  let total = 0;
+  const paths = new Set<string>();
+  return input.map((item) => {
+    if (!item || typeof item.path !== 'string' || typeof item.content !== 'string') {
+      throw new SvgStoreError('每个插件写回文件都需要 path 和文本 content。', 400, 'INVALID_ARGS');
+    }
+    const relative = item.path.replace(/\\/g, '/') as string;
+    const parts = relative.split('/');
+    if (parts[0] !== 'assets' || parts.length < 2 || relative.length > 1024 ||
+      parts.some((part) => !part || part.length > 240 || /^\.{1,2}$/.test(part) || /[. ]$/.test(part) ||
+        /[<>:"|?*\x00-\x1f\x7f]/.test(part) || /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part)) ||
+      !pluginSyncExtensions.has(path.extname(relative).toLowerCase())) unsafePluginSyncPath();
+    const key = relative.toLowerCase();
+    if (paths.has(key)) throw new SvgStoreError('插件写回包含重复路径。', 400, 'INVALID_ARGS');
+    paths.add(key);
+    total += Buffer.byteLength(item.content);
+    if (total > MAKER_PLUGIN_SYNC_MAX_BYTES) {
+      throw new SvgStoreError('插件写回文本总量不能超过 4 MiB。', 400, 'INVALID_ARGS');
+    }
+    return { relative, parts, content: Buffer.from(item.content, 'utf8') };
+  });
+}
+
+function inspectSyncPath(root: string, parts: string[], create: boolean) {
+  if (fs.realpathSync(root) !== root) unsafePluginSyncPath();
+  let current = root;
+  for (const [index, part] of parts.entries()) {
+    current = path.join(current, part);
+    const target = index === parts.length - 1;
+    let info = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!info && !target && create) {
+      fs.mkdirSync(current);
+      info = fs.lstatSync(current);
+    }
+    if (!info) return undefined;
+    if (!(target ? info.isFile() : info.isDirectory()) ||
+      path.relative(current, fs.realpathSync(current))) unsafePluginSyncPath();
+    if (target) return info;
+  }
+  return undefined;
+}
+
+async function syncPluginProjectFiles(root: string, input: unknown) {
+  const files = pluginSyncFiles(input);
+  const release = await claimRecoveryMutex(path.join(root, '.maker', 'svg-plugin-sync.lock'),
+    () => new SvgStoreError('项目正在处理插件写回。', 409, 'PROJECT_BUSY'));
+  const staged: Array<{
+    file: string; parts: string[]; pending: string; backup?: string; published: boolean; keepBackup?: boolean;
+  }> = [];
+  try {
+    for (const { parts } of files) inspectSyncPath(root, parts, false);
+    for (const { parts, content } of files) {
+      const existing = inspectSyncPath(root, parts, true);
+      const file = path.join(root, ...parts);
+      const tempBase = path.join(path.dirname(file), '.maker-sync-' + randomUUID());
+      const row = { file, parts, pending: tempBase + '.tmp', backup: undefined as string | undefined, published: false };
+      if (existing) {
+        fs.linkSync(file, tempBase + '.bak');
+        row.backup = tempBase + '.bak';
+      }
+      staged.push(row);
+      fs.writeFileSync(row.pending, content, { flag: 'wx', mode: existing ? existing.mode & 0o777 : 0o644 });
+    }
+    try {
+      for (const row of staged) {
+        const current = inspectSyncPath(root, row.parts, false);
+        if (row.backup) {
+          const saved = fs.lstatSync(row.backup);
+          if (!current || saved.dev !== current.dev || saved.ino !== current.ino) {
+            throw new SvgStoreError('目标文件在写回期间发生变化。', 409, 'TARGET_CHANGED');
+          }
+          fs.renameSync(row.pending, row.file);
+        } else {
+          fs.linkSync(row.pending, row.file);
+        }
+        row.published = true;
+      }
+    } catch (error) {
+      const recovery: string[] = [];
+      for (const row of [...staged].reverse()) {
+        if (!row.published) continue;
+        try {
+          inspectSyncPath(root, row.parts, false);
+          if (row.backup) fs.renameSync(row.backup, row.file);
+          else fs.unlinkSync(row.file);
+        } catch {
+          row.keepBackup = true;
+          recovery.push((row.backup ? [...row.parts.slice(0, -1), path.basename(row.backup)] : row.parts).join('/'));
+        }
+      }
+      if (recovery.length) {
+        throw new SvgStoreError('插件写回未能完整回滚。', 500, 'PLUGIN_SYNC_RECOVERY_REQUIRED', { recovery });
+      }
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new SvgStoreError('目标文件在写回期间出现。', 409, 'TARGET_CHANGED');
+      }
+      throw error;
+    }
+    return files.map(({ relative, content }) => ({ path: relative, bytes: content.length }));
+  } finally {
+    try {
+      for (const row of staged) {
+        for (const temporary of [row.pending, row.keepBackup ? undefined : row.backup]) {
+          if (!temporary) continue;
+          const parts = [...row.parts.slice(0, -1), path.basename(temporary)];
+          if (inspectSyncPath(root, parts, false)) fs.unlinkSync(temporary);
+        }
+      }
+    } finally {
+      await release();
+    }
+  }
+}
+
 async function dispatchSvgEditorRoute(
   options: SvgEditorRouteOptions & {
     request: IncomingMessage;
@@ -289,6 +418,21 @@ async function dispatchSvgEditorRoute(
   const { request, response, method, route, store, projectName } = options;
 
   try {
+    const pluginSync = method === 'POST' && /^canvases\/([^/]+)\/plugin-sync$/.exec(route);
+    if (pluginSync) {
+      if (!store.projectRoot) {
+        throw new SvgStoreError('当前画布需要绑定项目才能写回资源。', 400, 'NO_PROJECT');
+      }
+      const projectRoot = store.projectRoot;
+      const pending = (async () => {
+        const { files } = await readJsonBody(request, MAKER_PLUGIN_SYNC_MAX_BYTES * 6 + 128 * 1024);
+        await store.get(decodeRouteValue(pluginSync[1]));
+        return syncPluginProjectFiles(projectRoot, files);
+      })();
+      const written = await (options.trackOperation?.(pending) ?? pending);
+      writeJson(response, 200, { ok: true, written });
+      return true;
+    }
     if (route === 'active-views' && method === 'POST') {
       activeViews.publish(store.storageKey, await readJsonBody(request, 20_000));
       writeJson(response, 200, { ok: true });

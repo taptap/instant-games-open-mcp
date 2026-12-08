@@ -26,6 +26,8 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
   const officialBase = OFFICIAL_WASM_CDN_ORIGIN + OFFICIAL_WASM_CDN_PREFIX;
   const effectsJson = JSON.stringify(options.effects ?? []).replace(/</g, '\\u003c');
 
+  const sessionJson = JSON.stringify(options.sessionId ?? '').replace(/</g, '\u003c');
+
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -107,7 +109,7 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
     color: rgba(230,236,245,0.62);
     font-variant-numeric: tabular-nums;
   }
-  #wasm-hud-bar {
+  #wasm-hud {
     position: fixed;
     top: 10px;
     right: 12px;
@@ -122,6 +124,7 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
     backdrop-filter: blur(10px);
     font-size: 12px;
   }
+  #wasm-hud[hidden] { display: none; }
   .wasm-pill {
     padding: 3px 8px;
     border-radius: 999px;
@@ -209,7 +212,7 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
   </div>
 </div>
 <canvas id="canvas"></canvas>
-<div id="wasm-hud-bar">
+<div id="wasm-hud">
   <span class="wasm-pill" id="wasm-mode-pill">UrhoX WASM</span>
   <button type="button" class="wasm-btn" id="btn-replay" title="重播粒子 (Space)">重播</button>
   <button type="button" class="wasm-btn" id="btn-orbit" title="切换运动发射测试拖尾 (M)">运动测试</button>
@@ -233,6 +236,84 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
   var OFFICIAL_PREFIX = ${JSON.stringify(officialBase)};
   var LOCAL_PREFIX = location.origin + ${JSON.stringify(LOCAL_WASM_CDN_ROUTE_PREFIX)};
   var EFFECTS = ${effectsJson};
+
+  var sessionId = ${sessionJson};
+  var bridgeProtocol = 'maker-wasm-player-v1';
+  var bridgeSeq = 0;
+  var bridgePending;
+  var bridgeReady = false;
+  var loadingScreen = document.getElementById('loading-screen');
+
+  function postBridge(type, fields) {
+    if (sessionId && window.parent !== window) {
+      window.parent.postMessage(Object.assign({ protocol: bridgeProtocol, type: type, sessionId: sessionId }, fields), location.origin);
+    }
+  }
+
+  function writeBridgeFile(fs, filePath, content) {
+    try { if (typeof fs.truncate === 'function') fs.truncate(filePath, 0); } catch (_) {}
+    try { if (typeof fs.unlink === 'function') fs.unlink(filePath); } catch (_) {}
+    // Append trailing newline so even Emscripten builds whose custom FS.writeFile appends
+    // stay valid NDJSON (consumer parses the last non-empty line).
+    fs.writeFile(filePath, String(content) + '\\n');
+  }
+
+  function flushBridge() {
+    var fs = window.Module && window.Module.FS;
+    if (!fs || typeof fs.writeFile !== 'function') return;
+    if (bridgePending !== undefined) {
+      try {
+        writeBridgeFile(fs, '/maker_bridge_in.json', bridgePending);
+        try { writeBridgeFile(fs, '/Data/maker_bridge_in.json', bridgePending); } catch (_) {}
+        try { writeBridgeFile(fs, '/Res/maker_bridge_in.json', bridgePending); } catch (_) {}
+        try { writeBridgeFile(fs, '/tmp/maker_bridge_in.json', bridgePending); } catch (_) {}
+        bridgePending = undefined;
+      } catch (_) { return; }
+    }
+    if (!bridgeReady && (!loadingScreen || loadingScreen.hidden || loadingScreen.classList.contains('hidden'))) {
+      bridgeReady = true;
+      postBridge('maker-wasm-ready');
+    }
+  }
+
+  if (sessionId && window.parent !== window) {
+    var bridgeTimer = setInterval(function () {
+      flushBridge();
+      if (bridgeReady) clearInterval(bridgeTimer);
+    }, 25);
+    var loadingObserver = loadingScreen && new MutationObserver(flushBridge);
+    if (loadingObserver) loadingObserver.observe(loadingScreen, { attributes: true, attributeFilter: ['class', 'hidden'] });
+    window.addEventListener('pagehide', function () {
+      clearInterval(bridgeTimer);
+      if (loadingObserver) loadingObserver.disconnect();
+    }, { once: true });
+    window.addEventListener('message', function (ev) {
+      var data = ev.data;
+      if (ev.origin !== location.origin || ev.source !== window.parent ||
+          !data || data.protocol !== bridgeProtocol || data.type !== 'maker-wasm-command' ||
+          !Object.prototype.hasOwnProperty.call(data, 'payload')) return;
+      try { bridgePending = JSON.stringify({ seq: ++bridgeSeq, payload: data.payload }); }
+      catch (_) { return; }
+      flushBridge();
+    });
+
+    // The official loader binds Module.print to console.log during initialization.
+    var origLog = console.log;
+    console.log = function () {
+      origLog.apply(console, arguments);
+      var marker = '__MAKER_WASM_EVENT__:';
+      for (var i = 0; i < arguments.length; i++) {
+        if (typeof arguments[i] !== 'string') continue;
+        var lines = arguments[i].split(/\\r?\\n/);
+        for (var j = 0; j < lines.length; j++) {
+          var at = lines[j].indexOf(marker);
+          if (at < 0) continue;
+          try { postBridge('maker-wasm-event', { event: JSON.parse(lines[j].slice(at + marker.length)) }); }
+          catch (_) {}
+        }
+      }
+    };
+  }
 
   function rewriteUrl(input) {
     if (typeof input === 'string' && input.indexOf(OFFICIAL_PREFIX) === 0) {
@@ -267,16 +348,20 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
     if (!el) return;
     el.textContent = String(msg || 'UrhoX WASM 加载异常');
     el.style.display = 'block';
+    postBridge('maker-wasm-error', { error: el.textContent });
   }
   window.addEventListener('error', function (ev) {
     if (ev && ev.message) showBanner(ev.message);
-  });
+    else if (ev.target && ev.target.tagName === 'SCRIPT') showBanner('UrhoX WASM 脚本加载失败。');
+  }, true);
   window.addEventListener('unhandledrejection', function (ev) {
     if (ev && ev.reason) showBanner(ev.reason.message || String(ev.reason));
   });
 
   var pill = document.getElementById('wasm-mode-pill');
   var params = new URLSearchParams(location.search);
+  var hud = document.getElementById('wasm-hud');
+  if (hud && params.get('chrome') === '0') hud.hidden = true;
   var isSingle = params.get('single_thread') === 'true' || typeof SharedArrayBuffer === 'undefined';
   if (pill) {
     pill.textContent = isSingle ? 'UrhoX WASM · 单线程' : 'UrhoX WASM · 多线程';
@@ -302,7 +387,7 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
   if (btnReload) btnReload.onclick = function () { location.reload(); };
 
   if (EFFECTS.length > 1) {
-    var bar = document.getElementById('wasm-hud-bar');
+    var bar = document.getElementById('wasm-hud');
     var nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 'wasm-btn';
