@@ -825,6 +825,43 @@ test.each([false, true])(
   }
 );
 
+test.each([false, true])(
+  'capture accepts its own reference version acknowledgement (remote change: %s)',
+  async (remoteChange) => {
+    const { document, options } = fixture();
+    const slot = document.nodes[0];
+    slot.generation = { prompt: '小猫', operation: 'variant' };
+    options.store.generateImage.mockResolvedValue({ status: 'failed', error: 'fixture failure' });
+    const mediaVersions = jest.fn(async () => {
+      const current = structuredClone(document);
+      current.nodes[0].x += 40;
+      if (remoteChange) current.nodes[0].generation.prompt = '小狗';
+      options.getDocument.mockReturnValue(current);
+      return { [slot.assetPath]: 'content-v2' };
+    });
+    options.markDirty.mockImplementation(() => {
+      options.getDocument.mockReturnValue(structuredClone(options.getDocument()));
+    });
+
+    await createCanvasGenerationUi({
+      ...options,
+      store: { ...options.store, mediaVersions },
+    }).runTemplateImage(slot.id);
+
+    expect(mediaVersions).toHaveBeenCalledTimes(1);
+    expect(options.store.generateImage).toHaveBeenCalledTimes(remoteChange ? 0 : 1);
+    if (remoteChange) {
+      expect(options.getDocument().nodes[0].assetVersion).toBeUndefined();
+      expect(options.setError).toHaveBeenCalledWith(expect.stringContaining('本次未提交'));
+    } else {
+      expect(options.getDocument().nodes[0].assetVersion).toEqual({
+        path: slot.assetPath,
+        version: 'content-v2',
+      });
+    }
+  }
+);
+
 test('restore leaves a host-owned completed image result for explicit refresh', async () => {
   const { document, attempt, options } = fixture();
   delete document.templateFlow;

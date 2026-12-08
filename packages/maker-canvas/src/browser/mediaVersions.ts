@@ -23,7 +23,8 @@ export async function refreshCanvasMedia(
   document: CanvasDocument,
   store: Pick<CanvasDocumentStore, 'mediaVersions'>,
   nodes: CanvasNode[] = document.nodes,
-  capture = false
+  capture = false,
+  currentDocument?: () => CanvasDocument
 ): Promise<boolean> {
   if (!store.mediaVersions) return false;
   const sources = nodes.filter((node) => node.assetPath && node.type !== 'model');
@@ -31,14 +32,17 @@ export async function refreshCanvasMedia(
   if (!paths.length) return false;
   const before = sources.map((node) => ({ node, path: node.assetPath! }));
   const versions = await store.mediaVersions(paths);
-  for (const { node, path } of before) {
-    if (!document.nodes.includes(node) || node.assetPath !== path)
+  const current = currentDocument?.() ?? document;
+  const verified = before.map(({ node, path }) => {
+    const live = current === document ? node : current.nodes.find((item) => item.id === node.id);
+    if (!live || !current.nodes.includes(live) || live.assetPath !== path)
       throw new Error('素材在读取期间发生变化，请重新操作。');
     const version = versions[path];
     if (!version) throw new Error('未取得素材内容版本，请刷新后重试。');
-  }
+    return { node: live, path };
+  });
   let changed = false;
-  for (const { node, path } of before) {
+  for (const { node, path } of verified) {
     const version = versions[path];
     if ((capture || node.assetVersion?.path === path) && node.assetVersion?.version !== version) {
       if (node.assetVersion?.path === path && node.imageInfo) delete node.imageInfo.thumbhash;
