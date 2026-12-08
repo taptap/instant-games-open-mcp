@@ -56,6 +56,7 @@ export type CanvasVideoMode =
 
 export interface CanvasGenerationResult {
   prompt: string;
+  credits?: number;
   uiAtlasPlan?: UiAtlasPlan;
   cutoutColor?: '#FF00FF' | '#00FF00' | 'transparent';
   referenceImagePaths?: string[];

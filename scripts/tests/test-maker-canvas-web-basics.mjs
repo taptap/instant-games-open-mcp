@@ -219,6 +219,25 @@ function testHostScript() {
           ],
         };
       },
+      ...(config.skippedImage && {
+        async refreshGenerationResult(canvasId, attemptId) {
+          const attempt = attempts.get(attemptId);
+          const editor = window.__canvasEditor;
+          const document = editor.current();
+          const target = document.nodes.find((node) => node.id === attempt.targetNodeId);
+          if (canvasId !== document.id || !target || target.assetPath) return { applied: false };
+          const assetPath = await addMedia('#477', 200, 200);
+          const incoming = copy(editor.current());
+          Object.assign(
+            incoming.nodes.find((node) => node.id === target.id),
+            {
+              assetPath,
+              generation: { attemptId, prompt: attempt.prompt },
+            }
+          );
+          return { applied: editor.applyExternalDocument(incoming, { saved: true }) };
+        },
+      }),
       async generateImage(canvasId, input) {
         calls.generate.push(copy(input));
         if (window.__canvasHold) await window.__canvasHold;
@@ -246,7 +265,11 @@ function testHostScript() {
           createdAt: now(),
           updatedAt: now(),
         };
-        if (!window.__canvasFailNext) await succeed(attempt);
+        if (config.skippedImage) {
+          attempt.status = 'succeeded';
+          attempt.backfill = 'skipped';
+          delete attempt.error;
+        } else if (!window.__canvasFailNext) await succeed(attempt);
         window.__canvasFailNext = false;
         attempts.set(attempt.id, attempt);
         return copy(attempt);
@@ -4753,6 +4776,27 @@ try {
     assert.deepEqual(plain.errors, []);
     await plain.page.close();
   });
+  await check('Web 外观：空图片卡刷新结果', async () => {
+    const { page, errors, editor, settle, card, blank } = await webPage({ skippedImage: true });
+    const slotId = (await editor('add-node', { type: 'image' })).selectedIds[0];
+    await editor('update-nodes', { nodes: [{ id: slotId, x: 300, y: 120 }] });
+    await settle();
+    await blank();
+    await card(slotId).click({ position: { x: 80, y: 80 } });
+    const prompt = page.locator('#selection-toolbar textarea.generation-prompt');
+    await prompt.fill('刷新测试');
+    await prompt.press('Enter');
+    const refresh = card(slotId).getByRole('button', { name: '刷新结果', exact: true });
+    await refresh.click();
+    await page.waitForFunction(
+      (id) => window.__canvasEditor.current().nodes.find((node) => node.id === id)?.assetPath,
+      slotId
+    );
+    assert.equal(await refresh.count(), 0);
+    assert.equal(await page.evaluate(() => window.__canvasCalls.generate.length), 1);
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
   await check('Web 外观：图片积分角标为胶囊（明暗）', async () => {
     const { page, errors, editor, settle, card, blank } = await webPage();
     const slotId = (await editor('add-node', { type: 'image' })).selectedIds[0];
@@ -4761,10 +4805,35 @@ try {
     await blank();
     await card(slotId).click({ position: { x: 80, y: 80 } });
     const panel = page.locator('#selection-toolbar .generation-panel');
-    await panel.locator('textarea.generation-prompt').fill('积分角标');
-    await panel.locator('.generation-action-primary').click();
+    const prompt = panel.locator('textarea.generation-prompt');
+    await prompt.fill('积分角标');
+    await prompt.press('Shift+Enter');
+    assert.equal(await prompt.inputValue(), '积分角标\n');
+    await prompt.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    assert.equal(await page.evaluate(() => window.__canvasCalls.generate.length), 0);
+    await prompt.press('Enter');
     const badge = card(slotId).locator('.generation-credits');
     await badge.waitFor();
+    assert.equal(
+      await page.evaluate((id) => {
+        const editor = window.__canvasEditor;
+        const incoming = structuredClone(editor.current());
+        const remote = incoming.nodes.find((node) => node.id === id);
+        remote.generation = {
+          ...remote.generation,
+          attemptId: 'from-another-tab',
+          credits: 59,
+          prompt: '协作者的提示词',
+        };
+        return editor.applyExternalDocument(incoming, { saved: true });
+      }, slotId),
+      true
+    );
+    assert.equal(await badge.textContent(), '积分：59');
+    await settle();
+    await blank();
+    await card(slotId).click({ position: { x: 80, y: 80 } });
+    assert.equal(await prompt.inputValue(), '协作者的提示词');
     for (const theme of ['dark', 'light']) {
       await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
       const look = await badge.evaluate((item) => {

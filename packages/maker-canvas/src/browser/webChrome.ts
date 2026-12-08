@@ -515,7 +515,6 @@ export function canvasComposerKey(doc: CanvasDocument, node: CanvasNode, extra: 
   // Image panels track their own model selection. Video draft changes still invalidate the panel.
   const draft = node.generationDraft && {
     ...node.generationDraft,
-    prompt: undefined,
     parameters: node.type === 'video' ? node.generationDraft.parameters?.model : undefined,
   };
   const content = { ...node, x: 0, y: 0, width: 0, height: 0, generationDraft: draft };

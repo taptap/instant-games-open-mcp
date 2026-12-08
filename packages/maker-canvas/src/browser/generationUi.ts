@@ -42,7 +42,7 @@ import type { CanvasModelSettings } from '../contracts.js';
 import { videoInputSources, videoAttemptMatchesSources } from '../features/videoInputs.js';
 import { withCanvasTimeout } from '../browser/requestTimeout.js';
 import { designPngData } from './designPng.js';
-import { canvasWebIconAction, openCanvasWebSlotChooser } from './webChrome.js';
+import { canvasComposerKey, canvasWebIconAction, openCanvasWebSlotChooser } from './webChrome.js';
 import { isUiCutoutSource, uiCutoutPrompt, type UiCutoutColor } from '../features/uiCutout.js';
 
 export interface CanvasWorkflowEdit {
@@ -102,6 +102,7 @@ export interface CanvasGenerationUiOptions {
       input: Record<string, unknown>,
       signal?: AbortSignal
     ): Promise<any>;
+    refreshGenerationResult?(canvasId: string, attemptId: string): Promise<{ applied: boolean }>;
     generationAction(
       canvasId: string,
       attemptId: string,
@@ -170,7 +171,9 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     allowChangedUnknown?: boolean
   ): Promise<'recovered' | 'released' | 'waiting' | 'blocked' | 'unknown'>;
   retryChangedImageOnce(nodeId: string): Promise<boolean>;
-  nodeState(nodeId: string): { status: string; canQuery: boolean } | undefined;
+  nodeState(
+    nodeId: string
+  ): { status: string; canQuery: boolean; refreshResult?: boolean } | undefined;
   queueBlockReason(nodeId: string): string | undefined;
   failure(nodeId: string): string | undefined;
   retryableImage(nodeId: string): boolean;
@@ -358,7 +361,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   const inFlight = new Set<string>();
   const retryingImages = new Set<string>();
   const imageFailures = new Map<string, string>();
-  const drafts = new Map<string, string>();
+  const drafts = new Map<string, { value: string; saved: string; attemptId?: string }>();
   const references = new Map<string, string[]>();
   const removedImageSources = new Map<string, Map<string, string>>();
   const inputBaselines = new Map<string, { node: any; canvasId: string; value: string }>();
@@ -468,6 +471,26 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   function referenceKey(node: any): string {
     return options.getDocument().id + '/' + node.id;
   }
+  function savedPrompt(node: CanvasNode): string {
+    return node.generationDraft?.prompt ?? node.generation?.prompt ?? '';
+  }
+
+  function draftPrompt(node: CanvasNode): string {
+    const draft = drafts.get(referenceKey(node));
+    const saved = savedPrompt(node);
+    return draft && draft.saved === saved && draft.attemptId === node.generation?.attemptId
+      ? draft.value
+      : saved;
+  }
+
+  function setDraftPrompt(node: CanvasNode, value: string): void {
+    drafts.set(referenceKey(node), {
+      value,
+      saved: savedPrompt(node),
+      attemptId: node.generation?.attemptId,
+    });
+  }
+
   function referencePaths(node: any): string[] {
     return references.get(referenceKey(node)) || node.generation?.referenceImagePaths || [];
   }
@@ -478,9 +501,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       node.generationDraft?.parameters ||
       node.generation?.parameters ||
       {};
-    const prompt = formatBuiltinPrompt(
-      drafts.get(node.id) ?? node.generationDraft?.prompt ?? node.generation?.prompt ?? ''
-    );
+    const prompt = formatBuiltinPrompt(draftPrompt(node));
     return JSON.stringify({
       prompt: node.generationDraft
         ? undefined
@@ -1138,21 +1159,26 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   function promptField(node: any, placeholder: string): any {
     const input = document.createElement('textarea');
     input.rows = 4;
-    input.value = formatBuiltinPrompt(
-      drafts.get(node.id) ?? node.generationDraft?.prompt ?? node.generation?.prompt ?? ''
-    );
+    input.value = formatBuiltinPrompt(draftPrompt(node));
     if (node.type !== 'image') input.value = videoPrompts.prepare(input.value);
     else input.value = userPrompt(input.value);
     input.placeholder = placeholder;
     input.className = 'generation-prompt';
     input.addEventListener('pointerdown', (event: any) => event.stopPropagation());
+    const canvasId = options.getDocument().id;
     input.addEventListener('input', () => {
-      if (!node.generationDraft) rememberInput(node);
-      drafts.set(node.id, input.value);
-      if (node.generationDraft) {
-        node.generationDraft.prompt = input.value;
+      const current = options.getDocument();
+      const live =
+        current?.id === canvasId &&
+        (current.nodes.find((item: CanvasNode) => item.id === node.id) ||
+          (node.draftSourceId && node));
+      if (!live) return;
+      if (!live.generationDraft) rememberInput(live);
+      if (live.generationDraft) {
+        live.generationDraft.prompt = input.value;
         options.markDirty();
       }
+      setDraftPrompt(live, input.value);
     });
     return input;
   }
@@ -1200,7 +1226,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     // Only the request carries the constraint block; the card keeps the user's text.
     const constrained = assetConstraintsEnabled(node, operation);
     input.value = value;
-    drafts.set(node.id, value);
+    setDraftPrompt(node, value);
     return constrained ? withGameAssetConstraints(value) : value;
   }
 
@@ -1255,7 +1281,13 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   }
   function applyAttempt(attempt: any, persist = true, replace = false): boolean {
     const documentState = options.getDocument();
-    if (!documentState || attempt.status !== 'succeeded' || !attempt.resultAssetPath) return false;
+    if (
+      !documentState ||
+      attempt.backfill ||
+      attempt.status !== 'succeeded' ||
+      !attempt.resultAssetPath
+    )
+      return false;
     if (documentState.deletedGenerationIds?.includes(attempt.id)) return false;
     if (
       attempt.targetNodeId &&
@@ -1518,14 +1550,14 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       templateRun?: boolean;
       retryOf?: string;
     } = {}
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const unavailable =
       !node.uiAtlasPrelayout && canvasCapabilityReason(options.store, 'imageGeneration');
     if (unavailable) {
       options.setError(unavailable);
       return;
     }
-    const documentState = options.getDocument();
+    let documentState = options.getDocument();
     if (!documentState || inFlight.has(node.id) || importingReferences.has(referenceKey(node)))
       return;
     if (
@@ -1601,6 +1633,24 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       : promptFor(node, input, selectedOperation);
     const displayedModel = displayedImageModels.get(referenceKey(node));
     const requestKey = documentState.id + ':' + targetId;
+    const inputKey = (doc: CanvasDocument) =>
+      [node.id, targetId, ...sourceNodes.map((source) => source.id)]
+        .map((id) => {
+          const item = doc.nodes.find((candidate) => candidate.id === id);
+          return item ? canvasComposerKey(doc, item, [savedPrompt(item)]) : null;
+        })
+        .join('|');
+    let expectedInputs = inputKey(documentState);
+    function checkInputs() {
+      const current = options.getDocument();
+      if (current === documentState) return;
+      if (current?.id !== documentState.id) throw new Error('画布已切换，未提交生成。');
+      if (inputKey(current) !== expectedInputs)
+        throw new Error('图片卡或参考素材已变化，请核对后再发送；本次未提交。');
+      documentState = current;
+      const live = current.nodes.find((item: CanvasNode) => item.id === node.id);
+      if (live) node = live;
+    }
     let requestStarted: number | undefined;
     inFlight.add(node.id);
     if (targetId) inFlight.add(targetId);
@@ -1608,7 +1658,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     try {
       if (await refreshCanvasMedia(documentState, options.store, sourceNodes, true))
         options.markDirty();
-      if (options.getDocument() !== documentState) throw new Error('画布已切换，未提交生成。');
+      checkInputs();
       let available: CanvasImageModels | undefined;
       if (!node.uiAtlasPrelayout) {
         if (!options.store.imageModels) throw new Error('宿主未提供生图模型信息，不能提交。');
@@ -1622,7 +1672,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         // Submission always reads fresh; refreshing the cache lets a reopened composer show the change.
         imageModelsByTool.set(tool, available);
         imageModelRequests.set(tool, Promise.resolve(available));
-        if (options.getDocument() !== documentState) return;
+        checkInputs();
         if (
           displayedModel &&
           JSON.stringify(displayedModel.provider) !== JSON.stringify(available.provider)
@@ -1683,7 +1733,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         originalInfo,
         preservesUiDesignPixels(documentState, node)
       );
-      if (options.getDocument() !== documentState) return;
+      checkInputs();
       let cutoutColor: UiCutoutColor | undefined =
         node.generation?.cutoutColor === 'transparent' ? 'transparent' : undefined;
       const correction = (node.generationDraft?.prompt || node.generation?.prompt || '')
@@ -1745,7 +1795,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
             aspectRatio: settings.aspectRatio,
           },
         };
-        drafts.set(node.id, prompt);
+        setDraftPrompt(node, prompt);
         input.value = prompt;
         options.markDirty();
       } else if (
@@ -1781,11 +1831,12 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         };
         options.markDirty();
       }
+      expectedInputs = inputKey(documentState);
       if (!(await options.flush())) {
         options.setError('画布尚未保存，保存成功后再生成。');
         return;
       }
-      if (options.getDocument()?.id !== documentState.id) return;
+      checkInputs();
       // Art-text prelayout crops the original design locally; Node reads PNG only.
       const designPng =
         node.uiAtlasPrelayout && sourceNodes.length === 1 && sourceNodes[0].assetPath
@@ -1794,7 +1845,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       const referenceSnapshotPaths = options.prepareReferencePaths
         ? await options.prepareReferencePaths(sourceNodes, [...referencePaths(node)])
         : undefined;
-      if (options.getDocument() !== documentState) return;
+      checkInputs();
       options.log?.(node.title + '：开始生成图片', 'info', documentState.id);
       requestStarted = Date.now();
       if (targetId) unconfirmedImages.set(requestKey, requestStarted);
@@ -1842,6 +1893,16 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       attempts.set(attempt.id, attempt);
       if (options.getDocument()?.id !== documentState.id) return;
       if (attempt.status !== 'failed' || attempt.taskId) inputBaselines.delete(referenceKey(node));
+      if (attempt.backfill) {
+        const message =
+          attempt.backfill === 'skipped'
+            ? '图片已生成，但未写入卡片。'
+            : '图片已生成，但暂未确认卡片更新。';
+        options.log?.(node.title + '：' + message + ' ' + attempt.id, 'warning', documentState.id);
+        if (nodeState(node.id)?.refreshResult)
+          options.setError(message + '可在卡片上刷新结果。', 'warning');
+        return;
+      }
       if (attempt.status === 'succeeded') {
         options.log?.(node.title + '：图片生成完成 · ' + attempt.id, 'info', documentState.id);
         const applied = applyAttempt(attempt, true, Boolean(node.assetPath));
@@ -1866,9 +1927,11 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         if (await options.flush()) {
           imageFailures.delete(node.id);
           retryableImages.delete(node.id);
-          const result = documentState.nodes.find(
-            (item: any) => item.generation?.attemptId === attempt.id
-          );
+          const current = options.getDocument();
+          const result =
+            current?.id === documentState.id
+              ? current.nodes.find((item: CanvasNode) => item.generation?.attemptId === attempt.id)
+              : undefined;
           inFlight.delete(node.id);
           if (targetId) inFlight.delete(targetId);
           if (result?.assetPath)
@@ -1877,7 +1940,10 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
               'info',
               documentState.id
             );
-          if (result) await options.onGenerated?.(result.id, 'image');
+          if (result) {
+            await options.onGenerated?.(result.id, 'image');
+            return attempt.id;
+          }
         }
       } else {
         if (
@@ -1972,7 +2038,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       return false;
     }
     input.value = prompt;
-    drafts.set(node.id, prompt);
+    setDraftPrompt(node, prompt);
     const sources = referenceSources(node);
     const source = sources[0];
     const importedReferences = [...referencePaths(node)];
@@ -2047,7 +2113,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         return false;
       }
       node = target;
-      drafts.set(node.id, prompt);
+      setDraftPrompt(node, prompt);
     } else if (node.draftSourceId || decision?.kind === 'create') {
       const constrained = node.videoInputMode === 'first_last_frame';
       options.remember();
@@ -2063,7 +2129,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         ...(node.videoFrameBackground ? { videoFrameBackground: node.videoFrameBackground } : {}),
         ...(source.sectionId ? { sectionId: source.sectionId } : {}),
       };
-      drafts.set(node.id, prompt);
+      setDraftPrompt(node, prompt);
       documentState.nodes.push(node);
       for (const inputSource of sources)
         documentState.edges.push({
@@ -2086,7 +2152,14 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     try {
       if (await refreshCanvasMedia(documentState, options.store, sources, true))
         options.markDirty();
-      if (!(await options.flush()) || options.getDocument()?.id !== documentState.id) return false;
+      if (!(await options.flush())) {
+        options.setError('画布尚未保存，保存成功后再生成。');
+        return false;
+      }
+      if (options.getDocument()?.id !== documentState.id) {
+        options.setError('画布已切换，未提交生成。');
+        return false;
+      }
       if (stoppedVideos.has(videoKey(documentState.id, node.id))) return false;
       options.log?.(node.title + '：开始生成视频', 'info', documentState.id);
       const submittedAt = new Date(Date.now()).toISOString();
@@ -2218,18 +2291,23 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       options.setError('此图片没有已保存的提示词，请先编辑提示词。');
       return false;
     }
-    await runImage(node, { value: prompt }, node.generation?.operation || 'variant', {
-      ...generationParameters(recorded || {}, node),
-      ...node.generation?.parameters,
-      ...node.generationDraft?.parameters,
-      refreshSource: true,
-      templateRun: true,
-      retryOf,
-    });
+    const generated = await runImage(
+      node,
+      { value: prompt },
+      node.generation?.operation || 'variant',
+      {
+        ...generationParameters(recorded || {}, node),
+        ...node.generation?.parameters,
+        ...node.generationDraft?.parameters,
+        refreshSource: true,
+        templateRun: true,
+        retryOf,
+      }
+    );
     return Boolean(
-      !imageSizeBlockReason(attempts.get(node.generation?.attemptId)) &&
-        node.generation?.attemptId &&
-        node.generation.attemptId !== previous &&
+      generated &&
+        generated !== previous &&
+        !imageSizeBlockReason(attempts.get(generated)) &&
         (await options.flush())
     );
   }
@@ -2795,7 +2873,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
               }
               options.remember();
               configureMergeIcons(node, settings);
-              drafts.delete(node.id);
+              drafts.delete(referenceKey(node));
               inputBaselines.delete(referenceKey(node));
               invalidateCanvasDependents(current, node.id);
               options.markDirty();
@@ -3153,7 +3231,17 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
             ? '未连接图片时只按提示词生成视频；连接或导入图片后改用首帧等输入方式。'
             : '已连接图片与导入参考图按显示顺序提交；首帧需1张，首尾帧需2张，多图参考按模型限制。';
     if (!(options.web && node.type === 'image')) panel.append(capabilityHint);
+    const composerCanvasId = options.getDocument().id;
     async function submitGeneration(): Promise<void> {
+      const current = options.getDocument();
+      const live =
+        current?.id === composerCanvasId &&
+        current.nodes.find((item: CanvasNode) => item.id === node.id);
+      if (current?.id !== composerCanvasId || (!live && !node.draftSourceId)) {
+        options.setError('画布或卡片已变化，请重新打开生成面板；本次未提交。');
+        return;
+      }
+      const submitNode = live || node;
       if (workflow && !workflow.canSubmit) return;
       if (
         node.type === 'image' &&
@@ -3165,7 +3253,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       }
       const execute = async () => {
         if (node.type !== 'image') {
-          const completed = await runVideo(node, input, {
+          const completed = await runVideo(submitNode, input, {
             model: videoModel?.value,
             resolution: videoResolution?.value,
             duration: Number(videoDuration?.value || 4),
@@ -3183,18 +3271,14 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
             return runTemplateVideo(node.id, Number(videoDuration?.value || 4));
           return completed;
         }
-        const previous = node.generation?.attemptId;
-        await runImage(node, input, operation, {
+        const previous = submitNode.generation?.attemptId;
+        const generated = await runImage(submitNode, input, operation, {
           model: imageModel?.value === 'auto' ? undefined : imageModel?.value,
           resolution: imageResolution?.value,
           aspectRatio: imageRatio?.value,
           templateRun: Boolean(workflow),
         });
-        return Boolean(
-          node.generation?.attemptId &&
-            previous !== node.generation.attemptId &&
-            (await options.flush())
-        );
+        return Boolean(generated && generated !== previous && (await options.flush()));
       };
       startGeneration();
       if (workflow) await workflow.submit(execute);
@@ -3273,6 +3357,24 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         })
       );
       panel.append(actions);
+    }
+    if (options.web) {
+      input.addEventListener('keydown', (event: KeyboardEvent) => {
+        if (
+          event.defaultPrevented ||
+          event.key !== 'Enter' ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          event.shiftKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.altKey
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) panel.querySelector('.generation-action-primary')?.click();
+      });
     }
     renderAttemptStatus(panel, node);
     card.append(panel);
@@ -3538,6 +3640,11 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     const attempt = latestNodeAttempt(nodeId);
     if (!attempt) return;
     const target = options.getDocument()?.nodes.find((item: any) => item.id === nodeId);
+    if (attempt.kind === 'image' && attempt.backfill) {
+      if (target?.type === 'image' && !target.assetPath && options.store.refreshGenerationResult)
+        return { status: 'result-ready', canQuery: true, refreshResult: true };
+      return;
+    }
     // A result explicitly supplied through the canvas replaces the completed generation.
     // Keep unresolved requests visible; importing pixels must not hide an unknown charge.
     if (
@@ -3617,7 +3724,9 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     creditsLabel(node: any) {
       if (!node.assetPath || !node.generation?.attemptId) return;
       const attempt = attempts.get(node.generation.attemptId);
-      const credits = attempt?.canvasId === options.getDocument()?.id ? attempt.credits : undefined;
+      const credits =
+        node.generation.credits ??
+        (attempt?.canvasId === options.getDocument()?.id ? attempt.credits : undefined);
       return typeof credits === 'number' && Number.isFinite(credits) && credits >= 0
         ? '积分：' + credits.toLocaleString('zh-CN')
         : '积分：未返回';
@@ -3658,7 +3767,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     },
     resetDraft(nodeId: string) {
       const node = options.getDocument()?.nodes.find((node: any) => node.id === nodeId);
-      drafts.delete(nodeId);
+      const canvasId = options.getDocument()?.id;
+      if (canvasId) drafts.delete(canvasId + '/' + nodeId);
       if (node) {
         inputBaselines.delete(referenceKey(node));
         imageSettings.delete(referenceKey(node));
@@ -3693,6 +3803,26 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     async queryNode(nodeId: string, throwOnError = false) {
       const documentState = options.getDocument();
       if (documentState?.nodes.some((node: any) => node.id === nodeId && node.type === 'image')) {
+        const original = latestNodeAttempt(nodeId);
+        if (original?.backfill) {
+          if (!nodeState(nodeId)?.refreshResult || !options.store.refreshGenerationResult) return;
+          try {
+            if (!(await options.flush())) throw new Error('请先保存画布，再刷新结果。');
+            const current = options.getDocument();
+            const target = current?.nodes.find((node: CanvasNode) => node.id === nodeId);
+            if (current?.id !== documentState.id || !target || target.assetPath) return;
+            const result = await options.store.refreshGenerationResult(current.id, original.id);
+            if (options.getDocument()?.id !== current.id) return;
+            const live = options.getDocument().nodes.find((node: CanvasNode) => node.id === nodeId);
+            if (!result.applied && live && !live.assetPath)
+              options.setError('暂时无法回填原结果，卡片或参考图可能已变化。', 'warning');
+          } catch (error) {
+            options.setError(error instanceof Error ? error.message : String(error));
+            if (throwOnError) throw error;
+          }
+          return;
+        }
+
         try {
           const list = await options.store.listGeneration(documentState.id);
           if (options.getDocument() !== documentState)
@@ -3702,6 +3832,10 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
             throw new Error('原图片请求尚未核实，请稍后查询；不会重新生成。');
           const image = latestNodeAttempt(nodeId);
           if (!image) throw new Error('此卡片没有原图片生成记录。');
+          if (image.backfill) {
+            options.render();
+            return;
+          }
           if (recoverImage(image, list)) {
             if (!(await options.flush())) throw new Error('图片已取回，但画布保存失败，请先保存。');
           } else if (image.status !== 'succeeded') {

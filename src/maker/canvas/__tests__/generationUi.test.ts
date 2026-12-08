@@ -802,6 +802,52 @@ function fixture(status = 'succeeded') {
   return { document, attempt, options, ui: createCanvasGenerationUi(options) };
 }
 
+test.each([false, true])(
+  'image generation handles a replaced document (changed inputs: %s)',
+  async (changed) => {
+    const { document, options } = fixture();
+    const slot = document.nodes[0];
+    slot.generation = { prompt: '小猫', operation: 'generate' };
+    options.store.generateImage.mockResolvedValue({ status: 'failed', error: 'fixture failure' });
+    options.flush.mockImplementationOnce(async () => {
+      const incoming = structuredClone(document);
+      incoming.nodes[0].x += 40;
+      if (changed) incoming.nodes[0].generation.prompt = '小狗';
+      options.getDocument.mockReturnValue(incoming);
+      return true;
+    });
+
+    await createCanvasGenerationUi(options).runTemplateImage(slot.id);
+
+    expect(options.store.generateImage).toHaveBeenCalledTimes(changed ? 0 : 1);
+    if (changed)
+      expect(options.setError).toHaveBeenCalledWith(expect.stringContaining('本次未提交'));
+  }
+);
+
+test('restore leaves a host-owned completed image result for explicit refresh', async () => {
+  const { document, attempt, options } = fixture();
+  delete document.templateFlow;
+  const slot = document.nodes[0];
+  delete slot.assetPath;
+  slot.generationDraft = { operation: 'generate', prompt: 'current draft' };
+  options.store.listGeneration.mockResolvedValue([
+    {
+      ...attempt,
+      kind: 'image',
+      targetNodeId: slot.id,
+      resultAssetPath: 'old.png',
+      backfill: 'skipped',
+    } as typeof attempt,
+  ]);
+
+  await createCanvasGenerationUi(options).restore();
+
+  expect(slot.assetPath).toBeUndefined();
+  expect(slot.generationDraft.prompt).toBe('current draft');
+  expect(options.flush).not.toHaveBeenCalled();
+});
+
 test('video logs distinguish generation from a saved canvas result and retain the canvas id', async () => {
   const { document, options } = fixture();
   delete document.templateFlow;
