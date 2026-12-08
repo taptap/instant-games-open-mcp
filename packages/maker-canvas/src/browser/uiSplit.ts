@@ -6,6 +6,8 @@ export function createCanvasUiSplitController(options: {
   current(): any;
   blocked?(): boolean;
   paused?(): boolean;
+  needsMediaRead?(path: string): boolean;
+  recoverMedia?(path: string): boolean;
   store: any;
   host: any;
   save(): Promise<boolean>;
@@ -136,6 +138,7 @@ export function createCanvasUiSplitController(options: {
     deadline: number
   ) {
     let edited = false;
+    let recoveredMedia = false;
     let layoutSaveFailed = false;
     try {
       for (const group of groups(doc)) {
@@ -274,7 +277,10 @@ export function createCanvasUiSplitController(options: {
           )
             continue;
           const card = findCard(key);
-          if (ready.has(path) || (card?.assetPath === path && run.revision === progress.revision))
+          if (
+            !options.needsMediaRead?.(path) &&
+            (ready.has(path) || (card?.assetPath === path && run.revision === progress.revision))
+          )
             continue;
           paths.set(path, Boolean(paths.get(path) || card?.assetPath === path));
         }
@@ -315,6 +321,9 @@ export function createCanvasUiSplitController(options: {
           if (tidyId)
             throw new Error('The canvas changed while arranging. Finish editing and try again.');
           continue;
+        }
+        for (const [path] of queue.slice(0, cursor)) {
+          if (!failed.has(path) && options.recoverMedia?.(path)) recoveredMedia = true;
         }
         const before = JSON.stringify(doc);
         const source = sourceCandidate();
@@ -554,10 +563,10 @@ export function createCanvasUiSplitController(options: {
         if (JSON.stringify(doc) !== before) edited = true;
       }
     } finally {
-      if (edited && options.current() === doc) {
-        options.changed();
-        if (!options.blocked?.()) options.render();
-        if (!(await options.save()) && tidyId) layoutSaveFailed = true;
+      if (options.current() === doc) {
+        if (edited) options.changed();
+        if ((edited || recoveredMedia) && !options.blocked?.()) options.render();
+        if (edited && !(await options.save()) && tidyId) layoutSaveFailed = true;
       }
     }
     if (layoutSaveFailed)
