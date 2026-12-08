@@ -663,30 +663,27 @@ try {
         },
       ],
     });
-    try {
-      const ready = page.locator('.card[data-id="ready"] img:not([data-media-placeholder])');
-      await ready.hover();
-      await ready.evaluate((img) => {
-        window.__hoveredImage = img.closest('.card');
-        window.__hoveredLabel = window.__hoveredImage.querySelector('.image-size-info');
-        window.__canvasReleaseMedia();
-      });
-      await page.locator('.card[data-id="late"] img:not([data-media-placeholder])').waitFor();
-      const retained = await ready.evaluate((img) => {
-        const card = img.closest('.card');
-        const label = card.querySelector('.image-size-info');
-        return (
-          card === window.__hoveredImage &&
-          label === window.__hoveredLabel &&
-          getComputedStyle(label).opacity === '1' &&
-          !label.hidden
-        );
-      });
-      assert.equal(retained, true);
-      assert.deepEqual(errors, []);
-    } finally {
-      await page.close();
-    }
+    const ready = page.locator('.card[data-id="ready"] img:not([data-media-placeholder])');
+    await ready.hover();
+    await ready.evaluate((img) => {
+      window.__hoveredImage = img.closest('.card');
+      window.__hoveredLabel = window.__hoveredImage.querySelector('.image-size-info');
+      window.__canvasReleaseMedia();
+    });
+    await page.locator('.card[data-id="late"] img:not([data-media-placeholder])').waitFor();
+    const retained = await ready.evaluate((img) => {
+      const card = img.closest('.card');
+      const label = card.querySelector('.image-size-info');
+      return (
+        card === window.__hoveredImage &&
+        label === window.__hoveredLabel &&
+        getComputedStyle(label).opacity === '1' &&
+        !label.hidden
+      );
+    });
+    assert.equal(retained, true);
+    assert.deepEqual(errors, []);
+    await page.close();
   });
   await check('默认宿主：功能入口保持原样且不显示连接点', async () => {
     const { page, errors } = await openCanvas({});
@@ -736,30 +733,27 @@ try {
 
   await check('本地视频播放器：选中卡片时通知宿主并保留播放器', async () => {
     const { page, errors } = await openCanvas({ cardState: true });
-    try {
-      const id = await page.evaluate(async () => {
-        const assetPath = await window.__canvasAddVideo();
-        const editor = window.__canvasEditor;
-        await editor.importProjectAsset({ assetPath, kind: 'video', title: '播放器' });
-        return editor.current().nodes.find((node) => node.assetPath === assetPath).id;
-      });
-      const player = page.locator('.card[data-id="' + id + '"] video');
-      await page.waitForFunction(
-        (id) => document.querySelector('.card[data-id="' + id + '"] video')?.readyState >= 1,
-        id
-      );
-      await page.locator('#board').click({ position: { x: 16, y: 110 } });
-      assert.deepEqual(await page.evaluate(() => window.__canvasSelection), []);
-      const result = await player.evaluate(async (element) => {
-        element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
-        await Promise.resolve();
-        return { ids: window.__canvasSelection, samePlayer: element.isConnected };
-      });
-      assert.deepEqual(result, { ids: [id], samePlayer: true });
-      assert.deepEqual(errors, []);
-    } finally {
-      await page.close();
-    }
+    const id = await page.evaluate(async () => {
+      const assetPath = await window.__canvasAddVideo();
+      const editor = window.__canvasEditor;
+      await editor.importProjectAsset({ assetPath, kind: 'video', title: '播放器' });
+      return editor.current().nodes.find((node) => node.assetPath === assetPath).id;
+    });
+    const player = page.locator('.card[data-id="' + id + '"] video');
+    await page.waitForFunction(
+      (id) => document.querySelector('.card[data-id="' + id + '"] video')?.readyState >= 1,
+      id
+    );
+    await page.locator('#board').click({ position: { x: 16, y: 110 } });
+    assert.deepEqual(await page.evaluate(() => window.__canvasSelection), []);
+    const result = await player.evaluate(async (element) => {
+      element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+      await Promise.resolve();
+      return { ids: window.__canvasSelection, samePlayer: element.isConnected };
+    });
+    assert.deepEqual(result, { ids: [id], samePlayer: true });
+    assert.deepEqual(errors, []);
+    await page.close();
   });
 
   const { page, errors } = await openCanvas({ features: webFeatures, cardState: true }, true);
@@ -7438,6 +7432,29 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   });
+} catch (error) {
+  const screenshotDir = process.env.CANVAS_SCREENSHOT_DIR;
+  if (screenshotDir) {
+    try {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      const pages = browser.contexts().flatMap((context) => context.pages());
+      const captures = await Promise.allSettled(
+        pages.map((page, index) =>
+          page.screenshot({
+            path: path.join(screenshotDir, `failure-${index + 1}.png`),
+            timeout: 3000,
+          })
+        )
+      );
+      captures.forEach((capture, index) => {
+        if (capture.status === 'rejected')
+          console.warn(`Could not save failure screenshot for page ${index + 1}:`, capture.reason);
+      });
+    } catch (captureError) {
+      console.warn('Could not save failure screenshots:', captureError);
+    }
+  }
+  throw error;
 } finally {
   await browser.close();
 }
