@@ -133,10 +133,10 @@ function getScreenOrientationFromCache(
 ): ScreenOrientation | undefined {
   if (!cache) return undefined;
 
-  return resolveValidScreenOrientation(
-    cache.upload_level?.form_data?.info?.screen_orientation,
-    cache.level?.data?.screen_orientation
-  );
+  const fromUpload = cache.upload_level?.form_data?.info?.screen_orientation;
+  if (fromUpload !== undefined) return normalizeScreenOrientation(fromUpload);
+
+  return normalizeScreenOrientation(cache.level?.data?.screen_orientation);
 }
 
 function getScreenOrientationFromAppDetail(

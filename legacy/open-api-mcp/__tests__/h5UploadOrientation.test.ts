@@ -246,7 +246,11 @@ describe('H5 upload', () => {
 
   test('warns not to re-upload when the submitted package orientation cannot be confirmed', async () => {
     const { context } = createProject(0);
-    jest.mocked(refreshAppCache).mockResolvedValue(appCache(0));
+    jest.mocked(refreshAppCache).mockResolvedValue({
+      ...appCache(0),
+      level: appCache(2).level,
+      upload_level: appCache(0).upload_level,
+    });
 
     const result = await handleUploadGame(
       { gamePath: '.', genre: 'casual', screenOrientation: 2 },
