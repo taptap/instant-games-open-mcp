@@ -1804,6 +1804,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         stoppedImages.add(imageKey);
         controller.abort();
       });
+      options.render();
       const attempt = await withCanvasTimeout(
         (signal) =>
           options.store.generateImage(
@@ -2862,6 +2863,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         node.generation?.parameters;
       imageModel = selectControl('模型', [''], '');
       const modelSelect = imageModel.querySelector('select') as HTMLSelectElement;
+      panel.dataset.draftModel = node.generationDraft?.parameters?.model ?? '';
       modelSelect.disabled = true;
       modelSelect.options[0].textContent = '正在读取模型…';
       const providerLabel = document.createElement('small') as HTMLElement;
@@ -2880,6 +2882,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
             ...node.generationDraft.parameters,
             model: modelSelect.value,
           };
+          panel.dataset.draftModel = modelSelect.value;
           options.markDirty();
           return;
         }
