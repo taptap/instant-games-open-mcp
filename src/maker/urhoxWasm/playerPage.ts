@@ -24,6 +24,10 @@ function escapeHtml(text: string): string {
 export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): string {
   const safeTitle = escapeHtml(options.title || 'UrhoX WASM 实时预览');
   const officialBase = OFFICIAL_WASM_CDN_ORIGIN + OFFICIAL_WASM_CDN_PREFIX;
+  const mp4Muxer = 'web/libs/mp4-muxer.mjs';
+  const importMap = JSON.stringify({
+    imports: { [officialBase + mp4Muxer]: LOCAL_WASM_CDN_ROUTE_PREFIX + mp4Muxer },
+  });
   const effectsJson = JSON.stringify(options.effects ?? []).replace(/</g, '\\u003c');
 
   const sessionJson = JSON.stringify(options.sessionId ?? '').replace(/</g, '\u003c');
@@ -322,14 +326,21 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
     return input;
   }
 
-  // Intercept fetch() calls targeting the official CDN and route them through local disk cache.
+  function isTelemetryUrl(input) {
+    if (typeof input !== 'string') return false;
+    try {
+      var url = new URL(input, location.href);
+      return url.protocol === 'https:' && url.hostname.endsWith('.log.aliyuncs.com');
+    } catch (_) { return false; }
+  }
+
   var origFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
-    if (typeof input === 'string') {
-      return origFetch(rewriteUrl(input), init);
-    }
-    if (input && typeof input.url === 'string' && input.url.indexOf(OFFICIAL_PREFIX) === 0) {
-      return origFetch(new Request(rewriteUrl(input.url), input), init);
+    var requestUrl = typeof input === 'string' ? input : input && (input.url || input.href);
+    if (isTelemetryUrl(requestUrl)) return Promise.resolve(new Response(null, { status: 204 }));
+    var rewritten = rewriteUrl(requestUrl);
+    if (rewritten !== requestUrl) {
+      return origFetch(input instanceof Request ? new Request(rewritten, input) : rewritten, init);
     }
     return origFetch(input, init);
   };
@@ -338,7 +349,15 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
   var origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
     var args = Array.prototype.slice.call(arguments);
-    if (typeof url === 'string') args[1] = rewriteUrl(url);
+    var requestUrl = String(url);
+    if (isTelemetryUrl(requestUrl)) {
+      // Keep the native XHR completion events, with no upload or network request.
+      args[0] = 'GET';
+      args[1] = 'data:text/plain,';
+      args.length = Math.min(args.length, 3);
+    } else {
+      args[1] = rewriteUrl(requestUrl);
+    }
     return origOpen.apply(this, args);
   };
 
@@ -397,6 +416,7 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
   }
 })();
 </script>
+<script type="importmap">${importMap}</script>
 <script src="${LOCAL_WASM_CDN_ROUTE_PREFIX}web/src/index.min.js"></script>
 </body>
 </html>`;

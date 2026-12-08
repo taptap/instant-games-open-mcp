@@ -18,7 +18,7 @@ export interface UrhoXWasmRouteContext {
   }) => Promise<{ title: string; svg: string; spec?: SvgAssetSpec } | undefined>;
 }
 
-const MAX_SESSION_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_SESSION_BODY_BYTES = 12 * 1024 * 1024;
 
 function pathList(input: unknown): string[] | undefined {
   if (input === undefined) return undefined;
@@ -57,7 +57,7 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > MAX_SESSION_BODY_BYTES) {
-      throw new Error('Request payload exceeds 16 MiB limit.');
+      throw new Error('Request payload exceeds 12 MiB limit.');
     }
     chunks.push(buf);
   }

@@ -17,6 +17,7 @@
 | Maker CLI、PAT、项目初始化、客户端集成  | [docs/MAKER.md](docs/MAKER.md)                                                                                |
 | Maker 控制台、UI 编辑器                 | [docs/MAKER_CONSOLE.md](docs/MAKER_CONSOLE.md)                                                                |
 | Maker SVG 编辑器、声明式控件与组合装配  | [docs/MAKER_SVG_EDITOR.md](docs/MAKER_SVG_EDITOR.md)                                                          |
+| Maker UrhoX WASM 预览、插件视口与项目写回 | [docs/MAKER_URHOX_WASM_PREVIEW.md](docs/MAKER_URHOX_WASM_PREVIEW.md) |
 | Maker Canvas                            | [src/maker/canvas/README.md](src/maker/canvas/README.md)、[共享画布开发指南](packages/maker-canvas/README.md) |
 | 图片卡专用功能、菜单与生命周期          | [docs/MAKER_CANVAS_IMAGE_FEATURES.md](docs/MAKER_CANVAS_IMAGE_FEATURES.md)                                    |
 | Maker Runtime、本地预览、验证和进程清理 | [docs/MAKER_LOCAL_PREVIEW.md](docs/MAKER_LOCAL_PREVIEW.md)                                                    |

@@ -83,7 +83,8 @@ export type CreateWasmSessionInput =
 const MAX_SESSIONS = 12;
 const MAX_VIRTUAL_FILES = 1500;
 const MAX_VIRTUAL_BYTES = 64 * 1024 * 1024;
-const MAX_EXTRA_BYTES = 2 * 1024 * 1024;
+const MAX_EXTRA_FILES = 32;
+const MAX_EXTRA_BYTES = 10 * 1024 * 1024;
 const ALLOWED_ASSET_EXTS = new Set([
   '.lua',
   '.effect',
@@ -264,8 +265,8 @@ function collectProjectFiles(
 function readExtraFiles(input: unknown): Map<string, Buffer> {
   const extras = new Map<string, Buffer>();
   if (input === undefined) return extras;
-  if (!Array.isArray(input) || input.length > 16)
-    throw new Error('extraFiles 最多包含 16 个文件。');
+  if (!Array.isArray(input) || input.length > MAX_EXTRA_FILES)
+    throw new Error('extraFiles 最多包含 32 个文件。');
   let bytes = 0;
   for (const item of input) {
     if (!item || typeof item.fsPath !== 'string' || typeof item.content !== 'string') {
@@ -276,7 +277,7 @@ function readExtraFiles(input: unknown): Map<string, Buffer> {
       throw new Error('extraFiles 必须使用唯一的文本资源路径。');
     }
     bytes += Buffer.byteLength(item.content);
-    if (bytes > MAX_EXTRA_BYTES) throw new Error('extraFiles 的文本总量不能超过 2 MiB。');
+    if (bytes > MAX_EXTRA_BYTES) throw new Error('extraFiles 的文本总量不能超过 10 MiB。');
     extras.set(fsPath, Buffer.from(item.content));
   }
   return extras;

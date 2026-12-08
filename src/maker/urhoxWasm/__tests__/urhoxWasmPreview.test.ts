@@ -7,6 +7,7 @@ import { ConsoleProjects } from '../../console/projects.js';
 import { startConsoleServer } from '../../console/server.js';
 import { SvgCanvasFiles } from '../../svgEditor/files.js';
 import { sanitizeCdnRelPath } from '../cdnProxy.js';
+import { renderUrhoXWasmPlayerHtml } from '../playerPage.js';
 import { computeCrc32Hex, UrhoXWasmSessionManager } from '../virtualPackage.js';
 import {
   handleUrhoXWasmRoute,
@@ -38,6 +39,62 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
 
   test('computes standard IEEE CRC32 hex', () => {
     expect(computeCrc32Hex(Buffer.from('123456789', 'utf8'))).toBe('cbf43926');
+  });
+
+  test('quietly drops HTTPS log uploads and maps the official muxer onto the local proxy', async () => {
+    const origin = 'http://127.0.0.1:9000';
+    const official = 'https://tapcode-sce.spark.xd.com/src/web/libs/mp4-muxer.mjs';
+    const local = '/api/urhox-wasm/cdn/web/libs/mp4-muxer.mjs';
+    const html = renderUrhoXWasmPlayerHtml({ title: 'Preview' });
+    const importMap = html.match(/<script type="importmap">(.*?)<\/script>/)!;
+    expect(JSON.parse(importMap[1])).toEqual({ imports: { [official]: local } });
+    expect(importMap.index).toBeLessThan(html.indexOf('web/src/index.min.js"></script>'));
+    const nativeFetch = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(
+      async () => new Response(null, { status: 200 })
+    );
+    const nativeOpen = jest.fn();
+    const XMLHttpRequest = function () {};
+    XMLHttpRequest.prototype.open = nativeOpen;
+    const window = {
+      parent: undefined as unknown,
+      fetch: nativeFetch as typeof fetch,
+      addEventListener: jest.fn(),
+    };
+    window.parent = window;
+    vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], {
+      window,
+      location: new URL(origin + '/urhox-wasm/player'),
+      URL,
+      URLSearchParams,
+      Request,
+      Response,
+      document: { getElementById: () => null },
+      XMLHttpRequest,
+    });
+    const telemetry = 'https://region.log.aliyuncs.com/logstores/preview';
+    for (const input of [
+      telemetry,
+      new URL(telemetry),
+      new Request(telemetry, { method: 'POST' }),
+    ]) {
+      const response = await window.fetch(input);
+      expect(response.status).toBe(204);
+      expect(await response.text()).toBe('');
+    }
+    expect(nativeFetch).not.toHaveBeenCalled();
+    XMLHttpRequest.prototype.open('POST', new URL(telemetry), true);
+    expect(nativeOpen).toHaveBeenLastCalledWith('GET', 'data:text/plain,', true);
+    XMLHttpRequest.prototype.open('GET', official);
+    expect(nativeOpen).toHaveBeenLastCalledWith('GET', origin + local);
+    await window.fetch(official);
+    expect(nativeFetch).toHaveBeenLastCalledWith(origin + local, undefined);
+    await window.fetch(new Request(official, { headers: { Accept: 'text/javascript' } }));
+    const request = nativeFetch.mock.lastCall?.[0] as Request;
+    expect(request.url).toBe(origin + local);
+    expect(request.headers.get('Accept')).toBe('text/javascript');
+    const unrelated = 'https://region.log.aliyuncs.com.example.invalid/logs';
+    await window.fetch(unrelated);
+    expect(nativeFetch).toHaveBeenLastCalledWith(unrelated, undefined);
   });
 
   test('builds a dynamic virtual manifest from project effects and serves all UrhoX boot endpoints', async () => {
@@ -189,6 +246,45 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
       expect(fs.readFileSync(path.join(tmpProject, 'assets/Config/view.json'), 'utf8')).toBe(
         '{"value":1}'
       );
+
+      const tenMiB = 10 * 1024 * 1024;
+      const files = Array.from({ length: 32 }, (_, index) => ({
+        fsPath: 'Drafts/' + index + '.svg',
+        content: 'a'.repeat(tenMiB / 32),
+      }));
+      const fullDraft = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
+        ...request,
+        extraFiles: files,
+      });
+      expect(fullDraft.status).toBe(200);
+      const draftSession = (await fullDraft.json()) as { sessionId: string };
+      const fullManifest = JSON.parse(sessions.get(draftSession.sessionId)!.manifestJson)
+        .files as Array<{ fs_path: string; size: number }>;
+      expect(
+        fullManifest
+          .filter(({ fs_path }) => fs_path.startsWith('Drafts/'))
+          .reduce((total, { size }) => total + size, 0)
+      ).toBe(tenMiB);
+      const reject = async (body: object, error: string) => {
+        const response = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
+          ...request,
+          ...body,
+        });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+          ok: false,
+          error: expect.stringContaining(error),
+        });
+      };
+      await reject(
+        { extraFiles: [...files, { fsPath: 'Drafts/overflow.txt', content: '' }] },
+        '32'
+      );
+      await reject(
+        { extraFiles: [{ fsPath: 'Drafts/overflow.txt', content: 'a'.repeat(tenMiB + 1) }] },
+        '10 MiB'
+      );
+      await reject({ extraFiles: [], padding: 'a'.repeat(12 * 1024 * 1024) }, '12 MiB');
 
       const subset = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
         ...request,
