@@ -316,7 +316,7 @@ function testHostScript() {
       media.delete(target);
       return blob;
     };
-    // Maker Web sprite mirror contract: read-only project JSON (404 when absent) and media probes.
+    // Maker Web mirror contracts and media probes.
     if (config.projectJson) {
       store.readProjectJson = async (target) => {
         (calls.json = calls.json || []).push(target);
@@ -325,11 +325,19 @@ function testHostScript() {
           throw Object.assign(new Error('文件不存在：' + target), { status: 404 });
         return copy(files[target]);
       };
-      store.prepareMedia = async (target) => {
+    }
+    if (config.uiSplitProgress)
+      store.readUiSplitProgress = async () => copy(config.uiSplitProgress);
+    if (config.projectJson || config.uiSplitProgress) {
+      store.prepareMedia = async (target, _refresh, budget) => {
         if (target === config.heldMedia)
           await new Promise((resolve) => {
             window.__canvasReleaseMedia = resolve;
           });
+        if (config.uiSplitProgress && !media.has(target)) {
+          if (budget !== undefined) window.__canvasUiSplitReadFailed = true;
+          throw Object.assign(new Error('素材暂不可读'), { status: 500 });
+        }
         if (!media.has(target)) throw Object.assign(new Error('素材不存在'), { status: 404 });
       };
     }
@@ -635,6 +643,81 @@ const webFeatures = {
   connectors: true,
 };
 try {
+  await check('Web UI 切分：再次轮询时恢复原卡片的丢失素材', async () => {
+    const assetPath = 'assets/image/ui-split/inventory/cut.png';
+    const sourcePath = 'assets/image/design.png';
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      uiSplitProgress: {
+        version: 1,
+        name: 'inventory',
+        phase: 'done',
+        revision: 'same',
+        design: { path: sourcePath },
+        artifacts: [{ key: 'cut', path: assetPath }],
+      },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: 'UI 切分',
+          revision: 1,
+          viewport: { x: 50, y: 80, scale: 1 },
+          edges: [],
+          nodes: [
+            {
+              id: 'group',
+              type: 'section',
+              x: 40,
+              y: 40,
+              width: 600,
+              height: 440,
+              uiSplit: {
+                name: 'inventory',
+                sourcePath,
+                dismissed: [],
+                phase: '已完成',
+                revision: 'same',
+              },
+            },
+            {
+              id: 'cut',
+              type: 'image',
+              title: '切图',
+              sectionId: 'group',
+              x: 320,
+              y: 100,
+              width: 120,
+              height: 120,
+              assetPath,
+              imageInfo: { width: 120, height: 120 },
+              mirror: { source: 'ui-split', name: 'inventory', key: 'cut' },
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      const card = page.locator('.card[data-id="cut"]');
+      const missing = card.locator('.card-state-missing');
+      await missing.waitFor();
+      await page.waitForFunction(() => window.__canvasUiSplitReadFailed);
+      await page.evaluate((target) => window.__canvasAddMedia('#396', 120, 120, target), assetPath);
+      await missing.waitFor({ state: 'detached', timeout: 25_000 });
+      const image = card.locator('img:not([data-media-placeholder])');
+      await image.waitFor();
+      assert.equal(
+        await image.evaluate(async (img) => {
+          await img.decode();
+          return img.naturalWidth;
+        }),
+        120
+      );
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+
   await check('Web: loading another image keeps the hovered size label mounted', async () => {
     const heldMedia = 'assets/image/late.png';
     const { page, errors } = await openCanvas({

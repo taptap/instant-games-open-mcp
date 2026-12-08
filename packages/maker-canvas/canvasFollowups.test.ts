@@ -320,6 +320,8 @@ test('Web canvas syncs existing UI splits even when starting new runs is disable
     flush() {},
     markDirty() {},
     renderUiSplit() {},
+    uiSplitMediaNeedsRead() {},
+    recoverUiSplitMedia() {},
     remember() {},
     setError(message: string) {
       assert.fail(message);
