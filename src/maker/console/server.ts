@@ -51,6 +51,7 @@ import {
   handleProjectSvgEditorRoute,
   handleStandaloneSvgEditorRoute,
   serveSvgBoardRuntime,
+  serveSvgParticleRuntime,
 } from '../svgEditor/routes.js';
 import { writePrivateJson } from '../system/privateJson.js';
 import { logLifecycleEvent } from '../lifecycle.js';
@@ -94,6 +95,7 @@ function readConsolePreferences(filename?: string): ConsolePreferences {
 }
 
 import { SVG_BOARD_RUNTIME_PATH } from '../svgEditor/boardRuntime.js';
+import { SVG_PARTICLE_RUNTIME_PATH } from '../svgEditor/particleContract.js';
 
 export function consoleSessionIdentity(
   origin: string,
@@ -269,7 +271,9 @@ export async function startConsoleServer(options: {
       )
         throw new ConsoleError('Console is shutting down. No new operations are accepted.', 503);
       const url = new URL(request.url || '/', origin);
-      const isSvgRuntimeRead = (request.method === 'GET' || request.method === 'HEAD') && url.pathname === SVG_BOARD_RUNTIME_PATH;
+      const isSvgRuntimeRead =
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        (url.pathname === SVG_BOARD_RUNTIME_PATH || url.pathname === SVG_PARTICLE_RUNTIME_PATH);
       const isSandboxedPluginAssetRead =
         (request.method === 'GET' || request.method === 'HEAD') &&
         request.headers.origin === 'null' &&
@@ -280,13 +284,15 @@ export async function startConsoleServer(options: {
         request.headers.host !== new URL(origin).host ||
         (request.headers.origin &&
           request.headers.origin !== origin &&
-          !isSandboxedPluginAssetRead && !(isSvgRuntimeRead && request.headers.origin === 'null')) ||
+          !isSandboxedPluginAssetRead &&
+          !(isSvgRuntimeRead && request.headers.origin === 'null')) ||
         (request.headers['sec-fetch-site'] === 'cross-site' && !isSvgRuntimeRead)
       ) {
         throw new ConsoleError('Foreign host or origin rejected.', 403);
       }
       if (isSvgRuntimeRead) {
-        serveSvgBoardRuntime(response, request.method ?? 'GET');
+        const serve = url.pathname === SVG_PARTICLE_RUNTIME_PATH ? serveSvgParticleRuntime : serveSvgBoardRuntime;
+        serve(response, request.method ?? 'GET');
         return;
       }
       if (request.method === 'GET' && url.pathname === '/ui-motion/runtime-reference') {

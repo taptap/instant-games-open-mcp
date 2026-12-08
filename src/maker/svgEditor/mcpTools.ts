@@ -5,6 +5,8 @@ import { getMakerHome } from '../storage.js';
 import { svgEditorContext } from '../console/cli.js';
 import type { SvgAssetSpec } from './controls.js';
 import { SvgCanvasFiles } from './files.js';
+import { PARTICLE_LIMITS, SVG_PARTICLE_RUNTIME_PATH } from './particleContract.js';
+import { exportArtboardParticlePackage } from './urhoxParticleExport.js';
 import { SVG_IMAGE_OPERATIONS, SVG_IMAGE_PROVIDERS } from './imageContract.js';
 import { pendingImageJobs, summarizeActiveAgents } from './imageMedia.js';
 import { downloadRemoteVideo } from './videoMedia.js';
@@ -52,6 +54,7 @@ export type MakerSvgCanvasAction =
   | 'snapshot_diff'
   | 'bake'
   | 'export_urhox_sprite'
+  | 'export_particle'
   | 'link'
   | 'unlink'
   | 'lock'
@@ -72,6 +75,7 @@ export const MAKER_SVG_CANVAS_TOOL = {
     'Follow workflowHint. After art approval, set freeze_base=true. Animate an existing board with a spec-only push, and use patch_layer for local art edits. Replacing frozen SVG bytes returns BASE_FROZEN. Use a linked branch for substantial redraws, or enable allow_frozen_base_overwrite only with explicit user confirmation. ' +
     'Side effects & safety: push, patch_layer, link, unlink, lock, and delete modify local canvas files (pass optional expected_revision to enforce optimistic concurrency); locked artboards are rejected unless force=true or action="lock" with locked=false; action="render" writes a PNG file at out_path, refuses symlinks, and refuses overwriting existing files unless overwrite=true. ' +
     'Bake an existing artboard to a self-contained web-css SVG or evaluate the conservative urhox-svg profile. export_urhox_sprite writes a UI.Sprite atlas into a confirmed project asset_dir and uses the official .meta generator by default. Existing outputs require explicit overwrite. ' +
+    'export_particle writes Cascade v2 effects, transparent PNG textures, materials, and missing default shaders for a completed artboard in a confirmed project. Pass target_dir, canvas_id, node_id and asset_dir under assets/. Metadata generation requires Maker Python. On TARGET_EXISTS, choose a new asset_dir or obtain explicit user confirmation before setting overwrite=true. ' +
     'Use snapshot_diff on a confirmed canvas and artboard to render up to eight timestamps as a local PNG contact sheet, optionally with a second artboard and the same normalized crop. Supply push_as_image_card only when requested to append an image card. If the output already exists, choose a new PNG path. ' +
     'Failure recovery: on REVISION_CONFLICT, re-read via action="inspect" and retry with the latest revision; on ARTBOARD_LOCKED, confirm with the user before unlocking or using force=true.',
   inputSchema: {
@@ -103,6 +107,7 @@ export const MAKER_SVG_CANVAS_TOOL = {
           'snapshot_diff',
           'bake',
           'export_urhox_sprite',
+          'export_particle',
           'link',
           'unlink',
           'lock',
@@ -533,7 +538,23 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       asset_dir: {
         type: 'string',
-        description: 'Project-relative assets/ directory for export_urhox_sprite.',
+        description: 'Project-relative assets/ directory for export_urhox_sprite or export_particle.',
+      },
+      effect_ids: {
+        type: 'array',
+        minItems: 1,
+        maxItems: PARTICLE_LIMITS.maxEffects,
+        uniqueItems: true,
+        items: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' },
+        description: 'Cascade effect IDs to export. Defaults to all declared effects.',
+      },
+      include_shaders: {
+        type: 'boolean',
+        description: 'Install missing default particle shaders. Defaults to true.',
+      },
+      shader_dir: {
+        type: 'string',
+        description: 'Project-relative assets/ directory for default particle shaders. Defaults to assets/Shaders/BLGL.',
       },
       segment_ids: {
         type: 'array',
@@ -825,6 +846,10 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'sprite_pivot',
     'write_meta',
     'expected_revision',
+  ]),
+  export_particle: new Set([
+    'action', 'target_dir', 'canvas_id', 'node_id', 'asset_dir', 'overwrite',
+    'effect_ids', 'include_shaders', 'shader_dir', 'write_meta', 'expected_revision',
   ]),
   render: new Set([
     'action',
@@ -1171,6 +1196,7 @@ export async function handleMakerSvgCanvasTool(
         success: true,
         action,
         ...meta,
+        particleRuntimeUrl: SVG_PARTICLE_RUNTIME_PATH,
         designSystem: getDesignSystemManifest(),
         actions: [
           'capabilities',
@@ -1194,6 +1220,7 @@ export async function handleMakerSvgCanvasTool(
           'snapshot_diff',
           'bake',
           'export_urhox_sprite',
+          'export_particle',
           'link',
           'unlink',
           'lock',
@@ -1202,6 +1229,7 @@ export async function handleMakerSvgCanvasTool(
         features: {
           svgBakeProfiles: ['web-css', 'urhox-svg'],
           urhoxSpriteExport: true,
+          urhoxParticleExport: true,
           [TIMELINE_TRACKS_CAPABILITY]: true,
           trackLimits: TRACK_LIMITS,
           recommendedTrackProperties: [
@@ -1663,6 +1691,18 @@ export async function handleMakerSvgCanvasTool(
           writeMeta: optionalBoolean(rawArgs, 'write_meta'),
         }
       );
+      return { success: true, action, ...meta, ...result };
+    }
+    if (action === 'export_particle') {
+      const result = await exportArtboardParticlePackage(store, canvasId, requireString(rawArgs, 'node_id'), {
+        targetDir: requireString(rawArgs, 'asset_dir'),
+        overwrite: optionalBoolean(rawArgs, 'overwrite'),
+        effectIds: rawArgs.effect_ids as string[] | undefined,
+        includeShaders: optionalBoolean(rawArgs, 'include_shaders'),
+        shaderDir: optionalString(rawArgs, 'shader_dir'),
+        writeMeta: optionalBoolean(rawArgs, 'write_meta'),
+        expectedRevision,
+      });
       return { success: true, action, ...meta, ...result };
     }
 

@@ -33,10 +33,13 @@ import {
   type SvgCanvasPluginManifest,
 } from './pluginProtocol.js';
 import { svgPluginDiagnosticScript } from './pluginDiagnostics.js';
-import { getSvgBoardRuntimeScript } from './page.js';
+import { getSvgBoardRuntimeScript, getSvgParticleRuntimeScript } from './page.js';
 import { SVG_BOARD_RUNTIME_PATH } from './boardRuntime.js';
+import { SVG_PARTICLE_RUNTIME_PATH, type UrhoXParticleExportOptions } from './particleContract.js';
+import { exportArtboardParticlePackage } from './urhoxParticleExport.js';
 
-export function serveSvgBoardRuntime(response: ServerResponse, method: string) {
+function serveRuntime(response: ServerResponse, method: string, readScript: () => string) {
+  const script = method === 'HEAD' ? undefined : readScript();
   response.writeHead(200, {
     'Content-Type': 'application/javascript; charset=utf-8',
     'Cache-Control': 'no-cache',
@@ -44,7 +47,15 @@ export function serveSvgBoardRuntime(response: ServerResponse, method: string) {
     'Cross-Origin-Resource-Policy': 'cross-origin',
     'Access-Control-Allow-Origin': 'null',
   });
-  response.end(method === 'HEAD' ? undefined : getSvgBoardRuntimeScript());
+  response.end(script);
+}
+
+export function serveSvgBoardRuntime(response: ServerResponse, method: string) {
+  serveRuntime(response, method, getSvgBoardRuntimeScript);
+}
+
+export function serveSvgParticleRuntime(response: ServerResponse, method: string) {
+  serveRuntime(response, method, getSvgParticleRuntimeScript);
 }
 import { getCanvasGuideDocs, getCanvasGuideSummaries } from './pluginSdkDocs.js';
 import { MAX_SVG_BYTES } from './svgInfo.js';
@@ -169,7 +180,13 @@ async function servePluginFile(
   const policy = [
     'sandbox allow-scripts',
     "default-src 'none'",
-    ["script-src 'unsafe-inline'", resourceScope, resourceScope ? 'http://' + host + SVG_BOARD_RUNTIME_PATH : ''].filter(Boolean).join(' '),
+    [
+      "script-src 'unsafe-inline'",
+      resourceScope,
+      ...(resourceScope
+        ? [SVG_BOARD_RUNTIME_PATH, SVG_PARTICLE_RUNTIME_PATH].map((file) => 'http://' + host + file)
+        : []),
+    ].filter(Boolean).join(' '),
     ["style-src 'unsafe-inline'", resourceScope].filter(Boolean).join(' '),
     ['img-src data: blob:', resourceScope].filter(Boolean).join(' '),
     'connect-src ' + (resourceScope || "'none'"),
@@ -1503,6 +1520,23 @@ async function dispatchSvgEditorRoute(
         ETag: info.etag,
       });
       fs.createReadStream(info.filePath).pipe(response);
+      return true;
+    }
+
+    const particleExportMatch =
+      route.match(/^canvases\/([^/]+)\/artboards\/([^/]+)\/export-urhox-particle$/) ??
+      route.match(/^canvases\/([^/]+)\/nodes\/([^/]+)\/export-particle$/);
+    if (method === 'POST' && particleExportMatch) {
+      const [, rawCanvas, rawNode] = particleExportMatch;
+      const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+      configureCaptureBrowserKeepAlive(HTTP_CAPTURE_IDLE_MS);
+      const pending = exportArtboardParticlePackage(
+        store,
+        decodeRouteValue(rawCanvas),
+        decodeRouteValue(rawNode),
+        body as unknown as UrhoXParticleExportOptions & { expectedRevision?: number }
+      );
+      writeJson(response, 200, await (options.trackOperation?.(pending) ?? pending));
       return true;
     }
 

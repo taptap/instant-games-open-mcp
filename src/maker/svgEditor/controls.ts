@@ -1,5 +1,9 @@
 import { SvgStoreError } from './model.js';
 import {
+  validateSvgParticleSpec,
+  type SvgParticleSpec,
+} from './particleContract.js';
+import {
   TRACK_LIMITS,
   type SvgAnimationClip,
   type SvgAnimationLoopMode,
@@ -9,6 +13,7 @@ import {
 
 export { embedSvgSpec, extractInlineSvgSpec, stripInlineSvgSpec } from './svgInfo.js';
 export * from './tracksContract.js';
+export * from './particleContract.js';
 
 export interface SvgVisibilityBinding {
   kind: 'visibility';
@@ -154,6 +159,7 @@ export interface SvgAssetSpec {
   controls: SvgControlSpec[];
   viewPresets?: SvgViewPreset[];
   baked?: SvgBakedMetadata;
+  particle?: SvgParticleSpec;
 }
 
 const MAX_CONTROLS = 48;
@@ -957,6 +963,8 @@ export function validateSvgAssetSpec(raw: unknown): SvgAssetSpec {
         '须引用仅含一条 affine-clip 绑定的滑块。'
       );
   }
+  const particle =
+    obj.particle === undefined ? undefined : validateSvgParticleSpec(obj.particle);
   return {
     schema: 1,
     source:
@@ -975,5 +983,6 @@ export function validateSvgAssetSpec(raw: unknown): SvgAssetSpec {
     ...(timeline ? { timeline } : {}),
     ...(baked ? { baked } : {}),
     ...(viewPresets && viewPresets.length > 0 ? { viewPresets } : {}),
+    ...(particle ? { particle } : {}),
   };
 }

@@ -5,6 +5,8 @@ import { getMakerHome } from '../storage.js';
 import { openSvgEditorConsole, svgEditorContext } from '../console/cli.js';
 import { validateSvgAssetSpec, type SvgAssetSpec } from './controls.js';
 import { SvgCanvasFiles } from './files.js';
+import { SVG_PARTICLE_RUNTIME_PATH } from './particleContract.js';
+import { exportArtboardParticlePackage } from './urhoxParticleExport.js';
 import type { BakeSvgOptions, ReparentLayerRequest, SetPivotEdit } from './tracksContract.js';
 import { TIMELINE_TRACKS_CAPABILITY, TRACK_LIMITS } from './tracksContract.js';
 import { branchReviewLabel, pendingReviewSummaries, reviewText } from './reviews.js';
@@ -143,6 +145,9 @@ const commands = {
   'export-urhox-sprite':
     '--target-dir PATH --canvas-id ID --node-id ID --to assets/sprites/name [--segment-ids ID,ID] [--fps N] [--width N] [--height N] [--padding N] [--pivot X,Y] [--write-meta=false] [--overwrite]' +
     revision,
+  'export-particle':
+    '--target-dir PATH --canvas-id ID --node-id ID --out assets/particles/name [--effect-ids ID,ID] [--overwrite] [--no-meta=true]' +
+    revision,
   'snapshot-diff':
     node +
     ' [--compare-node-id ID] [--times-ms JSON_OR_MS,MS] [--crop JSON] [--width N] [--output-path PNG_PATH] [--push-as-image-card=true]',
@@ -194,6 +199,7 @@ const templates = {
 };
 
 const capabilities = {
+  particleRuntimeUrl: SVG_PARTICLE_RUNTIME_PATH,
   boardContracts: { presets: SVG_BOARD_CONTRACT_PRESETS, guidance: SVG_BOARD_CONTRACT_GUIDANCE, sourceRules: SVG_BOARD_SOURCE_RULES },
   svgBakeProfiles: ['web-css', 'urhox-svg'],
   urhoxSpriteExport: true,
@@ -2023,6 +2029,21 @@ export async function runSvgCli(
           .map((value) => value.trim()),
         ...(point ? { pivot: { x: point[0], y: point[1] } } : {}),
         writeMeta: options.write_meta !== false && options.write_meta !== 'false',
+      });
+      print({ ok: true, ...result });
+      return;
+    }
+    if (action === 'export-particle') {
+      const noMeta = options.no_meta;
+      if (noMeta !== undefined && ![true, false, 'true', 'false'].includes(noMeta)) {
+        throw new SvgStoreError('--no-meta 只接受 true 或 false。', 400, 'INVALID_ARGS');
+      }
+      const result = await exportArtboardParticlePackage(store, id, requireOption('node_id'), {
+        targetDir: requireOption('out'),
+        overwrite: options.overwrite === true,
+        writeMeta: noMeta !== true && noMeta !== 'true',
+        effectIds: str('effect_ids')?.split(',').map((value) => value.trim()),
+        expectedRevision,
       });
       print({ ok: true, ...result });
       return;

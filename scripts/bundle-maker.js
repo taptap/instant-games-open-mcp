@@ -72,6 +72,16 @@ try {
     bundle: true, platform: 'browser', target: 'es2020', format: 'iife', minify: true,
     write: false, legalComments: 'none',
   });
+  const svgParticleRuntime = await esbuild.build({
+    entryPoints: [join(projectRoot, 'src/maker/svgEditor/particleRuntimeEntry.ts')],
+    bundle: true,
+    platform: 'browser',
+    target: 'es2020',
+    format: 'iife',
+    write: false,
+    minify: true,
+    legalComments: 'none',
+  });
 
   await esbuild.build({
     entryPoints: [join(projectRoot, 'src/maker/index.ts')],
@@ -137,6 +147,7 @@ const __MAKER_BUNDLE_URL__ = import.meta.url;
       __MAKER_UI_EDITOR_ASSETS__: JSON.stringify(editorAssets()),
       __MAKER_MODEL_PREVIEW_SCRIPT__: JSON.stringify(preview.outputFiles[0].text),
       __MAKER_SVG_BOARD_RUNTIME_SCRIPT__: JSON.stringify(svgBoardRuntime.outputFiles[0].text),
+      __MAKER_SVG_PARTICLE_RUNTIME_SCRIPT__: JSON.stringify(svgParticleRuntime.outputFiles[0].text),
       __MAKER_SVG_EDITOR_SCRIPT__: JSON.stringify(svgEditor.outputFiles[0].text),
       __MAKER_UI_MOTION_ASSETS__: JSON.stringify(motionAssets(projectRoot)),
       __MAKER_VERSION__: `"${VERSION}"`,

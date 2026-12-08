@@ -70,6 +70,11 @@ import {
 import { isBlankArtboardPlaceholder } from './layerHelpers.js';
 import { getNodeReviewStatus, openReviewPopover } from './reviewWorkflow.js';
 import { originalPreviewId } from './qaPromptBuilder.js';
+import {
+  disposeAllParticleOverlays,
+  disposeParticleOverlay,
+  syncParticleOverlayForArtboard,
+} from './particleOverlay.js';
 
 const artboardFeedback = new WeakMap<HTMLElement, CardFeedback>();
 const previewErrors = new WeakMap<HTMLElement, string>();
@@ -90,6 +95,21 @@ const ONION_OFFSET_MS = 120;
 
 export function getArtboardDebugPreview(nodeId: string): Readonly<ArtboardDebugPreview> {
   return debugPreviewByNode.get(nodeId) ?? {};
+}
+
+export function syncAllArtboardParticleOverlays(): void {
+  if (!state.doc) {
+    disposeAllParticleOverlays();
+    return;
+  }
+  const activeId = state.selectedId;
+  disposeAllParticleOverlays(activeId ?? undefined);
+  for (const node of state.doc.nodes) {
+    const frame = world.querySelector<HTMLElement>(
+      `.artboard[data-node-id="${CSS.escape(node.id)}"] .artboard-frame`
+    );
+    if (frame) syncParticleOverlayForArtboard(node, frame);
+  }
 }
 
 export function canPreviewOnionSkin(nodeId: string): boolean {
@@ -526,6 +546,7 @@ async function fetchInlineArtboardSvg(
 
 function disposeLiveArtboard(nodeId: string, host?: HTMLElement | null) {
   disposeDebugPreview(nodeId);
+  disposeParticleOverlay(nodeId);
   if (host) {
     mounts.delete(host);
     pendingLivePreviews.delete(host);
@@ -936,7 +957,10 @@ async function mountInlineSvg(
     }
     syncSelectedLayerHighlight(node);
     const frame = host.closest<HTMLElement>('.artboard-frame');
-    if (frame) mountDebugOverlays(node, frame);
+    if (frame) {
+      mountDebugOverlays(node, frame);
+      syncParticleOverlayForArtboard(node, frame);
+    }
     if (state.selectedId === node.id) {
       syncWorkbenchShell();
       if (!inspectorPanel.hidden) renderInspector();

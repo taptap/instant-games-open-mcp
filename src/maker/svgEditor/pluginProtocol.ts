@@ -5,6 +5,7 @@ export const MAKER_SVG_PLUGIN_PROTOCOL = 'maker-svg-canvas-v1';
 export const MAKER_SVG_HOST_CAPABILITIES = [
   'board-spec-v1', 'board-review-state', 'incremental-node-updates',
   'board-runtime-v1', 'controlled-board-writeback', 'dynamic-stage-binding',
+  'cascade-particle-v2',
 ] as const;
 
 export const MAX_SVG_CANVAS_PLUGIN_BYTES = 2 * 1024 * 1024;

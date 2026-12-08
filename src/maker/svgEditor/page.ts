@@ -16,9 +16,11 @@ import {
 
 declare const __MAKER_SVG_EDITOR_SCRIPT__: string | undefined;
 declare const __MAKER_SVG_BOARD_RUNTIME_SCRIPT__: string | undefined;
+declare const __MAKER_SVG_PARTICLE_RUNTIME_SCRIPT__: string | undefined;
 let sourceClientBundle: string | undefined;
 
 let sourceRuntimeBundle: string | undefined;
+let sourceParticleRuntimeBundle: string | undefined;
 
 function bundleSvgBrowserEntry(entry: string) {
   // Jest runs this module as CommonJS, where import.meta.url cannot be parsed.
@@ -53,6 +55,12 @@ function getClientBundle() {
 export function getSvgBoardRuntimeScript() {
   if (typeof __MAKER_SVG_BOARD_RUNTIME_SCRIPT__ === 'string') return __MAKER_SVG_BOARD_RUNTIME_SCRIPT__;
   return (sourceRuntimeBundle ??= bundleSvgBrowserEntry('boardRuntimeEntry.ts'));
+}
+
+export function getSvgParticleRuntimeScript() {
+  if (typeof __MAKER_SVG_PARTICLE_RUNTIME_SCRIPT__ === 'string')
+    return __MAKER_SVG_PARTICLE_RUNTIME_SCRIPT__;
+  return (sourceParticleRuntimeBundle ??= bundleSvgBrowserEntry('particleRuntimeEntry.ts'));
 }
 
 const icons = {

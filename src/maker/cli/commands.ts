@@ -186,6 +186,7 @@ const BOOLEAN_OPTIONS = new Set([
   'saved',
   'allow_paid',
   'new_version',
+  'no_meta',
   'no_open',
   'json',
   'skip_confirm',

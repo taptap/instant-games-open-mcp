@@ -601,7 +601,9 @@ export function openImportPanel() {
   }
 }
 
-export function openDeliverPanel() {
+export function openDeliverPanel(
+  preferredMode?: 'svg' | 'urhox-sprite' | 'urhox-particle'
+) {
   const node = selectedNode();
   if (!node || state.editorInfo.mode !== 'project') return;
   setImportOpen(false);
@@ -619,7 +621,9 @@ export function openDeliverPanel() {
   if (deliverSvgProfileSelect) {
     deliverSvgProfileSelect.value = hasTracks ? 'web-css' : 'raw';
   }
-  syncDeliverPanelUi(node, defaultSlug, hasAnim && hasTracks ? 'urhox-sprite' : 'svg');
+  const initialMode =
+    preferredMode ?? (node.spec?.particle ? 'urhox-particle' : hasAnim && hasTracks ? 'urhox-sprite' : 'svg');
+  syncDeliverPanelUi(node, defaultSlug, initialMode);
   bindDeliverPanelEvents(node, defaultSlug);
   deliverPanel.hidden = false;
   positionSelectionBar();
@@ -627,31 +631,71 @@ export function openDeliverPanel() {
   deliverPathInput.select();
 }
 
-let deliverMode: 'svg' | 'urhox-sprite' = 'svg';
+let deliverMode: 'svg' | 'urhox-sprite' | 'urhox-particle' = 'svg';
+let deliverModeParticleBtn: HTMLButtonElement | null = null;
 let deliverEventsBound = false;
 let deliverExpectedRevision: number | undefined;
 let deliverExpectedNodeId: string | undefined;
 
+function ensureDeliverParticleButton(): HTMLButtonElement | null {
+  if (deliverModeParticleBtn && deliverModeParticleBtn.isConnected) return deliverModeParticleBtn;
+  const parent = deliverModeSpriteBtn?.parentElement;
+  if (!parent) return null;
+  const existing = parent.querySelector<HTMLButtonElement>('[data-deliver-mode="urhox-particle"]');
+  if (existing) {
+    deliverModeParticleBtn = existing;
+    return existing;
+  }
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = deliverModeSpriteBtn?.className || 'seg-btn';
+  btn.dataset.deliverMode = 'urhox-particle';
+  btn.setAttribute('role', 'radio');
+  btn.textContent = 'UrhoX 粒子包';
+  deliverModeSpriteBtn?.after(btn);
+  deliverModeParticleBtn = btn;
+  return btn;
+}
+
 function syncDeliverPanelUi(
   node: SvgArtboardNode,
   defaultSlug: string,
-  nextMode: 'svg' | 'urhox-sprite' = deliverMode
+  nextMode: 'svg' | 'urhox-sprite' | 'urhox-particle' = deliverMode
 ) {
   deliverMode = nextMode;
   const isSprite = deliverMode === 'urhox-sprite';
-  deliverModeSvgBtn?.setAttribute('aria-checked', String(!isSprite));
-  deliverModeSvgBtn?.setAttribute('aria-pressed', String(!isSprite));
+  const isParticle = deliverMode === 'urhox-particle';
+  const particleBtn = ensureDeliverParticleButton();
+  deliverModeSvgBtn?.setAttribute('aria-checked', String(!isSprite && !isParticle));
+  deliverModeSvgBtn?.setAttribute('aria-pressed', String(!isSprite && !isParticle));
   deliverModeSpriteBtn?.setAttribute('aria-checked', String(isSprite));
   deliverModeSpriteBtn?.setAttribute('aria-pressed', String(isSprite));
-  if (deliverSvgOptions) deliverSvgOptions.hidden = isSprite;
+  if (particleBtn) {
+    particleBtn.setAttribute('aria-checked', String(isParticle));
+    particleBtn.setAttribute('aria-pressed', String(isParticle));
+  }
+  if (deliverSvgOptions) deliverSvgOptions.hidden = isSprite || isParticle;
   if (deliverSpriteOptions) deliverSpriteOptions.hidden = !isSprite;
 
-  if (isSprite) {
+  if (isParticle) {
+    if (deliverPathLabel) {
+      deliverPathLabel.textContent = '目标粒子目录（位于项目 assets/Effects/ 下）';
+    }
+    deliverPathInput.placeholder = `assets/Effects/${defaultSlug}`;
+    const curVal = deliverPathInput.value.trim();
+    if (!curVal || curVal.endsWith('.svg') || curVal.startsWith('assets/sprites/')) {
+      deliverPathInput.value = `assets/Effects/${defaultSlug}`;
+    }
+    if (deliverHintEl) {
+      deliverHintEl.textContent = '输出 .effect · .material · 贴图 PNG · Shader · 保留原 UUID 的 .meta';
+    }
+  } else if (isSprite) {
     if (deliverPathLabel) {
       deliverPathLabel.textContent = '目标精灵表目录（位于项目 assets/sprites/ 下）';
     }
     deliverPathInput.placeholder = `assets/sprites/${defaultSlug}`;
-    if (!deliverPathInput.value.trim() || deliverPathInput.value.trim().endsWith('.svg')) {
+    const curVal = deliverPathInput.value.trim();
+    if (!curVal || curVal.endsWith('.svg') || curVal.startsWith('assets/Effects/')) {
       deliverPathInput.value = `assets/sprites/${defaultSlug}`;
     }
     if (deliverHintEl) deliverHintEl.textContent = '输出 UI.Sprite 图集 + 官方 .meta';
@@ -677,7 +721,7 @@ function syncDeliverPanelUi(
     const profile = deliverSvgProfileSelect?.value || 'raw';
     const hasTracks = Boolean(node.spec?.timeline?.tracks?.length);
     const hasAnim = Boolean(node.capabilities?.hasAnimation || hasTracks);
-    if (!isSprite && profile === 'urhox-svg' && hasAnim) {
+    if (!isSprite && !isParticle && profile === 'urhox-svg' && hasAnim) {
       deliverCapabilityNote.hidden = false;
       deliverCapabilityNote.textContent = '';
       const msg = document.createElement('span');
@@ -691,7 +735,7 @@ function syncDeliverPanelUi(
         syncDeliverPanelUi(node, defaultSlug, 'urhox-sprite')
       );
       deliverCapabilityNote.append(msg, switchBtn);
-    } else if (!isSprite && profile === 'web-css' && hasTracks) {
+    } else if (!isSprite && !isParticle && profile === 'web-css' && hasTracks) {
       deliverCapabilityNote.hidden = false;
       deliverCapabilityNote.textContent =
         'Web CSS 烘焙产物适合浏览器/文档播放；交付给 UrhoX 游戏运行请切换「UrhoX 精灵表」。';
@@ -714,6 +758,11 @@ function bindDeliverPanelEvents(node: SvgArtboardNode, defaultSlug: string) {
     const slug = cur.title.replace(/\.svg$/i, '').replace(/[^\p{L}\p{N}_-]+/gu, '-') || defaultSlug;
     syncDeliverPanelUi(cur, slug, 'urhox-sprite');
   });
+  ensureDeliverParticleButton()?.addEventListener('click', () => {
+    const cur = selectedNode() ?? node;
+    const slug = cur.title.replace(/\.svg$/i, '').replace(/[^\p{L}\p{N}_-]+/gu, '-') || defaultSlug;
+    syncDeliverPanelUi(cur, slug, 'urhox-particle');
+  });
   deliverSvgProfileSelect?.addEventListener('change', () => {
     const cur = selectedNode() ?? node;
     const slug = cur.title.replace(/\.svg$/i, '').replace(/[^\p{L}\p{N}_-]+/gu, '-') || defaultSlug;
@@ -726,11 +775,14 @@ export async function confirmDeliver(overwrite = false, pinnedRevision?: number)
   if (!state.doc || !node || confirmDeliverBtn.disabled) return;
   const targetPath = deliverPathInput.value.trim();
   const isSprite = deliverMode === 'urhox-sprite';
+  const isParticle = deliverMode === 'urhox-particle';
   if (!targetPath) {
     showToast(
-      isSprite
-        ? '请输入目标精灵表目录，例如 assets/sprites/hero'
-        : '请输入目标路径，例如 assets/svg/icon.svg',
+      isParticle
+        ? '请输入目标粒子目录，例如 assets/Effects/spark'
+        : isSprite
+          ? '请输入目标精灵表目录，例如 assets/sprites/hero'
+          : '请输入目标路径，例如 assets/svg/icon.svg',
       'error'
     );
     return;
@@ -742,13 +794,62 @@ export async function confirmDeliver(overwrite = false, pinnedRevision?: number)
     state.doc.revision;
   confirmDeliverBtn.disabled = true;
   setArtboardNotice(canvasId, node.id, {
-    feedback: { label: isSprite ? '正在采样打包 UrhoX 精灵表…' : '交付中…', tone: 'active' },
+    feedback: {
+      label: isParticle
+        ? '正在打包交付 UrhoX 粒子包…'
+        : isSprite
+          ? '正在采样打包 UrhoX 精灵表…'
+          : '交付中…',
+      tone: 'active',
+    },
   });
   renderArtboards();
   try {
-    await runSerializedMutation(canvasId, isSprite ? '导出精灵表中…' : '交付中…', async () => {
-      if (!state.doc || state.doc.id !== canvasId) return;
-      if (isSprite) {
+    await runSerializedMutation(
+      canvasId,
+      isParticle ? '导出粒子包中…' : isSprite ? '导出精灵表中…' : '交付中…',
+      async () => {
+        if (!state.doc || state.doc.id !== canvasId) return;
+        if (isParticle) {
+          const result = await apiJson<{
+            canvas?: SvgCanvasDocument;
+            targetDir?: string;
+            files?: string[];
+            effects?: Array<{ id: string; fileName: string; path: string }>;
+          }>(
+            '/canvases/' +
+              encodeURIComponent(canvasId) +
+              '/artboards/' +
+              encodeURIComponent(node.id) +
+              '/export-urhox-particle',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                targetDir: targetPath,
+                overwrite,
+                expectedRevision,
+                writeMeta: true,
+                includeShaders: true,
+              }),
+            }
+          );
+          if (state.doc?.id !== canvasId) return;
+          if (result.canvas) {
+            mergeServerCanvasResponse(result.canvas, { updatedNodeIds: [node.id] });
+          }
+          deliverPanel.hidden = true;
+          const dest = result.targetDir || targetPath;
+          const count = result.effects?.length ?? 1;
+          setArtboardNotice(canvasId, node.id, {
+            feedback: { label: `已交付粒子包（${count} 项）· ${dest}` },
+            highlight: 'done',
+          });
+          renderAll();
+          showToast(`已交付 UrhoX 粒子包到 ${dest}`);
+          return;
+        }
+        if (isSprite) {
         const fps = Number(deliverSpriteFpsSelect?.value || 30) || 30;
         const size = Number(deliverSpriteSizeSelect?.value || 256) || 256;
         const result = await apiJson<{

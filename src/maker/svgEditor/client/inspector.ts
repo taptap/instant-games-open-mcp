@@ -77,8 +77,11 @@ import { renderLayersTab } from './layers.js';
 import { renderAnimationsTab } from './animationsTab.js';
 import { removeCanvasEdge } from './wires.js';
 import { fitWorldRectInCanvas } from './navigation.js';
+import { renderParticleInspectorSection } from './particleInspector.js';
+import { openDeliverPanel } from './importExport.js';
 
 let releaseTimeline: (() => void) | undefined;
+let releaseParticleStats: (() => void) | undefined;
 let lastInspectorRenderKey = '';
 
 export function openInlineNameEditor(
@@ -1491,6 +1494,8 @@ export function renderInspector() {
 
   releaseTimeline?.();
   releaseTimeline = undefined;
+  releaseParticleStats?.();
+  releaseParticleStats = undefined;
   inspectorBody.replaceChildren();
   if (state.activeTab === 'boards') {
     renderBoardsTab();
@@ -1517,6 +1522,15 @@ export function renderInspector() {
         releaseTimeline = renderAnimationsTab(node);
       } else {
         renderQaTab(node);
+        if (!node.generationPending) {
+          releaseParticleStats = renderParticleInspectorSection(inspectorBody, node, {
+            onOpenDeliverParticle:
+              state.editorInfo.mode === 'project'
+                ? () => openDeliverPanel('urhox-particle')
+                : undefined,
+            onRefreshInspector: () => renderInspector(),
+          });
+        }
         // Append clean SVG -> Image Card conversion footer for bidirectional SVG <-> Image interop
         if (state.doc && !node.generationPending) {
           const bridgeWrap = document.createElement('div');
