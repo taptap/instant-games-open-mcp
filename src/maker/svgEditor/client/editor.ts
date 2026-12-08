@@ -8,6 +8,16 @@ import {
   state,
 } from './editorState.js';
 import { closeCustomSelectPopover, customSelectMap } from './customSelect.js';
+import { openImageCropModal, openImageOutpaintModal } from './imageCropOutpaint.js';
+import { openImageGenModal } from './imageGenModal.js';
+import { openVideoGenModal } from './videoGenModal.js';
+import {
+  runLocalCutoutOnImageItem,
+  startInCanvasMaskInpaint,
+  triggerReplaceImagePicker,
+} from './imageInspector.js';
+import { extractCurrentFrameToImageCard, triggerReplaceVideoPicker } from './videoInspector.js';
+import { getMountedVideoElement } from './videoCard.js';
 import {
   addSandboxBtn,
   addSvgBtn,
@@ -36,9 +46,13 @@ import {
   deliverSvgBtn,
   dockGrip,
   dockSnapPreview,
+  toolsDock,
   downloadSvgBtn,
   duplicateArtboardBtn,
   editAssemblyBtn,
+  editLayoutArtboardBtn,
+  aspectArtboardBtn,
+  safeAreaArtboardBtn,
   emptyImportBundleBtn,
   emptyImportSvgBtn,
   emptyNewSvgBtn,
@@ -69,6 +83,9 @@ import {
   reviewQueueBtn,
   reviewQueuePanel,
   searchJumpBtn,
+  studioBackpackBtn,
+  studioImageGenBtn,
+  studioVideoGenBtn,
   shortcutsBtn,
   shortcutsPanel,
   specDocBackdrop,
@@ -80,10 +97,16 @@ import {
   specDocModal,
   tools,
   undoBtn,
+  world,
   zoomIn,
   zoomOut,
 } from './editorDom.js';
 import { closeSpecDocModal, openSpecDocModal, settleConfirm } from './dialogs.js';
+import {
+  enterSvgLayerEditMode,
+  openArtboardAspectPopover,
+  toggleSafeAreaOverlay,
+} from './svgLayerEdit.js';
 import { apiJson, flashButtonCopied, setStatus, showToast } from './api.js';
 import {
   closeReviewPopover,
@@ -93,7 +116,15 @@ import {
 } from './reviewWorkflow.js';
 import { createCardFeedback } from './cardFeedback.js';
 import { bindEditorInput, hideTooltip, showTooltipFor } from './editorInput.js';
-import { applyDockEdge, setShortcutsOpen, setTool, updateToolIndicator } from './toolbar.js';
+import {
+  applyDockEdge,
+  computeDockDragPlacement,
+  loadSavedToolsDockPlacement,
+  setShortcutsOpen,
+  setTool,
+  updateToolIndicator,
+  updateToolsDockPosition,
+} from './toolbar.js';
 import { setInspectorOpen } from './inspector.js';
 import {
   bindWorkbenchShell,
@@ -105,7 +136,12 @@ import {
 import { createSpecUndoCommitter, createSvgTimelineDockModule } from './timelineDock.js';
 import { getQaState } from './controlsRuntime.js';
 import { markLayoutEdited, queueSave } from './canvasPersistence.js';
-import { pushUndoSnapshot, registerSpecUndoCommitter } from './canvasSelection.js';
+import {
+  pushUndoSnapshot,
+  registerImageToolbarHandlers,
+  registerSpecUndoCommitter,
+  registerVideoToolbarHandlers,
+} from './canvasSelection.js';
 import { timelinePlayers } from './editorState.js';
 import { renderInspector } from './inspector.js';
 import { renderArtboards } from './artboardView.js';
@@ -113,7 +149,7 @@ import { setCanvasMenuOpen } from './canvasMenu.js';
 import { positionSelectionBar, redo, toggleLockSelected, undo } from './canvasSelection.js';
 import { clientToWorld, fitAllNodes, focusNodeAt, updateView, zoomBy } from './camera.js';
 import { notifyVisibilityChanged } from './frameTicker.js';
-import { openSearchPalette, toggleMinimap } from './navigation.js';
+import { openSearchPalette, toggleMinimap, toggleRegionOverview } from './navigation.js';
 import { reconcileArtboardLod } from './artboardView.js';
 import {
   createNewCanvas,
@@ -121,6 +157,7 @@ import {
   openTutorialCanvas,
   pollExternalUpdates,
   pollExternalUpdatesIfNeeded,
+  subscribeToCanvas,
 } from './canvasPersistence.js';
 import {
   confirmDeliver,
@@ -147,6 +184,7 @@ import {
 } from './assembly.js';
 import { duplicateSelected } from './clipboardActions.js';
 import { createSandboxStageAt, pluginHost } from './stage.js';
+import { copyWholeCanvas } from './clipboardActions.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
 import { syncAnimationSelection } from './controlsRuntime.js';
 import type { SvgCanvasSummary } from '../model.js';
@@ -155,21 +193,6 @@ import { bindRulers } from './rulers.js';
 import { bindEditorShortcuts } from './editorShortcuts.js';
 import { initCanvasSettings } from './canvasSettings.js';
 import { beginCanvasPerformance } from './performanceMetrics.js';
-
-function pickDockEdge(clientX: number, clientY: number): 'bottom' | 'left' | 'right' | 'top' {
-  const rect = canvas.getBoundingClientRect();
-  const relX = (clientX - rect.left) / Math.max(1, rect.width);
-  const relY = (clientY - rect.top) / Math.max(1, rect.height);
-  const distLeft = relX;
-  const distRight = 1 - relX;
-  const distTop = relY;
-  const distBottom = 1 - relY;
-  const minDist = Math.min(distLeft, distRight, distTop, distBottom);
-  if (minDist === distLeft) return 'left';
-  if (minDist === distRight) return 'right';
-  if (minDist === distTop) return 'top';
-  return 'bottom';
-}
 
 const finishDockDrag = (event: PointerEvent) => {
   if (
@@ -180,27 +203,23 @@ const finishDockDrag = (event: PointerEvent) => {
     return;
   }
   const edge = state.interaction.targetEdge;
+  const offsetRatio = state.interaction.offsetRatio;
   state.interaction = undefined;
+  delete toolsDock.dataset.dragging;
   dockSnapPreview.hidden = true;
-  applyDockEdge(edge, true);
+  applyDockEdge(edge, true, offsetRatio);
 };
 
 async function init() {
   const requestedCanvasId = params.get('canvasId');
   state.unavailableCanvasLink = requestedCanvasId !== null;
-  try {
-    const savedDock = window.localStorage.getItem('maker-svg-tools-dock');
-    if (
-      savedDock === 'bottom' ||
-      savedDock === 'left' ||
-      savedDock === 'right' ||
-      savedDock === 'top'
-    ) {
-      applyDockEdge(savedDock, false);
-    }
-  } catch {
-    /* Ignore storage errors */
+  const savedDock = loadSavedToolsDockPlacement();
+  if (savedDock.edge) {
+    applyDockEdge(savedDock.edge, false, savedDock.offsetRatio);
+  } else {
+    updateToolsDockPosition();
   }
+  window.addEventListener('resize', () => updateToolsDockPosition());
   updateToolIndicator();
   updateView();
   const opening = document.createElement('div');
@@ -253,8 +272,8 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
     void apiJson<{ canvas: NonNullable<typeof state.doc> }>(
       '/canvases/' + encodeURIComponent(coverCanvasId)
     )
-      .then(({ canvas: document }) => {
-        const stage = document.items?.find(
+      .then(({ canvas: canvasDoc }) => {
+        const stage = canvasDoc.items?.find(
           (item) => item.id === stageCoverId && item.type === 'sandbox'
         );
         if (
@@ -263,8 +282,34 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
           !stage.spec.pluginId
         )
           return;
-        state.doc = document;
+        state.doc = canvasDoc;
         pluginHost.openModal(stage.id);
+        if (params.get('captureStageCover') === '1') return;
+        const badge = document.createElement('span');
+        badge.setAttribute('role', 'status');
+        badge.style.cssText =
+          'position:absolute;right:6px;bottom:6px;z-index:2;pointer-events:none;padding:2px 5px;border-radius:4px;background:#20232b;color:#eee;font-size:10px;opacity:.75';
+        canvas.querySelector('#stage-modal')?.append(badge);
+        const syncStatus = canvas.querySelector<HTMLElement>('#sync-status');
+        const paintSync = () => {
+          const label =
+            syncStatus?.dataset.state === 'error'
+              ? '同步中断'
+              : state.pendingRemoteRevision > (state.doc?.revision ?? 0)
+                ? '同步中…'
+                : state.eventStream?.readyState === 1
+                  ? '实时同步'
+                  : '轮询同步';
+          if (badge.textContent !== label) badge.textContent = label;
+        };
+        const sync = () => {
+          paintSync();
+          void pollExternalUpdatesIfNeeded().finally(paintSync);
+        };
+        subscribeToCanvas();
+        document.addEventListener('visibilitychange', sync);
+        window.setInterval(sync, 1500);
+        paintSync();
       })
       .catch(() => {});
     return;
@@ -463,6 +508,59 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
 
   searchJumpBtn.addEventListener('click', () => openSearchPalette());
 
+  studioBackpackBtn?.addEventListener('click', () => toggleRegionOverview());
+
+  studioImageGenBtn?.addEventListener('click', () =>
+    openImageGenModal({ anchorEl: studioImageGenBtn })
+  );
+
+  studioVideoGenBtn?.addEventListener('click', () =>
+    openVideoGenModal({ anchorEl: studioVideoGenBtn })
+  );
+
+  registerImageToolbarHandlers({
+    startMaskInpaint: (item) => startInCanvasMaskInpaint(item),
+    runLocalCutout: (item, tol) => runLocalCutoutOnImageItem(item, tol),
+    openImageGen: (opts) => openImageGenModal(opts),
+    openVideoGen: (opts) => openVideoGenModal(opts),
+    openCrop: (item) => openImageCropModal(item),
+    openOutpaint: (item) => openImageOutpaintModal(item),
+    replaceImage: (item) => triggerReplaceImagePicker(item),
+  });
+
+  registerVideoToolbarHandlers({
+    togglePlay: (item) => {
+      const box = world.querySelector<HTMLElement>(
+        `.canvas-item[data-item-id="${CSS.escape(item.id)}"] .item-video-box`
+      );
+      const vid = getMountedVideoElement(box);
+      if (!vid) return;
+      if (vid.paused) void vid.play().catch(() => {});
+      else vid.pause();
+    },
+    extractFrame: (item) => extractCurrentFrameToImageCard(item),
+    replaceVideo: (item) => triggerReplaceVideoPicker(item),
+    openVideoGen: (opts) => openVideoGenModal(opts),
+  });
+
+  editLayoutArtboardBtn?.addEventListener('click', () => {
+    const node = selectedNode();
+    if (node) enterSvgLayerEditMode(node.id);
+  });
+
+  aspectArtboardBtn?.addEventListener('click', () => {
+    const node = selectedNode();
+    if (node) openArtboardAspectPopover(node, aspectArtboardBtn);
+  });
+
+  safeAreaArtboardBtn?.addEventListener('click', () => {
+    const node = selectedNode();
+    if (!node) return;
+    const next = toggleSafeAreaOverlay(node.id);
+    safeAreaArtboardBtn?.setAttribute('aria-pressed', String(next));
+    renderInspector();
+  });
+
   minimapToggleBtn.addEventListener('click', () => toggleMinimap());
 
   lockArtboardBtn.addEventListener('click', () => toggleLockSelected());
@@ -515,6 +613,9 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
   });
 
   exportCanvasBundleBtn.addEventListener('click', () => void exportCurrentCanvasBundleAction());
+  canvas
+    .querySelector('#copy-whole-canvas-btn')
+    ?.addEventListener('click', () => void copyWholeCanvas());
 
   importCanvasBundleBtn.addEventListener('click', () => {
     setCanvasMenuOpen(false);
@@ -557,14 +658,19 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
     event.preventDefault();
     event.stopPropagation();
     hideTooltip();
-    const targetEdge = pickDockEdge(event.clientX, event.clientY);
+    const { edge: targetEdge, offsetRatio } = computeDockDragPlacement(
+      event.clientX,
+      event.clientY
+    );
     state.interaction = {
       kind: 'dock-drag',
       pointerId: event.pointerId,
       targetEdge,
+      offsetRatio,
     };
-    dockSnapPreview.dataset.edge = targetEdge;
-    dockSnapPreview.hidden = false;
+    dockSnapPreview.hidden = true;
+    toolsDock.dataset.dragging = 'true';
+    applyDockEdge(targetEdge, false, offsetRatio);
     try {
       dockGrip.setPointerCapture(event.pointerId);
     } catch {
@@ -580,9 +686,10 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
     ) {
       return;
     }
-    const edge = pickDockEdge(event.clientX, event.clientY);
+    const { edge, offsetRatio } = computeDockDragPlacement(event.clientX, event.clientY);
     state.interaction.targetEdge = edge;
-    dockSnapPreview.dataset.edge = edge;
+    state.interaction.offsetRatio = offsetRatio;
+    applyDockEdge(edge, false, offsetRatio);
   });
 
   dockGrip.addEventListener('pointerup', finishDockDrag);
@@ -590,6 +697,10 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
   dockGrip.addEventListener('pointercancel', finishDockDrag);
 
   dockGrip.addEventListener('lostpointercapture', finishDockDrag);
+
+  window.addEventListener('pointerup', finishDockDrag);
+
+  window.addEventListener('pointercancel', finishDockDrag);
 
   addSvgBtn.addEventListener('click', () => void createBlankSvg());
 
@@ -631,6 +742,7 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
   canvas.addEventListener(
     'drop',
     (event) => {
+      if (canvas.hasAttribute('data-stage-active')) return;
       const files = Array.from(event.dataTransfer?.files || []).filter(isCanvasImportFile);
       if (!files.length) return;
       event.preventDefault();
@@ -644,6 +756,7 @@ export function mountSvgCanvas(markdownNodes: (tokens: unknown[]) => DocumentFra
   window.addEventListener(
     'paste',
     (event) => {
+      if (canvas.hasAttribute('data-stage-active')) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest?.('input, textarea, [contenteditable="true"]')) return;
       const data = event.clipboardData;

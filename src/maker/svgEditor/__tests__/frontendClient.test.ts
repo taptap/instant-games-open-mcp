@@ -2304,6 +2304,7 @@ test('T9/T11/T13: layer tree traverses composed nested <svg> and prefixed <s:g> 
 
   let controlsRuntimeMod!: typeof import('../client/controlsRuntime.js');
   let layersMod!: typeof import('../client/layers.js');
+  const playerMap = new Map<string, object>();
   const runtimesMap = new Map<string, unknown>();
   const qaStatesMap = new Map<string, import('../client/editorState.js').NodeQaState>();
 
@@ -2319,7 +2320,7 @@ test('T9/T11/T13: layer tree traverses composed nested <svg> and prefixed <s:g> 
       runtimes: runtimesMap,
       selectedIds: new Set(),
       state: { doc: null },
-      timelinePlayers: new Map(),
+      timelinePlayers: playerMap,
       undoStack: [],
     }));
     jest.doMock('../client/editorDom.js', () => ({
@@ -2378,6 +2379,19 @@ test('T9/T11/T13: layer tree traverses composed nested <svg> and prefixed <s:g> 
   const bodyEntries = tree.entries.filter((e) => e.id === 'body');
   expect(bodyEntries.map((e) => e.key)).toEqual(['part_a::body', 'part_b::body']);
   expect(bodyEntries.map((e) => e.path)).toEqual(['0.0.0', '1.0.0']);
+
+  const svgElement = composedSvg as unknown as Element;
+  const board = { id: 'asm-real', contentHash: 'same', mutationRevision: 1 } as import('../model.js').SvgArtboardNode;
+  const player = { activeAnimationId: 'shown', displayTime: 0, poseGeneration: 0 };
+  playerMap.set(board.id, player);
+  const visibility = () => layersMod.readLiveLayerEntries(svgElement, board, qa).entries.find((e) => e.key === 'part_a::body')?.currentlyHidden;
+  expect(visibility()).toBe(false);
+  bodyA.setAttribute('display', 'none');
+  player.activeAnimationId = 'hidden';
+  expect(visibility()).toBe(true);
+  bodyA.removeAttribute('display');
+  player.poseGeneration++;
+  expect(visibility()).toBe(false);
 
   // Independently toggle part_a::body without affecting part_b::body
   runtimesMap.set('asm-real', {

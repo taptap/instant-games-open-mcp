@@ -67,6 +67,12 @@ try {
     minify: true,
     legalComments: 'none',
   });
+  const svgBoardRuntime = await esbuild.build({
+    entryPoints: [join(projectRoot, 'src/maker/svgEditor/boardRuntimeEntry.ts')],
+    bundle: true, platform: 'browser', target: 'es2020', format: 'iife', minify: true,
+    write: false, legalComments: 'none',
+  });
+
   await esbuild.build({
     entryPoints: [join(projectRoot, 'src/maker/index.ts')],
     bundle: true,
@@ -130,6 +136,7 @@ const __MAKER_BUNDLE_URL__ = import.meta.url;
       __MAKER_DEMO_BUNDLED__: 'true',
       __MAKER_UI_EDITOR_ASSETS__: JSON.stringify(editorAssets()),
       __MAKER_MODEL_PREVIEW_SCRIPT__: JSON.stringify(preview.outputFiles[0].text),
+      __MAKER_SVG_BOARD_RUNTIME_SCRIPT__: JSON.stringify(svgBoardRuntime.outputFiles[0].text),
       __MAKER_SVG_EDITOR_SCRIPT__: JSON.stringify(svgEditor.outputFiles[0].text),
       __MAKER_UI_MOTION_ASSETS__: JSON.stringify(motionAssets(projectRoot)),
       __MAKER_VERSION__: `"${VERSION}"`,

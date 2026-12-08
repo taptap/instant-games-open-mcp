@@ -1,7 +1,12 @@
-import type { SvgArtboardNode, SvgCanvasDocument } from './model.js';
+import type { SvgArtboardNode, SvgAssetKind, SvgCanvasDocument, SvgReviewStatus } from './model.js';
 import type { SvgSandboxSpec } from './sandbox.js';
 
 export const MAKER_SVG_PLUGIN_PROTOCOL = 'maker-svg-canvas-v1';
+export const MAKER_SVG_HOST_CAPABILITIES = [
+  'board-spec-v1', 'board-review-state', 'incremental-node-updates',
+  'board-runtime-v1', 'controlled-board-writeback', 'dynamic-stage-binding',
+] as const;
+
 export const MAX_SVG_CANVAS_PLUGIN_BYTES = 2 * 1024 * 1024;
 export const MAX_SVG_CANVAS_BUNDLE_BYTES = 24 * 1024 * 1024;
 
@@ -21,29 +26,80 @@ type PluginMessage<Type extends string, Fields = object> = {
   stageId: string;
 } & Fields;
 
+export interface SvgBoardReviewState {
+  latestStatus: SvgReviewStatus | null;
+  openCount: number;
+  revisedCount: number;
+  approvedCount: number;
+  latestStamp?: { id: string; label: string; status: SvgReviewStatus; comment?: string; round: number; updatedAt?: string };
+}
+
+export interface SvgPluginArtboard {
+  id: string;
+  title: string;
+  role: string;
+  width: number;
+  height: number;
+  svgUrl: string;
+  controls: NonNullable<SvgArtboardNode['spec']>['controls'];
+  assetKind: SvgAssetKind;
+  tags: string[];
+  mutationRevision: number;
+  contentHash: string;
+  hasTimeline: boolean;
+  animationIds: string[];
+  reviewState: SvgBoardReviewState;
+}
+
+export type SvgBoardChange = 'svg' | 'spec' | 'review' | 'meta';
+export interface SvgBoardAnchorEdit { layerId: string; name?: string; point: [number, number] }
+export interface SvgBoardMetaPatch { tags?: string[]; assetKind?: SvgAssetKind; controlDefaults?: Record<string, string | number | boolean> }
+export type SvgBoardWriteback =
+  | { type: 'maker:commit-board-anchors'; anchors: SvgBoardAnchorEdit[]; note?: string }
+  | { type: 'maker:patch-board-meta'; patch: SvgBoardMetaPatch; note?: string };
+
+export interface SvgBoardVersion {
+  expectedMutationRevision: number;
+  expectedContentHash?: string;
+}
+
+export interface SvgPluginWritebackVersion extends SvgBoardVersion {
+  expectedPluginId: string;
+  expectedBundleVersion?: string;
+}
+
 type CanvasContext = {
   canvasId: string;
-  artboards: Array<Pick<SvgArtboardNode, 'id' | 'title'>>;
+  artboards: SvgPluginArtboard[];
+  hostCapabilities: readonly string[];
   spec: SvgSandboxSpec;
   mode?: 'cover' | 'modal';
   theme?: 'light' | 'dark';
+  bundleVersion?: string;
+  hotReloadState?: Record<string, unknown>;
   document?: SvgCanvasDocument;
 };
 
 export type HostToPluginMessage =
   | PluginMessage<'maker:init', CanvasContext>
   | PluginMessage<'maker:canvas-updated', CanvasContext>
+  | PluginMessage<'maker:theme-changed', { theme: 'light' | 'dark' }>
+  | PluginMessage<'maker:node-updated', { nodeId: string; mutationRevision: number; contentHash: string; changed: SvgBoardChange[]; artboard: SvgPluginArtboard }>
+  | PluginMessage<'maker:writeback-result', { requestId: string; nodeId: string; ok: boolean; cancelled?: boolean; mutationRevision?: number; error?: string }>
+  | PluginMessage<'maker:prepare-reload', { nextBundleVersion: string }>
   | PluginMessage<'maker:lifecycle', { active: boolean; mode?: 'cover' | 'modal' }>
   | PluginMessage<
       'maker:svg-response',
       {
         requestId: string;
         nodeId: string;
-      } & ({ ok: true; svg: string } | { ok: false; error: string })
+      } & ({ ok: true; svg: string; spec: NonNullable<SvgArtboardNode['spec']> | null; mutationRevision: number; contentHash: string; reviewState: SvgBoardReviewState } | { ok: false; error: string })
     >;
 
 export type PluginToHostMessage =
-  | PluginMessage<'maker:ready'>
+  | PluginMessage<'maker:ready', { launchToken: string }>
+  | PluginMessage<'maker:commit-board-anchors', { requestId: string; nodeId: string } & SvgBoardVersion & Omit<Extract<SvgBoardWriteback, { type: 'maker:commit-board-anchors' }>, 'type'>>
+  | PluginMessage<'maker:patch-board-meta', { requestId: string; nodeId: string } & SvgBoardVersion & Omit<Extract<SvgBoardWriteback, { type: 'maker:patch-board-meta' }>, 'type'>>
   | PluginMessage<
       'maker:save-spec',
       {
@@ -52,7 +108,21 @@ export type PluginToHostMessage =
         };
       }
     >
-  | PluginMessage<'maker:request-svg', { requestId: string; nodeId: string }>
+  | PluginMessage<'maker:request-svg', { requestId: string; nodeId: string; format?: 'runtime' }>
+  | PluginMessage<'maker:state-snapshot', { state: Record<string, unknown> }>
+  | PluginMessage<
+      'maker:pin-feedback',
+      {
+        xPct?: number;
+        yPct?: number;
+        targetId?: string;
+        ancestorChain?: string[];
+        animState?: Record<string, unknown>;
+        params?: Record<string, unknown>;
+        note?: string;
+      }
+    >
+  | PluginMessage<'maker:knobs-commit', { params: Record<string, unknown>; note?: string }>
   | PluginMessage<'maker:open-modal', { title?: string; message?: string }>
   | PluginMessage<'maker:toast', { message: string; level?: 'info' | 'success' | 'error' }>;
 
@@ -64,6 +134,7 @@ export interface SvgCanvasBundleV1 {
   document: SvgCanvasDocument;
   svgs: Record<string, string>;
   images: Record<string, { mimeType: string; dataBase64: string }>;
+  videos?: Record<string, { mimeType: string; dataBase64: string }>;
   plugins: Record<string, { manifest: SvgCanvasPluginManifest; files: Record<string, string> }>;
 }
 

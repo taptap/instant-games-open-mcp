@@ -1,4 +1,19 @@
 import type { SvgAssetSpec } from './controls.js';
+import type {
+  SvgVideoGenerationMeta,
+  SvgVideoSlotDraft,
+} from './videoContract.js';
+import type {
+  SvgImageCropRect,
+  SvgImageDeliveryState,
+  SvgImageExecutionState,
+  SvgImageOperation,
+  SvgImageOutpaintPads,
+  SvgImageProviderKind,
+  SvgImageReferenceSnapshot,
+  SvgImageRegionMask,
+  SvgImageSlotDraft,
+} from './imageContract.js';
 import type { SvgSandboxSpec } from './sandbox.js';
 
 export const SVG_CANVAS_SCHEMA = 1;
@@ -73,6 +88,7 @@ export type SvgReviewMode = (typeof SVG_REVIEW_MODES)[number];
 
 export const SVG_ASSET_KINDS = [
   'general',
+  'interactive-object',
   'character',
   'prop',
   'ui',
@@ -81,6 +97,22 @@ export const SVG_ASSET_KINDS = [
   'icon',
 ] as const;
 export type SvgAssetKind = (typeof SVG_ASSET_KINDS)[number];
+
+export function normalizeSvgTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((tag): tag is string => typeof tag === 'string')
+    .map((tag) => tag.trim().slice(0, 48)).filter(Boolean))].slice(0, 16);
+}
+
+export interface SvgTimelineReviewTarget {
+  trackIds: string[];
+  animationId?: string;
+  animationLabel?: string;
+  atMs?: number;
+  rangeMs?: [number, number];
+  segmentId?: string;
+  intent?: string;
+}
 
 export interface SvgStampReview {
   targetNodeId: string;
@@ -91,6 +123,7 @@ export interface SvgStampReview {
   relPoint?: [number, number];
   hitLayerId?: string;
   hitLayerLabel?: string;
+  timelineTarget?: SvgTimelineReviewTarget;
   round: number;
   resolvedByNodeId?: string;
   resolutionSummary?: string;
@@ -106,6 +139,51 @@ export interface SvgStampItem extends SvgCanvasItemBase {
   review?: SvgStampReview;
 }
 
+export type SvgMediaKind = 'svg' | 'image' | 'sandbox' | 'video';
+
+export interface SvgImageAdjustments {
+  brightness?: number;
+  contrast?: number;
+  saturate?: number;
+  hueRotate?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  rotateDeg?: 0 | 90 | 180 | 270;
+  backdrop?: 'none' | 'checker' | 'dark' | 'light';
+}
+
+export interface SvgImageGenerationMeta {
+  prompt?: string;
+  negativePrompt?: string;
+  provider?: SvgImageProviderKind;
+  model?: string;
+  aspectRatio?: string;
+  operation?: SvgImageOperation;
+  sourceItemId?: string;
+  agentId?: string;
+  maskBbox?: SvgImageCropRect;
+  startedAt?: string;
+  updatedAt?: string;
+  error?: string;
+  attemptId?: string;
+  jobId?: string;
+  requestId?: string;
+  batchId?: string;
+  batchIndex?: number;
+  batchSize?: number;
+  quality?: string;
+  targetSize?: string;
+  transparent?: boolean;
+  providerFingerprint?: string;
+  refs?: SvgImageReferenceSnapshot[];
+  regionMask?: SvgImageRegionMask;
+  outpaint?: SvgImageOutpaintPads;
+  executionState?: SvgImageExecutionState;
+  deliveryState?: SvgImageDeliveryState;
+  recoverable?: boolean;
+  stopWaiting?: boolean;
+}
+
 export interface SvgImageItem extends SvgCanvasItemBase {
   type: 'image';
   imagePath: string;
@@ -113,11 +191,35 @@ export interface SvgImageItem extends SvgCanvasItemBase {
   naturalWidth: number;
   naturalHeight: number;
   opacity?: number;
+  status?: 'ready' | 'generating' | 'failed' | 'stopped';
+  assetHash?: string;
+  crop?: SvgImageCropRect;
+  slotDraft?: SvgImageSlotDraft;
+  adjustments?: SvgImageAdjustments;
+  generation?: SvgImageGenerationMeta;
+  mutationRevision?: number;
 }
 
 export interface SvgSandboxItem extends SvgCanvasItemBase {
   type: 'sandbox';
   spec: SvgSandboxSpec;
+}
+
+export interface SvgVideoItem extends SvgCanvasItemBase {
+  type: 'video';
+  videoPath: string;
+  posterPath?: string;
+  name?: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  durationSec?: number;
+  muted?: boolean;
+  loop?: boolean;
+  status?: 'ready' | 'generating' | 'failed' | 'stopped';
+  assetHash?: string;
+  slotDraft?: SvgVideoSlotDraft;
+  generation?: SvgVideoGenerationMeta;
+  mutationRevision?: number;
 }
 
 export type SvgCanvasItem =
@@ -129,11 +231,13 @@ export type SvgCanvasItem =
   | SvgRectangleItem
   | SvgStampItem
   | SvgImageItem
+  | SvgVideoItem
   | SvgSandboxItem;
 
 export interface SvgCanvasGroup {
   id: string;
   name: string;
+  color?: string;
   collapsed?: boolean;
   locked?: boolean;
 }
@@ -255,6 +359,8 @@ export interface SvgCanvasEdge {
   fromSide?: SvgEdgeSide;
   toSide?: SvgEdgeSide;
   label?: string;
+  kind?: 'reference' | 'derived' | 'flow';
+  order?: number;
 }
 
 export const SVG_VALIDATION_PROFILES = ['static', 'layered', 'rigged', 'animated'] as const;
@@ -308,6 +414,7 @@ export interface SvgPendingReviewSummary {
   relPoint?: [number, number];
   hitLayerId?: string;
   hitLayerLabel?: string;
+  timelineTarget?: SvgTimelineReviewTarget;
   resolvedByNodeId?: string;
   resolutionSummary?: string;
   annotations?: SvgPendingReviewAnnotation[];
@@ -367,12 +474,15 @@ export interface SvgArtboardNode {
   contentHash: string;
   /** The board is reserved for a pending SVG generation. Cleared by completion or cancellation. */
   generationPending?: true;
+  agentId?: string;
+  mutationRevision?: number;
   /** Review stamp item ID linked to a pending branch reservation; cleared on complete/cancel. */
   pendingReviewId?: string;
   /** Review round at the time this branch was reserved. */
   pendingReviewRound?: number;
   /** Optional asset kind recorded on reservation to tailor completion quality hints. */
   assetKind?: SvgAssetKind;
+  tags?: string[];
   workStatus?: SvgArtboardWorkStatus;
   repairTask?: SvgArtboardRepairTask;
   lastActivity?: SvgArtboardActivity;
@@ -409,6 +519,8 @@ export interface SvgCanvasDocument {
   updatedAt: string;
   camera: SvgCanvasCamera;
   nodes: SvgArtboardNode[];
+  /** Server-owned content versions for installed iframe plugins. */
+  pluginVersions?: Record<string, string>;
   items?: SvgCanvasItem[];
   groups?: SvgCanvasGroup[];
   edges?: SvgCanvasEdge[];

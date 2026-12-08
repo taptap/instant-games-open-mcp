@@ -15,7 +15,7 @@ import {
   svgLocalName,
 } from './controlsRuntime.js';
 import { flipLayerVisibility, isLayerHiddenState } from './controlState.js';
-import { inlineCache, rawSvgCache, runtimes, state, undoStack } from './editorState.js';
+import { inlineCache, rawSvgCache, runtimes, state, timelinePlayers, undoStack } from './editorState.js';
 import { apiJson, setStatus, showToast } from './api.js';
 import {
   mergeServerCanvasResponse,
@@ -35,7 +35,7 @@ import {
 } from './layerHelpers.js';
 import { mountCustomSelect } from './customSelect.js';
 
-function resolveSvgElementByPath(svgRoot: Element, pathStr: string): Element | null {
+export function resolveSvgElementByPath(svgRoot: Element, pathStr: string): Element | null {
   if (!pathStr) return null;
   const parts = pathStr.split('.').map(Number);
   let cur: Element = svgRoot;
@@ -157,7 +157,7 @@ export function syncSelectedLayerHighlight(node: SvgArtboardNode) {
   scheduleSelectionSave();
 }
 
-async function fetchRawArtboardSvg(
+export async function fetchRawArtboardSvg(
   node: SvgArtboardNode
 ): Promise<{ xml: string; contentHash: string }> {
   if (!state.doc) throw new Error('画布未加载');
@@ -387,7 +387,7 @@ export function selectLayerOnArtboardByPath(node: SvgArtboardNode, layerPath: st
   });
 }
 
-async function mutateArtboardSvg(
+export async function mutateArtboardSvg(
   node: SvgArtboardNode,
   mutator: (
     svgEl: Element,
@@ -402,17 +402,17 @@ async function mutateArtboardSvg(
       }
     | boolean,
   toastMsg?: string
-) {
-  if (!state.doc) return;
+): Promise<boolean> {
+  if (!state.doc) return false;
   if (node.locked) {
     showToast('画板已锁定，请先解锁后再修改图层');
-    return;
+    return false;
   }
   const canvasId = state.doc.id;
   const nodeId = node.id;
   const initSeq = ++state.historySeq;
   try {
-    await runSerializedMutation(canvasId, '保存图层修改…', async () => {
+    const saved = await runSerializedMutation(canvasId, '保存图层修改…', async () => {
       if (!state.doc || state.doc.id !== canvasId) return false;
       const liveNode = state.doc.nodes.find((n) => n.id === nodeId);
       if (!liveNode) return false;
@@ -449,9 +449,11 @@ async function mutateArtboardSvg(
         initSeq,
       });
     });
+    return saved === true;
   } catch (err) {
     setStatus(err instanceof Error ? err.message : '图层保存失败', 'error');
     showToast(err instanceof Error ? err.message : '图层保存失败', 'error');
+    return false;
   }
 }
 
@@ -583,13 +585,48 @@ export function collectLiveLayerEntries(
   return { entries, entryByPath, groupEntries, hasAnyGroup };
 }
 
+const layerTreeCache = new WeakMap<Element, {
+  observer?: MutationObserver;
+  domGeneration: number;
+  player?: object;
+  signature?: string;
+  tree?: ReturnType<typeof collectLiveLayerEntries>;
+}>();
+
+export function readLiveLayerEntries(svg: Element, node: SvgArtboardNode, st: ReturnType<typeof getQaState>) {
+  let cache = layerTreeCache.get(svg);
+  if (!cache) {
+    const entry = { domGeneration: 0, observer: undefined as MutationObserver | undefined };
+    if (typeof MutationObserver !== 'undefined') {
+      entry.observer = new MutationObserver(() => { entry.domGeneration++; });
+      entry.observer.observe(svg, { subtree: true, childList: true, characterData: true, attributes: true,
+        attributeFilter: ['display', 'style', 'class', 'id', 'data-orig-id', 'data-source-hidden', 'data-pivot', 'data-label'] });
+    }
+    layerTreeCache.set(svg, entry);
+    cache = entry;
+  }
+  // Read synchronous mutations before the observer's callback runs (e.g. when switching clips).
+  if (cache.observer?.takeRecords().length) cache.domGeneration++;
+  const player = timelinePlayers.get(node.id);
+  const signature = JSON.stringify([
+    node.contentHash, node.mutationRevision, st.showShapeNodes, st.values, [...st.hiddenLayers], [...st.shownLayers],
+    st.soloLayerId, st.basePreviewMode, player?.activeAnimationId, player?.displayTime, player?.poseGeneration,
+    cache.domGeneration,
+  ]);
+  if (cache.tree && cache.signature === signature && cache.player === player) return cache.tree;
+  cache.signature = signature;
+  cache.player = player;
+  cache.tree = collectLiveLayerEntries(svg, st);
+  return cache.tree;
+}
+
 export function renderLayersTab(node: SvgArtboardNode) {
   const st = getQaState(node.id);
   const svg = artboardSvg(node.id);
   const domContentHash = svg?.getAttribute('data-rendered-content-hash') || '';
   const domOutOfSync = Boolean(svg && (!domContentHash || domContentHash !== node.contentHash));
   const collected = svg
-    ? collectLiveLayerEntries(svg, st)
+    ? readLiveLayerEntries(svg, node, st)
     : {
         entries: [] as LiveLayerEntry[],
         entryByPath: new Map<string, LiveLayerEntry>(),

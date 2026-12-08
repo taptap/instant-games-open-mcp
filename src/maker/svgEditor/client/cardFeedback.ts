@@ -43,10 +43,14 @@ function setActive(card: HTMLElement, active: boolean) {
   observer.observe(card);
 }
 
+export type GeneratingVisualTheme = 'svg-blueprint' | 'image-wash' | 'video-film' | 'stage-boot';
+
 export interface CardFeedbackState {
   label: string;
+  sublabel?: string;
   detail?: string;
   tone?: 'active' | 'error';
+  generatingTheme?: GeneratingVisualTheme;
   action?: { label: string; run: () => void };
   secondaryAction?: { label: string; run: () => void };
 }
@@ -56,10 +60,10 @@ export interface CardFeedback {
   dispose(): void;
 }
 
-function createWaitingLogo(): SVGSVGElement {
+export function createBrandSparkSvg(className = 'card-feedback-logo'): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('class', 'card-feedback-logo');
+  svg.setAttribute('class', className);
   svg.setAttribute('viewBox', '96 0 18 16');
   svg.setAttribute('aria-hidden', 'true');
   for (const { part, d } of MAKER_BRAND_SPARK_PATHS) {
@@ -75,9 +79,22 @@ export function createCardFeedback(surface: HTMLElement): CardFeedback {
   const box = document.createElement('div');
   box.className = 'card-feedback';
   box.hidden = true;
+  const labelRow = document.createElement('div');
+  labelRow.className = 'card-feedback-label-row';
   const label = document.createElement('span');
   label.className = 'card-feedback-label';
   label.role = 'status';
+  const dots = document.createElement('span');
+  dots.className = 'spark-dots';
+  dots.setAttribute('aria-hidden', 'true');
+  dots.innerHTML = '<i></i><i></i><i></i>';
+  dots.hidden = true;
+  labelRow.append(label, dots);
+
+  const sublabel = document.createElement('span');
+  sublabel.className = 'card-feedback-sublabel';
+  sublabel.hidden = true;
+
   const actions = document.createElement('div');
   actions.className = 'card-feedback-actions';
   const buttons = Array.from({ length: 2 }, () => document.createElement('button'));
@@ -90,7 +107,7 @@ export function createCardFeedback(surface: HTMLElement): CardFeedback {
     }
     actions.append(button);
   }
-  box.append(label, actions);
+  box.append(labelRow, sublabel, actions);
   surface.append(box);
   let logo: SVGSVGElement | undefined;
 
@@ -98,9 +115,14 @@ export function createCardFeedback(surface: HTMLElement): CardFeedback {
     show(state, placement = surface) {
       const active = state?.tone === 'active';
       setActive(surface, active);
+      if (active && state?.generatingTheme) {
+        surface.dataset.generatingTheme = state.generatingTheme;
+      } else {
+        delete surface.dataset.generatingTheme;
+      }
       box.hidden = !state;
       if (active && !logo) {
-        logo = createWaitingLogo();
+        logo = createBrandSparkSvg();
         box.prepend(logo);
       } else if (!active && logo) {
         logo.remove();
@@ -111,7 +133,16 @@ export function createCardFeedback(surface: HTMLElement): CardFeedback {
       if (placement === surface) box.setAttribute('data-centered', '');
       else box.removeAttribute('data-centered');
       box.dataset.tone = state.tone ?? 'neutral';
-      if (label.textContent !== state.label) label.textContent = state.label;
+      const cleanLabel = state.label.replace(/(\.\.\.|…)+$/g, '');
+      if (label.textContent !== cleanLabel) label.textContent = cleanLabel;
+      dots.hidden = !active;
+      if (state.sublabel) {
+        sublabel.textContent = state.sublabel;
+        sublabel.hidden = false;
+      } else {
+        sublabel.textContent = '';
+        sublabel.hidden = true;
+      }
       const tooltip = state.detail ? state.label + '\n' + state.detail : state.label;
       if (label.title !== tooltip) label.title = tooltip;
       actions.hidden = !state.action && !state.secondaryAction;
@@ -129,6 +160,7 @@ export function createCardFeedback(surface: HTMLElement): CardFeedback {
     },
     dispose() {
       setActive(surface, false);
+      delete surface.dataset.generatingTheme;
       box.remove();
     },
   };

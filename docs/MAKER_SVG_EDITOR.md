@@ -6,6 +6,8 @@
 
 ## 1. 定位与目录隔离
 
+SVG 编辑器可与 UI 编辑器、主控制台和画布共用主题 tokens、基础组件与图标。接入方式见 [Maker UI 设计系统](MAKER_UI_DESIGN_SYSTEM.md)。
+
 SVG 编辑器是 Maker 控制台内置的**通用纯矢量无限画布 + 活体拆层验收与组合装配台**，源码位于 `src/maker/svgEditor/`：
 
 - **项目绑定模式**（推荐，控制台选中本地项目或 CLI 传入 `--target-dir`）：
@@ -18,6 +20,10 @@ SVG 编辑器是 Maker 控制台内置的**通用纯矢量无限画布 + 活体�
 未指定画布链接时，空白存储首次打开编辑器会自动导入随包内置的「教程画布」。教程包含离线 SVG、参考图和验收插件，不需要 CDN。也可从画布菜单或空态手动打开；已有教程原样复用，缺失时才导入。「新建空白画布」始终不带入教程或任何项目资产。
 
 目录隔离不限制分享：用 `.smc` 在独立模式与项目模式之间导入、导出画布。项目专属验收逻辑走[画布级 iframe SDK](MAKER_SVG_CANVAS_PLUGIN_SDK.md)，不固化在新建流程。
+
+画布菜单的「复制整张画布」记录当前已保存版本。在同一作用域按 Ctrl/Cmd+V，或从空白处右键选择「粘贴为新画布」，会新建独立副本。源画布版本变化时需要重新复制。
+
+`.smc` 分享包包含视频文件和视频封面（如有），单包仍限 24 MiB。更早的分享包如果只保存了视频卡资料，导入后会保留空视频卡。同作用域粘贴整张画布时直接复制视频文件，可保留超过便携分享包上限的视频。
 
 ---
 
@@ -77,6 +83,8 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 
 ### 2.1 评审、选区、连线与锁定
 
+返修期间，原画板预览继续显示，半透明遮罩中央显示 Maker 标志与「返修中」。悬停预览可读返修说明，提交或结束返修后收起遮罩。
+
 当前活动画布的 `context` 给出 `pendingReviewCount` 和 `pendingReviews`。`inspect` 另外返回评审附近的红框、箭头、文本、便利贴和笔迹。批注 `relBounds` 使用相对画板的比例，画板外的坐标可小于 0 或大于 1。箭头以终点定位，`hitLayerIds` 是与批注相交的 SVG 图层。
 
 - `open` 评审返回开工 `nextAction`。原地返修用 `svg update --repair begin --review-id ID`，MCP 用 `repair="begin"` 与 `review_id`。衍生用 `svg push --placeholder --review-id ID`，MCP 用 `generation="reserve"` 与 `review_id`。衍生占位会和原画板原子连线，默认线名为 `v{round + 1} · 返修`。
@@ -91,15 +99,36 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 4. 核对静止帧与运动、展开或交互极限帧，检查裁切、错层和遮盖。
 5. 主体和运动范围留在 `viewBox` 安全区，UI 分组留距，文字图标互不遮挡。
 
-- 从上方标尺拖出横向参考线，从左侧标尺拖出纵向参考线。参考线可拖动，右键或拖回对应标尺可删除，按 `Esc` 取消拖动。参考线与对象边缘、中心可以互相吸附，随画布保存并进入撤销历史和 `.smc` 分享包。
+- 从上方标尺拖出横向参考线，从左侧标尺拖出纵向参考线。参考线可拖动，右键或拖回对应标尺可删除，按 `Esc` 取消拖动。标尺通过 `ResizeObserver` 按物理像素 `clientSize × devicePixelRatio` 渲染并与背景点阵/方格（5 等分主次步长 `rulerStep(scale)`）严格 1:1 对齐。默认吸附画板边缘与中心；拖拉时按住 `Shift`（或点击标尺左上角 `px` 开启默认模式）可吸附标尺刻度并显示坐标气泡，按住 `Alt` 自由 1px 微调。参考线随画布保存并进入撤销历史和 `.smc` 分享包。
+- **合并 SVG 画布内布局微调与多端画幅**：选中任意非锁定、未冻结的 SVG 画板，点击悬浮 Toolbar 的「微调布局」（或双击画板内容区）即可原地拖动/4 角缩放顶层语义分组（按 `Cmd/Ctrl` 穿透子层、`Shift` 多选或锁轴、方向键 `1px`/`10px` 轻推、实时智能吸附中心/安全区/兄弟图层/标尺参考线），松手统一落盘并进入 Undo。支持叠加游戏 UI 安全区（含 `20:9` 全面屏侧边与底部避让、`4:3` 核心视野与三分构图）与触控热区体检，并在悬浮 Toolbar「画幅」浮窗或右侧面板一键切换 `16:9` / `20:9` / `4:3` / `9:16` / `9:20` / `1:1`（支持边缘锚点智能重排与居中扩裁）或派生多端对照画板。
+- **资产预览（`Tab`）与图片卡原地交互**：`Tab` 打开统一浏览器窗口样式的「资产预览 / 分组与区域」平铺视图。选中图片卡后，高频操作直接位于卡片上方悬浮 Toolbar：点击「画圈修改」直接在画布内聚焦图片叠加透明画笔涂抹并浮出底部操作条；点击「一键抠图」执行离线零成本边缘连通去底（保护主体内部高光）；点击「改图 / 超分」展开锚定轻浮窗；右侧详情栏专注于透明度/亮度/对比度/饱和度/色相、翻转旋转、透明底色、去底容差与烘焙导出。
 - `svg selection --standalone --json` 返回当前选中的画板、元素、分区、图层及视口。多个画布时传 `--canvas-id ID`。选择状态单独保存，不改变画布版本。
-- `svg link --standalone --canvas-id ID --from A --to B --from-side right --to-side left --label "待复核"` 创建有向连线。用 `svg unlink --standalone --canvas-id ID --edge-id ID` 删除。也可传同一组 `--from` 与 `--to`。
+- `svg link --standalone --canvas-id ID --from A --to B --from-side right --to-side left --label "待复核"` 创建有向连线。两端均可使用画板、画布元素（含分区 Frame）或分组 ID，可选 `top`、`right`、`bottom`、`left`。用 `svg unlink --standalone --canvas-id ID --edge-id ID` 或同一组 `--from` 与 `--to` 删除。删除分组会清除连接该组的线，保留成员之间的线。
+- 逻辑分组的可选 `color` 接受三位或六位十六进制颜色，以及设计系统的 `blue`、`green`、`amber`、`coral`、`plum`、`crimson`。
 - `svg lock --standalone --canvas-id ID --node-id ID` 锁定画板，加 `--unlock` 解锁。修改或删除锁定画板时，`--force` 允许本次操作。`--expected-revision N` 可保护协同写入。
 - `svg inspect --standalone --canvas-id ID --node-id ID --json` 显示 `upstreamEdges`、`downstreamEdges`、对端对象及 `deliveryReadiness`。读取分区时用 `--frame-id ID`，读取相交区域时用 `--region "x,y,width,height"`。可同时使用两个过滤条件。分页先返回画板，再返回其他元素，每页默认 100 项，支持 `--limit 1..100`。下一页保留相同过滤条件并传 `--cursor`。收到 `STALE_CURSOR` 后从第一页重查。
 
 `svg patch-layer` 根据 `--layer-id` 定位源 SVG 的一个元素。`--label=""` 或 `--transform=""` 清除属性，`--pivot "X Y"` 设置枢轴，`--clear-pivot` 清除枢轴，`--display` 接受 `none`、`inline`、`clear`。`--replace-file PATH` 读取一个完整 SVG 元素并保留原 ID。该参数用于子图层，替换根 SVG 请走整板更新或返修流程。返回的 `undoPath` 指向该画板最近一次局部修改前的完整 SVG。
 
-### 2.2 校验档位与序列帧
+### 2.2 图片卡、视频卡槽与并行协作
+
+MCP `maker_svg_canvas` 的 `reserve_image` 先在当前画布创建空卡。可附 `agent_id`、`prompt`、`operation`、`source_item_id`、`aspect_ratio`、`mask_bbox` 和 `link_from`。外部工具完成后，用回执的 `item_id`、`attempt_id` 和 `expected_revision` 调 `push_image`，提交本地 `file_path` 或 `data_base64` 与 `mime_type`。可直接导入已有图片。支持 PNG、JPEG、WebP 和 GIF，单张不超过 12 MiB。
+
+视频卡同步支持 **Maker 内置视频（Seedance 2.0 / 2.5）**、**外部 MCP（如 Mivo）** 及本地 `.mp4`/`.webm`/`.mov`（≤120 MiB）拖拽与上传播放（HTTP `206 Partial Content` Range 流式拖动）。外部视频协作使用 `reserve_video` 占位，完成后调 `push_video` 提交 `file_path`、HTTPS `source_url` 或 `data_base64`，失败/停等调用 `fail_video` / `cancel_video`（已产生远端付费 `taskId` 的 Maker 卡槽停止本地等待时保留卡槽，不删除且不取消远端任务）。HTTP `GET /canvases/:id/video-providers` 发现视频能力，`POST /canvases/:id/videos/generate` 提交 Maker 付费任务前必须显式确认扣费。
+
+`context` 与 `inspect` 返回 `activeAgents`、`pendingImageJobs`、`pendingVideoJobs` 以及 `pluginVersions`（各插件包的 12 位 SHA-256 版本号）。MCP 卡槽操作只写本机画布。外部渠道的任务确认在该渠道完成。`fail_image` / `fail_video` 记录失败，`cancel_image` / `cancel_video` 停止本地等待。
+
+### 2.2.1 高速多帧对比（`snapshot-diff`）、插件热推（`plugin watch`）与原生动画调试
+
+- **高速多帧/前后对比**：CLI `taptap-maker svg snapshot-diff` / MCP `maker_svg_canvas(action="snapshot_diff")` 支持对同一画板（或双行对比 `compare_node_id`）按最多 8 个时间戳（`times_ms`）与归一化局部裁剪（`crop: { x, y, width, height }`）在本地直接合成 PNG 对比拼图，支持 `--push-as-image-card=true` 直接落为画布图片卡；插卡失败时自动清理残留输出文件。
+- **插件目录热监听与保帧 HMR**：`taptap-maker svg plugin watch --dir PATH --canvas-id ID [--plugin-id ID] [--bind-stage]` 监听源码目录（80ms 防抖，自动适配目录原子替换）按最新 revision 串行推包；画布与 `?renderStageCover=<stageId>` 独立验收台自动通过 SSE 保帧热重载。
+- **指哪打哪与工作台原生调试**：画布评审打点按真实视觉 `zOrder` 选板、结合瞬时 SVG 绘制命中提取真实图层与祖先链，默认走「原地微创热改」并在多 Clip 动画下携带 `animationId`；右栏「动画」页内置 `0.25×`～`2×` 倍速（LOD 往返保留）、枢轴标记、±120ms 洋葱皮残影与水平镜像预览，右侧「验收」页支持「锁定当前参数给 AI」仅导出已改参数快照并自动携带项目 `target_dir` 作用域。
+
+单目标写入可在目标自提交基线以来未变时合并，回执含 `mergedFromRevision`。无关联的新增卡槽也可合并。同一目标变更、评审绑定和整板保存按版本冲突返回 `REVISION_CONFLICT`。
+
+HTTP `GET /canvases/:id/image-providers` 只读发现渠道与模型。`POST /canvases/:id/images/generate` 可显式选择已绑定项目的 Maker 或已配置的自定义渠道，调用前须传 `confirmed: true`。后端先占位，再提交一次。结果未知时回执为 `remoteStatus: "unknown"`，卡片保留核查提示。可核实原请求后把已取得的结果填回原槽。HTTP 的 `images/reserve`、`images/:itemId/complete`、`fail` 和 `cancel` 可供本地处理或外部协作使用，`images/new/complete` 创建有图的新卡。
+
+### 2.3 校验档位与序列帧
 
 `validate`、`push` 与 `update` 接受可选的 `--profile`，省略时沿用常规 QA。`static` 要求有效 `viewBox` 和零个 QA 错误。`layered` 额外要求至少两个图层，`rigged` 要求有效枢轴或控件。`animated` 要求检测到动画，并有时间轴片段或至少一个控件。它在同一无头浏览器中比较 0ms 和首段中点的帧。无分段时取时长的一半，最多 350ms。像素变化比例小于 0.0005 时返回 `DEAD_ANIMATION_ZERO_MOTION`。`deliveryReadiness` 列出各项计数和本次验证的像素变化比例。
 
@@ -329,10 +358,10 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 | `Shift+H` / `O`                 | 选中画板左右镜像 / 开关 Pivot·Seal 标尺叠加                                                                                |
 | `↑↓←→` / `Shift+方向键`         | 选中对象微移 1px / 10px（操控沙盒舞台时自动切换为角色移动键）                                                              |
 | `Cmd/Ctrl + Z` / `Shift+Z`      | 撤销 / 重做                                                                                                                |
-| `Cmd/Ctrl + C` / `Cmd/Ctrl + V` | 单选图片、SVG 或验收台时，复制结果与右键一致。多选可复制整组选中的画布对象。粘贴支持画布对象、图片和 SVG 原文              |
+| `Cmd/Ctrl + C` / `Cmd/Ctrl + V` | 复制或粘贴单个及多个画布对象。可在同一项目的不同画布和页面间粘贴，也支持粘贴系统剪贴板中的图片、SVG 文件和 SVG 原文 |
 | `Cmd/Ctrl + D`                  | 原地创建选中 SVG 画板或画布元素的独立副本                                                                                  |
 | `Cmd/Ctrl + G` / `Shift+G`      | 画布对象打组（整组迁移、按 `Alt` 点选组内单个元素）/ 取消打组                                                              |
-| 鼠标右键菜单                    | 复制图片、透明 PNG 或验收台 ID 到系统剪贴板。Windows 上也可复制 SVG 文件，再粘贴到资源管理器、其他支持文件粘贴的应用或画布 |
+| 鼠标右键菜单                    | 「复制画布对象」复制选中对象，「粘贴上次复制的画布对象」从当前作用域取回。另有复制图片到系统剪贴板、复制透明 PNG、复制验收台 ID，以及 Windows 上的「复制 SVG 文件」 |
 | 拖放文件到画布                  | 支持同时拖入 `.svg` 与 `PNG/JPG/WebP/GIF` 参考图片到鼠标落点                                                               |
 | `Cmd/Ctrl + 0` / `1` / `±`      | 平滑适应画布 / 重置 100% / 放大缩小                                                                                        |
 | `Delete` / `Backspace`          | 删除全部选中对象                                                                                                           |
@@ -346,7 +375,7 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 
 舞台支持画布内安装的 `plugin-iframe` 和本机 `custom-url`。前者通过 `pluginId`、`pluginEntry` 选择入口，`pluginState` 保存插件自有的 JSON 状态，`boundNodeIds` 绑定画板。舞台外观使用 `background`（`studio-dark`、`studio-light`、`checker`、`transparent`），可配置 `stageZoom`、`playbackSpeed` 与 `autoPlay`。
 
-已安装插件的画布卡片会显示验收台初始化后的静态封面。点「播放」在卡片内播放，点「停播」返回封面，点「打开验收台」可进入大窗。画布同时只保留一个活动验收台 iframe。大窗打开时暂停底层画板动画，最小化或关闭后恢复。`autoPlay` 控制大窗打开后是否自动播放。
+已安装插件的画布卡片会显示验收台初始化后的静态封面。封面按桌面视口排版，必要时扩展以容纳插件页面的文档溢出。卡片封面和原地播放均等比居中，插件内部可滚动面板保留滚动。点「播放」在卡片内播放，点「停播」返回封面，点「打开验收台」可进入大窗。`stageZoom` 用于大窗画面缩放。画布同时只保留一个活动验收台 iframe。大窗打开时暂停底层画板动画，最小化或关闭后恢复。`autoPlay` 控制大窗打开后是否自动播放。
 
 右上角「画板」页按画布列出验收台，可点击定位。删除验收台会先确认，删掉最后一个使用该插件的舞台时，插件一起从画布和选项移除。当前会话撤销可恢复舞台及插件，重启后无法找回。以前留下的未绑定插件可在验收台设置的「未绑定插件」中单独确认删除。
 
@@ -364,6 +393,26 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 ```
 
 将入口文件与依赖放在同一目录，运行 `taptap-maker svg plugin push --standalone --canvas-id ID --dir ./review --plugin-id visual-review --bind-stage --json`。已有舞台可用 `--stage-id ID` 更新。发布给合作者时导出 `.smc`，其中包含画板、参考图、插件和舞台数据。消息契约见 [Maker SVG Canvas iframe SDK](MAKER_SVG_CANVAS_PLUGIN_SDK.md)。
+
+### 通用画板契约与动态绑定
+
+新板建议统一采用 `viewBox="0 0 512 512"`、`ground=448`。这两个值是对齐参考，原画板尺寸和骨架由其自身契约决定。图层按绘制顺序分组，`data-pivot` 和 `data-anchor-<name>` 使用所属图层的局部坐标。按适用档位执行 `svg validate` 并抽查动画的静止与极限帧。
+
+| 分类 | 语义层 | 锚点示例 | 标准片段 | 控件 |
+| --- | --- | --- | --- | --- |
+| `character` | back / root / body / front | origin、ground、attach | idle、active | variant、intensity |
+| `prop` | back / root / body / moving / front | origin、ground、attach | idle、activate | state、amount |
+| `vfx` | back / root / core / front | origin、ground、extent | enter、sustain、exit | intensity、scale |
+| `interactive-object` | back / root / surface / feedback / front | origin、ground、focus | idle、activate、reset | state、progress |
+
+- **零副本**。插件从绑定画板读取 SVG 和 Spec，禁止内联美术或手绘回退。
+- **缺则明报**。缺板、缺片段或缺宿主能力时，在舞台明确显示缺项。
+- **同源实测**。在唯一正式控制台，用相同片段、时刻和控件值比较原生与插件帧，并验证编辑后的实时同步。
+- **不动原稿骨架**。规范对齐时保留已定型的图层 ID、层级、变换和动作结构。
+
+画板检查器可维护分类和标签，标签去重、去空白，单个最多 48 字符，每板最多 16 个。舞台的动态规则按分类或标签匹配，加上显式加入项，然后剔除显式排除项。手动规则使用 `boundNodeIds`，缺省表示所有画板，空数组表示零画板。大窗「权威源诊断」显示当前绑定、原生审校、版本、时间轴和插件审计。
+
+大画板体检报告体积、元素数、疑似重复隐藏子树、过密 CSS 关键帧和退化贝塞尔。曲线预设包含缓出、过冲、急停和呼吸。画板检查器的「枢轴与锚点」可在源图层上显示并拖动已有锚点。
 
 ### 7.1 完整 SVG 结构树与图层属性直写编辑（「图层」面板）
 
@@ -404,6 +453,10 @@ V2 保持 `SvgAssetSpec.schema: 1` 并通过能力位 `timelineTracksV1` 公告�
 - `timeline.tracks` 覆盖 5 大类（`transform.pose`、`appearance.visibility/opacity/frameSwap`、`trimPath.strokeProgress`、`paint.fill/stroke/glowIntensity`、`clipMask.clipPath/mask/affineClip`），由零 DOM 共享采样器 `trackSampler.ts`（含 De Casteljau 片段裁切）驱动前端热层（`NativeTimelinePlayer` Pose Sink + 预解析句柄）、无头 CDP 渲染（`render.ts`）与 SVG Baker；
 - 首批 AI 动效提示优先刚性姿态 + 显隐/透明度（建议单板 ≤6 个动层、2–4 键/段），同一元素同物理属性与既有 CSS/SMIL 冲突时显式报 `TRACK_PROPERTY_CONFLICT`；
 - 空闲、暂停、隐藏页及真实视口外热卡零新增采样，枢轴与骨骼父子连线 QA Overlay 默认关闭且零子 DOM。
+
+时间轴精修待办由评审贴的 `review.timelineTarget` 保存。字段为最多 32 个 `trackIds`、可选帧时间 `atMs`、区间 `rangeMs`、`segmentId` 和 `intent`。时间使用非负毫秒，倒序区间会归为升序。MCP 与 CLI 的 `context` / `inspect` 在 `pendingReviews` 中返回选区。
+
+按 `nextAction` 先调用 `inspect(include_geometry=true)`，再保留现有 Spec 的其他字段并编辑选中的 `timeline.tracks`。MCP 用 `push` 携带 `node_id`、`review_id`、完整 `spec` 和可选 `summary`。HTTP 在原画板 `PUT` 提交 `{ "reviewId": "STAMP_ID", "spec": { ... }, "summary": "调整说明" }`。CLI 用 `svg update SCOPE --canvas-id ID --node-id NODE --spec SPEC.json --review-id STAMP_ID --summary TEXT --json`。均须省略 SVG 正文和返修阶段。成功后同事务将对应评审推进到 `revised`，原画板 SVG 与冻结哈希保持不变。已终审的评审不能再次提交。
 
 ### 8.3 三档导出与 UrhoX 优先交付
 

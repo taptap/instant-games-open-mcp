@@ -1,10 +1,19 @@
+import { parseBoardVersion } from './boardWriteback.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { marked } from 'marked';
 import { getMakerHome } from '../storage.js';
 import type { ConsoleProjects } from '../console/projects.js';
 import { SvgCanvasFiles } from './files.js';
+import {
+  generateSvgCanvasVideo,
+  querySvgCanvasVideo,
+  stopSvgCanvasVideoWait,
+  svgVideoProviders,
+} from './videoRoutes.js';
+import { downloadRemoteVideo, MAX_VIDEO_BYTES } from './videoMedia.js';
 import type { ReparentLayerRequest, SetPivotEdit } from './tracksContract.js';
 import { writeSvgToFileClipboard } from './fileClipboard.js';
 import {
@@ -21,10 +30,22 @@ import {
   MAX_SVG_CANVAS_BUNDLE_BYTES,
   MAX_SVG_CANVAS_PLUGIN_BYTES,
   validatePluginId,
-  validatePluginRelPath,
   type SvgCanvasPluginManifest,
 } from './pluginProtocol.js';
 import { svgPluginDiagnosticScript } from './pluginDiagnostics.js';
+import { getSvgBoardRuntimeScript } from './page.js';
+import { SVG_BOARD_RUNTIME_PATH } from './boardRuntime.js';
+
+export function serveSvgBoardRuntime(response: ServerResponse, method: string) {
+  response.writeHead(200, {
+    'Content-Type': 'application/javascript; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    'Access-Control-Allow-Origin': 'null',
+  });
+  response.end(method === 'HEAD' ? undefined : getSvgBoardRuntimeScript());
+}
 import { getCanvasGuideDocs, getCanvasGuideSummaries } from './pluginSdkDocs.js';
 import { MAX_SVG_BYTES } from './svgInfo.js';
 import { openOrRestoreTutorialCanvas } from './tutorialCanvas.js';
@@ -34,8 +55,19 @@ import {
   renderStageCover,
 } from './render.js';
 import { TRACK_SAMPLER_VERSION } from './tracksContract.js';
+import { STAGE_COVER_RENDER_VERSION } from './stagePreview.js';
 import type { BakeSvgOptions, UrhoXSpriteExportOptions } from './tracksContract.js';
 import { SvgActiveViews } from './activeViews.js';
+import type { MakerRemoteProxyManager } from '../server/remoteProxyManager.js';
+import {
+  generateSvgCanvasImage,
+  getSvgCanvasImageJob,
+  imagePlacement,
+  listSvgCanvasImageJobs,
+  recoverSvgCanvasImageJob,
+  stopSvgCanvasImageJob,
+  svgImageProviders,
+} from './imageRoutes.js';
 
 const activeViews = new SvgActiveViews();
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
@@ -106,22 +138,38 @@ async function servePluginFile(
   store: SvgCanvasFiles,
   canvasId: string,
   pluginId: string,
-  relPath?: string
+  relPath?: string,
+  pathVersion?: string
 ): Promise<void> {
-  const file = await store.readPluginFile(canvasId, pluginId, relPath);
-  const requestPath = new URL(request.url || '/', 'http://127.0.0.1').pathname;
+  const { pathname: requestPath, searchParams: query } = new URL(
+    request.url || '/',
+    'http://127.0.0.1'
+  );
+  const queryVersion = query.get('v') ?? undefined;
+  if (pathVersion !== undefined && queryVersion !== undefined && pathVersion !== queryVersion) {
+    throw new SvgStoreError('插件请求的版本不一致。', 409, 'PLUGIN_VERSION_MISMATCH');
+  }
+  const file = await store.readPluginAsset(canvasId, pluginId, relPath, pathVersion ?? queryVersion);
+  const bundleVersion =
+    pathVersion !== undefined || queryVersion !== undefined || query.has('stageId')
+      ? file.bundleVersion
+      : undefined;
   const pluginRoot = requestPath.match(/^(.*?\/canvases\/[^/]+\/plugins\/[^/]+)(?:\/|$)/)?.[1];
   const host = request.headers.host ?? '';
   const resourceScope =
     pluginRoot &&
     /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/.test(host) &&
     /^\/[A-Za-z0-9_/%.-]+$/.test(pluginRoot)
-      ? 'http://' + host + pluginRoot + '/'
+      ? 'http://' +
+        host +
+        pluginRoot +
+        '/' +
+        (bundleVersion ? '.versions/' + bundleVersion + '/' : '')
       : '';
   const policy = [
     'sandbox allow-scripts',
     "default-src 'none'",
-    ["script-src 'unsafe-inline'", resourceScope].filter(Boolean).join(' '),
+    ["script-src 'unsafe-inline'", resourceScope, resourceScope ? 'http://' + host + SVG_BOARD_RUNTIME_PATH : ''].filter(Boolean).join(' '),
     ["style-src 'unsafe-inline'", resourceScope].filter(Boolean).join(' '),
     ['img-src data: blob:', resourceScope].filter(Boolean).join(' '),
     'connect-src ' + (resourceScope || "'none'"),
@@ -131,16 +179,11 @@ async function servePluginFile(
   ].join('; ');
   let content: Buffer | string = file.content;
   if (request.method !== 'HEAD' && file.contentType.startsWith('text/html') && resourceScope) {
-    let base = '';
-    if (relPath === undefined) {
-      const { entry = 'index.html' } = JSON.parse(
-        (await store.readPluginFile(canvasId, pluginId, 'manifest.json')).content.toString('utf8')
-      ) as Partial<SvgCanvasPluginManifest>;
-      if (validatePluginRelPath(entry)) {
-        base = '<base href="' + new URL('.', resourceScope + entry).pathname + '">';
-      }
-    }
-    const query = new URL(request.url || '/', 'http://127.0.0.1').searchParams;
+    // On the query-only compatibility route, point relative resources at the immutable namespace.
+    const base =
+      relPath === undefined || (bundleVersion && pathVersion === undefined)
+        ? '<base href="' + new URL('.', resourceScope + file.fileName).pathname + '">'
+        : '';
     const diagnostics = query.get('mode') === 'modal' ? svgPluginDiagnosticScript : '';
     if (base || diagnostics) {
       content = file.content
@@ -156,6 +199,7 @@ async function servePluginFile(
     'Content-Security-Policy': policy,
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
+    ...(bundleVersion ? { 'X-Maker-Plugin-Version': bundleVersion } : {}),
     ...(request.headers.origin === 'null'
       ? { 'Access-Control-Allow-Origin': 'null', Vary: 'Origin' }
       : {}),
@@ -209,15 +253,22 @@ async function readJsonBody(
   return parsed as Record<string, unknown>;
 }
 
-async function dispatchSvgEditorRoute(options: {
-  request: IncomingMessage;
-  response: ServerResponse;
-  method: string;
-  route: string;
-  store: SvgCanvasFiles;
-  projectName?: string;
-  projectKey?: string;
-}): Promise<boolean> {
+interface SvgEditorRouteOptions {
+  trackOperation?: <T>(pending: Promise<T>) => Promise<T>;
+}
+
+async function dispatchSvgEditorRoute(
+  options: SvgEditorRouteOptions & {
+    request: IncomingMessage;
+    response: ServerResponse;
+    method: string;
+    route: string;
+    remoteProxyManager?: MakerRemoteProxyManager;
+    store: SvgCanvasFiles;
+    projectName?: string;
+    projectKey?: string;
+  }
+): Promise<boolean> {
   const { request, response, method, route, store, projectName } = options;
 
   try {
@@ -259,6 +310,24 @@ async function dispatchSvgEditorRoute(options: {
       return true;
     }
 
+    const copyBundleMatch = route.match(/^canvases\/([^/]+)\/copy-bundle$/);
+    if (method === 'POST' && copyBundleMatch) {
+      const { expectedRevision } = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+      if (
+        typeof expectedRevision !== 'number' ||
+        !Number.isSafeInteger(expectedRevision) ||
+        expectedRevision < 1
+      ) {
+        throw new SvgStoreError('复制画布需要有效的源版本。', 400, 'INVALID_ARGS');
+      }
+      const canvas = await store.copyCanvasBundle(
+        decodeRouteValue(copyBundleMatch[1]),
+        expectedRevision
+      );
+      writeJson(response, 201, { canvas });
+      return true;
+    }
+
     const pluginsMatch = route.match(/^canvases\/([^/]+)\/plugins$/);
     if (method === 'GET' && pluginsMatch) {
       const plugins = await store.listPlugins(decodeRouteValue(pluginsMatch[1]));
@@ -290,13 +359,40 @@ async function dispatchSvgEditorRoute(options: {
       return true;
     }
 
+    const pluginAuditMatch = route.match(/^canvases\/([^/]+)\/plugin-audit\/([^/]+)$/);
+    if (method === 'GET' && pluginAuditMatch) {
+      const audit = await store.auditPlugin(decodeRouteValue(pluginAuditMatch[1]), decodeRouteValue(pluginAuditMatch[2]));
+      writeJson(response, 200, { audit }, { 'Cache-Control': 'no-store' });
+      return true;
+    }
+
     const pluginMatch = route.match(/^canvases\/([^/]+)\/plugins\/([^/]+)(?:\/(.*))?$/);
     if (pluginMatch) {
       const canvasId = decodeRouteValue(pluginMatch[1]);
       const pluginId = decodeRouteValue(pluginMatch[2]);
       if (method === 'GET' || method === 'HEAD') {
-        const relPath = pluginMatch[3] ? decodeRouteValue(pluginMatch[3]) : undefined;
-        await servePluginFile(request, response, store, canvasId, pluginId, relPath);
+        const versioned = pluginMatch[3]?.match(/^\.versions\/([^/]+)(?:\/(.*))?$/);
+        const file = versioned ? versioned[2] : pluginMatch[3];
+        try {
+          await servePluginFile(
+            request,
+            response,
+            store,
+            canvasId,
+            pluginId,
+            file ? decodeRouteValue(file) : undefined,
+            versioned?.[1]
+          );
+        } catch (error) {
+          if (!(error instanceof SvgStoreError) || error.code !== 'PLUGIN_VERSION_MISMATCH')
+            throw error;
+          writeJson(
+            response,
+            409,
+            { error: error.message, code: error.code, details: error.details },
+            { 'Cache-Control': 'no-store' }
+          );
+        }
         return true;
       }
       if (method === 'PUT' && pluginMatch[3] === undefined) {
@@ -484,6 +580,7 @@ async function dispatchSvgEditorRoute(options: {
       }
       const options = {
         title: typeof body.title === 'string' ? body.title : undefined,
+        agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
         width: typeof body.width === 'number' ? body.width : undefined,
         height: typeof body.height === 'number' ? body.height : undefined,
         x: typeof body.x === 'number' ? body.x : undefined,
@@ -491,6 +588,8 @@ async function dispatchSvgEditorRoute(options: {
         expectedRevision: body.expectedRevision as number | undefined,
         groupId: typeof body.groupId === 'string' ? body.groupId : undefined,
         ...(linkFrom ? { linkFrom } : {}),
+        assetKind,
+        tags: body.tags,
         ...(body.spec !== undefined ? { spec: body.spec } : {}),
       };
       const result =
@@ -500,12 +599,14 @@ async function dispatchSvgEditorRoute(options: {
               ...options,
               content,
               reviewId,
-              assetKind,
               ...(generationPending ? { generationPending: true } : {}),
             });
       writeJson(response, 201, {
         canvas: result.document,
         node: result.node,
+        ...('mergedFromRevision' in result
+          ? { mergedFromRevision: result.mergedFromRevision }
+          : {}),
         ...(result.edge ? { edge: result.edge } : {}),
       });
       return true;
@@ -591,6 +692,29 @@ async function dispatchSvgEditorRoute(options: {
       return true;
     }
 
+    const nativeAnchors = route.match(/^canvases\/([^/]+)\/artboards\/([^/]+)\/layers\/set-anchors$/);
+    if (method === 'POST' && nativeAnchors) {
+      const [canvasId, nodeId] = nativeAnchors.slice(1).map(decodeRouteValue);
+      const body = await readJsonBody(request, 32 * 1024);
+      const version = parseBoardVersion(body);
+      const result = await store.setArtboardAnchors(canvasId, nodeId, body.anchors, {
+        expectedMutationRevision: version.expectedMutationRevision,
+        baseContentHash: version.expectedContentHash,
+      });
+      writeJson(response, 200, { canvas: result.document, node: result.node,
+        beforeXml: result.beforeXml, afterXml: result.afterXml, beforeSpec: result.beforeSpec });
+      return true;
+    }
+
+    const writeback = route.match(/^canvases\/([^/]+)\/stages\/([^/]+)\/boards\/([^/]+)\/writeback$/);
+    if (method === 'POST' && writeback) {
+      const [canvasId, stageId, nodeId] = writeback.slice(1).map(decodeRouteValue);
+      const body = await readJsonBody(request, 32 * 1024);
+      const result = await store.commitBoardWriteback(canvasId, stageId, nodeId, body, body.change);
+      writeJson(response, 200, { canvas: result.document, node: result.node });
+      return true;
+    }
+
     const artboardUpdateMatch = route.match(/^canvases\/([^/]+)\/artboards\/([^/]+)$/);
     if (method === 'PUT' && artboardUpdateMatch) {
       const canvasId = decodeURIComponent(artboardUpdateMatch[1]);
@@ -613,7 +737,14 @@ async function dispatchSvgEditorRoute(options: {
       ) {
         throw new SvgStoreError('评审贴标识无效或不一致。', 400, 'INVALID_REVIEW_ID');
       }
+      if (reviewId && !phase && !generation && body.content !== undefined) {
+        throw new SvgStoreError('提交 Spec 评审时请省略 content。', 400, 'INVALID_ARGS');
+      }
+      const assetKind = SVG_ASSET_KINDS.find((kind) => kind === body.assetKind);
+      if (body.assetKind !== undefined && !assetKind) throw new SvgStoreError('画板分类无效。', 400, 'INVALID_ARGS');
       const result = await store.updateArtboardSvg(canvasId, nodeId, {
+        assetKind,
+        tags: body.tags,
         content: typeof body.content === 'string' ? body.content : undefined,
         expectedRevision: body.expectedRevision as number | undefined,
         title: typeof body.title === 'string' ? body.title : undefined,
@@ -646,7 +777,8 @@ async function dispatchSvgEditorRoute(options: {
           : {}),
         ...(body.spec !== undefined ? { spec: body.spec } : {}),
       });
-      writeJson(response, 200, { canvas: result.document, node: result.node });
+      const { document, ...receipt } = result;
+      writeJson(response, 200, { canvas: document, ...receipt });
       return true;
     }
 
@@ -732,10 +864,9 @@ async function dispatchSvgEditorRoute(options: {
 
     const artboardCoverMatch = route.match(/^canvases\/([^/]+)\/artboards\/([^/]+)\/cover\.png$/);
     if (method === 'GET' && artboardCoverMatch) {
-      const { node, content, file } = await store.inspectNodeSnapshot(
-        decodeRouteValue(artboardCoverMatch[1]),
-        decodeRouteValue(artboardCoverMatch[2])
-      );
+      const canvasId = decodeRouteValue(artboardCoverMatch[1]);
+      const nodeId = decodeRouteValue(artboardCoverMatch[2]);
+      const { node, file } = await store.readNodeMetaSnapshot(canvasId, nodeId);
       const query = new URL(request.url || '/', 'http://127.0.0.1').searchParams;
       const at = query.get('at');
       const requested = at === null ? node.coverTimeMs : at === 'auto' ? null : Number(at);
@@ -763,9 +894,13 @@ async function dispatchSvgEditorRoute(options: {
         response.end();
         return true;
       }
-      const cover = await readCover(key, () =>
-        renderArtboardCover({ ...node, coverTimeMs: requested }, content.toString('utf8'))
-      );
+      const cover = await readCover(key, async () => {
+        const snapshot = await store.readNodeSvgSnapshot(canvasId, nodeId);
+        return renderArtboardCover(
+          { ...snapshot.node, coverTimeMs: requested },
+          snapshot.content.toString('utf8')
+        );
+      });
       const responseHeaders = { ...headers, 'X-Maker-Cover-Time-Ms': String(cover.resolvedTimeMs) };
       if (conditional) {
         response.writeHead(304, responseHeaders);
@@ -799,9 +934,12 @@ async function dispatchSvgEditorRoute(options: {
       const url = new URL('/svg-editor/', `http://127.0.0.1:${port}`);
       url.searchParams.set('canvasId', document.id);
       url.searchParams.set('renderStageCover', stage.id);
+      url.searchParams.set('captureStageCover', '1');
       if (options.projectKey) url.searchParams.set('project', options.projectKey);
       const key = createHash('sha256')
-        .update(JSON.stringify([url.search, document.revision, stage.spec]))
+        .update(
+          JSON.stringify([STAGE_COVER_RENDER_VERSION, url.search, document.revision, stage.spec])
+        )
         .digest('hex');
       const headers = { ETag: `"${key}"`, 'Cache-Control': 'private, no-cache' };
       if (request.headers['if-none-match'] === headers.ETag) {
@@ -809,11 +947,8 @@ async function dispatchSvgEditorRoute(options: {
         response.end();
         return true;
       }
-      const scale = 768 / Math.max(stage.width, stage.height);
-      const width = Math.max(1, Math.round(stage.width * scale));
-      const height = Math.max(1, Math.round(stage.height * scale));
       const cover = await readCover(key, async () => ({
-        png: await renderStageCover(url.href, width, height),
+        png: await renderStageCover(url.href),
       }));
       response.writeHead(200, {
         ...headers,
@@ -841,10 +976,15 @@ async function dispatchSvgEditorRoute(options: {
       const canvasId = decodeURIComponent(artboardSvgMatch[1]);
       const nodeId = decodeURIComponent(artboardSvgMatch[2]);
       const svg = await store.readArtboardSvg(canvasId, nodeId);
+      const queryVersion = new URL(request.url || '/', 'http://127.0.0.1').searchParams.get('v');
+      const cacheControl =
+        queryVersion && queryVersion === svg.contentHash
+          ? 'private, max-age=300'
+          : 'private, no-cache';
       if (request.headers['if-none-match'] === svg.etag) {
         response.writeHead(304, {
           ETag: svg.etag,
-          'Cache-Control': 'private, no-cache',
+          'Cache-Control': cacheControl,
         });
         response.end();
         return true;
@@ -853,7 +993,7 @@ async function dispatchSvgEditorRoute(options: {
         'Content-Type': 'image/svg+xml; charset=utf-8',
         'Content-Security-Policy': 'sandbox',
         'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'private, no-cache',
+        'Cache-Control': cacheControl,
         ETag: svg.etag,
       });
       response.end(svg.content);
@@ -913,6 +1053,161 @@ async function dispatchSvgEditorRoute(options: {
       return true;
     }
 
+    const imageProvidersMatch = route.match(/^canvases\/([^/]+)\/image-providers$/);
+    if (method === 'GET' && imageProvidersMatch) {
+      await store.get(decodeRouteValue(imageProvidersMatch[1]), { refreshSvgMeta: false });
+      writeJson(response, 200, await svgImageProviders(store, options.remoteProxyManager));
+      return true;
+    }
+    const imageStartMatch = route.match(/^canvases\/([^/]+)\/images\/(reserve|generate)$/);
+    if (method === 'POST' && imageStartMatch) {
+      const canvasId = decodeRouteValue(imageStartMatch[1]);
+      if (imageStartMatch[2] === 'reserve') {
+        const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+        const { document, ...receipt } = await store.reserveImage(canvasId, imagePlacement(body));
+        writeJson(response, 201, { canvas: document, ...receipt });
+        return true;
+      }
+      let background: Promise<unknown> | undefined;
+      const submission = readJsonBody(request, MAX_IMAGE_BODY_BYTES).then(async (body) => ({
+        status: body.async === true ? 202 : 200,
+        result: await generateSvgCanvasImage(
+          store,
+          canvasId,
+          body,
+          options.remoteProxyManager,
+          (pending) => {
+            background = pending;
+            return pending;
+          }
+        ),
+      }));
+      // Register admission before reading the body. A drain starting during reservation
+      // must await the whole lifecycle, including jobs scheduled after the 202 response.
+      if (options.trackOperation)
+        void options.trackOperation(submission.then(() => background)).catch(() => {});
+      const {
+        status,
+        result: { document, ...receipt },
+      } = await submission;
+      writeJson(response, status, {
+        canvas: document,
+        ...receipt,
+      });
+      return true;
+    }
+    const imageJobsMatch = route.match(/^canvases\/([^/]+)\/images\/jobs$/);
+    if (method === 'GET' && imageJobsMatch) {
+      const query = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams;
+      const jobs = listSvgCanvasImageJobs(store, decodeRouteValue(imageJobsMatch[1]), {
+        itemId: query.get('itemId'),
+        batchId: query.get('batchId'),
+        requestId: query.get('requestId'),
+      });
+      writeJson(response, 200, { jobs });
+      return true;
+    }
+    const imageJobMatch = route.match(
+      /^canvases\/([^/]+)\/images\/jobs\/([^/]+)(?:\/(recover|stop-wait))?$/
+    );
+    if (imageJobMatch) {
+      const [, canvas, id, action] = imageJobMatch;
+      const canvasId = decodeRouteValue(canvas);
+      const jobId = decodeRouteValue(id);
+      if (method === 'GET' && !action) {
+        writeJson(response, 200, await getSvgCanvasImageJob(store, canvasId, jobId));
+        return true;
+      }
+      if (method === 'POST' && action) {
+        const operation = readJsonBody(request, MAX_JSON_BODY_BYTES).then((body) => {
+          const expectedRevision = body.expectedRevision as number | undefined;
+          return action === 'recover'
+            ? recoverSvgCanvasImageJob(store, canvasId, jobId, expectedRevision)
+            : stopSvgCanvasImageJob(store, canvasId, jobId, {
+                expectedRevision,
+                attemptId: typeof body.attemptId === 'string' ? body.attemptId : undefined,
+              });
+        });
+        writeJson(response, 200, await (options.trackOperation?.(operation) ?? operation));
+        return true;
+      }
+    }
+    const imageMediaMatch = route.match(
+      /^canvases\/([^/]+)\/images\/([^/]+)\/(replace|artifacts)$/
+    );
+    if (method === 'POST' && imageMediaMatch) {
+      const [, canvas, id, action] = imageMediaMatch;
+      const canvasId = decodeRouteValue(canvas);
+      const itemId = decodeRouteValue(id);
+      const body = await readJsonBody(request, MAX_IMAGE_BODY_BYTES);
+      const dataBase64 = typeof body.dataBase64 === 'string' ? body.dataBase64 : '';
+      const mimeType = typeof body.mimeType === 'string' ? body.mimeType : 'image/png';
+      if (action === 'replace') {
+        const { document, ...result } = await store.replaceCanvasImage(canvasId, itemId, {
+          dataBase64,
+          mimeType,
+          name: typeof body.name === 'string' ? body.name : undefined,
+          expectedRevision: body.expectedRevision as number | undefined,
+        });
+        writeJson(response, 200, { canvas: document, ...result });
+      } else {
+        const { kind } = body;
+        if (kind !== 'mask' && kind !== 'annotated' && kind !== 'outpaint')
+          throw new SvgStoreError('图片素材类型无效。', 400, 'INVALID_ARGS');
+        const { items } = await store.get(canvasId, { refreshSvgMeta: false });
+        if (!items?.some((item) => item.id === itemId && item.type === 'image'))
+          throw new SvgStoreError('图片卡不存在。', 404, 'NOT_FOUND');
+        writeJson(
+          response,
+          201,
+          await store.saveImageArtifact(canvasId, { kind, dataBase64, mimeType })
+        );
+      }
+      return true;
+    }
+    const imageActionMatch = route.match(
+      /^canvases\/([^/]+)\/images\/([^/]+)\/(complete|fail|cancel)$/
+    );
+    if (method === 'POST' && imageActionMatch) {
+      const [, canvas, id, action] = imageActionMatch;
+      const canvasId = decodeRouteValue(canvas);
+      const itemId = decodeRouteValue(id);
+      const body = await readJsonBody(
+        request,
+        action === 'complete' ? MAX_IMAGE_BODY_BYTES : MAX_JSON_BODY_BYTES
+      );
+      const guards = {
+        expectedRevision: body.expectedRevision as number | undefined,
+        attemptId: typeof body.attemptId === 'string' ? body.attemptId : undefined,
+      };
+      if (action === 'cancel') {
+        const job = listSvgCanvasImageJobs(store, canvasId, { itemId }).at(-1);
+        if (job) {
+          writeJson(response, 200, await stopSvgCanvasImageJob(store, canvasId, job.jobId, guards));
+          return true;
+        }
+      }
+      const result =
+        action === 'complete'
+          ? await store.pushImage(canvasId, {
+              ...imagePlacement(body),
+              ...guards,
+              itemId: itemId === 'new' ? undefined : itemId,
+              dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : undefined,
+              mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+            })
+          : action === 'fail'
+            ? await store.failImage(
+                canvasId,
+                itemId,
+                typeof body.error === 'string' ? body.error : '',
+                guards
+              )
+            : await store.cancelImage(canvasId, itemId, guards);
+      const { document, ...receipt } = result;
+      writeJson(response, 200, { canvas: document, ...receipt });
+      return true;
+    }
     const imageCopyMatch = route.match(/^canvases\/([^/]+)\/images\/copy$/);
     if (method === 'POST' && imageCopyMatch) {
       const { sourceCanvasId, imagePath } = await readJsonBody(request, MAX_JSON_BODY_BYTES);
@@ -942,18 +1237,42 @@ async function dispatchSvgEditorRoute(options: {
     }
 
     const imageGetMatch = route.match(/^canvases\/([^/]+)\/images\/([^/]+)$/);
+    if (method === 'PATCH' && imageGetMatch) {
+      const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+      const { document, ...receipt } = await store.updateImageItem(
+        decodeRouteValue(imageGetMatch[1]),
+        decodeRouteValue(imageGetMatch[2]),
+        {
+          name: typeof body.name === 'string' ? body.name : undefined,
+          opacity: typeof body.opacity === 'number' ? body.opacity : undefined,
+          adjustments: body.adjustments,
+          locked: body.locked as boolean | undefined,
+          generation: body.generation,
+          slotDraft: body.slotDraft,
+          referenceItemIds: Array.isArray(body.referenceItemIds) ? body.referenceItemIds : undefined,
+          crop: body.crop,
+        },
+        body.expectedRevision as number | undefined
+      );
+      writeJson(response, 200, { canvas: document, ...receipt });
+      return true;
+    }
     if (method === 'GET' && imageGetMatch) {
       const canvasId = decodeURIComponent(imageGetMatch[1]);
       const fileName = decodeURIComponent(imageGetMatch[2]);
-      const img = await store.readCanvasImage(canvasId, fileName);
-      if (request.headers['if-none-match'] === img.etag) {
-        response.writeHead(304, {
-          ETag: img.etag,
-          'Cache-Control': 'private, max-age=3600',
-        });
-        response.end();
-        return true;
+      const ifNoneMatch = request.headers['if-none-match'];
+      if (ifNoneMatch) {
+        const { etag } = await store.statCanvasImage(canvasId, fileName);
+        if (ifNoneMatch === etag) {
+          response.writeHead(304, {
+            ETag: etag,
+            'Cache-Control': 'private, max-age=3600',
+          });
+          response.end();
+          return true;
+        }
       }
+      const img = await store.readCanvasImage(canvasId, fileName);
       response.writeHead(200, {
         'Content-Type': img.mimeType,
         'X-Content-Type-Options': 'nosniff',
@@ -961,6 +1280,229 @@ async function dispatchSvgEditorRoute(options: {
         ETag: img.etag,
       });
       response.end(img.content);
+      return true;
+    }
+
+    const videoProvidersMatch = route.match(/^canvases\/([^/]+)\/video-providers$/);
+    if (method === 'GET' && videoProvidersMatch) {
+      decodeRouteValue(videoProvidersMatch[1]);
+      writeJson(response, 200, svgVideoProviders(store, options.remoteProxyManager));
+      return true;
+    }
+
+    const videoGenMatch = route.match(/^canvases\/([^/]+)\/videos\/generate$/);
+    if (method === 'POST' && videoGenMatch) {
+      const canvasId = decodeRouteValue(videoGenMatch[1]);
+      const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+      const result = await generateSvgCanvasVideo(
+        store,
+        canvasId,
+        {
+          prompt: typeof body.prompt === 'string' ? body.prompt : '',
+          provider: body.provider as 'maker' | 'mcp' | undefined,
+          mode: body.mode as
+            | 'text_to_video'
+            | 'first_frame'
+            | 'first_last_frame'
+            | 'multi_modal_reference'
+            | undefined,
+          model: typeof body.model === 'string' ? body.model : undefined,
+          durationSec: typeof body.durationSec === 'number' ? body.durationSec : undefined,
+          ratio: typeof body.ratio === 'string' ? body.ratio : undefined,
+          resolution: typeof body.resolution === 'string' ? body.resolution : undefined,
+          name: typeof body.name === 'string' ? body.name : undefined,
+          referenceItemIds: Array.isArray(body.referenceItemIds)
+            ? (body.referenceItemIds as string[])
+            : undefined,
+          confirmedPaid: body.confirmedPaid === true,
+          requestId: typeof body.requestId === 'string' ? body.requestId : undefined,
+          externalSource: typeof body.externalSource === 'string' ? body.externalSource : undefined,
+          expectedRevision: body.expectedRevision as number | undefined,
+        },
+        options.remoteProxyManager,
+        options.trackOperation
+      );
+      writeJson(response, result.statusCode, { canvas: result.canvas, item: result.item });
+      return true;
+    }
+
+    const videoUploadMatch = route.match(/^canvases\/([^/]+)\/videos\/upload$/);
+    const videoCopyMatch = route.match(/^canvases\/([^/]+)\/videos\/copy$/);
+    if (method === 'POST' && videoCopyMatch) {
+      const { sourceCanvasId, videoPath } = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+      if (typeof sourceCanvasId !== 'string' || typeof videoPath !== 'string') {
+        throw new SvgStoreError('视频复制需要 sourceCanvasId 和 videoPath。', 400, 'INVALID_ARGS');
+      }
+      const copied = await store.copyCanvasVideo(
+        sourceCanvasId,
+        decodeRouteValue(videoCopyMatch[1]),
+        videoPath
+      );
+      writeJson(response, 201, copied);
+      return true;
+    }
+    if (method === 'POST' && videoUploadMatch) {
+      const canvasId = decodeRouteValue(videoUploadMatch[1]);
+      const ct = String(request.headers['content-type'] || '').toLowerCase();
+      const query = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams;
+      if (ct.startsWith('video/') || ct === 'application/octet-stream') {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of request) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.length;
+          if (total > MAX_VIDEO_BYTES) {
+            throw new SvgStoreError('视频文件超过 120 MiB 限制。', 413, 'VIDEO_TOO_LARGE');
+          }
+          chunks.push(buf);
+        }
+        const bytes = Buffer.concat(chunks);
+        const itemId = query.get('itemId') || undefined;
+        const name = query.get('name') || undefined;
+        const rawX = query.get('x') !== null ? Number(query.get('x')) : undefined;
+        const rawY = query.get('y') !== null ? Number(query.get('y')) : undefined;
+        const expectedRevision = query.get('expectedRevision')
+          ? Number(query.get('expectedRevision'))
+          : undefined;
+        const { document, item } = await store.pushVideo(canvasId, {
+          itemId,
+          bytes,
+          mimeType: ct.startsWith('video/') ? ct.split(';')[0].trim() : undefined,
+          name,
+          x: typeof rawX === 'number' && Number.isFinite(rawX) ? Math.round(rawX) : undefined,
+          y: typeof rawY === 'number' && Number.isFinite(rawY) ? Math.round(rawY) : undefined,
+          provider: 'local',
+          expectedRevision: Number.isFinite(expectedRevision) ? expectedRevision : undefined,
+        });
+        writeJson(response, 201, { canvas: document, item });
+        return true;
+      }
+      const body = await readJsonBody(request, MAX_VIDEO_BYTES);
+      let bytes: Buffer | undefined;
+      let mimeType = typeof body.mimeType === 'string' ? body.mimeType : undefined;
+      if (typeof body.sourceUrl === 'string' && body.sourceUrl.trim()) {
+        const dl = await downloadRemoteVideo(body.sourceUrl);
+        bytes = dl.bytes;
+        mimeType = dl.mimeType;
+      }
+      const { document, item } = await store.pushVideo(canvasId, {
+        itemId: typeof body.itemId === 'string' ? body.itemId : undefined,
+        attemptId: typeof body.attemptId === 'string' ? body.attemptId : undefined,
+        bytes,
+        dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : undefined,
+        filePath: typeof body.filePath === 'string' ? body.filePath : undefined,
+        mimeType,
+        name: typeof body.name === 'string' ? body.name : undefined,
+        x: typeof body.x === 'number' ? body.x : undefined,
+        y: typeof body.y === 'number' ? body.y : undefined,
+        provider: (body.provider as 'maker' | 'mcp' | 'local' | undefined) ?? 'local',
+        externalSource: typeof body.externalSource === 'string' ? body.externalSource : undefined,
+        expectedRevision: body.expectedRevision as number | undefined,
+      });
+      writeJson(response, 201, { canvas: document, item });
+      return true;
+    }
+
+    const videoActionMatch = route.match(
+      /^canvases\/([^/]+)\/videos\/([^/]+)\/(query|stop-wait|complete|fail|cancel)$/
+    );
+    if (method === 'POST' && videoActionMatch) {
+      const canvasId = decodeRouteValue(videoActionMatch[1]);
+      const itemId = decodeRouteValue(videoActionMatch[2]);
+      const action = videoActionMatch[3];
+      const body = await readJsonBody(
+        request,
+        action === 'complete' ? MAX_VIDEO_BYTES : MAX_JSON_BODY_BYTES
+      );
+      if (action === 'query') {
+        const res = await querySvgCanvasVideo(store, canvasId, itemId, options.remoteProxyManager);
+        writeJson(response, 200, res);
+        return true;
+      }
+      if (action === 'stop-wait' || action === 'cancel') {
+        const res = await stopSvgCanvasVideoWait(store, canvasId, itemId, {
+          attemptId: typeof body.attemptId === 'string' ? body.attemptId : undefined,
+          expectedRevision: body.expectedRevision as number | undefined,
+        });
+        writeJson(response, 200, res);
+        return true;
+      }
+      if (action === 'fail') {
+        const { document, item } = await store.failVideo(
+          canvasId,
+          itemId,
+          typeof body.error === 'string' ? body.error : '视频生成失败。',
+          {
+            attemptId: typeof body.attemptId === 'string' ? body.attemptId : undefined,
+            expectedRevision: body.expectedRevision as number | undefined,
+          }
+        );
+        writeJson(response, 200, { canvas: document, item });
+        return true;
+      }
+      // complete
+      let bytes: Buffer | undefined;
+      let mimeType = typeof body.mimeType === 'string' ? body.mimeType : undefined;
+      if (typeof body.sourceUrl === 'string' && body.sourceUrl.trim()) {
+        const dl = await downloadRemoteVideo(body.sourceUrl);
+        bytes = dl.bytes;
+        mimeType = dl.mimeType;
+      }
+      const { document, item } = await store.pushVideo(canvasId, {
+        itemId: itemId === 'new' ? undefined : itemId,
+        attemptId: typeof body.attemptId === 'string' ? body.attemptId : undefined,
+        bytes,
+        dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : undefined,
+        filePath: typeof body.filePath === 'string' ? body.filePath : undefined,
+        mimeType,
+        name: typeof body.name === 'string' ? body.name : undefined,
+        provider: (body.provider as 'maker' | 'mcp' | 'local' | undefined) ?? 'mcp',
+        externalSource: typeof body.externalSource === 'string' ? body.externalSource : undefined,
+        expectedRevision: body.expectedRevision as number | undefined,
+      });
+      writeJson(response, 200, { canvas: document, item });
+      return true;
+    }
+
+    const videoGetMatch = route.match(/^canvases\/([^/]+)\/videos\/([^/]+)$/);
+    if (method === 'GET' && videoGetMatch) {
+      const canvasId = decodeURIComponent(videoGetMatch[1]);
+      const fileName = decodeURIComponent(videoGetMatch[2]);
+      const info = await store.statCanvasVideo(canvasId, fileName);
+      const total = info.byteSize;
+      const rangeHeader = request.headers.range;
+      if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+        const [rawStart, rawEnd] = rangeHeader.slice(6).split('-');
+        let start = rawStart ? Number(rawStart) : 0;
+        let end = rawEnd ? Number(rawEnd) : total - 1;
+        if (!Number.isFinite(start) || start < 0) start = 0;
+        if (!Number.isFinite(end) || end >= total) end = total - 1;
+        if (start > end || start >= total) {
+          response.writeHead(416, { 'Content-Range': `bytes */${total}` });
+          response.end();
+          return true;
+        }
+        response.writeHead(206, {
+          'Content-Type': info.mimeType,
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(end - start + 1),
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, max-age=3600',
+          ETag: info.etag,
+        });
+        fs.createReadStream(info.filePath, { start, end }).pipe(response);
+        return true;
+      }
+      response.writeHead(200, {
+        'Content-Type': info.mimeType,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(total),
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=3600',
+        ETag: info.etag,
+      });
+      fs.createReadStream(info.filePath).pipe(response);
       return true;
     }
 
@@ -1030,12 +1572,15 @@ async function dispatchSvgEditorRoute(options: {
   }
 }
 
-export async function handleStandaloneSvgEditorRoute(options: {
-  request: IncomingMessage;
-  response: ServerResponse;
-  method: string;
-  pathname: string;
-}): Promise<boolean> {
+export async function handleStandaloneSvgEditorRoute(
+  options: SvgEditorRouteOptions & {
+    request: IncomingMessage;
+    response: ServerResponse;
+    method: string;
+    pathname: string;
+    remoteProxyManager?: MakerRemoteProxyManager;
+  }
+): Promise<boolean> {
   if (!options.pathname.startsWith('/api/svg-editor/')) return false;
   const route = options.pathname.slice('/api/svg-editor/'.length);
   const store = new SvgCanvasFiles({
@@ -1048,17 +1593,22 @@ export async function handleStandaloneSvgEditorRoute(options: {
     method: options.method,
     route,
     store,
+    remoteProxyManager: options.remoteProxyManager,
+    trackOperation: options.trackOperation,
   });
 }
 
-export async function handleProjectSvgEditorRoute(options: {
-  request: IncomingMessage;
-  response: ServerResponse;
-  method: string;
-  suffix: string | undefined;
-  key: string;
-  registry: ConsoleProjects;
-}): Promise<boolean> {
+export async function handleProjectSvgEditorRoute(
+  options: SvgEditorRouteOptions & {
+    request: IncomingMessage;
+    response: ServerResponse;
+    method: string;
+    suffix: string | undefined;
+    key: string;
+    registry: ConsoleProjects;
+    remoteProxyManager?: MakerRemoteProxyManager;
+  }
+): Promise<boolean> {
   if (!options.suffix?.startsWith('svg-editor/')) return false;
   const project = options.registry.resolve(options.key);
   const route = options.suffix.slice('svg-editor/'.length);
@@ -1072,6 +1622,8 @@ export async function handleProjectSvgEditorRoute(options: {
     method: options.method,
     route,
     store,
+    remoteProxyManager: options.remoteProxyManager,
+    trackOperation: options.trackOperation,
     projectName: path.basename(project.path),
     projectKey: options.key,
   });

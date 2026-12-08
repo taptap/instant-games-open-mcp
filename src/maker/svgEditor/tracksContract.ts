@@ -107,6 +107,120 @@ export type SvgTimelineTrack =
   | SvgClipMaskRefTrack
   | SvgAffineClipTrack;
 
+export type SvgAnimationLoopMode = 'loop' | 'once' | 'hold';
+
+export interface SvgAnimationClip {
+  id: string;
+  label: string;
+  durationMs: number;
+  fps?: number;
+  loop?: SvgAnimationLoopMode;
+  segmentId?: string;
+  controlOverrides?: Record<string, string | number | boolean>;
+  tracks?: SvgTimelineTrack[];
+}
+
+export interface ResolvedAnimationTimeline {
+  animations: SvgAnimationClip[];
+  activeClip?: SvgAnimationClip;
+  activeAnimationId?: string;
+  timelineSpec?: {
+    fps?: number;
+    durationMs?: number;
+    defaultSegmentId?: string;
+    segments?: Array<{
+      id: string;
+      label: string;
+      startMs: number;
+      endMs: number;
+      loop?: boolean;
+      nextSegmentId?: string;
+    }>;
+    tracks?: SvgTimelineTrack[];
+    defaultAnimationId?: string;
+    animations?: SvgAnimationClip[];
+  };
+  tracks: SvgTimelineTrack[];
+  durationMs?: number;
+  fps?: number;
+  loopMode?: SvgAnimationLoopMode;
+  isMultiClip: boolean;
+}
+
+export function resolveActiveAnimationTimeline(
+  spec?: {
+    timeline?: {
+      fps?: number;
+      durationMs?: number;
+      defaultSegmentId?: string;
+      segments?: Array<{
+        id: string;
+        label: string;
+        startMs: number;
+        endMs: number;
+        loop?: boolean;
+        nextSegmentId?: string;
+      }>;
+      tracks?: SvgTimelineTrack[];
+      defaultAnimationId?: string;
+      animations?: SvgAnimationClip[];
+    };
+  },
+  requestedAnimationId?: string | null
+): ResolvedAnimationTimeline {
+  const tl = spec?.timeline;
+  const animations = tl?.animations ?? [];
+  if (animations.length > 0) {
+    const activeClip =
+      (requestedAnimationId ? animations.find((a) => a.id === requestedAnimationId) : undefined) ??
+      (tl?.defaultAnimationId
+        ? animations.find((a) => a.id === tl.defaultAnimationId)
+        : undefined) ??
+      animations[0];
+    const tracks = activeClip.tracks ?? [];
+    const fps = activeClip.fps ?? tl?.fps;
+    const loopMode: SvgAnimationLoopMode = activeClip.loop ?? 'loop';
+    const linkedSegment = activeClip.segmentId
+      ? tl?.segments?.find((s) => s.id === activeClip.segmentId)
+      : undefined;
+    const effectiveSpec = {
+      fps,
+      durationMs: linkedSegment ? (tl?.durationMs ?? activeClip.durationMs) : activeClip.durationMs,
+      ...(linkedSegment
+        ? {
+            segments: tl?.segments,
+            defaultSegmentId: linkedSegment.id,
+          }
+        : {}),
+      tracks,
+      defaultAnimationId: activeClip.id,
+      animations,
+    };
+    return {
+      animations,
+      activeClip,
+      activeAnimationId: activeClip.id,
+      timelineSpec: effectiveSpec,
+      tracks,
+      durationMs: activeClip.durationMs,
+      fps,
+      loopMode,
+      isMultiClip: true,
+    };
+  }
+  return {
+    animations: [],
+    activeClip: undefined,
+    activeAnimationId: undefined,
+    timelineSpec: tl,
+    tracks: tl?.tracks ?? [],
+    durationMs: tl?.durationMs,
+    fps: tl?.fps,
+    loopMode: undefined,
+    isMultiClip: false,
+  };
+}
+
 export type SvgBakedProfile = 'web-css' | 'urhox-svg';
 
 export interface SvgBakedMetadata {

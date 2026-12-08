@@ -27,7 +27,7 @@ type BgMode = 'checker' | 'dark' | 'light' | 'black';
 
 type OutlineMode = 'none' | 'white' | 'black';
 
-export type InspectorTab = 'qa' | 'layers' | 'boards';
+export type InspectorTab = 'qa' | 'layers' | 'animations' | 'boards';
 
 export interface NodeQaState {
   bg: BgMode;
@@ -90,6 +90,7 @@ export interface TrackRuntimeAdapter {
   restoreBase(): void;
   setTrackMuteSolo?(muted: ReadonlySet<string>, soloTrackId: string | null): void;
   getTrackMuteSolo?(): { muted: ReadonlySet<string>; soloTrackId: string | null };
+  getBaseTransform?(targetId: string): string | null;
   dispose(): void;
 }
 
@@ -172,6 +173,7 @@ export type HistorySnapshot =
       kind: 'layout';
       canvasId: string;
       seq?: number;
+      baseRevision?: number;
       nodes: SvgArtboardNode[];
       items: SvgCanvasItem[];
       groups: SvgCanvasGroup[];
@@ -240,6 +242,8 @@ export const qaStates = new Map<string, NodeQaState>();
 export const runtimes = new Map<string, ArtboardRuntime>();
 
 export const timelinePlayers = new Map<string, NativeTimelinePlayer>();
+
+export const activeAnimations = new Map<string, string>();
 
 export const mounts = new WeakMap<HTMLElement, symbol>();
 
@@ -350,6 +354,7 @@ type ActiveInteraction =
       kind: 'dock-drag';
       pointerId: number;
       targetEdge: 'bottom' | 'left' | 'right' | 'top';
+      offsetRatio: number;
     }
   | {
       kind: 'multi-resize';
@@ -390,6 +395,8 @@ export const state = {
   unavailableCanvasLink: false,
   selectedId: null as string | null,
   editingAssemblyId: null as string | null,
+  editingSvgLayoutNodeId: null as string | null,
+  safeAreaEnabledNodes: new Set<string>(),
   activeAssemblyPartIndex: null as number | null,
   activeAssemblyGroupId: null as string | null,
   canvasClipboard: null as {
@@ -404,15 +411,16 @@ export const state = {
       height: number;
       spec?: SvgAssetSpec;
       assembly?: SvgArtboardNode['assembly'];
+      coverTimeMs?: SvgArtboardNode['coverTimeMs'];
       groupId?: string;
     }>;
     items: SvgCanvasItem[];
     groups: SvgCanvasGroup[];
     edges?: SvgCanvasEdge[];
+    zOrder?: string[];
   } | null,
+  wholeCanvasClipboard: null as { sourceCanvasId: string; revision: number } | null,
   lastCanvasClipboardToken: '',
-  inCopyEvent: false,
-  lastCopyAt: 0,
   inspectorManuallyClosed: false,
   previousAnimationTime: undefined as number | undefined,
   activeTab: 'qa' as InspectorTab,
@@ -423,6 +431,7 @@ export const state = {
   activeNoteColor: '#fef3c7',
   activeFrameColor: '#5aacfe',
   dockEdge: 'bottom' as 'bottom' | 'left' | 'right' | 'top',
+  dockOffsetRatio: 0.5,
   projectSvgs: [] as ProjectSvgEntry[],
   projectSvgsLoaded: false,
   spaceHeld: false,

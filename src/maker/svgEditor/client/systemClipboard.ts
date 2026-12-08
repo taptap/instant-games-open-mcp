@@ -1,6 +1,6 @@
 import type { SvgArtboardNode, SvgImageItem } from '../model.js';
 import { apiJson, showToast } from './api.js';
-import { apiBase, selectedIds, state } from './editorState.js';
+import { apiBase, state } from './editorState.js';
 import { canvasImageUrl } from './imageCard.js';
 
 export function systemCopyAction(id: string) {
@@ -9,19 +9,10 @@ export function systemCopyAction(id: string) {
   const node = doc.nodes.find((candidate) => candidate.id === id);
   if (node) return { label: '复制 SVG 文件', run: () => copyArtboardSvg(doc.id, node) };
   const item = doc.items?.find((candidate) => candidate.id === id);
-  if (item?.type === 'image') {
-    return { label: '复制图片', run: () => copyCanvasImage(doc.id, item) };
+  if (item?.type === 'image' && item.imagePath) {
+    return { label: '复制图片到系统剪贴板', run: () => copyCanvasImage(doc.id, item) };
   }
   if (item?.type === 'sandbox') return { label: '复制验收台 ID', run: () => copyStageId(item.id) };
-}
-
-export function copySingleSelectionToSystemClipboard() {
-  if (selectedIds.size !== 1) return false;
-  const id = selectedIds.values().next().value;
-  const action = id && systemCopyAction(id);
-  if (!action) return false;
-  void action.run();
-  return true;
 }
 
 export async function copyStageId(stageId: string) {

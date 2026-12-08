@@ -310,7 +310,6 @@ function invalidateAssemblyCacheTransitively(rootNodeId: string) {
 let pendingAssemblySave: {
   canvasId: string;
   nodeId: string;
-  snapshot: SvgAssemblyConfig;
   editGen: number;
   initSeq: number;
 } | null = null;
@@ -318,9 +317,18 @@ let pendingAssemblySave: {
 async function commitAssemblyConfig(
   canvasId: string,
   nodeId: string,
-  nextAssembly: SvgAssemblyConfig,
-  options: { pushUndo?: boolean; toastMsg?: string; editGen?: number; initSeq?: number } = {}
+  explicitAssembly: SvgAssemblyConfig | undefined,
+  options: {
+    pushUndo?: boolean;
+    toastMsg?: string;
+    editGen?: number;
+    initSeq?: number;
+    mayCommit?: () => boolean;
+  } = {}
 ): Promise<boolean> {
+  const currentDraft = () =>
+    assemblyDraftNodes.has(nodeId) && assemblyEditGenByNode.get(nodeId) === options.editGen;
+  if (state.doc?.id !== canvasId || (!explicitAssembly && !currentDraft())) return false;
   const pending: ArtboardNotice = { feedback: { label: '更新组合中…', tone: 'active' } };
   if (state.doc?.id === canvasId) {
     setArtboardNotice(canvasId, nodeId, pending);
@@ -344,10 +352,10 @@ async function commitAssemblyConfig(
               state.doc?.id === canvasId && state.doc.nodes.find((entry) => entry.id === nodeId);
             if (!live || !live.assembly) return;
             const editGen = assemblyEditGenByNode.get(nodeId);
-            const latest = assemblyDraftNodes.has(nodeId) ? live.assembly : nextAssembly;
-            void commitAssemblyConfig(canvasId, nodeId, structuredClone(latest), {
+            void commitAssemblyConfig(canvasId, nodeId, explicitAssembly, {
               ...options,
               editGen,
+              mayCommit: undefined,
             });
           },
         },
@@ -356,60 +364,83 @@ async function commitAssemblyConfig(
     });
   let committedBaseline: SvgAssemblyConfig | undefined;
   try {
-    const ok = await runSerializedMutation(canvasId, '更新组合…', async () => {
-      if (!state.doc || state.doc.id !== canvasId) return false;
-      // Read the latest server-confirmed baseline INSIDE the serialized queue so sequential edits chain S0->S1->S2!
-      committedBaseline = assemblyBaseByNode.get(nodeId)
-        ? structuredClone(assemblyBaseByNode.get(nodeId)!)
-        : undefined;
-      const result = await apiJson<{ canvas: SvgCanvasDocument; node: SvgArtboardNode }>(
-        '/canvases/' + encodeURIComponent(canvasId) + '/assemblies/' + encodeURIComponent(nodeId),
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            width: nextAssembly.width,
-            height: nextAssembly.height,
-            parts: nextAssembly.parts,
-            groups: nextAssembly.groups || [],
-            expectedRevision: state.doc.revision,
-          }),
+    const ok = await runSerializedMutation(
+      canvasId,
+      '更新组合…',
+      async () => {
+        if (!state.doc || state.doc.id !== canvasId) return false;
+        const live = state.doc.nodes.find((node) => node.id === nodeId);
+        if (!explicitAssembly && !currentDraft()) return false;
+        const nextAssembly = explicitAssembly ?? live?.assembly;
+        if (!nextAssembly) return false;
+        // Read the latest server-confirmed baseline INSIDE the serialized queue so sequential edits chain S0->S1->S2!
+        committedBaseline = assemblyBaseByNode.get(nodeId)
+          ? structuredClone(assemblyBaseByNode.get(nodeId)!)
+          : undefined;
+        const submitted = structuredClone(nextAssembly);
+        const base = dirtyCanvasBaselines.get(canvasId);
+        const result = await apiJson<{ canvas: SvgCanvasDocument; node: SvgArtboardNode }>(
+          '/canvases/' + encodeURIComponent(canvasId) + '/assemblies/' + encodeURIComponent(nodeId),
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              width: submitted.width,
+              height: submitted.height,
+              parts: submitted.parts,
+              groups: submitted.groups || [],
+              expectedRevision: state.doc.revision,
+            }),
+          }
+        );
+        if (state.doc?.id !== canvasId) return false;
+        const isLatestEdit =
+          Boolean(explicitAssembly) || assemblyEditGenByNode.get(nodeId) === options.editGen;
+        if (isLatestEdit) {
+          assemblyDraftNodes.delete(nodeId);
+          if (assemblyDraftNodes.size === 0) {
+            dirtyCanvasAssemblyDraftNodes.delete(canvasId);
+          } else {
+            dirtyCanvasAssemblyDraftNodes.set(canvasId, new Set(assemblyDraftNodes));
+          }
         }
-      );
-      if (state.doc?.id !== canvasId) return false;
-      const isLatestEdit =
-        options.editGen === undefined || assemblyEditGenByNode.get(nodeId) === options.editGen;
-      if (isLatestEdit) {
-        assemblyDraftNodes.delete(nodeId);
-        if (assemblyDraftNodes.size === 0) {
-          dirtyCanvasAssemblyDraftNodes.delete(canvasId);
-        } else {
-          dirtyCanvasAssemblyDraftNodes.set(canvasId, new Set(assemblyDraftNodes));
+        mergeServerCanvasResponse(result.canvas, {
+          updatedNodeIds: [nodeId],
+          ...(!isLatestEdit && base
+            ? {
+                baseDoc: {
+                  ...base,
+                  nodes: base.nodes.map((node) =>
+                    node.id === nodeId ? { ...node, assembly: submitted } : node
+                  ),
+                },
+              }
+            : {}),
+        });
+        invalidateAssemblyCacheTransitively(nodeId);
+        const savedAssembly = result.node.assembly
+          ? structuredClone(result.node.assembly)
+          : submitted;
+        assemblyBaseByNode.set(nodeId, structuredClone(savedAssembly));
+        if (!state.layoutDirty && assemblyDraftNodes.size === 0) {
+          state.hasDirtyLocalEdits = false;
+          dirtyCanvasDrafts.delete(canvasId);
         }
-      }
-      mergeServerCanvasResponse(result.canvas, { updatedNodeIds: [nodeId] });
-      invalidateAssemblyCacheTransitively(nodeId);
-      const savedAssembly = result.node.assembly
-        ? structuredClone(result.node.assembly)
-        : structuredClone(nextAssembly);
-      assemblyBaseByNode.set(nodeId, structuredClone(savedAssembly));
-      if (!state.layoutDirty && assemblyDraftNodes.size === 0) {
-        state.hasDirtyLocalEdits = false;
-        dirtyCanvasDrafts.delete(canvasId);
-      }
-      if (options.pushUndo !== false && committedBaseline) {
-        pushAssemblyUndo(canvasId, nodeId, committedBaseline, savedAssembly, options.initSeq);
-      }
-      renderAll();
-      setStatus(
-        state.layoutDirty || assemblyDraftNodes.size > 0
-          ? '存在待保存本地改动…'
-          : '已保存到 ' + state.editorInfo.storageHint,
-        state.layoutDirty || assemblyDraftNodes.size > 0 ? 'saving' : 'saved'
-      );
-      if (options.toastMsg) showToast(options.toastMsg);
-      return true;
-    });
+        if (options.pushUndo !== false && committedBaseline) {
+          pushAssemblyUndo(canvasId, nodeId, committedBaseline, savedAssembly, options.initSeq);
+        }
+        renderAll();
+        setStatus(
+          state.layoutDirty || assemblyDraftNodes.size > 0
+            ? '存在待保存本地改动…'
+            : '已保存到 ' + state.editorInfo.storageHint,
+          state.layoutDirty || assemblyDraftNodes.size > 0 ? 'saving' : 'saved'
+        );
+        if (options.toastMsg) showToast(options.toastMsg);
+        return true;
+      },
+      { mayCommit: options.mayCommit }
+    );
     if (ok) settle({ feedback: { label: '组合已更新' }, highlight: 'done', waitsForPreview: true });
     else settle();
     return ok === true;
@@ -417,7 +448,7 @@ async function commitAssemblyConfig(
     const err = error as Error & { status?: number; code?: string };
     const isConflict = err.status === 409 || err.code === 'REVISION_CONFLICT';
     const isLatestEdit =
-      options.editGen === undefined || assemblyEditGenByNode.get(nodeId) === options.editGen;
+      Boolean(explicitAssembly) || assemblyEditGenByNode.get(nodeId) === options.editGen;
     if (isConflict && state.doc?.id === canvasId) {
       // Preserve the user's uncommitted assembly draft & marker on 409 and rebase onto latest revision!
       assemblyDraftNodes.add(nodeId);
@@ -450,7 +481,7 @@ async function commitAssemblyConfig(
       return false;
     }
     // Only roll back local assembly draft for non-conflict hard rejections if no newer edit superseded it.
-    if (state.doc?.id === canvasId && isLatestEdit) {
+    if (state.doc?.id === canvasId && isLatestEdit && !options.mayCommit) {
       assemblyDraftNodes.delete(nodeId);
       if (assemblyDraftNodes.size === 0) {
         dirtyCanvasAssemblyDraftNodes.delete(canvasId);
@@ -473,7 +504,7 @@ async function commitAssemblyConfig(
   }
 }
 
-export async function commitPendingAssemblyDrafts(): Promise<boolean> {
+export async function commitPendingAssemblyDrafts(mayCommit?: () => boolean): Promise<boolean> {
   if (!state.doc || assemblyDraftNodes.size === 0) return true;
   const canvasId = state.doc.id;
   let allOk = true;
@@ -485,13 +516,14 @@ export async function commitPendingAssemblyDrafts(): Promise<boolean> {
       continue;
     }
     const editGen = assemblyEditGenByNode.get(nodeId);
-    const ok = await commitAssemblyConfig(canvasId, nodeId, structuredClone(liveNode.assembly), {
+    const ok = await commitAssemblyConfig(canvasId, nodeId, undefined, {
       pushUndo: true,
       editGen,
+      mayCommit,
     });
     if (!ok) allOk = false;
   }
-  return allOk;
+  return allOk && assemblyDraftNodes.size === 0;
 }
 
 state.commitPendingAssemblyDrafts = commitPendingAssemblyDrafts;
@@ -506,7 +538,7 @@ function flushPendingAssemblySave() {
   state.assemblySaveTimer = undefined;
   const pending = pendingAssemblySave;
   pendingAssemblySave = null;
-  void commitAssemblyConfig(pending.canvasId, pending.nodeId, pending.snapshot, {
+  void commitAssemblyConfig(pending.canvasId, pending.nodeId, undefined, {
     pushUndo: true,
     editGen: pending.editGen,
     initSeq: pending.initSeq,
@@ -522,7 +554,9 @@ export function scheduleAssemblySave(
 ) {
   if (!state.doc) return;
   const canvasId = state.doc.id;
-  const snapshot = structuredClone(nextAssembly);
+  const live = state.doc.nodes.find((node) => node.id === nodeId);
+  if (!live?.assembly) return;
+  live.assembly = nextAssembly;
   const editGen = (assemblyEditGenByNode.get(nodeId) ?? 0) + 1;
   assemblyEditGenByNode.set(nodeId, editGen);
   assemblyDraftNodes.add(nodeId);
@@ -535,7 +569,7 @@ export function scheduleAssemblySave(
   }
   window.clearTimeout(state.assemblySaveTimer);
   state.assemblySaveTimer = undefined;
-  pendingAssemblySave = { canvasId, nodeId, snapshot, editGen, initSeq };
+  pendingAssemblySave = { canvasId, nodeId, editGen, initSeq };
   if (immediate) {
     flushPendingAssemblySave();
   } else {

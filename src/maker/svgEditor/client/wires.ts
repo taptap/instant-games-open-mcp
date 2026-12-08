@@ -5,9 +5,16 @@ import type {
   SvgEdgeSide,
   SvgWorldRect,
 } from '../model.js';
-import { ensureEdges, makeItemId, selectedIds, setSingleSelection, state } from './editorState.js';
+import {
+  camera,
+  ensureEdges,
+  makeItemId,
+  selectedIds,
+  setSingleSelection,
+  state,
+} from './editorState.js';
 import { canvas, world } from './editorDom.js';
-import { getAllBoxes, pushUndoSnapshot } from './canvasSelection.js';
+import { getAllBoxes, getGroupBoundingBox, pushUndoSnapshot } from './canvasSelection.js';
 import {
   ensureCanvas,
   mergeServerCanvasResponse,
@@ -20,7 +27,9 @@ import {
   collectConnectedChainEdgeIds,
   computeEdgeCurve,
   computeFrameSideAnchor,
+  oppositeEdgeSide,
   pickNaturalEdgeSides,
+  pickNearestEdgeSide,
 } from './wireGeometry.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
 
@@ -48,21 +57,32 @@ function ensureWiresDom(): { svgLayer: SVGSVGElement; uiLayer: HTMLElement } {
 export function isConnectableBox(box: { kind: 'node' | 'item'; item?: { type: string } }): boolean {
   if (box.kind === 'node') return true;
   const t = box.item?.type;
-  return t === 'image' || t === 'sandbox' || t === 'note';
+  return t === 'image' || t === 'sandbox' || t === 'note' || t === 'frame';
+}
+
+export function getConnectableRectById(id: string): SvgWorldRect | null {
+  const box = getAllBoxes().find((b) => b.id === id);
+  if (box) return box;
+  return getGroupBoundingBox(id);
 }
 
 export function attachConnectionPorts(hostEl: HTMLElement, objectId: string) {
   if (hostEl.querySelector('.wire-port')) return;
-  for (const side of ['left', 'right'] as const) {
+  for (const side of ['top', 'right', 'bottom', 'left'] as const) {
     const port = document.createElement('button');
     port.type = 'button';
     port.className = 'wire-port';
     port.dataset.side = side;
     port.dataset.portOwner = objectId;
     port.tabIndex = -1;
-    port.setAttribute('aria-label', side === 'right' ? '拖出连线或衍生新画板' : '拖出连线连接上游');
+    port.setAttribute(
+      'aria-label',
+      side === 'right' ? '拖出连线或衍生新画板' : `从${side}侧拖出连线`
+    );
     port.dataset.tooltip =
-      side === 'right' ? '拖拽连接目标，或拖至空白处衍生新画板' : '拖拽连接其他节点';
+      side === 'right'
+        ? '拖拽连接目标，或拖至空白处衍生新画板'
+        : '拖拽连接目标（支持上下左右 4 向）';
     if (side === 'right') {
       port.textContent = '+';
     }
@@ -70,23 +90,55 @@ export function attachConnectionPorts(hostEl: HTMLElement, objectId: string) {
   }
 }
 
+const ALL_WIRE_SIDES: readonly SvgEdgeSide[] = ['top', 'right', 'bottom', 'left'];
+
 export function findConnectableTargetAt(
   wx: number,
   wy: number,
   excludeId: string
-): { id: string; box: SvgWorldRect } | null {
+): { id: string; box: SvgWorldRect; side: SvgEdgeSide } | null {
   const boxes = getAllBoxes();
-  const pad = 14;
+  const portSnapRadius = 15 / Math.max(0.25, camera.scale);
+  const allCandidates: Array<{ id: string; box: SvgWorldRect; tier: number }> = [];
   for (let i = boxes.length - 1; i >= 0; i -= 1) {
     const b = boxes[i];
     if (b.id === excludeId || !isConnectableBox(b)) continue;
-    if (
-      wx >= b.x - pad &&
-      wx <= b.x + b.width + pad &&
-      wy >= b.y - pad &&
-      wy <= b.y + b.height + pad
-    ) {
-      return { id: b.id, box: b };
+    allCandidates.push({ id: b.id, box: b, tier: b.item?.type === 'frame' ? 1 : 0 });
+  }
+  for (const grp of state.doc?.groups || []) {
+    if (grp.id === excludeId) continue;
+    const gb = getGroupBoundingBox(grp.id);
+    if (gb) allCandidates.push({ id: grp.id, box: gb, tier: 2 });
+  }
+
+  // Pass 1: Direct hit on any visible 4-side port anchor wins immediately (so container ports are never stolen)
+  let bestPortHit: { id: string; box: SvgWorldRect; side: SvgEdgeSide; dist: number } | null = null;
+  for (const c of allCandidates) {
+    for (const side of ALL_WIRE_SIDES) {
+      const anchor = computeFrameSideAnchor(c.box, side);
+      const dist = Math.hypot(wx - anchor.x, wy - anchor.y);
+      if (dist <= portSnapRadius && (!bestPortHit || dist < bestPortHit.dist)) {
+        bestPortHit = { id: c.id, box: c.box, side, dist };
+      }
+    }
+  }
+  if (bestPortHit) {
+    return { id: bestPortHit.id, box: bestPortHit.box, side: bestPortHit.side };
+  }
+
+  // Pass 2: Box hit ordered by tier (concrete board/card > frame > group envelope), nearest edge segment
+  const pad = 12;
+  for (const tier of [0, 1, 2]) {
+    for (const c of allCandidates) {
+      if (c.tier !== tier) continue;
+      if (
+        wx >= c.box.x - pad &&
+        wx <= c.box.x + c.box.width + pad &&
+        wy >= c.box.y - pad &&
+        wy <= c.box.y + c.box.height + pad
+      ) {
+        return { id: c.id, box: c.box, side: pickNearestEdgeSide(c.box, { x: wx, y: wy }) };
+      }
     }
   }
   return null;
@@ -97,6 +149,7 @@ export function pruneDanglingEdges() {
   const valid = new Set<string>([
     ...state.doc.nodes.map((n) => n.id),
     ...(state.doc.items || []).map((i) => i.id),
+    ...(state.doc.groups || []).map((g) => g.id),
   ]);
   state.doc.edges = state.doc.edges.filter(
     (e) => e.fromId !== e.toId && valid.has(e.fromId) && valid.has(e.toId)
@@ -163,8 +216,12 @@ async function spawnDerivedArtboardAndLink(
   const vbH = srcNode ? srcNode.viewBox.height : height;
   const vbMinX = srcNode ? srcNode.viewBox.minX : 0;
   const vbMinY = srcNode ? srcNode.viewBox.minY : 0;
-  const x = Math.round(fromSide === 'left' ? wx - width : wx);
-  const y = Math.round(wy - height / 2);
+  const x = Math.round(
+    fromSide === 'left' ? wx - width : fromSide === 'right' ? wx : wx - width / 2
+  );
+  const y = Math.round(
+    fromSide === 'top' ? wy - height : fromSide === 'bottom' ? wy : wy - height / 2
+  );
   const baseTitle = srcNode?.title || sourceBox?.item?.type === 'image' ? '衍生画板' : '新建画板';
   const title = srcNode ? `${srcNode.title} · 衍生` : baseTitle;
   const blankSvg = [
@@ -196,7 +253,7 @@ async function spawnDerivedArtboardAndLink(
           linkFrom: {
             fromId,
             fromSide,
-            toSide: fromSide === 'left' ? 'right' : 'left',
+            toSide: oppositeEdgeSide(fromSide),
           },
         }),
       });
@@ -237,7 +294,7 @@ export function updateWireDragPreview() {
     return;
   }
 
-  const fromBox = getAllBoxes().find((b) => b.id === drag.fromId);
+  const fromBox = getConnectableRectById(drag.fromId);
   if (!fromBox) {
     previewGroup?.remove();
     return;
@@ -252,17 +309,24 @@ export function updateWireDragPreview() {
 
   const p0 = computeFrameSideAnchor(fromBox, drag.fromSide);
   let p1 = { x: drag.currentWorldX, y: drag.currentWorldY };
-  let toSide: SvgEdgeSide = drag.fromSide === 'left' ? 'right' : 'left';
+  let toSide: SvgEdgeSide = oppositeEdgeSide(drag.fromSide);
 
   if (drag.snapTargetId) {
-    const tgtBox = getAllBoxes().find((b) => b.id === drag.snapTargetId);
+    const tgtBox = getConnectableRectById(drag.snapTargetId);
     if (tgtBox) {
       const natural = pickNaturalEdgeSides(fromBox, tgtBox);
       toSide = drag.snapTargetSide ?? natural.toSide;
       p1 = computeFrameSideAnchor(tgtBox, toSide);
       const domEl =
-        world.querySelector<HTMLElement>(`.artboard[data-node-id="${CSS.escape(tgtBox.id)}"]`) ||
-        world.querySelector<HTMLElement>(`.canvas-item[data-item-id="${CSS.escape(tgtBox.id)}"]`);
+        world.querySelector<HTMLElement>(
+          `.artboard[data-node-id="${CSS.escape(drag.snapTargetId)}"]`
+        ) ||
+        world.querySelector<HTMLElement>(
+          `.canvas-item[data-item-id="${CSS.escape(drag.snapTargetId)}"]`
+        ) ||
+        world.querySelector<HTMLElement>(
+          `.group-envelope[data-group-id="${CSS.escape(drag.snapTargetId)}"]`
+        );
       if (domEl) domEl.dataset.wireSnap = 'true';
     }
   }
@@ -346,6 +410,10 @@ export function renderWires() {
   for (const b of getAllBoxes()) {
     boxMap.set(b.id, b);
   }
+  for (const grp of state.doc?.groups || []) {
+    const gb = getGroupBoundingBox(grp.id);
+    if (gb) boxMap.set(grp.id, gb);
+  }
 
   const activeChainIds = collectConnectedChainEdgeIds(edges, selectedIds);
 
@@ -359,10 +427,12 @@ export function renderWires() {
     const isEditing = state.editingEdgeId === edge.id;
     const isChainActive = activeChainIds.has(edge.id) || isHovered || isEditing;
 
+    const edgeExt = edge as SvgCanvasEdge & { kind?: string; order?: number };
     const group = document.createElementNS(SVG_NS, 'g');
     group.setAttribute('class', 'wire-edge-group');
     group.dataset.edgeId = edge.id;
     group.dataset.active = String(isChainActive);
+    if (edgeExt.kind) group.dataset.edgeKind = edgeExt.kind;
 
     // Wide invisible hit path for effortless hover & click
     const hit = document.createElementNS(SVG_NS, 'path');

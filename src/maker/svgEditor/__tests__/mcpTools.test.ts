@@ -1,12 +1,17 @@
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { runMakerCli } from '../../cli/commands.js';
 import * as consoleCli from '../../console/cli.js';
+import * as modelDiscovery from '../../console/canvasImageModels.js';
+import * as proxy from '../../server/mcp.js';
+import type { MakerRemoteProxyManager } from '../../server/remoteProxyManager.js';
 import { getProjectConfigPath } from '../../storage.js';
 import { validateSvgAssetSpec } from '../controls.js';
 import { SvgCanvasFiles } from '../files.js';
 import { handleMakerSvgCanvasTool, MAKER_SVG_CANVAS_TOOL } from '../mcpTools.js';
+import { generateSvgCanvasImage, svgImageProviders } from '../imageRoutes.js';
 
 describe('Maker SVG native MCP tool (maker_svg_canvas)', () => {
   let homeDir: string;
@@ -30,6 +35,15 @@ describe('Maker SVG native MCP tool (maker_svg_canvas)', () => {
     expect(caps).toMatchObject({
       success: true,
       mode: 'standalone',
+      designSystem: {
+        source: 'src/maker/designSystem/',
+        docs: 'docs/MAKER_UI_DESIGN_SYSTEM.md',
+        style: 'flat-matte',
+        themes: ['dark', 'light'],
+        colorFamilies: ['blue', 'green', 'amber', 'coral', 'plum', 'crimson'],
+        iconCount: 36,
+        iconNames: expect.arrayContaining(['play', 'group', 'frame', 'link']),
+      },
       features: {
         requiresGenerationReservation: true,
         requiresRepairForContentReplacement: true,
@@ -49,6 +63,510 @@ describe('Maker SVG native MCP tool (maker_svg_canvas)', () => {
     expect(
       validateSvgAssetSpec({ schema: 1, controls: [], timeline: timelineExample }).timeline
     ).toEqual(timelineExample);
+  });
+
+  test('MCP links, inspects and unlinks a group and a frame with four-way anchors', async () => {
+    const store = new SvgCanvasFiles({
+      mode: 'standalone',
+      baseDir: path.join(homeDir, 'svg-canvases'),
+    });
+    const canvas = await store.create();
+    const frame = { id: 'frame_main', type: 'frame', x: 0, y: 0, width: 140, height: 140 };
+    const group = { id: 'group_main', name: 'Review', color: 'blue' };
+    const initial = await store.save(canvas.id, {
+      revision: canvas.revision,
+      nodes: [],
+      items: [
+        frame,
+        { id: 'note_main', type: 'note', text: 'Review', x: 10, y: 10, groupId: group.id },
+      ],
+      groups: [group],
+    });
+    const scope = { canvas_id: canvas.id };
+    const first = await handleMakerSvgCanvasTool({
+      action: 'link',
+      ...scope,
+      expected_revision: initial.revision,
+      from_id: group.id,
+      to_id: frame.id,
+      from_side: 'top',
+      to_side: 'bottom',
+    });
+    expect(first).toMatchObject({
+      success: true,
+      edge: { fromId: group.id, toId: frame.id, fromSide: 'top', toSide: 'bottom' },
+    });
+    const second = await handleMakerSvgCanvasTool({
+      action: 'link',
+      ...scope,
+      expected_revision: first.revision,
+      from_id: frame.id,
+      to_id: group.id,
+      from_side: 'left',
+      to_side: 'right',
+    });
+    expect(second).toMatchObject({
+      success: true,
+      edge: { fromId: frame.id, toId: group.id, fromSide: 'left', toSide: 'right' },
+    });
+    for (const filter of [{}, { frame_id: frame.id }]) {
+      await expect(
+        handleMakerSvgCanvasTool({ action: 'inspect', ...scope, ...filter })
+      ).resolves.toMatchObject({
+        success: true,
+        canvas: { groups: [group], edges: [first.edge, second.edge] },
+      });
+    }
+    await expect(
+      handleMakerSvgCanvasTool({
+        action: 'unlink',
+        ...scope,
+        expected_revision: second.revision,
+        from_id: frame.id,
+        to_id: group.id,
+      })
+    ).resolves.toMatchObject({ success: true, edge: second.edge });
+    expect((await store.get(canvas.id)).edges).toEqual([first.edge]);
+  });
+
+  test('MCP advertises external image jobs and supports their local lifecycle', async () => {
+    const store = new SvgCanvasFiles({
+      mode: 'standalone',
+      baseDir: path.join(homeDir, 'svg-canvases'),
+    });
+    const canvas = await store.create();
+    const scope = { canvas_id: canvas.id };
+    const svg = await handleMakerSvgCanvasTool({
+      action: 'push',
+      ...scope,
+      generation: 'reserve',
+      agent_id: 'vector-agent',
+    });
+    const external = await handleMakerSvgCanvasTool({
+      action: 'reserve_image',
+      ...scope,
+      expected_revision: svg.revision,
+      prompt: 'Remove background',
+      agent_id: 'image-agent',
+      operation: 'cutout',
+      aspect_ratio: '3:4',
+      mask_bbox: { x: 1, y: 2, width: 3, height: 4 },
+    });
+    expect(external).toMatchObject({
+      success: true,
+      item: { status: 'generating' },
+      nextAction: { arguments: { action: 'push_image' } },
+    });
+    const itemId = (external.item as { id: string }).id;
+    jest.spyOn(consoleCli, 'svgEditorContext').mockResolvedValue({
+      status: 'active',
+      canvasId: canvas.id,
+    } as unknown as Awaited<ReturnType<typeof consoleCli.svgEditorContext>>);
+    for (const args of [{ action: 'context' }, { action: 'inspect', ...scope }]) {
+      expect(await handleMakerSvgCanvasTool(args)).toMatchObject({
+        activeAgents: [
+          { agentId: 'vector-agent', count: 1 },
+          { agentId: 'image-agent', count: 1, tasks: [{ id: itemId, kind: 'image' }] },
+        ],
+        pendingImageJobs: [
+          {
+            itemId,
+            prompt: 'Remove background',
+            operation: 'cutout',
+            aspectRatio: '3:4',
+            maskBbox: { x: 1, y: 2, width: 3, height: 4 },
+          },
+        ],
+      });
+    }
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
+    const file = path.join(homeDir, 'fixture.png');
+    fs.writeFileSync(file, Buffer.from(png, 'base64'));
+    const reservedArgs = (external.nextAction as { arguments: Record<string, unknown> }).arguments;
+    expect(await handleMakerSvgCanvasTool({ ...reservedArgs, file_path: file })).toMatchObject({
+      success: true,
+      item: { id: itemId, status: 'ready', generation: { provider: 'mcp' } },
+    });
+    const another = await handleMakerSvgCanvasTool({
+      action: 'reserve_image',
+      ...scope,
+      prompt: 'Fixture',
+    });
+    const secondId = (another.item as { id: string }).id;
+    expect(
+      await handleMakerSvgCanvasTool({
+        action: 'fail_image',
+        ...scope,
+        item_id: secondId,
+        error: 'Fixture error',
+      })
+    ).toMatchObject({
+      success: true,
+      item: { status: 'failed', generation: { error: 'Fixture error' } },
+    });
+    expect(
+      await handleMakerSvgCanvasTool({ action: 'cancel_image', ...scope, item_id: secondId })
+    ).toMatchObject({ success: true });
+    expect(await handleMakerSvgCanvasTool({ action: 'inspect', ...scope })).toMatchObject({
+      pendingImageJobs: [],
+    });
+  });
+
+  test('confirmed Maker generation uses the bound manager once with the provider-required dimensions', async () => {
+    const project = path.join(homeDir, 'project');
+    const marker = getProjectConfigPath(project);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, '{"project_id":"local-fixture"}');
+    const file = 'assets/image/fixture.png';
+    fs.mkdirSync(path.dirname(path.join(project, file)), { recursive: true });
+    fs.writeFileSync(
+      path.join(project, file),
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==',
+        'base64'
+      )
+    );
+    const store = new SvgCanvasFiles({ mode: 'project', projectRoot: project });
+    const canvas = await store.create();
+    const manager = {} as MakerRemoteProxyManager;
+    jest.spyOn(modelDiscovery, 'canvasImageModels').mockResolvedValue({
+      provider: { source: 'maker', identity: 'test' },
+      tool: 'generate_image',
+      origin: 'mcp',
+      label: 'Fixture',
+      models: [{ id: 'fixture', label: 'Fixture' }],
+      defaultModel: 'fixture',
+      aspectRatio: { required: true, values: ['16:9'] },
+    });
+    const run = jest.spyOn(proxy, 'callRemoteProxyTool').mockResolvedValue({
+      content: [{ type: 'text', text: JSON.stringify({ success: true, localPath: file }) }],
+    });
+    expect(await svgImageProviders(store, manager)).toMatchObject({
+      maker: { available: true, models: [{ id: 'fixture' }] },
+    });
+    expect(run).not.toHaveBeenCalled();
+    const receipt = await generateSvgCanvasImage(
+      store,
+      canvas.id,
+      {
+        confirmed: true,
+        prompt: 'Fixture',
+        provider: 'maker',
+        aspectRatio: '16:9',
+      },
+      manager
+    );
+    expect(receipt).toMatchObject({
+      remoteStatus: 'succeeded',
+      item: { status: 'ready', generation: { provider: 'maker' } },
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        manager,
+        targetDir: store.projectRoot,
+        name: 'generate_image',
+        retryExpiredAuth: false,
+        args: expect.objectContaining({ target_size: '1024x576', model: 'fixture' }),
+      })
+    );
+  });
+
+  test('discovers a timeline review and submits tracks on a frozen board without rewriting SVG', async () => {
+    const store = new SvgCanvasFiles({
+      mode: 'standalone',
+      baseDir: path.join(homeDir, 'svg-canvases'),
+    });
+    const canvas = await store.create();
+    const source = '<svg viewBox="0 0 30 30"><circle id="dot" r="5"/></svg>';
+    const tracks = [
+      {
+        id: 'fade',
+        kind: 'appearance',
+        property: 'opacity',
+        targetId: 'dot',
+        keys: [
+          { atMs: 0, value: 1 },
+          { atMs: 300, value: 0.5 },
+        ],
+      },
+    ];
+    const spec = { schema: 1, controls: [], timeline: { durationMs: 300, tracks } };
+    const { node } = await store.importSvgContent(canvas.id, { content: source, spec });
+    const frozen = await store.updateArtboardSvg(canvas.id, node.id, { freezeBase: true });
+    const assembly = await store.createAssemblyArtboard(canvas.id, {
+      width: 120,
+      height: 120,
+      parts: [{ id: 'source', sourceNodeId: node.id }],
+    });
+    const stamp = {
+      id: 'timeline_review',
+      type: 'stamp',
+      stampId: 'revise',
+      label: '返修',
+      x: 0,
+      y: 0,
+      width: 80,
+      height: 30,
+      review: {
+        targetNodeId: node.id,
+        status: 'open',
+        mode: 'in-place',
+        round: 1,
+        timelineTarget: { trackIds: [' fade ', 'fade'], atMs: 180, rangeMs: [210, 150] },
+      },
+    };
+    const saved = await store.save(canvas.id, {
+      revision: assembly.document.revision,
+      nodes: assembly.document.nodes,
+      items: [
+        stamp,
+        { ...stamp, id: 'visual_review', review: { ...stamp.review, timelineTarget: undefined } },
+      ],
+    });
+    // Model a saved repair task that predates the restriction on starting repairs on assemblies.
+    const task = {
+      id: randomUUID(),
+      baseContentHash: assembly.node.contentHash,
+      summary: '保留组合返修',
+      reviewId: 'visual_review',
+      reviewRound: 1,
+      requiresBaseConfirmation: true,
+    };
+    fs.writeFileSync(
+      path.join(homeDir, 'svg-canvases', canvas.id + '.json'),
+      JSON.stringify({
+        ...saved,
+        nodes: saved.nodes.map((entry) =>
+          entry.id === assembly.node.id
+            ? { ...entry, workStatus: 'repairing', repairTask: task }
+            : entry
+        ),
+      })
+    );
+    const previousAssembly = await store.inspectNodeSnapshot(canvas.id, assembly.node.id);
+    expect(previousAssembly.node).toMatchObject({ repairTask: task, workStatus: 'repairing' });
+    const oldTime = new Date('2025-01-01T00:00:00Z');
+    fs.utimesSync(previousAssembly.file, oldTime, oldTime);
+    const previousMtime = fs.statSync(previousAssembly.file).mtimeMs;
+    const scope = { canvas_id: canvas.id, node_id: node.id };
+    jest.spyOn(consoleCli, 'svgEditorContext').mockResolvedValue({
+      status: 'active',
+      canvasId: canvas.id,
+      selectedNodeIds: [node.id],
+    } as unknown as Awaited<ReturnType<typeof consoleCli.svgEditorContext>>);
+    const expected = {
+      reviewId: stamp.id,
+      timelineTarget: { trackIds: ['fade'], atMs: 180, rangeMs: [150, 210] },
+      nextAction: {
+        tool: 'maker_svg_canvas',
+        arguments: {
+          action: 'push',
+          ...scope,
+          review_id: stamp.id,
+          expected_revision: saved.revision,
+          summary: expect.any(String),
+        },
+        requires: expect.stringMatching(/inspect\(include_geometry=true\).*spec\.timeline\.tracks/),
+      },
+    };
+    await expect(handleMakerSvgCanvasTool({ action: 'context' })).resolves.toMatchObject({
+      pendingReviews: [expected, { reviewId: 'visual_review' }],
+    });
+    const inspected = await handleMakerSvgCanvasTool({
+      action: 'inspect',
+      ...scope,
+      include_geometry: true,
+    });
+    expect(inspected).toMatchObject({ pendingReviews: [expected, { reviewId: 'visual_review' }] });
+    const [{ nextAction }] = inspected.pendingReviews as Array<{
+      nextAction: { arguments: Record<string, unknown> };
+    }>;
+    for (const field of ['svg_content', 'file_path', 'repair', 'generation'])
+      expect(nextAction.arguments).not.toHaveProperty(field);
+    const cli = async (args: string[]) => {
+      const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+      const exitCode = process.exitCode;
+      try {
+        await runMakerCli(args);
+        return JSON.parse(stdout.mock.calls.map(([line]) => String(line)).join(''));
+      } finally {
+        stdout.mockRestore();
+        process.exitCode = exitCode;
+      }
+    };
+    const cliInspect = await cli([
+      'svg',
+      'inspect',
+      '--standalone',
+      '--canvas-id',
+      canvas.id,
+      '--node-id',
+      node.id,
+      '--json',
+    ]);
+    const cliArgs = cliInspect.pendingReviews[0].nextAction.args as string[];
+    expect(cliArgs).toEqual(
+      expect.arrayContaining(['update', '--spec', 'SPEC.json', '--review-id', stamp.id])
+    );
+    expect(cliArgs).not.toContain('--repair');
+    expect(cliArgs).not.toContain('--file');
+    const withFade = (value: number) => ({
+      ...spec,
+      timeline: {
+        ...spec.timeline,
+        tracks: [
+          {
+            ...tracks[0],
+            keys: [
+              { atMs: 0, value: 1 },
+              { atMs: 300, value },
+            ],
+          },
+        ],
+      },
+    });
+    const revisedSpec = withFade(0.8);
+    const submission = { ...nextAction.arguments, spec: revisedSpec, summary: '放缓淡出' };
+    await expect(
+      handleMakerSvgCanvasTool({ ...submission, svg_content: source })
+    ).resolves.toMatchObject({
+      success: false,
+      code: 'INVALID_ARGS',
+    });
+    const unrelatedSpec = {
+      ...spec,
+      timeline: {
+        ...spec.timeline,
+        tracks: [
+          ...tracks,
+          {
+            id: 'move',
+            targetId: 'dot',
+            property: 'pose',
+            kind: 'transform',
+            keys: [{ atMs: 0, value: { translate: [1, 0] } }],
+          },
+        ],
+      },
+    };
+    for (const [overrides, code] of [
+      [{ review_id: 'visual_review' }, 'TIMELINE_REVIEW_TARGET_REQUIRED'],
+      [{ expected_revision: undefined }, 'EXPECTED_REVISION_REQUIRED'],
+      [{ freeze_base: false }, 'TIMELINE_REVIEW_SPEC_ONLY'],
+      [{ title: '非轨道修改' }, 'TIMELINE_REVIEW_SPEC_ONLY'],
+      [{ locked: false }, 'TIMELINE_REVIEW_SPEC_ONLY'],
+      [{ spec }, 'TIMELINE_REVIEW_TRACKS_UNCHANGED'],
+      [{ spec: unrelatedSpec }, 'TIMELINE_REVIEW_TRACKS_UNCHANGED'],
+    ] as const) {
+      await expect(
+        handleMakerSvgCanvasTool({ ...submission, ...overrides })
+      ).resolves.toMatchObject({
+        success: false,
+        code,
+      });
+    }
+    const rejected = await store.get(canvas.id);
+    expect(rejected.revision).toBe(saved.revision);
+    expect(rejected.nodes[0].baseFrozenHash).toBe(frozen.node.contentHash);
+    expect(rejected.items?.[0]).toMatchObject({ review: { status: 'open' } });
+    await expect(
+      store.updateArtboardSvg(canvas.id, node.id, {
+        reviewId: stamp.id,
+        spec: revisedSpec,
+        preflight: jest.fn(),
+      })
+    ).rejects.toMatchObject({ code: 'EXPECTED_REVISION_REQUIRED' });
+    const result = await handleMakerSvgCanvasTool(submission);
+    expect(result).toMatchObject({
+      success: true,
+      revision: saved.revision + 1,
+      node: {
+        id: node.id,
+        contentHash: node.contentHash,
+        baseFrozenHash: node.contentHash,
+        spec: revisedSpec,
+      },
+    });
+    const snapshot = await store.inspectNodeSnapshot(canvas.id, node.id);
+    expect(snapshot.content.equals(Buffer.from(source))).toBe(true);
+    const currentAssembly = await store.inspectNodeSnapshot(canvas.id, assembly.node.id);
+    expect(currentAssembly.content.equals(previousAssembly.content)).toBe(true);
+    expect(fs.statSync(currentAssembly.file).mtimeMs).toBe(previousMtime);
+    expect(currentAssembly.node).toMatchObject({
+      workStatus: 'repairing',
+      repairTask: task,
+      spec: {
+        timeline: {
+          tracks: [
+            {
+              keys: [
+                { atMs: 0, value: 1 },
+                { atMs: 300, value: 0.8 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(snapshot.document.items?.[0]).toMatchObject({
+      label: '待复审',
+      review: {
+        status: 'revised',
+        resolvedByNodeId: node.id,
+        revisedAtRevision: snapshot.document.revision,
+        resolutionSummary: '放缓淡出',
+        updatedAt: snapshot.document.updatedAt,
+      },
+    });
+    const waiting = await handleMakerSvgCanvasTool({ action: 'inspect', ...scope });
+    expect((waiting.pendingReviews as unknown[])[0]).not.toHaveProperty('nextAction');
+    await expect(handleMakerSvgCanvasTool(submission)).resolves.toMatchObject({
+      success: false,
+      code: 'REVISION_CONFLICT',
+    });
+    await expect(
+      handleMakerSvgCanvasTool({ ...submission, expected_revision: snapshot.document.revision })
+    ).resolves.toMatchObject({
+      success: false,
+      code: 'TIMELINE_REVIEW_TRACKS_UNCHANGED',
+    });
+    await expect(
+      handleMakerSvgCanvasTool({
+        ...submission,
+        spec: withFade(0.7),
+        expected_revision: snapshot.document.revision,
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      revision: snapshot.document.revision + 1,
+    });
+    const specFile = path.join(homeDir, 'motion.json');
+    fs.writeFileSync(specFile, JSON.stringify(withFade(0.6)));
+    expect(
+      await cli(
+        cliArgs.map((arg) =>
+          arg === 'SPEC.json'
+            ? specFile
+            : arg === String(saved.revision)
+              ? String(snapshot.document.revision + 1)
+              : arg
+        )
+      )
+    ).toMatchObject({ ok: true, revision: snapshot.document.revision + 2 });
+    const beforeApproval = await store.get(canvas.id);
+    const approved = await store.save(canvas.id, {
+      revision: beforeApproval.revision,
+      nodes: beforeApproval.nodes,
+      items: [{ ...stamp, review: { ...stamp.review, status: 'approved' } }],
+    });
+    await expect(
+      handleMakerSvgCanvasTool({ ...submission, expected_revision: approved.revision })
+    ).resolves.toMatchObject({
+      success: false,
+      code: 'REVIEW_CONFLICT',
+    });
   });
 
   test('uses live project context as the write scope and imports confirmed project assets', async () => {

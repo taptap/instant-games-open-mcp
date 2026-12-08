@@ -1,8 +1,44 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readImageDimensions } from '../canvas/imageDimensions.js';
+import { isDeepStrictEqual } from 'node:util';
+// @ts-expect-error pngjs does not ship declarations.
+import pngjs from 'pngjs';
+import { readImageBufferDimensions } from '../canvas/imageDimensions.js';
+import { MAKER_DESIGN_TOKENS } from '../designSystem/index.js';
+import {
+  decodeVideoBase64,
+  MAX_VIDEO_BYTES,
+  validateVideoBytes,
+  videoMimeForExt,
+} from './videoMedia.js';
+import type {
+  SvgVideoDeliveryState,
+  SvgVideoExecutionState,
+  SvgVideoGenerationMeta,
+  SvgVideoMode,
+  SvgVideoProviderKind,
+  SvgVideoReferenceSnapshot,
+  SvgVideoSlotDraft,
+} from './videoContract.js';
+import type {
+  ImageArtifactUploadResult,
+  SvgImageDeliveryState,
+  SvgImageExecutionState,
+  SvgImageReferenceSnapshot,
+} from './imageContract.js';
+import {
+  IMAGE_ARTIFACT_ID_PATTERN,
+  SAFE_IMAGE_NAME_PATTERN,
+  normalizeImageAdjustments,
+  normalizeImageAssetHash,
+  normalizeImageCrop,
+  normalizeImageGeneration,
+  normalizeImageSlotDraft,
+} from './imageMedia.js';
+export { summarizeActiveAgents } from './imageMedia.js';
 import { GitCommandError, runGit } from '../git/exec.js';
 import {
   composeAssemblySvg,
@@ -11,7 +47,9 @@ import {
   type ResolvedAssemblyPart,
 } from './compose.js';
 import { validateSvgAssetSpec, type SvgAssetSpec } from './controls.js';
-import { normalizeSandboxSpec } from './sandbox.js';
+import { normalizeSandboxSpec, resolveStageBoundNodeIds } from './sandbox.js';
+import { auditSvgPlugin, type SvgPluginAudit } from './pluginAudit.js';
+import { matchesBoardVersion, parseBoardVersion, parseBoardWriteback, patchBoardControlDefaults } from './boardWriteback.js';
 import {
   MAX_SVG_CANVAS_BUNDLE_BYTES,
   MAX_SVG_CANVAS_PLUGIN_BYTES,
@@ -28,6 +66,7 @@ import {
   normalizeCamera,
   sanitizeSvgTitle,
   SVG_ASSET_KINDS,
+  normalizeSvgTags,
   SVG_ARROW_STYLES,
   SVG_EDGE_SIDES,
   SVG_CANVAS_JSON_LIMIT,
@@ -49,6 +88,7 @@ import {
   type SvgCanvasGuide,
   type SvgCanvasItem,
   type SvgImageItem,
+  type SvgVideoItem,
   type SvgSandboxItem,
   type SvgCanvasSummary,
   type SvgCapabilities,
@@ -58,9 +98,11 @@ import {
 } from './model.js';
 import {
   branchReviewLabel,
+  isArtboardReviewApproved,
   normalizeStampReview,
   reconcileStampReview,
   requireOpenReview,
+  requireSpecReview,
   REVIEW_ITEM_ID,
   reviewRevision,
   reviewText as activityText,
@@ -74,6 +116,7 @@ import {
   sanitizeAndScopeSvg,
   patchSvgLayerWithTarget,
   batchSetSvgPivots,
+  batchSetBoardAnchors,
   inspectSvgGeometryAnchors,
   reparentSvgLayer,
   type SvgGeometryOptions,
@@ -84,6 +127,7 @@ import type { ReparentLayerRequest, SetPivotsRequest } from './tracksContract.js
 import type { BakeSvgOptions, UrhoXSpriteExportOptions } from './tracksContract.js';
 import { bakeSvgArtboard } from './baker.js';
 import { exportUrhoXSpriteSheet } from './urhoxSpriteExport.js';
+import { withTransparentSvgFrames } from './render.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_SCAN_DEPTH = 8;
@@ -94,6 +138,9 @@ const MIN_SIZE = 32;
 const MAX_SIZE = 8192;
 const canvasWriteQueues = new Map<string, Promise<unknown>>();
 const MAX_CACHED_SVGS = 128;
+const MAX_CACHED_DOCUMENTS = 8;
+const MAX_CACHED_VERIFIED_SVGS = 64;
+const MAX_CACHED_INLINE_SVGS = 64;
 const CORRUPT_LOCK_MAX_AGE_MS = 5000;
 const RECLAIM_LEASE_TTL_MS = 15_000;
 const activeReclaimTokens = new Set<string>();
@@ -104,13 +151,67 @@ const svgInfoCache = new Map<
     info: ReturnType<typeof inspectSvgStructure>;
   }
 >();
+const documentSnapshotCache = new Map<
+  string,
+  {
+    version: fs.Stats;
+    document: SvgCanvasDocument;
+  }
+>();
+const verifiedSvgFileCache = new Map<
+  string,
+  {
+    version: fs.Stats;
+    contentHash: string;
+    byteSize: number;
+    content: Buffer;
+  }
+>();
+const inlineSvgCache = new Map<string, { file: string; svg: string }>();
+
+function lruSet<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
+  cache.delete(key);
+  if (cache.size >= limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+function invalidateFileCaches(file: string): void {
+  svgInfoCache.delete(file);
+  documentSnapshotCache.delete(file);
+  verifiedSvgFileCache.delete(file);
+  for (const [key, entry] of inlineSvgCache.entries()) {
+    if (entry.file === file) inlineSvgCache.delete(key);
+  }
+}
+
+interface SnapshotDiffOptions {
+  compareNodeId?: string;
+  timesMs?: unknown;
+  crop?: unknown;
+  width?: number;
+  outputPath?: string;
+  pushAsImageCard?: boolean;
+}
+
+interface SnapshotRaster {
+  width: number;
+  height: number;
+  data: Buffer;
+}
+
+const snapshotPng = pngjs.PNG as {
+  sync: { read(png: Buffer): SnapshotRaster; write(raster: SnapshotRaster): Buffer };
+};
 
 interface CanvasRevisionOptions {
   expectedRevision?: number;
 }
 
 interface CanvasTransactionEntry {
-  subdir: 'svgs' | 'undo';
+  subdir: 'svgs' | 'undo' | 'images';
   fileName: string;
   backupName?: string;
   existed: boolean;
@@ -128,6 +229,11 @@ function invalidTransaction(): never {
 }
 
 type SvgPreflight = (content: string, info: ParsedSvgInfo) => void | Promise<void>;
+type ArtboardWriteReceipt = {
+  document: SvgCanvasDocument;
+  node: SvgArtboardNode;
+  mergedFromRevision?: number;
+};
 
 class CanvasSnapshotMismatch extends SvgStoreError {
   constructor() {
@@ -136,6 +242,8 @@ class CanvasSnapshotMismatch extends SvgStoreError {
 }
 
 interface UpdateArtboardOptions extends CanvasRevisionOptions {
+  assetKind?: SvgAssetKind;
+  tags?: unknown;
   content?: string;
   baseFrozenHash?: string | null;
   freezeBase?: boolean;
@@ -154,8 +262,102 @@ interface UpdateArtboardOptions extends CanvasRevisionOptions {
   repairRequiredDetails?: (node: SvgArtboardNode) => Record<string, unknown>;
 }
 
+interface ImagePlacement extends CanvasRevisionOptions {
+  title?: string;
+  name?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  linkFrom?: ArtboardLinkFrom;
+  generation?: unknown;
+  prompt?: string;
+  negativePrompt?: string;
+  provider?: string;
+  model?: string;
+  aspectRatio?: string;
+  operation?: string;
+  sourceItemId?: string;
+  agentId?: string;
+  maskBbox?: unknown;
+  jobId?: string;
+  requestId?: string;
+  batchId?: string;
+  batchIndex?: number;
+  batchSize?: number;
+  refs?: SvgImageReferenceSnapshot[];
+  referenceItemIds?: string[];
+  regionMask?: unknown;
+  outpaint?: unknown;
+  slotDraft?: unknown;
+  quality?: string;
+  targetSize?: string;
+  transparent?: boolean;
+  providerFingerprint?: string;
+  linkRefs?: boolean;
+  executionState?: SvgImageExecutionState;
+  deliveryState?: SvgImageDeliveryState;
+  recoverable?: boolean;
+}
+
+interface ImageAttempt extends CanvasRevisionOptions {
+  attemptId?: string;
+  allowLocked?: boolean;
+}
+
+interface ImageSettlement extends ImageAttempt {
+  executionState?: SvgImageExecutionState;
+  deliveryState?: SvgImageDeliveryState;
+  recoverable?: boolean;
+  stopWaiting?: boolean;
+}
+
+type ImagePushOptions = ImagePlacement &
+  ImageAttempt & {
+    itemId?: string;
+    dataBase64?: string;
+    mimeType?: string;
+    filePath?: string;
+    recoverStopped?: boolean;
+  };
+
+function checkTimelineReviewSubmission(options: UpdateArtboardOptions): void {
+  if (options.expectedRevision === undefined) {
+    throw new SvgStoreError(
+      '提交时间轴待办需要当前画布 expectedRevision，请先读取画板。',
+      400,
+      'EXPECTED_REVISION_REQUIRED'
+    );
+  }
+  const allowed = new Set([
+    'spec',
+    'reviewId',
+    'summary',
+    'expectedRevision',
+    'preflight',
+    'repairRequiredDetails',
+  ]);
+  const unexpected = Object.entries(options)
+    .filter(
+      ([key, value]) =>
+        value !== undefined &&
+        !allowed.has(key) &&
+        !(value === false && (key === 'force' || key === 'companionSpec'))
+    )
+    .map(([key]) => key);
+  if (unexpected.length) {
+    throw new SvgStoreError(
+      '提交时间轴待办时请单独保存 Spec，其他画板属性需分开更新。',
+      400,
+      'TIMELINE_REVIEW_SPEC_ONLY',
+      { fields: unexpected }
+    );
+  }
+}
+
 type MicroEditOptions = CanvasRevisionOptions & {
   baseContentHash?: string;
+  expectedMutationRevision?: number;
   locked?: false;
   force?: boolean;
 };
@@ -216,6 +418,8 @@ function hasFrozenBaseDrift(node: SvgArtboardNode): boolean {
 }
 
 function transactionTargetName(subdir: string, fileName: unknown): fileName is string {
+  if (subdir === 'images')
+    return typeof fileName === 'string' && SAFE_IMAGE_NAME_PATTERN.test(fileName);
   return (
     typeof fileName === 'string' &&
     fileName.length === (fileName.endsWith('.json') ? 41 : 40) &&
@@ -588,7 +792,7 @@ function hasLockedNodeMutation(prior: SvgArtboardNode, next: SvgArtboardNode): b
 function hasLockedItemMutation(prior: SvgCanvasItem, next: SvgCanvasItem): boolean {
   const { locked: _a, ...priorRest } = prior;
   const { locked: _b, ...nextRest } = next;
-  return JSON.stringify(priorRest) !== JSON.stringify(nextRest);
+  return !isDeepStrictEqual(priorRest, nextRest);
 }
 
 function assertNoAssemblyCycle(
@@ -805,7 +1009,8 @@ function edgeSide(value: unknown) {
 function normalizeEdges(
   raw: unknown,
   nodes: SvgArtboardNode[],
-  items: SvgCanvasItem[]
+  items: SvgCanvasItem[],
+  groups: SvgCanvasGroup[]
 ): SvgCanvasEdge[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) throw new SvgStoreError('edges 必须是数组。', 400, 'INVALID_EDGE');
@@ -816,13 +1021,13 @@ function normalizeEdges(
       'STORAGE_LIMIT'
     );
   }
-  const endpoints = new Set([...nodes, ...items].map(({ id }) => id));
+  const endpoints = new Set([...nodes, ...items, ...groups].map(({ id }) => id));
   const pairs = new Set<string>();
   const ids = new Set<string>();
   const edges: SvgCanvasEdge[] = [];
   for (const value of raw) {
     const edge = asRecord(value);
-    const { id, fromId: rawFromId, toId: rawToId, label } = edge ?? {};
+    const { id, fromId: rawFromId, toId: rawToId, label, kind, order } = edge ?? {};
     if (
       typeof id !== 'string' ||
       !id.trim() ||
@@ -846,8 +1051,18 @@ function normalizeEdges(
     if (label !== undefined && typeof label !== 'string') {
       throw new SvgStoreError('连线标签必须是文本。', 400, 'INVALID_EDGE');
     }
+    if (kind !== undefined && kind !== 'reference' && kind !== 'derived' && kind !== 'flow')
+      throw new SvgStoreError('连线类型无效。', 400, 'INVALID_EDGE');
+    if (
+      order !== undefined &&
+      (typeof order !== 'number' ||
+        !Number.isInteger(order) ||
+        order < 0 ||
+        order >= MAX_SVG_CANVAS_ITEMS)
+    )
+      throw new SvgStoreError('连线顺序无效。', 400, 'INVALID_EDGE');
     const trimmedLabel = label?.trim().slice(0, 80);
-    const pair = JSON.stringify([fromId, toId]);
+    const pair = JSON.stringify([fromId, toId, kind === 'reference']);
     if (!endpoints.has(fromId) || !endpoints.has(toId) || pairs.has(pair)) continue;
     if (ids.has(id)) throw new SvgStoreError('连线 ID 重复。', 400, 'INVALID_EDGE', { edgeId: id });
     ids.add(id);
@@ -859,6 +1074,8 @@ function normalizeEdges(
       ...(fromSide ? { fromSide } : {}),
       ...(toSide ? { toSide } : {}),
       ...(trimmedLabel ? { label: trimmedLabel } : {}),
+      ...(kind ? { kind } : {}),
+      ...(order !== undefined ? { order } : {}),
     });
   }
   return edges;
@@ -951,6 +1168,7 @@ interface ArtboardLinkFrom {
 }
 
 interface ArtboardPlacement extends CanvasRevisionOptions {
+  agentId?: string;
   x?: number;
   y?: number;
   width?: number;
@@ -973,6 +1191,27 @@ function checkRevision(document: SvgCanvasDocument, expected?: number): void {
   }
 }
 
+function mergeTargetRevision(
+  document: SvgCanvasDocument,
+  expected: number | undefined,
+  targetRevision: number | undefined,
+  blocked = false
+) {
+  if (
+    !blocked &&
+    expected !== undefined &&
+    Number.isSafeInteger(expected) &&
+    expected >= 1 &&
+    expected < document.revision &&
+    targetRevision !== undefined &&
+    targetRevision <= expected
+  ) {
+    return { mergedFromRevision: expected };
+  }
+  checkRevision(document, expected);
+  return {};
+}
+
 export type SvgCanvasFilesTarget =
   | { mode: 'project'; projectRoot: string }
   | { mode: 'standalone'; baseDir: string };
@@ -992,6 +1231,8 @@ export interface ArtboardInlinePayload {
 const MAX_SPEC_BYTES = 256 * 1024;
 const MAX_CANVAS_PLUGINS = 24;
 const MAX_PLUGIN_FILES = 256;
+const PLUGIN_VERSION_PATTERN = /^[0-9a-f]{12}$/;
+const PLUGIN_HISTORY_FILE = '.versions.json';
 const PLUGIN_CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.htm': 'text/html; charset=utf-8',
@@ -1004,6 +1245,7 @@ const PLUGIN_CONTENT_TYPES: Record<string, string> = {
 };
 
 type PluginBundle = SvgCanvasBundleV1['plugins'][string];
+const SAFE_VIDEO_NAME_PATTERN = /^[a-zA-Z0-9._-]+\.(mp4|webm|mov)$/i;
 const stagePluginUndo = new Map<string, { bundle: PluginBundle; stageIds: Set<string> }>();
 type PluginInput = Pick<SvgCanvasPluginManifest, 'id' | 'name'> &
   Partial<SvgCanvasPluginManifest> & { files: Record<string, string> };
@@ -1103,6 +1345,81 @@ function pluginBundle(manifest: SvgCanvasPluginManifest, rawFiles: unknown): Plu
   return { manifest, files };
 }
 
+function pluginBundleHash({ files, manifest }: PluginBundle): string {
+  const entries = Object.entries({ ...files, 'manifest.json': JSON.stringify(manifest) });
+  entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 12);
+}
+
+function snapshotDiffFrames(value: unknown): number[] {
+  if (value === undefined) return [0];
+  if (
+    !Array.isArray(value) ||
+    !value.length ||
+    value.length > 8 ||
+    !value.every(
+      (ms) => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 && ms <= 3_600_000
+    )
+  ) {
+    throw new SvgStoreError(
+      'times_ms 必须包含 1 至 8 个 0..3600000 的毫秒时间。',
+      400,
+      'INVALID_ARGS'
+    );
+  }
+  return value;
+}
+
+function snapshotDiffCrop(value: unknown): SvgWorldRect {
+  if (value === undefined) return { x: 0, y: 0, width: 1, height: 1 };
+  const crop = asRecord(value);
+  const { x, y, width, height } = crop ?? {};
+  if (
+    !crop ||
+    Object.keys(crop).length !== 4 ||
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    ![x, y, width, height].every(Number.isFinite) ||
+    x < 0 ||
+    y < 0 ||
+    width <= 0 ||
+    height <= 0 ||
+    x + width > 1 ||
+    y + height > 1
+  ) {
+    throw new SvgStoreError('crop 必须是位于 0..1 画框内的正尺寸归一化矩形。', 400, 'INVALID_ARGS');
+  }
+  return { x, y, width, height };
+}
+
+function blitSnapshotCell(
+  sheet: SnapshotRaster,
+  frame: SnapshotRaster,
+  crop: SvgWorldRect,
+  cell: SvgWorldRect
+) {
+  const ratio = (frame.width * crop.width) / (frame.height * crop.height);
+  const width = Math.max(1, Math.round(Math.min(cell.width, cell.height * ratio)));
+  const height = Math.max(1, Math.round(Math.min(cell.height, cell.width / ratio)));
+  const x = cell.x + Math.floor((cell.width - width) / 2);
+  const y = cell.y + Math.floor((cell.height - height) / 2);
+  const sample = (index: number, size: number, origin: number, fraction: number, extent: number) =>
+    Math.min(extent - 1, Math.floor((origin + ((index + 0.5) / size) * fraction) * extent));
+  const columns = Array.from(
+    { length: width },
+    (_, col) => sample(col, width, crop.x, crop.width, frame.width) * 4
+  );
+  for (let row = 0; row < height; row++) {
+    const source = sample(row, height, crop.y, crop.height, frame.height) * frame.width * 4;
+    const target = ((y + row) * sheet.width + x) * 4;
+    for (let col = 0; col < columns.length; col++) {
+      sheet.data.writeUInt32LE(frame.data.readUInt32LE(source + columns[col]), target + col * 4);
+    }
+  }
+}
+
 function assertBundleBytes(bytes: number): void {
   if (bytes > MAX_SVG_CANVAS_BUNDLE_BYTES) {
     throw new SvgStoreError('画布包不能超过 24 MiB。', 413, 'STORAGE_LIMIT');
@@ -1189,9 +1506,11 @@ function normalizeCanvasGuides(raw: unknown): SvgCanvasGuide[] {
   }
   return [...guides.values()];
 }
-const SAFE_IMAGE_NAME_PATTERN = /^[a-zA-Z0-9_-]{4,64}\.(png|jpg|jpeg|webp|gif)$/i;
 const SAFE_COLOR_PATTERN = /^#[0-9a-fA-F]{3,8}$|^rgba?\([0-9.,\s%]+\)$/;
 const MAX_CANVAS_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_CANVAS_REFERENCE_BYTES = 16 * MAX_CANVAS_IMAGE_BYTES;
+const MAX_CANVAS_IMAGE_SIDE = 8192;
+const MAX_CANVAS_IMAGE_PIXELS = 36_000_000;
 const IMAGE_MIME_TO_EXT: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -1207,34 +1526,42 @@ const EXT_TO_IMAGE_MIME: Record<string, string> = {
   gif: 'image/gif',
 };
 
-function imageDimensions(
-  file: string,
-  content: Buffer
-): { naturalWidth: number; naturalHeight: number } | undefined {
-  const gif = content.toString('ascii', 0, 6);
-  const dimensions =
-    content.length >= 10 && (gif === 'GIF87a' || gif === 'GIF89a')
-      ? { width: content.readUInt16LE(6), height: content.readUInt16LE(8) }
-      : readImageDimensions(file);
-  return dimensions?.width && dimensions.height
-    ? { naturalWidth: dimensions.width, naturalHeight: dimensions.height }
-    : undefined;
+function groupColor(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 48) return;
+  const color = value.trim();
+  if (
+    /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color) ||
+    Object.prototype.hasOwnProperty.call(MAKER_DESIGN_TOKENS.palette, color)
+  )
+    return color;
+  if (/^#[0-9a-f]{8}$/i.test(color)) return color.slice(0, 7);
+  const rgba =
+    /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(0?(?:\.\d+)|[01](?:\.0+)?)\s*\)$/i.exec(
+      color
+    );
+  if (!rgba) return;
+  const channels = rgba.slice(1, 4).map(Number);
+  if (channels.some((channel) => channel > 255)) return;
+  return '#' + channels.map((channel) => channel.toString(16).padStart(2, '0')).join('');
 }
 
 function normalizeCanvasGroups(raw: unknown): SvgCanvasGroup[] {
   if (!Array.isArray(raw)) return [];
+  if (raw.length > 64)
+    throw new SvgStoreError('单张画布最多包含 64 个分组。', 400, 'INVALID_DOCUMENT');
   const seen = new Set<string>();
   const out: SvgCanvasGroup[] = [];
   for (const entry of raw) {
-    if (out.length >= 64) break;
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const g = entry as Record<string, unknown>;
     const id = typeof g.id === 'string' ? g.id.trim() : '';
     if (!ITEM_ID_PATTERN.test(id) || seen.has(id)) continue;
     seen.add(id);
+    const color = groupColor(g.color);
     out.push({
       id,
       name: sanitizeSvgTitle(g.name, `分组 ${out.length + 1}`).slice(0, 64),
+      ...(color ? { color } : {}),
       ...(g.collapsed === true ? { collapsed: true } : {}),
       ...(g.locked === true ? { locked: true } : {}),
     });
@@ -1421,7 +1748,23 @@ function normalizeCanvasItems(raw: unknown, validGroupIds?: ReadonlySet<string>)
       });
     } else if (item.type === 'image') {
       const imagePath = typeof item.imagePath === 'string' ? item.imagePath.trim() : '';
-      if (!SAFE_IMAGE_NAME_PATTERN.test(imagePath)) continue;
+      const status = (['ready', 'generating', 'failed', 'stopped'] as const).find(
+        (entry) => entry === item.status
+      );
+      const slotDraft = normalizeImageSlotDraft(item.slotDraft);
+      if (
+        !SAFE_IMAGE_NAME_PATTERN.test(imagePath) &&
+        !(
+          imagePath === '' &&
+          (status === 'generating' || status === 'failed' || status === 'stopped' || slotDraft)
+        )
+      )
+        continue;
+      const adjustments = normalizeImageAdjustments(item.adjustments);
+      const generation = normalizeImageGeneration(item.generation);
+      const assetHash = normalizeImageAssetHash(item.assetHash);
+      const crop = normalizeImageCrop(item.crop);
+      const mutationRevision = reviewRevision(item.mutationRevision);
       seen.add(id);
       const name =
         typeof item.name === 'string' && item.name.trim()
@@ -1438,10 +1781,159 @@ function normalizeCanvasItems(raw: unknown, validGroupIds?: ReadonlySet<string>)
         width: Math.max(24, width),
         height: Math.max(24, height),
         imagePath,
+        ...(status ? { status } : {}),
+        ...(adjustments ? { adjustments } : {}),
+        ...(generation ? { generation } : {}),
+        ...(assetHash ? { assetHash } : {}),
+        ...(crop ? { crop } : {}),
+        ...(slotDraft ? { slotDraft } : {}),
+        ...(mutationRevision ? { mutationRevision } : {}),
         ...(name ? { name } : {}),
         naturalWidth,
         naturalHeight,
         ...(opacity < 1 ? { opacity } : {}),
+        ...groupProp,
+      });
+    } else if (item.type === 'video') {
+      const videoPath = typeof item.videoPath === 'string' ? item.videoPath.trim() : '';
+      const status = (['ready', 'generating', 'failed', 'stopped'] as const).find(
+        (entry) => entry === item.status
+      );
+      const rawDraft = asRecord(item.slotDraft);
+      const slotDraft: SvgVideoSlotDraft | undefined = rawDraft
+        ? {
+            prompt: typeof rawDraft.prompt === 'string' ? rawDraft.prompt.slice(0, 2000) : '',
+            provider:
+              rawDraft.provider === 'maker' ||
+              rawDraft.provider === 'mcp' ||
+              rawDraft.provider === 'local'
+                ? rawDraft.provider
+                : 'maker',
+            mode:
+              rawDraft.mode === 'text_to_video' ||
+              rawDraft.mode === 'first_frame' ||
+              rawDraft.mode === 'first_last_frame' ||
+              rawDraft.mode === 'multi_modal_reference'
+                ? rawDraft.mode
+                : 'first_frame',
+            ...(typeof rawDraft.model === 'string' && rawDraft.model.trim()
+              ? { model: rawDraft.model.trim().slice(0, 32) }
+              : {}),
+            durationSec: clampNum(rawDraft.durationSec, 1, 60, 4),
+            ratio: typeof rawDraft.ratio === 'string' ? rawDraft.ratio.slice(0, 24) : 'adaptive',
+            ...(typeof rawDraft.resolution === 'string' && rawDraft.resolution.trim()
+              ? { resolution: rawDraft.resolution.trim().slice(0, 16) }
+              : {}),
+            referenceItemIds: Array.isArray(rawDraft.referenceItemIds)
+              ? rawDraft.referenceItemIds.filter((x): x is string => typeof x === 'string').slice(0, 30)
+              : [],
+            updatedAt:
+              typeof rawDraft.updatedAt === 'string'
+                ? rawDraft.updatedAt
+                : new Date().toISOString(),
+          }
+        : undefined;
+      if (
+        !SAFE_VIDEO_NAME_PATTERN.test(videoPath) &&
+        !(
+          videoPath === '' &&
+          (status === 'generating' || status === 'failed' || status === 'stopped' || slotDraft)
+        )
+      ) {
+        continue;
+      }
+      const rawGen = asRecord(item.generation);
+      const generation: SvgVideoGenerationMeta | undefined = rawGen
+        ? {
+            ...(typeof rawGen.prompt === 'string' ? { prompt: rawGen.prompt.slice(0, 2000) } : {}),
+            ...(rawGen.provider === 'maker' ||
+            rawGen.provider === 'mcp' ||
+            rawGen.provider === 'local'
+              ? { provider: rawGen.provider }
+              : {}),
+            ...(rawGen.mode === 'text_to_video' ||
+            rawGen.mode === 'first_frame' ||
+            rawGen.mode === 'first_last_frame' ||
+            rawGen.mode === 'multi_modal_reference'
+              ? { mode: rawGen.mode }
+              : {}),
+            ...(typeof rawGen.model === 'string' ? { model: rawGen.model.slice(0, 32) } : {}),
+            ...(typeof rawGen.durationSec === 'number' && Number.isFinite(rawGen.durationSec)
+              ? { durationSec: clampNum(rawGen.durationSec, 1, 600, 4) }
+              : {}),
+            ...(typeof rawGen.ratio === 'string' ? { ratio: rawGen.ratio.slice(0, 24) } : {}),
+            ...(typeof rawGen.resolution === 'string'
+              ? { resolution: rawGen.resolution.slice(0, 16) }
+              : {}),
+            ...(typeof rawGen.taskId === 'string' && rawGen.taskId.trim()
+              ? { taskId: rawGen.taskId.trim().slice(0, 128) }
+              : {}),
+            ...(rawGen.remoteStatus === 'pending' ||
+            rawGen.remoteStatus === 'succeeded' ||
+            rawGen.remoteStatus === 'failed'
+              ? { remoteStatus: rawGen.remoteStatus }
+              : {}),
+            ...(typeof rawGen.credits === 'number' && Number.isFinite(rawGen.credits)
+              ? { credits: rawGen.credits }
+              : {}),
+            ...(typeof rawGen.nextQueryAt === 'string' ? { nextQueryAt: rawGen.nextQueryAt } : {}),
+            ...(typeof rawGen.sourceItemId === 'string'
+              ? { sourceItemId: rawGen.sourceItemId }
+              : {}),
+            ...(Array.isArray(rawGen.refs) ? { refs: rawGen.refs as SvgVideoReferenceSnapshot[] } : {}),
+            ...(typeof rawGen.attemptId === 'string' ? { attemptId: rawGen.attemptId } : {}),
+            ...(typeof rawGen.requestId === 'string' ? { requestId: rawGen.requestId } : {}),
+            ...(typeof rawGen.startedAt === 'string' ? { startedAt: rawGen.startedAt } : {}),
+            ...(typeof rawGen.updatedAt === 'string' ? { updatedAt: rawGen.updatedAt } : {}),
+            ...(typeof rawGen.error === 'string' ? { error: rawGen.error.slice(0, 600) } : {}),
+            ...(typeof rawGen.executionState === 'string'
+              ? { executionState: rawGen.executionState as SvgVideoExecutionState }
+              : {}),
+            ...(typeof rawGen.deliveryState === 'string'
+              ? { deliveryState: rawGen.deliveryState as SvgVideoDeliveryState }
+              : {}),
+            ...(typeof rawGen.recoverable === 'boolean' ? { recoverable: rawGen.recoverable } : {}),
+            ...(typeof rawGen.stopWaiting === 'boolean' ? { stopWaiting: rawGen.stopWaiting } : {}),
+            ...(typeof rawGen.externalSource === 'string'
+              ? { externalSource: rawGen.externalSource.slice(0, 64) }
+              : {}),
+          }
+        : undefined;
+      const assetHash = normalizeImageAssetHash(item.assetHash);
+      const mutationRevision = reviewRevision(item.mutationRevision);
+      seen.add(id);
+      const name =
+        typeof item.name === 'string' && item.name.trim()
+          ? sanitizeSvgTitle(item.name, '视频素材').slice(0, 64)
+          : undefined;
+      const naturalWidth = clampNum(item.naturalWidth, 1, 16384, width);
+      const naturalHeight = clampNum(item.naturalHeight, 1, 16384, height);
+      const durationSec =
+        typeof item.durationSec === 'number' && Number.isFinite(item.durationSec) && item.durationSec > 0
+          ? Math.round(item.durationSec * 100) / 100
+          : undefined;
+      out.push({
+        id,
+        type: 'video',
+        x,
+        y,
+        width: Math.max(80, width),
+        height: Math.max(60, height),
+        videoPath,
+        ...(typeof item.posterPath === 'string' && SAFE_IMAGE_NAME_PATTERN.test(item.posterPath)
+          ? { posterPath: item.posterPath }
+          : {}),
+        ...(status ? { status } : {}),
+        ...(generation ? { generation } : {}),
+        ...(assetHash ? { assetHash } : {}),
+        ...(slotDraft ? { slotDraft } : {}),
+        ...(mutationRevision ? { mutationRevision } : {}),
+        ...(name ? { name } : {}),
+        naturalWidth,
+        naturalHeight,
+        ...(durationSec !== undefined ? { durationSec } : {}),
+        ...(typeof item.muted === 'boolean' ? { muted: item.muted } : {}),
+        ...(typeof item.loop === 'boolean' ? { loop: item.loop } : {}),
         ...groupProp,
       });
     } else if (item.type === 'sandbox') {
@@ -1549,29 +2041,73 @@ export class SvgCanvasFiles {
   private withDocumentSnapshot<T>(
     canvasId: string,
     read: (document: SvgCanvasDocument, optimistic: boolean) => T,
-    refreshSvgMeta = false
+    refreshSvgMeta = false,
+    readOnlyCached = false
   ): Promise<T> {
     return this.withCanvasRead(canvasId, (id, optimistic) => {
       const file = this.canvasFilePath(id);
-      const raw = fs.readFileSync(file, 'utf8');
-      const document = this.parseDocument(raw, id, refreshSvgMeta, optimistic);
+      const before = storedStat(file);
+      let document: SvgCanvasDocument;
+      if (!refreshSvgMeta && readOnlyCached && before?.isFile()) {
+        const cached = documentSnapshotCache.get(file);
+        if (cached && sameFileVersion(cached.version, before)) {
+          document = cached.document;
+        } else {
+          const raw = fs.readFileSync(file, 'utf8');
+          const afterRead = storedStat(file);
+          if (optimistic && (!afterRead || !sameFileVersion(before, afterRead))) {
+            throw new CanvasSnapshotMismatch();
+          }
+          document = this.parseDocument(raw, id, false, optimistic);
+          lruSet(documentSnapshotCache, file, { version: before, document }, MAX_CACHED_DOCUMENTS);
+        }
+      } else {
+        const raw = fs.readFileSync(file, 'utf8');
+        document = this.parseDocument(raw, id, refreshSvgMeta, optimistic);
+      }
       const result = read(document, optimistic);
-      if (optimistic && fs.readFileSync(file, 'utf8') !== raw) throw new CanvasSnapshotMismatch();
+      if (optimistic) {
+        const after = storedStat(file);
+        if (!before || !after || !sameFileVersion(before, after)) {
+          documentSnapshotCache.delete(file);
+          throw new CanvasSnapshotMismatch();
+        }
+      }
       return result;
     });
   }
 
   private readVerifiedSvg(svgPath: string, contentHash: string, byteSize: number) {
     const file = this.safeFile(svgPath);
-    if (fs.statSync(file).size > MAX_SVG_BYTES) {
+    const stat = fs.statSync(file);
+    if (stat.size > MAX_SVG_BYTES) {
       throw new SvgStoreError('SVG 文件超过 5 MiB 限制。', 413, 'STORAGE_LIMIT');
+    }
+    const cached = verifiedSvgFileCache.get(file);
+    if (
+      cached &&
+      sameFileVersion(cached.version, stat) &&
+      cached.contentHash === contentHash &&
+      cached.byteSize === byteSize
+    ) {
+      return { file, content: cached.content };
     }
     const content = fs.readFileSync(file);
     if (
       content.length !== byteSize ||
       createHash('sha256').update(content).digest('hex') !== contentHash
     ) {
+      verifiedSvgFileCache.delete(file);
       throw new CanvasSnapshotMismatch();
+    }
+    const afterStat = storedStat(file);
+    if (afterStat && sameFileVersion(stat, afterStat)) {
+      lruSet(
+        verifiedSvgFileCache,
+        file,
+        { version: stat, contentHash, byteSize, content },
+        MAX_CACHED_VERIFIED_SVGS
+      );
     }
     return { file, content };
   }
@@ -1861,7 +2397,7 @@ export class SvgCanvasFiles {
     let entryCount = 0;
     const visit = (directory: string, prefix: string): void => {
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (!prefix && entry.name === 'manifest.json') continue;
+        if (!prefix && (entry.name === 'manifest.json' || entry.name === PLUGIN_HISTORY_FILE)) continue;
         if (entry.isSymbolicLink()) {
           throw new SvgStoreError('插件文件路径无效。', 400, 'UNSAFE_PATH');
         }
@@ -1896,7 +2432,39 @@ export class SvgCanvasFiles {
     return pluginBundle(manifest, files);
   }
 
-  private writePluginBundle(folder: string, bundle: PluginBundle): void {
+  private readPluginHistory(folder: string): Array<[string, PluginBundle]> {
+    const file = path.join(folder, PLUGIN_HISTORY_FILE);
+    const stat = storedStat(file);
+    if (!stat) return [];
+    if (!stat.isFile() || stat.size > 13 * MAX_SVG_CANVAS_PLUGIN_BYTES) {
+      pluginError('插件历史文件无效。');
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      pluginError('插件历史文件已损坏。');
+    }
+    if (!Array.isArray(raw) || raw.length > 2) pluginError('插件历史文件无效。');
+    return raw.map((entry: unknown) => {
+      if (
+        !Array.isArray(entry) ||
+        typeof entry[0] !== 'string' ||
+        !PLUGIN_VERSION_PATTERN.test(entry[0])
+      ) {
+        pluginError('插件历史版本无效。');
+      }
+      const payload = asRecord(entry[1]);
+      return [entry[0], pluginBundle(pluginManifest(payload?.manifest), payload?.files)];
+    });
+  }
+
+  private writePluginBundle(
+    folder: string,
+    bundle: PluginBundle,
+    previous?: PluginBundle,
+    commit?: () => void
+  ): void {
     const { manifest, files } = bundle;
     const target = path.join(folder, manifest.id);
     const current = storedStat(target);
@@ -1920,10 +2488,32 @@ export class SvgCanvasFiles {
         flag: 'wx',
         mode: 0o600,
       });
+      if (previous) {
+        const nextHash = pluginBundleHash(bundle);
+        const priorHash = pluginBundleHash(previous);
+        const history = this.readPluginHistory(target).filter(
+          ([hash]) => hash !== nextHash && hash !== priorHash
+        );
+        if (priorHash !== nextHash) history.unshift([priorHash, previous]);
+        if (history.length) {
+          fs.writeFileSync(
+            path.join(staging, PLUGIN_HISTORY_FILE),
+            JSON.stringify(history.slice(0, 2)),
+            { flag: 'wx', mode: 0o600 }
+          );
+        }
+      }
       if (current) fs.renameSync(target, backup);
       try {
         fs.renameSync(staging, target);
       } catch (error) {
+        if (current) fs.renameSync(backup, target);
+        throw error;
+      }
+      try {
+        commit?.();
+      } catch (error) {
+        fs.renameSync(target, staging);
         if (current) fs.renameSync(backup, target);
         throw error;
       }
@@ -1964,6 +2554,7 @@ export class SvgCanvasFiles {
       stageIds: Set<string>;
     }> = [];
     const restoredFolders = new Set<string>();
+    const pluginVersions = { ...updated.pluginVersions };
     try {
       for (const [pluginId, stageIds] of removed) {
         const folder = this.canvasDirectory(updated.id, ['plugins', pluginId]);
@@ -1972,6 +2563,7 @@ export class SvgCanvasFiles {
         const backup = path.join(directory, '.' + randomUUID() + '.deleted-plugin');
         fs.renameSync(folder, backup);
         moved.push({ folder, backup, bundle, stageIds });
+        delete pluginVersions[pluginId];
       }
       for (const stage of restored) {
         const pluginId = stage.spec.pluginId!;
@@ -1980,7 +2572,9 @@ export class SvgCanvasFiles {
         if (!cached?.stageIds.has(stage.id) || storedStat(folder)) continue;
         this.writePluginBundle(directory, cached.bundle);
         restoredFolders.add(folder);
+        pluginVersions[pluginId] = pluginBundleHash(cached.bundle);
       }
+      if (updated.pluginVersions || restoredFolders.size) updated.pluginVersions = pluginVersions;
       writeLayout();
     } catch (error) {
       for (const folder of restoredFolders) fs.rmSync(folder, { recursive: true, force: true });
@@ -2064,7 +2658,7 @@ export class SvgCanvasFiles {
       }
       throw error;
     }
-    svgInfoCache.delete(finalPath);
+    invalidateFileCaches(finalPath);
   }
 
   private canvasFilePath(canvasId: string): string {
@@ -2119,7 +2713,7 @@ export class SvgCanvasFiles {
     const names = new Set<string>();
     for (const entry of tx.entries) {
       if (
-        (entry?.subdir !== 'svgs' && entry?.subdir !== 'undo') ||
+        (entry?.subdir !== 'svgs' && entry?.subdir !== 'undo' && entry?.subdir !== 'images') ||
         !transactionTargetName(entry.subdir, entry.fileName) ||
         typeof entry.existed !== 'boolean' ||
         (entry.existed
@@ -2193,7 +2787,7 @@ export class SvgCanvasFiles {
         this.atomicWrite(dir, entry.fileName, fs.readFileSync(backup.file));
       } else if (target.stat) {
         fs.rmSync(target.file, { force: true });
-        svgInfoCache.delete(target.file);
+        invalidateFileCaches(target.file);
       }
     }
     fs.rmSync(txPath, { force: true });
@@ -2427,7 +3021,12 @@ export class SvgCanvasFiles {
         byteSize,
         contentHash,
         ...artboardReservationFields(n),
+        ...(reviewRevision(n.mutationRevision)
+          ? { mutationRevision: reviewRevision(n.mutationRevision) }
+          : {}),
+        ...(activityText(n.agentId, 80) ? { agentId: activityText(n.agentId, 80) } : {}),
         assetKind: SVG_ASSET_KINDS.find((kind) => kind === n.assetKind),
+        ...(Array.isArray(n.tags) ? { tags: normalizeSvgTags(n.tags) } : {}),
         ...(n.baseFrozenHash === null ||
         (typeof n.baseFrozenHash === 'string' && /^[0-9a-f]{64}$/.test(n.baseFrozenHash))
           ? { baseFrozenHash: n.baseFrozenHash }
@@ -2457,9 +3056,10 @@ export class SvgCanvasFiles {
       }
     }
     const items = normalizeCanvasItems(obj.items, validGroupIds);
-    const edges = normalizeEdges(obj.edges, nodes, items);
+    const edges = normalizeEdges(obj.edges, nodes, items, groups);
     const zOrder = normalizeZOrder(obj.zOrder, nodes, items);
     const guides = normalizeCanvasGuides(obj.guides);
+    const pluginVersions = asRecord(obj.pluginVersions);
 
     return {
       schema: SVG_CANVAS_SCHEMA,
@@ -2469,6 +3069,18 @@ export class SvgCanvasFiles {
       updatedAt,
       camera,
       nodes,
+      ...(pluginVersions
+        ? {
+            pluginVersions: Object.fromEntries(
+              Object.entries(pluginVersions).filter((entry): entry is [string, string] => {
+                const [id, hash] = entry;
+                return (
+                  validatePluginId(id) && typeof hash === 'string' && /^[0-9a-f]{12}$/.test(hash)
+                );
+              })
+            ),
+          }
+        : {}),
       ...(items.length > 0 ? { items } : {}),
       ...(groups.length > 0 ? { groups } : {}),
       ...(obj.edges !== undefined ? { edges } : {}),
@@ -2478,6 +3090,32 @@ export class SvgCanvasFiles {
   }
 
   private documentBytes(document: SvgCanvasDocument): Buffer {
+    // Stamp target changes at the common commit boundary, including browser layout saves
+    // and changes propagated from a source into an assembly.
+    const file = path.join(this.canvasRootAbsolute(true)!, document.id + '.json');
+    const previous = storedStat(file)?.isFile()
+      ? (JSON.parse(fs.readFileSync(this.canvasFilePath(document.id), 'utf8')) as SvgCanvasDocument)
+      : undefined;
+    const stamp = <T extends { id: string; mutationRevision?: number }>(
+      targets: T[],
+      old: T[] = []
+    ) => {
+      const byId = new Map(old.map((target) => [target.id, target]));
+      for (const target of targets) {
+        const prior = byId.get(target.id);
+        const { mutationRevision: _incoming, ...fields } = target;
+        const normalized: unknown = JSON.parse(JSON.stringify(fields));
+        const { mutationRevision: revision, ...priorFields } = prior ?? {};
+        target.mutationRevision =
+          prior && isDeepStrictEqual(normalized, priorFields) ? revision : document.revision;
+      }
+    };
+    stamp(document.nodes, previous?.nodes);
+    const images = (items?: SvgCanvasItem[]) =>
+      (Array.isArray(items) ? items : []).filter(
+        (item): item is SvgImageItem => item?.type === 'image'
+      );
+    stamp(images(document.items), images(previous?.items));
     const bytes = Buffer.from(JSON.stringify(document, null, 2) + '\n', 'utf8');
     if (bytes.length > SVG_CANVAS_JSON_LIMIT) {
       throw new SvgStoreError('画布文档超过容量限制。', 413, 'STORAGE_LIMIT');
@@ -2505,7 +3143,7 @@ export class SvgCanvasFiles {
       const [subdir, fileName, ...rest] = relative.split('/');
       if (
         rest.length ||
-        (subdir !== 'svgs' && subdir !== 'undo') ||
+        (subdir !== 'svgs' && subdir !== 'undo' && subdir !== 'images') ||
         !transactionTargetName(subdir, fileName)
       ) {
         invalidTransaction();
@@ -2556,7 +3194,7 @@ export class SvgCanvasFiles {
   }
 
   private nextNodePosition(
-    existing: SvgArtboardNode[],
+    existing: SvgWorldRect[],
     width: number,
     height: number,
     requestedX?: number,
@@ -2737,16 +3375,36 @@ export class SvgCanvasFiles {
     return this.withCanvasLock(canvasId, () => {
       const current = this.readDocument(canvasId, false);
       checkRevision(current, expectedRevision);
-      const [edge] = normalizeEdges(
+      const [normalized] = normalizeEdges(
         [{ ...input, id: randomUUID() }],
         current.nodes,
-        current.items ?? []
+        current.items ?? [],
+        current.groups ?? []
       );
-      if (!edge) throw new SvgStoreError('连线端点不存在。', 404, 'EDGE_ENDPOINT_NOT_FOUND');
+      if (!normalized) throw new SvgStoreError('连线端点不存在。', 404, 'EDGE_ENDPOINT_NOT_FOUND');
       const edges = current.edges ?? [];
-      const existing = edges.find((item) => item.fromId === edge.fromId && item.toId === edge.toId);
-      if (existing) return { document: current, edge: existing };
-      const checked = normalizeEdges([...edges, edge], current.nodes, current.items ?? []);
+      const existing = edges.find(
+        (item) => item.fromId === normalized.fromId && item.toId === normalized.toId
+      );
+      const edge = existing ? { ...existing } : normalized;
+      if (existing) {
+        if (normalized.fromSide !== undefined) edge.fromSide = normalized.fromSide;
+        if (normalized.toSide !== undefined) edge.toSide = normalized.toSide;
+        if (input.label !== undefined) {
+          if (normalized.label !== undefined) edge.label = normalized.label;
+          else delete edge.label;
+        }
+      }
+      if (existing && isDeepStrictEqual(existing, edge))
+        return { document: current, edge: existing };
+      const checked = normalizeEdges(
+        existing
+          ? edges.map((candidate) => (candidate.id === existing.id ? edge : candidate))
+          : [...edges, edge],
+        current.nodes,
+        current.items ?? [],
+        current.groups ?? []
+      );
       const document = {
         ...current,
         edges: checked,
@@ -2767,7 +3425,9 @@ export class SvgCanvasFiles {
       const current = this.readDocument(canvasId, false);
       checkRevision(current, expectedRevision);
       const edges = current.edges ?? [];
-      const endpoints = new Set([...current.nodes, ...(current.items ?? [])].map(({ id }) => id));
+      const endpoints = new Set(
+        [...current.nodes, ...(current.items ?? []), ...(current.groups ?? [])].map(({ id }) => id)
+      );
       const removed = edges.find((edge) =>
         'edgeId' in selector
           ? edge.id === selector.edgeId
@@ -2901,7 +3561,7 @@ export class SvgCanvasFiles {
       this.writeDocument(updated);
       if (file) {
         fs.rmSync(file, { force: true });
-        svgInfoCache.delete(file);
+        invalidateFileCaches(file);
       }
       return updated;
     });
@@ -2916,12 +3576,21 @@ export class SvgCanvasFiles {
     });
   }
 
+  async auditPlugin(canvasId: string, pluginId: string) {
+    return this.withCanvasRead(canvasId, (id) => {
+      const { files, manifest } = this.readPluginBundle(id, pluginId);
+      return auditSvgPlugin(files, Buffer.byteLength(JSON.stringify(manifest)));
+    });
+  }
+
   async savePlugin(
     canvasId: string,
     input: PluginInput,
     options: CanvasRevisionOptions & { bindStage?: { id?: string; title?: string } } = {}
-  ): Promise<SvgCanvasPluginManifest> {
+  ): Promise<SvgCanvasPluginManifest & { audit: SvgPluginAudit }> {
     const bundle = pluginBundle(pluginManifest(input), input.files);
+    const audit = auditSvgPlugin(bundle.files, Buffer.byteLength(JSON.stringify(bundle.manifest)));
+    const bundleHash = pluginBundleHash(bundle);
     return this.withCanvasLock(canvasId, () => {
       const current = this.readDocument(canvasId, false);
       checkRevision(current, options.expectedRevision);
@@ -2977,33 +3646,81 @@ export class SvgCanvasFiles {
         : undefined;
       const updated = {
         ...current,
+        pluginVersions: { ...current.pluginVersions, [pluginId]: bundleHash },
         revision: current.revision + 1,
         updatedAt: new Date().toISOString(),
         ...(items.length ? { items } : {}),
       };
-      this.writePluginBundle(directory, bundle);
-      try {
-        this.writeDocument(updated);
-      } catch (error) {
-        if (previous) this.writePluginBundle(directory, previous);
-        else fs.rmSync(this.pluginDirectory(canonicalCanvasId, pluginId), { recursive: true });
-        throw error;
-      }
-      return bundle.manifest;
+      this.writePluginBundle(directory, bundle, previous, () => this.writeDocument(updated));
+      return { ...bundle.manifest, audit };
     });
   }
 
   async readPluginFile(
     canvasId: string,
     pluginId: string,
-    relPath?: string
+    relPath?: string,
+    version?: string
   ): Promise<{ content: Buffer; contentType: string }> {
-    return this.withCanvasRead(canvasId, (canonicalCanvasId) => {
-      this.canvasFilePath(canonicalCanvasId);
-      const folder = this.pluginDirectory(canonicalCanvasId, pluginId);
-      const fileName = relPath ?? this.readPluginManifest(folder, pluginId).entry;
-      const content = this.readPluginBytes(folder, fileName);
-      return { content, contentType: PLUGIN_CONTENT_TYPES[path.extname(fileName).toLowerCase()] };
+    const { content, contentType } = await this.readPluginAsset(canvasId, pluginId, relPath, version);
+    return { content, contentType };
+  }
+
+  async readPluginAsset(
+    canvasId: string,
+    pluginId: string,
+    relPath?: string,
+    version?: string
+  ): Promise<{ content: Buffer; contentType: string; fileName: string; bundleVersion?: string }> {
+    if (!validatePluginId(pluginId) || (relPath !== undefined && !validatePluginRelPath(relPath))) {
+      pluginError('插件 ID 或文件路径无效。');
+    }
+    const canonical = normalizeUuid(canvasId, '画布标识');
+    return this.withCanvasLock(canonical, () => {
+      const current = this.readDocument(canonical, false);
+      const folder = this.canvasDirectory(canonical, ['plugins', pluginId]);
+      const recorded = Object.getOwnPropertyDescriptor(current.pluginVersions ?? {}, pluginId)
+        ?.value as string | undefined;
+      // Legacy documents can bootstrap a pinned launch before their first plugin update.
+      const active =
+        recorded ??
+        (folder ? pluginBundleHash(this.readPluginBundle(canonical, pluginId)) : undefined);
+      const mismatch = () =>
+        new SvgStoreError('插件版本已过期，请重新加载验收台。', 409, 'PLUGIN_VERSION_MISMATCH', {
+          bundleVersion: active,
+        });
+      if (version !== undefined && !PLUGIN_VERSION_PATTERN.test(version)) throw mismatch();
+      if (!folder) {
+        if (version !== undefined) throw mismatch();
+        throw new SvgStoreError('插件不存在。', 404, 'NOT_FOUND');
+      }
+      let fileName: string;
+      let content: Buffer;
+      if (version !== undefined && version !== active) {
+        const historical = this.readPluginHistory(folder).find(([hash]) => hash === version)?.[1];
+        if (
+          !historical ||
+          historical.manifest.id !== pluginId ||
+          pluginBundleHash(historical) !== version
+        )
+          throw mismatch();
+        fileName = relPath ?? historical.manifest.entry;
+        const text =
+          fileName === 'manifest.json'
+            ? JSON.stringify(historical.manifest)
+            : historical.files[fileName];
+        if (typeof text !== 'string') throw new SvgStoreError('插件文件不存在。', 404, 'NOT_FOUND');
+        content = Buffer.from(text);
+      } else {
+        fileName = relPath ?? this.readPluginManifest(folder, pluginId).entry;
+        content = this.readPluginBytes(folder, fileName);
+      }
+      return {
+        content,
+        contentType: PLUGIN_CONTENT_TYPES[path.extname(fileName).toLowerCase()],
+        fileName,
+        bundleVersion: version ?? active,
+      };
     });
   }
 
@@ -3025,6 +3742,8 @@ export class SvgCanvasFiles {
       }
       const folder = this.canvasDirectory(canvasId, ['plugins', pluginId]);
       if (!folder) return;
+      const pluginVersions = { ...current.pluginVersions };
+      delete pluginVersions[pluginId];
       const items = current.items?.map((item) => {
         if (item.type !== 'sandbox' || item.spec.pluginId !== pluginId) return item;
         const spec = { ...item.spec };
@@ -3038,6 +3757,7 @@ export class SvgCanvasFiles {
       try {
         this.writeDocument({
           ...current,
+          pluginVersions,
           revision: current.revision + 1,
           updatedAt: new Date().toISOString(),
           ...(items ? { items } : {}),
@@ -3071,7 +3791,7 @@ export class SvgCanvasFiles {
         ? undefined
         : await this.withCanvasRead(canonicalSourceId, readSource);
     return this.withCanvasLock(canonicalTargetId, () => {
-      this.canvasFilePath(canonicalTargetId);
+      const current = this.readDocument(canonicalTargetId, false);
       const { manifest, files } = source ?? readSource(canonicalSourceId);
       const ids = this.pluginIds(canonicalTargetId);
       let id = targetPluginId ?? sourcePluginId;
@@ -3088,77 +3808,151 @@ export class SvgCanvasFiles {
       }
       const copied = pluginBundle({ ...manifest, id }, files);
       const root = this.canvasRootAbsolute(true)!;
-      this.writePluginBundle(this.ensureDir(path.join(root, canonicalTargetId, 'plugins')), copied);
+      const folder = this.ensureDir(path.join(root, canonicalTargetId, 'plugins'));
+      this.writePluginBundle(folder, copied, undefined, () => {
+        this.writeDocument({
+          ...current,
+          revision: current.revision + 1,
+          updatedAt: new Date().toISOString(),
+          pluginVersions: { ...current.pluginVersions, [id]: pluginBundleHash(copied) },
+        });
+      });
       return copied.manifest;
     });
   }
 
   async exportCanvasBundle(canvasId: string): Promise<SvgCanvasBundleV1> {
-    return this.withDocumentSnapshot(canvasId, (document) => {
-      const id = document.id;
-      const bundle: SvgCanvasBundleV1 = {
-        format: 'maker-svg-canvas-bundle',
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        title: document.title,
-        document,
-        svgs: {},
-        images: {},
-        plugins: {},
-      };
-      const pluginIds = this.pluginIds(id);
-      let assetBytes = 0;
-      if (pluginIds.length > MAX_CANVAS_PLUGINS) {
-        throw new SvgStoreError('单张画布最多包含 24 个插件。', 413, 'STORAGE_LIMIT');
-      }
-      for (const node of document.nodes) {
-        const svg = this.readVerifiedSvg(node.svgPath, node.contentHash, node.byteSize);
-        const content = svg.content.toString('utf8');
-        inspectSvgStructure(content);
-        bundle.svgs[node.id] = content;
-        assetBytes += Buffer.byteLength(content);
-        assertBundleBytes(assetBytes);
-      }
-      for (const item of document.items ?? []) {
-        if (item.type !== 'image' || bundle.images[item.imagePath]) continue;
-        const relative = [this.canvasRootRelative, id, 'images', item.imagePath]
-          .filter(Boolean)
-          .join('/');
-        if (fs.statSync(this.safeFile(relative)).size > MAX_CANVAS_IMAGE_BYTES) {
-          throw new SvgStoreError('单张参考图片不能超过 12 MiB。', 413, 'STORAGE_LIMIT');
-        }
-        const { content, mimeType } = this.readImageFile(id, item.imagePath);
-        bundle.images[item.imagePath] = { mimeType, dataBase64: content.toString('base64') };
-        assetBytes += bundle.images[item.imagePath].dataBase64.length;
-        assertBundleBytes(assetBytes);
-      }
-      for (const id of pluginIds) {
-        bundle.plugins[id] = this.readPluginBundle(document.id, id);
-        assetBytes += Buffer.byteLength(JSON.stringify(bundle.plugins[id]));
-        assertBundleBytes(assetBytes);
-      }
-      this.validateBundleReferences(document, bundle.images, bundle.plugins);
-      checkBundleSize(bundle);
-      return bundle;
+    return this.withDocumentSnapshot(canvasId, (document) => this.collectCanvasBundle(document));
+  }
+
+  async copyCanvasBundle(canvasId: string, expectedRevision: number): Promise<SvgCanvasDocument> {
+    return this.withCanvasLock(canvasId, () => {
+      const document = this.readDocument(canvasId, false);
+      checkRevision(document, expectedRevision);
+      const videos = new Map<string, string>();
+      const bundle = this.collectCanvasBundle(document, videos);
+      const title = Array.from(bundle.title).slice(0, 76).join('') + ' 副本';
+      return this.importCanvasBundleData({ ...bundle, title }, videos);
     });
+  }
+
+  private collectCanvasBundle(
+    document: SvgCanvasDocument,
+    localVideos?: Map<string, string>
+  ): SvgCanvasBundleV1 {
+    const id = document.id;
+    const bundle: SvgCanvasBundleV1 = {
+      format: 'maker-svg-canvas-bundle',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      title: document.title,
+      document,
+      svgs: {},
+      images: {},
+      plugins: {},
+    };
+    const pluginIds = this.pluginIds(id);
+    let assetBytes = 0;
+    if (pluginIds.length > MAX_CANVAS_PLUGINS) {
+      throw new SvgStoreError('单张画布最多包含 24 个插件。', 413, 'STORAGE_LIMIT');
+    }
+    for (const node of document.nodes) {
+      const svg = this.readVerifiedSvg(node.svgPath, node.contentHash, node.byteSize);
+      const content = svg.content.toString('utf8');
+      inspectSvgStructure(content);
+      bundle.svgs[node.id] = content;
+      assetBytes += Buffer.byteLength(content);
+      assertBundleBytes(assetBytes);
+    }
+    for (const item of document.items ?? []) {
+      const imagePath =
+        item.type === 'image'
+          ? item.imagePath
+          : item.type === 'video'
+            ? item.posterPath
+            : undefined;
+      if (imagePath && !hasOwn(bundle.images, imagePath)) {
+        const { content, mimeType } = this.readImageFile(id, imagePath);
+        const dataBase64 = content.toString('base64');
+        assetBytes += dataBase64.length;
+        assertBundleBytes(assetBytes);
+        bundle.images[imagePath] = { mimeType, dataBase64 };
+      }
+      if (
+        item.type !== 'video' ||
+        !item.videoPath ||
+        localVideos?.has(item.videoPath) ||
+        (bundle.videos && hasOwn(bundle.videos, item.videoPath))
+      )
+        continue;
+      const video = this.statVideoFile(this.canvasVideoFile(id, item.videoPath));
+      if (localVideos) localVideos.set(item.videoPath, video.filePath);
+      else {
+        assetBytes += 4 * Math.ceil(video.byteSize / 3);
+        assertBundleBytes(assetBytes);
+        const content = fs.readFileSync(video.filePath);
+        this.validateCanvasVideoAsset(item.videoPath, content, video.mimeType);
+        (bundle.videos ??= {})[item.videoPath] = {
+          mimeType: video.mimeType,
+          dataBase64: content.toString('base64'),
+        };
+      }
+    }
+    for (const id of pluginIds) {
+      bundle.plugins[id] = this.readPluginBundle(document.id, id);
+      assetBytes += Buffer.byteLength(JSON.stringify(bundle.plugins[id]));
+      assertBundleBytes(assetBytes);
+    }
+    this.validateBundleReferences(
+      document,
+      bundle.images,
+      bundle.plugins,
+      new Set(localVideos?.keys() ?? Object.keys(bundle.videos ?? {}))
+    );
+    checkBundleSize(bundle);
+    return bundle;
   }
 
   private validateBundleReferences(
     document: SvgCanvasDocument,
     images: Record<string, unknown>,
-    plugins: Record<string, PluginBundle>
+    plugins: Record<string, PluginBundle>,
+    videoNames?: ReadonlySet<string>
   ): void {
     for (const item of document.items ?? []) {
-      if (item.type === 'image' && !hasOwn(images, item.imagePath)) {
+      if (item.type === 'image' && item.imagePath && !hasOwn(images, item.imagePath)) {
         bundleError('画布包缺少参考图片。');
       }
       if (item.type === 'sandbox' && item.spec.pluginId && !hasOwn(plugins, item.spec.pluginId)) {
         bundleError('画布包缺少舞台使用的插件。');
       }
+      if (
+        item.type === 'video' &&
+        videoNames &&
+        item.videoPath &&
+        !videoNames.has(item.videoPath)
+      ) {
+        bundleError('画布包缺少视频文件。');
+      }
+      if (
+        item.type === 'video' &&
+        videoNames &&
+        item.posterPath &&
+        !hasOwn(images, item.posterPath)
+      ) {
+        bundleError('画布包缺少视频封面。');
+      }
     }
   }
 
   async importCanvasBundle(rawBundle: unknown): Promise<SvgCanvasDocument> {
+    return this.importCanvasBundleData(rawBundle);
+  }
+
+  private async importCanvasBundleData(
+    rawBundle: unknown,
+    localVideos?: ReadonlyMap<string, string>
+  ): Promise<SvgCanvasDocument> {
     const bundle = asRecord(rawBundle);
     if (
       !bundle ||
@@ -3175,6 +3969,7 @@ export class SvgCanvasFiles {
     const svgSources = asRecord(bundle.svgs);
     const imageSources = asRecord(bundle.images);
     const pluginSources = asRecord(bundle.plugins);
+    const videoSources = asRecord(bundle.videos);
     if (
       !original ||
       original.schema !== SVG_CANVAS_SCHEMA ||
@@ -3182,6 +3977,7 @@ export class SvgCanvasFiles {
       !svgSources ||
       !imageSources ||
       !pluginSources ||
+      (bundle.videos !== undefined && !videoSources) ||
       (original.items !== undefined && !Array.isArray(original.items)) ||
       (original.groups !== undefined && !Array.isArray(original.groups)) ||
       (original.edges !== undefined && !Array.isArray(original.edges))
@@ -3195,6 +3991,7 @@ export class SvgCanvasFiles {
       originalItems.length > MAX_SVG_CANVAS_ITEMS ||
       originalGroups.length > MAX_SVG_CANVAS_ITEMS ||
       Object.keys(imageSources).length > MAX_SVG_CANVAS_ITEMS ||
+      Object.keys(videoSources ?? {}).length > MAX_SVG_CANVAS_ITEMS ||
       Object.keys(pluginSources).length > MAX_CANVAS_PLUGINS
     ) {
       throw new SvgStoreError('画布包包含过多画布对象或资源。', 413, 'STORAGE_LIMIT');
@@ -3266,9 +4063,54 @@ export class SvgCanvasFiles {
       if (manifest.id !== id) bundleError('插件索引 ID 与清单不匹配。');
       plugins[id] = pluginBundle(manifest, payload?.files);
     }
+    const videos = new Map<string, Buffer>();
+    const videoNames = new Set<string>();
+    for (const [name, raw] of Object.entries(videoSources ?? {})) {
+      const payload = asRecord(raw);
+      const data = payload?.dataBase64;
+      const mimeType = videoMimeForExt(path.extname(name));
+      if (
+        !SAFE_VIDEO_NAME_PATTERN.test(name) ||
+        videoNames.has(name.toLowerCase()) ||
+        payload?.mimeType !== mimeType ||
+        typeof data !== 'string'
+      ) {
+        bundleError('画布包视频名称、类型或数据无效。');
+      }
+      const bytes = Buffer.from(data, 'base64');
+      if (!bytes.length || bytes.toString('base64') !== data)
+        bundleError('画布包视频不是有效的 Base64。');
+      this.validateCanvasVideoAsset(name, bytes, mimeType);
+      videos.set(name, bytes);
+      videoNames.add(name.toLowerCase());
+    }
     const document = this.normalizeDocument(
       {
         ...original,
+        // Early V1 exports included video card metadata without its bytes.
+        ...(!videoSources && !localVideos
+          ? {
+              items: originalItems.map((raw) => {
+                const item = asRecord(raw);
+                return item?.type === 'video' && item.videoPath
+                  ? {
+                      ...item,
+                      videoPath: '',
+                      status: 'stopped',
+                      assetHash: undefined,
+                      posterPath:
+                        typeof item.posterPath === 'string' && hasOwn(imageSources, item.posterPath)
+                          ? item.posterPath
+                          : undefined,
+                      generation: undefined,
+                    }
+                  : raw;
+              }),
+            }
+          : {}),
+        pluginVersions: Object.fromEntries(
+          Object.entries(plugins).map(([id, bundle]) => [id, pluginBundleHash(bundle)])
+        ),
         id: canvasId,
         nodes,
         title: bundle.title,
@@ -3285,7 +4127,8 @@ export class SvgCanvasFiles {
     ) {
       bundleError('画布包包含无效或重复的画布对象。');
     }
-    this.validateBundleReferences(document, imageSources, plugins);
+    const suppliedVideos = localVideos ?? videos;
+    this.validateBundleReferences(document, imageSources, plugins, new Set(suppliedVideos.keys()));
     const importedNodeIds = new Set(document.nodes.map((node) => node.id));
     for (const node of document.nodes) {
       if (!node.assembly) continue;
@@ -3321,6 +4164,14 @@ export class SvgCanvasFiles {
       if (images.size) {
         const folder = this.ensureDir(path.join(target, 'images'));
         for (const [name, bytes] of images) this.atomicWrite(folder, name, bytes);
+      }
+      if (suppliedVideos.size) {
+        const folder = this.ensureDir(path.join(target, 'videos'));
+        for (const [name, video] of suppliedVideos) {
+          const bytes = typeof video === 'string' ? fs.readFileSync(video) : video;
+          this.validateCanvasVideoAsset(name, bytes, videoMimeForExt(path.extname(name)));
+          this.atomicWrite(folder, name, bytes);
+        }
       }
       if (Object.keys(plugins).length) {
         const folder = this.ensureDir(path.join(target, 'plugins'));
@@ -3486,6 +4337,7 @@ export class SvgCanvasFiles {
           ...(prior && prior.contentHash === info.contentHash
             ? artboardReservationFields(prior)
             : {}),
+          ...(prior?.agentId ? { agentId: prior.agentId } : {}),
           assetKind:
             prior?.assetKind ?? SVG_ASSET_KINDS.find((kind) => kind === candidate.assetKind),
           ...(baseFrozenHash !== undefined ? { baseFrozenHash } : {}),
@@ -3517,8 +4369,13 @@ export class SvgCanvasFiles {
       }
       const nextItems =
         input.items !== undefined
-          ? normalizeCanvasItems(input.items, validGroupIds)
+          ? this.normalizeLayoutItems(current, input.items, validGroupIds)
           : normalizeCanvasItems(current.items ?? [], validGroupIds);
+      for (const nextNode of nextNodes) {
+        if (nextNode.workStatus === 'review' && isArtboardReviewApproved(nextNode, nextItems)) {
+          delete nextNode.workStatus;
+        }
+      }
 
       // Validate ALL locks & assembly references against the FINAL normalized document (after group pruning).
       for (const nextNode of nextNodes) {
@@ -3614,7 +4471,7 @@ export class SvgCanvasFiles {
       }
 
       const edgesInput = input.edges === undefined ? current.edges : input.edges;
-      const edges = normalizeEdges(edgesInput, nextNodes, nextItems);
+      const edges = normalizeEdges(edgesInput, nextNodes, nextItems, nextGroups);
       const zOrderInput = input.zOrder === undefined ? current.zOrder : input.zOrder;
       const zOrder = normalizeZOrder(zOrderInput, nextNodes, nextItems);
       const guides = normalizeCanvasGuides(input.guides ?? current.guides);
@@ -3627,6 +4484,7 @@ export class SvgCanvasFiles {
         updatedAt: new Date().toISOString(),
         camera: input.camera ? normalizeCamera(input.camera) : current.camera,
         nodes: nextNodes,
+        ...(current.pluginVersions ? { pluginVersions: current.pluginVersions } : {}),
         ...(nextItems.length > 0 ? { items: nextItems } : {}),
         ...(nextGroups.length > 0 ? { groups: nextGroups } : {}),
         ...(edgesInput !== undefined ? { edges } : {}),
@@ -3651,6 +4509,7 @@ export class SvgCanvasFiles {
         const real = fs.realpathSync(targetJson);
         if (inside(this.root, real)) {
           fs.unlinkSync(real);
+          invalidateFileCaches(real);
         }
       }
       const assetsDir = path.join(folder, canonicalCanvasId);
@@ -3674,15 +4533,21 @@ export class SvgCanvasFiles {
       generationPending?: true;
       reviewId?: string;
       assetKind?: SvgAssetKind;
+      tags?: unknown;
     }
-  ): Promise<{ document: SvgCanvasDocument; node: SvgArtboardNode; edge?: SvgCanvasEdge }> {
+  ): Promise<ArtboardWriteReceipt & { edge?: SvgCanvasEdge }> {
     const declared =
       options.spec !== undefined ? this.resolveExplicitSpec(options.spec) : undefined;
     const info = inspectSvgContent(options.content, declared);
     await options.preflight?.(options.content, info);
     return this.withCanvasLock(canvasId, () => {
       const current = this.readDocument(canvasId, false);
-      checkRevision(current, options.expectedRevision);
+      const merge = mergeTargetRevision(
+        current,
+        options.expectedRevision,
+        1,
+        options.reviewId !== undefined
+      );
       const branch =
         options.reviewId === undefined
           ? undefined
@@ -3807,6 +4672,7 @@ export class SvgCanvasFiles {
           ? { pendingReviewId: branch.stamp.id, pendingReviewRound: branch.review.round }
           : {}),
         ...(assetKind ? { assetKind } : {}),
+        ...(options.tags !== undefined || branch?.target.tags ? { tags: normalizeSvgTags(options.tags ?? branch?.target.tags) } : {}),
         layers: info.layers,
         capabilities,
         qa: info.qa,
@@ -3830,7 +4696,8 @@ export class SvgCanvasFiles {
             },
           ],
           nextNodes,
-          current.items ?? []
+          current.items ?? [],
+          nextGroups
         );
         if (!normalizedEdge) {
           throw new SvgStoreError('连线起点不存在。', 404, 'EDGE_ENDPOINT_NOT_FOUND');
@@ -3839,7 +4706,8 @@ export class SvgCanvasFiles {
         nextEdges = normalizeEdges(
           [...(current.edges ?? []), createdEdge],
           nextNodes,
-          current.items ?? []
+          current.items ?? [],
+          nextGroups
         );
       }
 
@@ -3857,11 +4725,13 @@ export class SvgCanvasFiles {
           label: '已导入 SVG',
           status: 'done',
         });
+      const agentId = activityText(options.agentId, 80);
+      if (agentId) node.agentId = agentId;
       this.writeDocumentWithFiles(
         updated,
         new Map([[path.join(svgsDir, nodeId + '.svg'), options.content]])
       );
-      return { document: updated, node, ...(createdEdge ? { edge: createdEdge } : {}) };
+      return { document: updated, node, ...merge, ...(createdEdge ? { edge: createdEdge } : {}) };
     });
   }
 
@@ -3874,8 +4744,9 @@ export class SvgCanvasFiles {
       generationPending?: true;
       reviewId?: string;
       assetKind?: SvgAssetKind;
+      tags?: unknown;
     } = {}
-  ): Promise<{ document: SvgCanvasDocument; node: SvgArtboardNode; edge?: SvgCanvasEdge }> {
+  ): Promise<ArtboardWriteReceipt & { edge?: SvgCanvasEdge }> {
     if (options.reviewId !== undefined && !options.generationPending) {
       throw new SvgStoreError('评审衍生稿须先创建生成占位。', 400, 'INVALID_ARGS');
     }
@@ -3914,6 +4785,8 @@ export class SvgCanvasFiles {
     options: ArtboardPlacement & {
       filename?: string;
       title?: string;
+      assetKind?: SvgAssetKind;
+      tags?: unknown;
       content: string;
       spec?: unknown;
     }
@@ -3981,7 +4854,7 @@ export class SvgCanvasFiles {
     canvasId: string,
     nodeId: string,
     options: UpdateArtboardOptions
-  ): Promise<{ document: SvgCanvasDocument; node: SvgArtboardNode }> {
+  ): Promise<ArtboardWriteReceipt> {
     if (
       (options.freezeBase !== undefined && typeof options.freezeBase !== 'boolean') ||
       (options.allowFrozenBaseOverwrite !== undefined &&
@@ -4039,9 +4912,18 @@ export class SvgCanvasFiles {
     }
     if (
       (options.reviewId !== undefined || options.summary !== undefined) &&
-      options.generation !== 'complete'
+      options.generation !== 'complete' &&
+      (options.repair ||
+        options.generation ||
+        options.reviewId === undefined ||
+        options.spec == null ||
+        options.content !== undefined)
     ) {
-      throw new SvgStoreError('此评审关联仅用于完成生成占位。', 400, 'INVALID_ARGS');
+      throw new SvgStoreError(
+        '提交评审需完成生成占位，或在原画板提交 Spec 并省略 SVG 内容。',
+        400,
+        'INVALID_ARGS'
+      );
     }
     const canonicalCanvasId = normalizeUuid(canvasId, '画布标识');
     const canonicalNodeId = normalizeUuid(nodeId, '画板标识');
@@ -4050,11 +4932,22 @@ export class SvgCanvasFiles {
       const { snapshot, svgText, info } = await this.withDocumentSnapshot(
         canonicalCanvasId,
         (snapshot) => {
-          checkRevision(snapshot, options.expectedRevision);
           const prior = snapshot.nodes.find((item) => item.id === canonicalNodeId);
           if (!prior) {
+            checkRevision(snapshot, options.expectedRevision);
             throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
           }
+          mergeTargetRevision(
+            snapshot,
+            options.expectedRevision,
+            prior.mutationRevision,
+            Boolean(
+              options.reviewId ||
+                repair?.reviewId ||
+                prior.pendingReviewId ||
+                prior.repairTask?.reviewId
+            )
+          );
           assertEditable(prior, options);
           assertGenerationPending(prior, options.generation);
           assertRepairTarget(prior, repair);
@@ -4084,7 +4977,11 @@ export class SvgCanvasFiles {
       nextOptions = {
         ...options,
         preflight: undefined,
-        expectedRevision: options.expectedRevision ?? (repair ? undefined : snapshot.revision),
+        expectedRevision:
+          options.expectedRevision ??
+          (repair || (options.reviewId !== undefined && !options.generation)
+            ? undefined
+            : snapshot.revision),
       };
     }
     return this.withCanvasLock(canonicalCanvasId, () =>
@@ -4131,6 +5028,62 @@ export class SvgCanvasFiles {
         return { ...(await commit(content, label)), ...(geometry ? { geometry } : {}) };
       }
     );
+  }
+
+  async commitBoardWriteback(canvasId: string, stageId: string, nodeId: string, expected: Record<string, unknown>, raw: unknown) {
+    const version = parseBoardVersion(expected);
+    const { expectedPluginId, expectedBundleVersion } = expected;
+    if (!validatePluginId(expectedPluginId) || (expectedBundleVersion !== undefined &&
+      (typeof expectedBundleVersion !== 'string' || !/^[a-f0-9]{12}$/.test(expectedBundleVersion)))) {
+      throw new SvgStoreError('插件身份参数无效。', 400, 'INVALID_BOARD_WRITEBACK');
+    }
+    const change = parseBoardWriteback(raw);
+    const id = normalizeUuid(canvasId, '画布标识');
+    const target = normalizeUuid(nodeId, '画板标识');
+    return this.withCanvasLock(id, () => {
+      const document = this.readDocument(id, false);
+      const stage = document.items?.find((item) => item.id === stageId);
+      const node = document.nodes.find((entry) => entry.id === target);
+      if (stage?.type !== 'sandbox' || stage.spec.sceneType !== 'plugin-iframe' ||
+        stage.spec.pluginId !== expectedPluginId ||
+        Object.getOwnPropertyDescriptor(document.pluginVersions ?? {}, expectedPluginId)?.value !== expectedBundleVersion ||
+        !node || !resolveStageBoundNodeIds(document, stage.spec).has(target)) {
+        throw new SvgStoreError('验收台插件版本或画板绑定已变更，请重新读取并确认。', 409, 'BOARD_WRITEBACK_FORBIDDEN');
+      }
+      if (!matchesBoardVersion(node, version)) {
+        throw new SvgStoreError('画板已更新，请重新读取并确认。', 409, 'ARTBOARD_CONTENT_CHANGED');
+      }
+      assertEditable(node, {});
+      if (node.generationPending || node.repairTask) {
+        throw new SvgStoreError('请等待画板当前任务结束。', 409, 'ARTBOARD_BUSY');
+      }
+      if (change.type === 'maker:patch-board-meta') {
+        return this.updateArtboard(id, target, {
+          tags: change.patch.tags, assetKind: change.patch.assetKind,
+          spec: patchBoardControlDefaults(node.spec, change.patch.controlDefaults),
+        });
+      }
+      if (node.assembly) {
+        throw new SvgStoreError('请在可编辑的源画板上更新锚点。', 409, 'ARTBOARD_BUSY');
+      }
+      const original = this.readVerifiedSvg(node.svgPath, node.contentHash, node.byteSize).content.toString('utf8');
+      return this.updateArtboard(id, target, { content: batchSetBoardAnchors(original, change.anchors) }, {
+        path: path.join(this.ensureDir(path.join(this.canvasRootAbsolute(true)!, id, 'undo')), target + '.svg'),
+        recordPath: path.join(this.canvasRootAbsolute(true)!, id, 'undo', target + '.json'),
+        content: original,
+        label: '已更新画板锚点',
+      });
+    });
+  }
+
+  async setArtboardAnchors(canvasId: string, nodeId: string, raw: unknown, options: MicroEditOptions) {
+    const change = parseBoardWriteback({ type: 'maker:commit-board-anchors', anchors: raw });
+    if (change.type !== 'maker:commit-board-anchors') throw new Error('Unexpected anchor edit');
+    return this.withMicroEdit(canvasId, nodeId, options, async (_document, node, beforeXml, commit) => {
+      const afterXml = batchSetBoardAnchors(beforeXml, change.anchors);
+      const result = await commit(afterXml, '已更新画板锚点');
+      return { ...result, beforeXml, afterXml, beforeSpec: node.spec };
+    });
   }
 
   async setArtboardPivots(canvasId: string, nodeId: string, request: SetPivotsRequest) {
@@ -4249,7 +5202,8 @@ export class SvgCanvasFiles {
       ) {
         throw new SvgStoreError('baseContentHash 必须是 SHA-256。', 400, 'INVALID_ARGS');
       }
-      if (options.baseContentHash !== undefined && options.baseContentHash !== node.contentHash) {
+      if ((options.expectedMutationRevision !== undefined && (node.mutationRevision ?? 0) !== options.expectedMutationRevision) ||
+        (options.baseContentHash !== undefined && options.baseContentHash !== node.contentHash)) {
         throw new SvgStoreError(
           '画板内容已更新，请重读图层后再修改。',
           409,
@@ -4289,23 +5243,37 @@ export class SvgCanvasFiles {
     nodeId: string,
     options: UpdateArtboardOptions,
     layerPatch?: { path: string; recordPath: string; content: string; label: string }
-  ): Promise<{ document: SvgCanvasDocument; node: SvgArtboardNode }> {
+  ): Promise<ArtboardWriteReceipt> {
     const canonicalCanvasId = normalizeUuid(canvasId, '画布标识');
     const canonicalNodeId = normalizeUuid(nodeId, '画板标识');
     const current = this.readDocument(canonicalCanvasId, false);
-    checkRevision(current, options?.expectedRevision);
+    const completingBranch = options.generation === 'complete';
+    const specReviewId = completingBranch ? undefined : options.reviewId;
+    if (specReviewId !== undefined) checkTimelineReviewSubmission(options);
     const index = current.nodes.findIndex((item) => item.id === canonicalNodeId);
     if (index < 0) {
+      checkRevision(current, options.expectedRevision);
       throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
     }
     const prior = current.nodes[index];
+    const merge = mergeTargetRevision(
+      current,
+      options.expectedRevision,
+      prior.mutationRevision,
+      Boolean(
+        options.reviewId ||
+          options.repair?.reviewId ||
+          prior.pendingReviewId ||
+          prior.repairTask?.reviewId ||
+          layerPatch
+      )
+    );
     assertEditable(prior, options);
     assertGenerationPending(prior, options.generation);
     assertRepairTarget(prior, options.repair);
     const contentChanged = assertBaseWrite(prior, options, layerPatch !== undefined);
     const repair = options.repair;
     const completingRepair = repair?.phase === 'complete';
-    const completingBranch = options.generation === 'complete';
     const storedId = completingRepair
       ? prior.repairTask?.reviewId
       : completingBranch
@@ -4318,10 +5286,12 @@ export class SvgCanvasFiles {
       });
     }
     const reviewId = storedId ?? requestedId;
+    const specReview =
+      specReviewId !== undefined ? requireSpecReview(current, specReviewId, prior.id) : undefined;
     const reviewBinding =
-      reviewId === undefined
-        ? undefined
-        : requireOpenReview(
+      specReview ??
+      (reviewId !== undefined
+        ? requireOpenReview(
             current,
             reviewId,
             completingBranch ? 'branch' : 'in-place',
@@ -4331,7 +5301,8 @@ export class SvgCanvasFiles {
               : completingRepair
                 ? prior.repairTask?.reviewRound
                 : undefined
-          );
+          )
+        : undefined);
     if (
       completingBranch &&
       reviewBinding &&
@@ -4355,6 +5326,8 @@ export class SvgCanvasFiles {
     }
     let nextNode: SvgArtboardNode = {
       ...prior,
+      ...(options.assetKind ? { assetKind: options.assetKind } : {}),
+      ...(options.tags !== undefined ? { tags: normalizeSvgTags(options.tags) } : {}),
       ...(options.title !== undefined
         ? { title: sanitizeSvgTitle(options.title, prior.title) }
         : {}),
@@ -4370,7 +5343,12 @@ export class SvgCanvasFiles {
     const fullSvg = this.safeFile(prior.svgPath);
     if (options.repair) this.readVerifiedSvg(prior.svgPath, prior.contentHash, prior.byteSize);
     const svgText =
-      options.content !== undefined ? options.content : fs.readFileSync(fullSvg, 'utf8');
+      options.content ??
+      (specReviewId !== undefined
+        ? this.readVerifiedSvg(prior.svgPath, prior.contentHash, prior.byteSize).content.toString(
+            'utf8'
+          )
+        : fs.readFileSync(fullSvg, 'utf8'));
     const declared =
       options.spec === null
         ? undefined
@@ -4392,6 +5370,42 @@ export class SvgCanvasFiles {
     const info = applySvgSpec(structure, declared, prior.assembly?.parts.length, svgText);
     await options.preflight?.(svgText, info);
     const { spec: effectiveSpec, capabilities } = info;
+    if (specReview) {
+      const { trackIds, animationId } = specReview.timelineTarget;
+      const before = prior.spec?.timeline;
+      const after = effectiveSpec?.timeline;
+      type TrackScope = Pick<NonNullable<typeof before>, 'tracks'> | undefined;
+      const tracksChanged = (a: TrackScope, b: TrackScope) =>
+        trackIds.some(
+          (id) =>
+            !isDeepStrictEqual(
+              a?.tracks?.find((track) => track.id === id),
+              b?.tracks?.find((track) => track.id === id)
+            )
+        );
+      const clipChanged = (id: string) =>
+        tracksChanged(
+          before?.animations?.find((clip) => clip.id === id),
+          after?.animations?.find((clip) => clip.id === id)
+        );
+      const changed =
+        typeof animationId === 'string'
+          ? clipChanged(animationId)
+          : tracksChanged(before, after) ||
+            [
+              ...new Set(
+                [...(before?.animations ?? []), ...(after?.animations ?? [])].map(({ id }) => id)
+              ),
+            ].some(clipChanged);
+      if (!changed) {
+        throw new SvgStoreError(
+          '提交的 Spec 未修改待办选中的轨道。',
+          409,
+          'TIMELINE_REVIEW_TRACKS_UNCHANGED',
+          { reviewId: specReviewId, trackIds, ...(animationId ? { animationId } : {}) }
+        );
+      }
+    }
 
     const changes = new Map<string, string>();
     if (layerPatch) {
@@ -4495,10 +5509,14 @@ export class SvgCanvasFiles {
       updatedAt: new Date().toISOString(),
       nodes: nextNodes,
     };
-    if (reviewBinding && (completingBranch || completingRepair)) {
+    if (reviewBinding && (completingBranch || completingRepair || specReview)) {
       const resolutionSummary =
-        activityText(completingBranch ? options.summary : repair?.summary, 120) ??
-        (completingBranch ? '已生成衍生返修稿' : (prior.repairTask?.summary ?? '已完成原地返修'));
+        activityText(completingRepair ? repair?.summary : options.summary, 120) ??
+        (completingBranch
+          ? '已生成衍生返修稿'
+          : completingRepair
+            ? (prior.repairTask?.summary ?? '已完成原地返修')
+            : '已更新动画轨道');
       updated.items = current.items?.map((item) =>
         item.id === reviewBinding.stamp.id
           ? {
@@ -4521,7 +5539,7 @@ export class SvgCanvasFiles {
       : updateActivity(options, activityText(repair?.summary, 80) ?? prior.repairTask?.summary);
     if (activity) stampArtboardActivity(nextNode, updated, activity);
     this.writeDocumentWithFiles(updated, changes);
-    return { document: updated, node: nextNode };
+    return { document: updated, node: nextNode, ...merge };
   }
 
   private propagateDependentAssemblies(
@@ -4599,7 +5617,7 @@ export class SvgCanvasFiles {
       const idx = indexById.get(depId)!;
       const dep = nodes[idx];
       assertEditable(dep, { force: options.force });
-      nodes[idx] = this.recomputeAssemblyNode(nodes, dep, changes);
+      nodes[idx] = this.recomputeAssemblyNode(nodes, dep, changes, { skipUnchangedSvg: true });
     }
   }
 
@@ -4642,13 +5660,14 @@ export class SvgCanvasFiles {
     nodes: SvgArtboardNode[],
     node: SvgArtboardNode,
     changes: Map<string, string>,
-    overrideSpec?: unknown
+    options: { overrideSpec?: unknown; skipUnchangedSvg?: boolean } = {}
   ): SvgArtboardNode {
     if (!node.assembly) return node;
     const resolved = this.resolveAssemblyParts(nodes, node.assembly, changes);
     const composedSvg = composeAssemblySvg(node.assembly, resolved);
 
     const mergedSpec = mergeAssemblySpecs(resolved);
+    const { overrideSpec } = options;
     let declaredSpec: SvgAssetSpec | undefined;
     if (overrideSpec === null) {
       declaredSpec = mergedSpec;
@@ -4667,7 +5686,15 @@ export class SvgCanvasFiles {
       composedSvg
     );
     const { spec: effectiveSpec, capabilities } = info;
-    changes.set(this.safeFile(node.svgPath), composedSvg);
+    const fullSvg = this.safeFile(node.svgPath);
+    const stagedSvg = changes.get(fullSvg);
+    const svgUnchanged =
+      options.skipUnchangedSvg &&
+      info.contentHash === node.contentHash &&
+      (stagedSvg !== undefined
+        ? stagedSvg === composedSvg
+        : fs.existsSync(fullSvg) && fs.readFileSync(fullSvg).equals(Buffer.from(composedSvg)));
+    if (!svgUnchanged) changes.set(fullSvg, composedSvg);
 
     const next: SvgArtboardNode = {
       ...node,
@@ -4681,8 +5708,10 @@ export class SvgCanvasFiles {
     delete next.generationPending;
     delete next.pendingReviewId;
     delete next.pendingReviewRound;
-    delete next.repairTask;
-    delete next.workStatus;
+    if (!svgUnchanged) {
+      delete next.repairTask;
+      delete next.workStatus;
+    }
     if (effectiveSpec) next.spec = effectiveSpec;
     else delete next.spec;
     return next;
@@ -4832,7 +5861,9 @@ export class SvgCanvasFiles {
         assembly: nextAssembly,
       };
       const changes = new Map<string, string>();
-      const nextNode = this.recomputeAssemblyNode(current.nodes, draftNode, changes, options.spec);
+      const nextNode = this.recomputeAssemblyNode(current.nodes, draftNode, changes, {
+        overrideSpec: options.spec,
+      });
 
       const nextNodes = current.nodes.slice();
       nextNodes[index] = nextNode;
@@ -4918,32 +5949,815 @@ export class SvgCanvasFiles {
     });
   }
 
+  async reserveImage(canvasId: string, options: ImagePlacement = {}) {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const merge = mergeTargetRevision(current, options.expectedRevision, 1);
+      const now = new Date().toISOString();
+      const generation = this.imageGeneration(options);
+      const [w, h] = (generation?.aspectRatio ?? '1:1').split(':').map(Number);
+      const scale = 384 / Math.max(w, h);
+      const item = this.newImageCard(
+        current,
+        options,
+        Math.round(w * scale),
+        Math.round(h * scale)
+      );
+      item.status = 'generating';
+      const draft = normalizeImageSlotDraft(options.slotDraft);
+      const refs =
+        generation?.refs ??
+        (options.referenceItemIds === undefined
+          ? undefined
+          : this.snapshotReferences(current, options.referenceItemIds).map(
+              ({ snapshot }) => snapshot
+            ));
+      item.generation = {
+        ...generation,
+        ...(refs ? { refs } : {}),
+        attemptId: randomUUID(),
+        startedAt: now,
+        updatedAt: now,
+      };
+      if (draft) item.slotDraft = draft;
+      const linkedIds = options.linkRefs ? refs?.map(({ itemId }) => itemId) : undefined;
+      return {
+        ...this.commitImage(current, item, options.linkFrom, undefined, linkedIds),
+        ...merge,
+      };
+    });
+  }
+
+  /** Resolve the validated resource directory for a persisted canvas. */
+  getCanvasDataDir(canvasId: string): string {
+    const id = normalizeUuid(canvasId, '画布标识');
+    this.assertStorageShape();
+    this.readDocument(id, false);
+    return this.ensureDir(path.join(this.canvasRootAbsolute(true)!, id));
+  }
+
+  async snapshotImageReferences(canvasId: string, referenceItemIds: string[]) {
+    return this.withDocumentSnapshot(canvasId, (current) =>
+      this.snapshotReferences(current, referenceItemIds)
+    );
+  }
+
+  private snapshotReferences(current: SvgCanvasDocument, ids: string[]) {
+    let totalBytes = 0;
+    return this.referenceIds(ids).map((itemId, order) => {
+      const item = current.items?.find((entry) => entry.id === itemId);
+      if (item?.type !== 'image')
+        throw new SvgStoreError('参考图片卡不存在。', 400, 'INVALID_IMAGE_REFERENCE', { itemId });
+      if (!item.imagePath || (item.status !== undefined && item.status !== 'ready'))
+        throw new SvgStoreError('参考图片卡尚未就绪。', 409, 'IMAGE_REFERENCE_UNAVAILABLE', {
+          itemId,
+        });
+      try {
+        const filePath = this.canvasImageFile(current.id, item.imagePath);
+        const { mimeType, byteSize } = this.statImageFile(filePath);
+        totalBytes += byteSize;
+        if (totalBytes > MAX_CANVAS_REFERENCE_BYTES)
+          throw new SvgStoreError('参考图片总容量超出限制。', 400, 'IMAGE_REFERENCE_LIMIT');
+        const content = fs.readFileSync(filePath);
+        const { naturalWidth, naturalHeight, assetHash } = this.validateImageBytes(
+          content,
+          mimeType
+        );
+        if (item.assetHash && item.assetHash !== assetHash)
+          throw new SvgStoreError('参考图片文件与记录的版本不一致。', 409, 'IMAGE_ASSET_CHANGED');
+        const snapshot: SvgImageReferenceSnapshot = {
+          itemId,
+          order,
+          role: 'reference',
+          imagePath: item.imagePath,
+          naturalWidth,
+          naturalHeight,
+          assetHash,
+          ...(item.crop ? { crop: item.crop } : {}),
+        };
+        return { snapshot, content, mimeType, filePath };
+      } catch (error) {
+        if (!(error instanceof SvgStoreError) || error.code === 'IMAGE_REFERENCE_LIMIT')
+          throw error;
+        throw new SvgStoreError(
+          '参考图片文件缺失或不符合要求。',
+          409,
+          'IMAGE_REFERENCE_UNAVAILABLE',
+          {
+            itemId,
+            reason: error.code,
+          }
+        );
+      }
+    });
+  }
+
+  private referenceIds(ids: string[]): string[] {
+    if (
+      !Array.isArray(ids) ||
+      ids.length > MAX_SVG_CANVAS_ITEMS ||
+      ids.some((id) => typeof id !== 'string' || !REVIEW_ITEM_ID.test(id))
+    )
+      throw new SvgStoreError('参考图片 ID 列表无效。', 400, 'INVALID_IMAGE_REFERENCE');
+    return [...new Set(ids)];
+  }
+
+  private normalizeLayoutItems(
+    current: SvgCanvasDocument,
+    input: unknown,
+    validGroupIds: Set<string>
+  ) {
+    if (!Array.isArray(input) || input.length > MAX_SVG_CANVAS_ITEMS)
+      return normalizeCanvasItems(input, validGroupIds);
+    const existing = new Map(current.items?.map((item) => [item.id, item]));
+    const protectedItems = input.map((entry) => {
+      const raw = asRecord(entry);
+      if (!raw) return entry;
+      const prior = typeof raw.id === 'string' ? existing.get(raw.id.trim()) : undefined;
+      if (prior?.type === 'image') {
+        if (raw.type !== 'image')
+          throw new SvgStoreError('无法通过布局保存更改图片卡类型。', 400, 'INVALID_DOCUMENT', {
+            itemId: prior.id,
+          });
+        const item = {
+          ...prior,
+          x: raw.x ?? prior.x,
+          y: raw.y ?? prior.y,
+          width: raw.width ?? prior.width,
+          height: raw.height ?? prior.height,
+          groupId: raw.groupId,
+          locked: raw.locked ?? prior.locked,
+          name: raw.name,
+          opacity: raw.opacity,
+          adjustments: raw.adjustments,
+          slotDraft: raw.slotDraft,
+          crop: raw.crop,
+        };
+        if (
+          prior.imagePath &&
+          prior.status !== 'generating' &&
+          typeof raw.imagePath === 'string' &&
+          raw.imagePath !== prior.imagePath &&
+          SAFE_IMAGE_NAME_PATTERN.test(raw.imagePath)
+        ) {
+          const { content, mimeType } = this.readImageFile(current.id, raw.imagePath);
+          const { naturalWidth, naturalHeight, assetHash } = this.validateImageBytes(
+            content,
+            mimeType
+          );
+          Object.assign(item, { imagePath: raw.imagePath, naturalWidth, naturalHeight, assetHash });
+        }
+        return item;
+      }
+      if (prior?.type === 'video') {
+        if (raw.type !== 'video') {
+          throw new SvgStoreError('无法通过布局保存更改视频卡类型。', 400, 'INVALID_DOCUMENT', {
+            itemId: prior.id,
+          });
+        }
+        return {
+          ...prior,
+          x: raw.x ?? prior.x,
+          y: raw.y ?? prior.y,
+          width: raw.width ?? prior.width,
+          height: raw.height ?? prior.height,
+          groupId: raw.groupId,
+          locked: raw.locked ?? prior.locked,
+          name: raw.name ?? prior.name,
+          muted: raw.muted ?? prior.muted,
+          loop: raw.loop ?? prior.loop,
+          naturalWidth: raw.naturalWidth ?? prior.naturalWidth,
+          naturalHeight: raw.naturalHeight ?? prior.naturalHeight,
+          durationSec: raw.durationSec ?? prior.durationSec,
+          slotDraft: raw.slotDraft ?? prior.slotDraft,
+        };
+      }
+      if (raw.type === 'video') {
+        const videoPath = typeof raw.videoPath === 'string' ? raw.videoPath.trim() : '';
+        if (!videoPath || !SAFE_VIDEO_NAME_PATTERN.test(videoPath)) {
+          return {
+            ...raw,
+            videoPath: '',
+            status: raw.status === 'stopped' || raw.status === 'failed' ? raw.status : undefined,
+            generation: undefined,
+            assetHash: undefined,
+            mutationRevision: undefined,
+          };
+        }
+        this.statVideoFile(this.canvasVideoFile(current.id, videoPath));
+        return {
+          ...raw,
+          videoPath,
+          status: 'ready',
+          generation: undefined,
+          mutationRevision: undefined,
+        };
+      }
+      if (raw.type !== 'image') return raw;
+      const imagePath = typeof raw.imagePath === 'string' ? raw.imagePath.trim() : '';
+      if (!imagePath) {
+        return {
+          ...raw,
+          imagePath: '',
+          status: undefined,
+          generation: undefined,
+          assetHash: undefined,
+          mutationRevision: undefined,
+        };
+      }
+      const { content, mimeType } = this.readImageFile(current.id, imagePath);
+      const { naturalWidth, naturalHeight, assetHash } = this.validateImageBytes(content, mimeType);
+      return {
+        ...raw,
+        imagePath,
+        status: 'ready',
+        generation: undefined,
+        mutationRevision: undefined,
+        naturalWidth,
+        naturalHeight,
+        assetHash,
+      };
+    });
+    return normalizeCanvasItems(protectedItems, validGroupIds);
+  }
+
+  /** Resolve an image materialized by Maker in the same bound project. */
+  resolveGeneratedProjectImage(relative: string): string {
+    if (
+      !this.projectRoot ||
+      !/^assets\/image\/[a-zA-Z0-9_.-]+\.(?:png|jpe?g|webp|gif)$/i.test(relative)
+    )
+      throw new SvgStoreError('生成图片路径超出绑定项目的图片目录。', 400, 'UNSAFE_PATH');
+    return this.safeFile(relative);
+  }
+
+  async pushImage(canvasId: string, options: ImagePushOptions) {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const prior =
+        options.itemId === undefined
+          ? undefined
+          : this.imageTarget(current, options.itemId, options);
+      const merge = mergeTargetRevision(
+        current,
+        options.expectedRevision,
+        prior ? this.imageAttemptRevision(prior, options) : 1
+      );
+      const { bytes, ext, naturalWidth, naturalHeight, assetHash } = this.readImagePayload(options);
+      if (prior) this.checkImageAttempt(prior, options, 'push', options.recoverStopped);
+      const scale = Math.min(1, 520 / Math.max(naturalWidth, naturalHeight));
+      const item = {
+        ...(prior ??
+          this.newImageCard(
+            current,
+            options,
+            Math.round(naturalWidth * scale),
+            Math.round(naturalHeight * scale)
+          )),
+        imagePath: randomUUID() + '.' + ext,
+        naturalWidth,
+        naturalHeight,
+        assetHash,
+        status: 'ready' as const,
+      };
+      const meta = prior ? prior.generation : this.imageGeneration(options);
+      const generation = { ...meta, updatedAt: new Date().toISOString() };
+      if (!prior && options.allowLocked && meta) {
+        const original = normalizeImageGeneration(options.generation);
+        generation.attemptId = original?.attemptId;
+        generation.startedAt = original?.startedAt;
+      }
+      delete generation.error;
+      if (generation.jobId || generation.executionState || generation.deliveryState) {
+        generation.executionState = options.allowLocked
+          ? (options.executionState ?? 'succeeded')
+          : 'succeeded';
+        generation.deliveryState = options.allowLocked
+          ? (options.deliveryState ?? 'delivered')
+          : 'delivered';
+        generation.recoverable = options.allowLocked ? (options.recoverable ?? false) : false;
+        delete generation.stopWaiting;
+      }
+      if (meta) item.generation = generation;
+      return { ...this.commitImage(current, item, options.linkFrom, bytes), ...merge };
+    });
+  }
+
+  async failImage(
+    canvasId: string,
+    itemId: string,
+    errorMessage: string,
+    options: ImageSettlement = {}
+  ) {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const prior = this.imageTarget(current, itemId, options);
+      const merge = mergeTargetRevision(
+        current,
+        options.expectedRevision,
+        this.imageAttemptRevision(prior, options)
+      );
+      this.checkImageAttempt(prior, options, 'fail');
+      const generation = {
+        ...prior.generation,
+        error: activityText(errorMessage, 500) ?? '图片处理未完成。',
+        updatedAt: new Date().toISOString(),
+      };
+      if (options.executionState || generation.jobId || generation.executionState)
+        generation.executionState = options.executionState ?? 'failed';
+      if (options.deliveryState !== undefined) generation.deliveryState = options.deliveryState;
+      if (options.recoverable !== undefined) generation.recoverable = options.recoverable;
+      if (options.stopWaiting !== undefined) generation.stopWaiting = options.stopWaiting;
+      return { ...this.commitImage(current, { ...prior, status: 'failed', generation }), ...merge };
+    });
+  }
+
+  async cancelImage(
+    canvasId: string,
+    itemId: string,
+    options: ImageAttempt & { preserveSlot?: boolean } = {}
+  ) {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const item = this.imageTarget(current, itemId, options);
+      const merge = mergeTargetRevision(
+        current,
+        options.expectedRevision,
+        this.imageAttemptRevision(item, options)
+      );
+      this.checkImageAttempt(item, options, 'cancel');
+      if (item.imagePath || options.preserveSlot || this.isTrackedImage(item)) {
+        return {
+          ...this.commitImage(current, {
+            ...item,
+            status: 'stopped',
+            generation: {
+              ...item.generation,
+              stopWaiting: true,
+              executionState: item.generation?.executionState === 'unknown' ? 'unknown' : 'stopped',
+              updatedAt: new Date().toISOString(),
+            },
+          }),
+          ...merge,
+        };
+      }
+      const document: SvgCanvasDocument = {
+        ...current,
+        revision: current.revision + 1,
+        updatedAt: new Date().toISOString(),
+        items: current.items?.filter((entry) => entry.id !== item.id),
+        edges: current.edges?.filter(({ fromId, toId }) => fromId !== item.id && toId !== item.id),
+        zOrder: current.zOrder?.filter((id) => id !== item.id),
+      };
+      this.writeDocument(document);
+      return { document, item, ...merge };
+    });
+  }
+
+  async updateImageItem(
+    canvasId: string,
+    itemId: string,
+    patch: {
+      name?: string;
+      opacity?: number;
+      adjustments?: unknown;
+      locked?: boolean;
+      generation?: unknown;
+      slotDraft?: unknown;
+      referenceItemIds?: string[];
+      crop?: unknown;
+    },
+    expectedRevision?: number
+  ) {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const prior = this.imageTarget(current, itemId, { expectedRevision }, patch.locked === false);
+      const merge = mergeTargetRevision(current, expectedRevision, prior.mutationRevision);
+      const item = { ...prior };
+      if (patch.name !== undefined) item.name = activityText(patch.name, 64);
+      if (patch.opacity !== undefined) item.opacity = clampNum(patch.opacity, 0.05, 1, 1);
+      if (patch.adjustments !== undefined)
+        item.adjustments = normalizeImageAdjustments(patch.adjustments);
+      if (patch.locked !== undefined) {
+        if (patch.locked === true) item.locked = true;
+        else delete item.locked;
+      }
+      if (patch.generation !== undefined) {
+        const { agentId, prompt } = normalizeImageGeneration(patch.generation) ?? {};
+        // Legacy PATCH callers can change presentation metadata on settled local slots.
+        if (prior.status === 'ready' && !this.isTrackedImage(prior) && (agentId || prompt))
+          item.generation = {
+            ...prior.generation,
+            ...(agentId ? { agentId } : {}),
+            ...(prompt ? { prompt } : {}),
+          };
+      }
+      if (patch.crop !== undefined) item.crop = normalizeImageCrop(patch.crop);
+      if (patch.slotDraft !== undefined) item.slotDraft = normalizeImageSlotDraft(patch.slotDraft);
+      const nextReferences =
+        patch.referenceItemIds ??
+        (patch.slotDraft !== undefined
+          ? (item.slotDraft?.referenceItemIds ??
+            (prior.slotDraft?.referenceItemIds ? [] : undefined))
+          : undefined);
+      const referenceIds =
+        nextReferences === undefined ? undefined : this.referenceIds(nextReferences);
+      if (referenceIds) item.slotDraft = { ...item.slotDraft, referenceItemIds: referenceIds };
+      return { ...this.commitImage(current, item, undefined, undefined, referenceIds), ...merge };
+    });
+  }
+
+  private imageGeneration(options: ImagePlacement) {
+    const explicit = normalizeImageGeneration(options.generation);
+    for (const key of [
+      'attemptId',
+      'startedAt',
+      'updatedAt',
+      'error',
+      'jobId',
+      'requestId',
+      'batchId',
+      'batchIndex',
+      'batchSize',
+      'executionState',
+      'deliveryState',
+      'recoverable',
+      'stopWaiting',
+    ] as const) {
+      if (explicit) delete explicit[key];
+    }
+    const direct = normalizeImageGeneration(options);
+    const meta = { ...explicit, ...direct };
+    for (const field of ['attemptId', 'startedAt', 'updatedAt', 'error', 'stopWaiting'] as const)
+      delete meta[field];
+    return Object.keys(meta).length ? meta : undefined;
+  }
+
+  private imageTarget(
+    current: SvgCanvasDocument,
+    itemId: string,
+    options: ImageAttempt,
+    unlock = false
+  ): SvgImageItem {
+    const entry = current.items?.find((item) => item.id === itemId);
+    if (entry?.type !== 'image') {
+      checkRevision(current, options.expectedRevision);
+      throw new SvgStoreError('图片卡不存在。', 404, 'NOT_FOUND');
+    }
+    if (entry.locked && !unlock && options.allowLocked !== true) {
+      checkRevision(current, options.expectedRevision);
+      throw new SvgStoreError('图片卡已锁定。', 409, 'ITEM_LOCKED', { itemId });
+    }
+    return entry;
+  }
+
+  private isTrackedImage(item: SvgImageItem): boolean {
+    const { provider, jobId } = item.generation ?? {};
+    return Boolean(jobId) || provider === 'maker' || provider === 'custom';
+  }
+
+  private imageAttemptRevision(item: SvgImageItem, options: ImageAttempt) {
+    // A trusted settlement with the exact attempt can merge across user layout changes or locking.
+    return options.allowLocked === true &&
+      options.attemptId &&
+      options.attemptId === item.generation?.attemptId
+      ? 1
+      : item.mutationRevision;
+  }
+
+  private checkImageAttempt(
+    item: SvgImageItem,
+    options: ImageAttempt,
+    action: 'push' | 'fail' | 'cancel',
+    recoverStopped = false
+  ): void {
+    const attemptId = item.generation?.attemptId;
+    const legacyFailure =
+      action === 'fail' &&
+      item.status === 'generating' &&
+      !item.locked &&
+      !item.imagePath &&
+      !this.isTrackedImage(item) &&
+      !item.generation?.requestId &&
+      !item.generation?.executionState;
+    const deliberateRecovery =
+      action === 'push' &&
+      recoverStopped &&
+      options.allowLocked === true &&
+      item.status === 'stopped' &&
+      this.isTrackedImage(item) &&
+      attemptId !== undefined &&
+      options.attemptId === attemptId;
+    if (
+      (!deliberateRecovery &&
+        item.status !== 'generating' &&
+        (item.status !== 'failed' || (action === 'fail' && !options.allowLocked))) ||
+      ((options.attemptId !== undefined || (action !== 'cancel' && !legacyFailure)) &&
+        options.attemptId !== attemptId)
+    ) {
+      throw new SvgStoreError('图片卡槽已完成或属于其他生成任务。', 409, 'IMAGE_ATTEMPT_CONFLICT', {
+        itemId: item.id,
+      });
+    }
+  }
+
+  private newImageCard(
+    current: SvgCanvasDocument,
+    options: ImagePlacement,
+    naturalWidth: number,
+    naturalHeight: number
+  ): SvgImageItem {
+    if ((current.items?.length ?? 0) >= MAX_SVG_CANVAS_ITEMS)
+      throw new SvgStoreError('画布对象数量已达上限。', 413, 'STORAGE_LIMIT');
+    const width = finiteInRange(
+      options.width ?? Math.max(24, naturalWidth),
+      24,
+      MAX_SIZE,
+      '图片宽度'
+    );
+    const height = finiteInRange(
+      options.height ?? Math.max(24, naturalHeight),
+      24,
+      MAX_SIZE,
+      '图片高度'
+    );
+    const position = this.nextNodePosition(
+      [...current.nodes, ...(current.items ?? [])].filter((item) => item.type !== 'frame'),
+      width,
+      height,
+      options.x,
+      options.y
+    );
+    return {
+      id: randomUUID(),
+      type: 'image',
+      imagePath: '',
+      naturalWidth,
+      naturalHeight,
+      ...position,
+      width,
+      height,
+      name: sanitizeSvgTitle(options.name ?? options.title, '图片').slice(0, 64),
+    };
+  }
+
+  private readImagePayload(
+    options: Pick<ImagePushOptions, 'filePath' | 'mimeType' | 'dataBase64'>
+  ) {
+    const { filePath, mimeType, dataBase64 } = options;
+    let bytes: Buffer;
+    let embeddedMime: string | undefined;
+    if (filePath && dataBase64 === undefined) {
+      const stat = storedStat(filePath);
+      if (!stat?.isFile()) throw new SvgStoreError('本地图片文件不存在。', 404, 'NOT_FOUND');
+      if (stat.size > MAX_CANVAS_IMAGE_BYTES)
+        throw new SvgStoreError('单张图片不能超过 12 MiB。', 413, 'STORAGE_LIMIT');
+      bytes = fs.readFileSync(filePath);
+    } else if (typeof dataBase64 === 'string' && !filePath) {
+      const data = dataBase64.trim();
+      const prefix = /^data:([a-z]+\/[a-z0-9.+-]+);base64,/i.exec(data);
+      embeddedMime = prefix?.[1];
+      const encoded = prefix ? data.slice(prefix[0].length) : data;
+      if (encoded.length > Math.ceil(MAX_CANVAS_IMAGE_BYTES / 3) * 4)
+        throw new SvgStoreError('单张图片不能超过 12 MiB。', 413, 'STORAGE_LIMIT');
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))
+        throw new SvgStoreError('图片 Base64 无效。', 400, 'INVALID_IMAGE');
+      bytes = Buffer.from(encoded, 'base64');
+      const canonical = bytes.toString('base64');
+      if (canonical !== encoded && canonical.replace(/=+$/, '') !== encoded)
+        throw new SvgStoreError('图片 Base64 无效。', 400, 'INVALID_IMAGE');
+    } else {
+      throw new SvgStoreError('请选择本地图片文件或 Base64。', 400, 'INVALID_ARGS');
+    }
+    const validated = this.validateImageBytes(bytes, mimeType);
+    if (
+      embeddedMime !== undefined &&
+      IMAGE_MIME_TO_EXT[embeddedMime.toLowerCase()] !== validated.ext
+    )
+      throw new SvgStoreError('图片签名和 data URL 的 MIME 不一致。', 400, 'INVALID_IMAGE');
+    return validated;
+  }
+
+  private validateImageBytes(bytes: Buffer, mimeType?: string) {
+    if (bytes.length > MAX_CANVAS_IMAGE_BYTES)
+      throw new SvgStoreError('单张图片不能超过 12 MiB。', 413, 'STORAGE_LIMIT');
+    const header = bytes.toString('ascii', 0, 12);
+    const ext = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+      ? 'png'
+      : bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+        ? 'jpg'
+        : bytes.length >= 12 && header.startsWith('RIFF') && header.endsWith('WEBP')
+          ? 'webp'
+          : header.startsWith('GIF87a') || header.startsWith('GIF89a')
+            ? 'gif'
+            : undefined;
+    if (
+      !ext ||
+      (mimeType !== undefined &&
+        (typeof mimeType !== 'string' || IMAGE_MIME_TO_EXT[mimeType.trim().toLowerCase()] !== ext))
+    )
+      throw new SvgStoreError('图片签名无效，或和声明的 MIME 不一致。', 400, 'INVALID_IMAGE');
+    let dimensions;
+    try {
+      if (
+        ext === 'png' &&
+        (bytes.length < 33 ||
+          bytes.readUInt32BE(8) !== 13 ||
+          bytes.toString('ascii', 12, 16) !== 'IHDR')
+      )
+        throw new Error('PNG IHDR 无效。');
+      dimensions = readImageBufferDimensions(bytes);
+    } catch {
+      // Invalid or truncated image headers are rejected below.
+    }
+    if (
+      !dimensions?.width ||
+      !dimensions.height ||
+      dimensions.width > MAX_CANVAS_IMAGE_SIDE ||
+      dimensions.height > MAX_CANVAS_IMAGE_SIDE ||
+      dimensions.width * dimensions.height > MAX_CANVAS_IMAGE_PIXELS
+    )
+      throw new SvgStoreError('无法读取支持范围内的图片尺寸。', 400, 'INVALID_IMAGE');
+    return {
+      bytes,
+      ext,
+      mimeType: EXT_TO_IMAGE_MIME[ext],
+      naturalWidth: dimensions.width,
+      naturalHeight: dimensions.height,
+      assetHash: createHash('sha256').update(bytes).digest('hex'),
+    };
+  }
+
+  private commitImage(
+    current: SvgCanvasDocument,
+    item: SvgImageItem,
+    linkFrom?: ArtboardLinkFrom,
+    bytes?: Buffer,
+    referenceIds?: string[]
+  ) {
+    const previousItems = current.items ?? [];
+    const items = previousItems.some((entry) => entry.id === item.id)
+      ? previousItems.map((entry) => (entry.id === item.id ? item : entry))
+      : [...previousItems, item];
+    const existing = current.edges ?? [];
+    let edges = existing;
+    if (referenceIds !== undefined) {
+      const previous = new Map(
+        existing
+          .filter((edge) => edge.kind === 'reference' && edge.toId === item.id)
+          .map((edge) => [edge.fromId, edge])
+      );
+      edges = existing.filter((edge) => edge.kind !== 'reference' || edge.toId !== item.id);
+      for (const [order, fromId] of referenceIds.entries()) {
+        if (
+          fromId === item.id ||
+          !previousItems.some((entry) => entry.id === fromId && entry.type === 'image')
+        )
+          throw new SvgStoreError('参考图片卡不存在或指向自身。', 400, 'INVALID_IMAGE_REFERENCE', {
+            itemId: fromId,
+          });
+        edges.push({
+          ...(previous.get(fromId) ?? { id: randomUUID(), fromId, toId: item.id }),
+          kind: 'reference',
+          order,
+        });
+      }
+    }
+    let edge: SvgCanvasEdge | undefined;
+    if (linkFrom) {
+      [edge] = normalizeEdges(
+        [{ ...linkFrom, id: randomUUID(), toId: item.id }],
+        current.nodes,
+        items,
+        current.groups ?? []
+      );
+      if (!edge) throw new SvgStoreError('连线起点不存在。', 404, 'EDGE_ENDPOINT_NOT_FOUND');
+      edge =
+        edges.find(
+          ({ fromId, toId, kind }) =>
+            kind !== 'reference' && fromId === edge!.fromId && toId === edge!.toId
+        ) ?? edge;
+      if (!edges.includes(edge)) edges = [...edges, edge];
+    }
+    const document = {
+      ...current,
+      items,
+      revision: current.revision + 1,
+      updatedAt: new Date().toISOString(),
+      ...(edges !== existing
+        ? {
+            edges: normalizeEdges(edges, current.nodes, items, current.groups ?? []),
+          }
+        : {}),
+    };
+    if (bytes) {
+      const folder = this.ensureDir(
+        path.join(this.canvasRootAbsolute(true)!, current.id, 'images')
+      );
+      this.writeDocumentWithFiles(document, new Map([[path.join(folder, item.imagePath), bytes]]));
+    } else {
+      this.writeDocument(document);
+    }
+    return { document, item, ...(edge ? { edge } : {}) };
+  }
+
   async saveCanvasImage(
     canvasId: string,
     options: { dataBase64: string; mimeType: string; name?: string }
-  ): Promise<{ imagePath: string; byteSize: number; mimeType: string }> {
+  ) {
     const canonicalCanvasId = normalizeUuid(canvasId, '画布标识');
     return this.withCanvasLock(canonicalCanvasId, () => {
       this.readDocument(canonicalCanvasId, false);
-
-      const mime = (options.mimeType || '').trim().toLowerCase();
-      const ext = IMAGE_MIME_TO_EXT[mime];
-      if (!ext) {
-        throw new SvgStoreError('仅支持 PNG、JPG、WebP 或 GIF 图片。', 400, 'UNSUPPORTED_IMAGE');
-      }
-      const cleaned = (options.dataBase64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
-      const buffer = Buffer.from(cleaned, 'base64');
-      if (buffer.length === 0) {
-        throw new SvgStoreError('图片内容为空。', 400, 'INVALID_IMAGE');
-      }
-      if (buffer.length > MAX_CANVAS_IMAGE_BYTES) {
-        throw new SvgStoreError('单张参考图片不能超过 12 MiB。', 413, 'STORAGE_LIMIT');
-      }
+      const { bytes, ext, mimeType, naturalWidth, naturalHeight, assetHash } =
+        this.readImagePayload(options);
       const imagePath = `img_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}.${ext}`;
       const canvasRoot = this.canvasRootAbsolute(true)!;
       const imagesDir = this.ensureDir(path.join(canvasRoot, canonicalCanvasId, 'images'));
-      this.atomicWrite(imagesDir, imagePath, buffer);
-      return { imagePath, byteSize: buffer.length, mimeType: EXT_TO_IMAGE_MIME[ext] || mime };
+      this.atomicWrite(imagesDir, imagePath, bytes);
+      return {
+        imagePath,
+        byteSize: bytes.length,
+        mimeType,
+        naturalWidth,
+        naturalHeight,
+        assetHash,
+      };
+    });
+  }
+
+  async replaceCanvasImage(
+    canvasId: string,
+    itemId: string,
+    options: { dataBase64: string; mimeType: string; name?: string; expectedRevision?: number }
+  ): Promise<{ document: SvgCanvasDocument; item: SvgImageItem; previousImagePath: string }> {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      checkRevision(current, options.expectedRevision);
+      const prior = this.imageTarget(current, itemId, options);
+      if (!prior.imagePath || (prior.status !== undefined && prior.status !== 'ready'))
+        throw new SvgStoreError('只有已就绪的图片可以换图。', 409, 'IMAGE_REFERENCE_UNAVAILABLE');
+      const { bytes, ext, naturalWidth, naturalHeight, assetHash } = this.readImagePayload(options);
+      const item: SvgImageItem = {
+        ...prior,
+        imagePath: randomUUID() + '.' + ext,
+        naturalWidth,
+        naturalHeight,
+        assetHash,
+        status: 'ready',
+        ...(options.name !== undefined ? { name: activityText(options.name, 64) } : {}),
+      };
+      if (prior.generation?.error) {
+        item.generation = { ...prior.generation };
+        delete item.generation.error;
+      }
+      return {
+        ...this.commitImage(current, item, undefined, bytes),
+        previousImagePath: prior.imagePath,
+      };
+    });
+  }
+
+  async saveImageArtifact(
+    canvasId: string,
+    options: { dataBase64: string; mimeType: string; kind: 'mask' | 'annotated' | 'outpaint' }
+  ): Promise<ImageArtifactUploadResult> {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const { kind } = options;
+      if (kind !== 'mask' && kind !== 'annotated' && kind !== 'outpaint')
+        throw new SvgStoreError('图片附件类型无效。', 400, 'INVALID_ARGS');
+      const { bytes, ext, mimeType, naturalWidth, naturalHeight, assetHash } =
+        this.readImagePayload(options);
+      const artifactId = kind + '_' + randomUUID().replace(/-/g, '') + '.' + ext;
+      const folder = this.ensureDir(
+        path.join(this.canvasRootAbsolute(true)!, current.id, 'image-artifacts')
+      );
+      this.atomicWrite(folder, artifactId, bytes);
+      return {
+        artifactId,
+        mimeType,
+        naturalWidth,
+        naturalHeight,
+        byteSize: bytes.length,
+        sha256: assetHash,
+      };
+    });
+  }
+
+  async readImageArtifact(
+    canvasId: string,
+    artifactId: string
+  ): Promise<{ content: Buffer; mimeType: string; filePath: string; sha256: string }> {
+    return this.withCanvasRead(canvasId, (id) => {
+      if (typeof artifactId !== 'string' || !IMAGE_ARTIFACT_ID_PATTERN.test(artifactId))
+        throw new SvgStoreError('图片附件 ID 无效。', 400, 'UNSAFE_PATH');
+      this.readDocument(id, false);
+      const filePath = this.safeFile(
+        `${this.canvasRootRelative}/${id}/image-artifacts/${artifactId}`
+      );
+      const { mimeType, content } = this.readStoredImage(filePath);
+      const { assetHash } = this.validateImageBytes(content, mimeType);
+      return { content, mimeType, filePath, sha256: assetHash };
     });
   }
 
@@ -4951,44 +6765,59 @@ export class SvgCanvasFiles {
     return this.withCanvasRead(canvasId, (id) => this.readImageFile(id, fileName));
   }
 
+  /** Check an If-None-Match validator without opening the image payload. */
+  async statCanvasImage(canvasId: string, fileName: string) {
+    return this.withCanvasRead(canvasId, (id) =>
+      this.statImageFile(this.canvasImageFile(id, fileName))
+    );
+  }
+
   private readImageFile(canonicalCanvasId: string, fileName: string) {
-    if (!SAFE_IMAGE_NAME_PATTERN.test(fileName)) {
+    return this.readStoredImage(this.canvasImageFile(canonicalCanvasId, fileName));
+  }
+
+  private canvasImageFile(canonicalCanvasId: string, fileName: string) {
+    if (typeof fileName !== 'string' || !SAFE_IMAGE_NAME_PATTERN.test(fileName)) {
       throw new SvgStoreError('图片文件名无效。', 400, 'UNSAFE_PATH');
     }
-    const rel = normalizePosixRelative(
-      `${this.canvasRootRelative}/${canonicalCanvasId}/images/${fileName}`
-    );
-    const full = this.safeFile(rel);
-    const content = fs.readFileSync(full);
-    const ext = path.extname(fileName).slice(1).toLowerCase();
-    const mimeType = EXT_TO_IMAGE_MIME[ext] || 'application/octet-stream';
-    const etag = `"${createHash('sha1').update(content).digest('hex')}"`;
-    return { content, mimeType, etag, filePath: full };
+    return this.safeFile(`${this.canvasRootRelative}/${canonicalCanvasId}/images/${fileName}`);
+  }
+
+  private statImageFile(filePath: string) {
+    const stat = fs.statSync(filePath);
+    if (stat.size > MAX_CANVAS_IMAGE_BYTES)
+      throw new SvgStoreError('单张图片不能超过 12 MiB。', 413, 'STORAGE_LIMIT');
+    const ext = path.extname(filePath).slice(1).toLowerCase();
+    const mimeType = EXT_TO_IMAGE_MIME[ext];
+    const version = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join('-');
+    return { mimeType, etag: `W/"${version}"`, filePath, byteSize: stat.size };
+  }
+
+  private readStoredImage(filePath: string) {
+    return { ...this.statImageFile(filePath), content: fs.readFileSync(filePath) };
   }
 
   async copyCanvasImage(sourceCanvasId: string, targetCanvasId: string, imagePath: string) {
-    const { image, dimensions } = await this.withCanvasRead(sourceCanvasId, (id) => {
-      const source = this.readDocument(id, false);
-      const image = this.readImageFile(id, imagePath);
-      const item = source.items?.find(
-        (entry): entry is SvgImageItem => entry.type === 'image' && entry.imagePath === imagePath
-      );
-      return { image, dimensions: imageDimensions(image.filePath, image.content) ?? item };
-    });
-    if (!dimensions) throw new SvgStoreError('无法读取参考图尺寸。', 400, 'INVALID_IMAGE');
-    const { imagePath: copiedPath, byteSize } = await this.saveCanvasImage(targetCanvasId, {
+    const image = await this.readCanvasImage(sourceCanvasId, imagePath);
+    const {
+      imagePath: copiedPath,
+      byteSize,
+      naturalWidth,
+      naturalHeight,
+    } = await this.saveCanvasImage(targetCanvasId, {
       dataBase64: image.content.toString('base64'),
       mimeType: image.mimeType,
     });
     return {
       imagePath: copiedPath,
-      naturalWidth: dimensions.naturalWidth,
-      naturalHeight: dimensions.naturalHeight,
+      naturalWidth,
+      naturalHeight,
       byteSize,
     };
   }
 
   canvasImageInfo(canvasId: string, item: SvgImageItem) {
+    if (!item.imagePath) return { ...item, filePath: null, byteSize: 0 };
     try {
       const canonicalCanvasId = normalizeUuid(canvasId, '画布标识');
       if (!SAFE_IMAGE_NAME_PATTERN.test(item.imagePath)) {
@@ -5025,69 +6854,729 @@ export class SvgCanvasFiles {
       if (!hasOwn(EXT_TO_IMAGE_MIME, ext)) {
         throw new SvgStoreError('仅支持 PNG、JPG、WebP 或 GIF 图片。', 400, 'UNSUPPORTED_IMAGE');
       }
-      const stat = storedStat(sourceFile);
-      if (!stat?.isFile()) throw new SvgStoreError('参考图文件不存在。', 404, 'NOT_FOUND');
-      if (stat.size > MAX_CANVAS_IMAGE_BYTES) {
-        throw new SvgStoreError('单张参考图片不能超过 12 MiB。', 413, 'STORAGE_LIMIT');
-      }
-      const content = fs.readFileSync(sourceFile);
-      const dimensions = imageDimensions(sourceFile, content);
-      if (!dimensions) throw new SvgStoreError('无法读取参考图尺寸。', 400, 'INVALID_IMAGE');
+      const { bytes, naturalWidth, naturalHeight, assetHash } = this.readImagePayload({
+        filePath: sourceFile,
+        mimeType: EXT_TO_IMAGE_MIME[ext],
+      });
       const id = randomUUID();
       const imagePath = id + '.' + ext;
-      const scale = Math.min(1, 520 / Math.max(dimensions.naturalWidth, dimensions.naturalHeight));
-      const width = Math.max(12, Math.round(dimensions.naturalWidth * scale));
-      const height = Math.max(12, Math.round(dimensions.naturalHeight * scale));
+      const scale = Math.min(1, 520 / Math.max(naturalWidth, naturalHeight));
+      const width = Math.max(12, Math.round(naturalWidth * scale));
+      const height = Math.max(12, Math.round(naturalHeight * scale));
       const position = this.nextNodePosition(current.nodes, width, height, options.x, options.y);
       const item: SvgImageItem = {
         id,
         type: 'image',
         imagePath,
-        ...dimensions,
+        naturalWidth,
+        naturalHeight,
+        assetHash,
         ...position,
         width,
         height,
         name: sanitizeSvgTitle(options.name, path.basename(sourceFile)),
       };
-      const updated = {
+      const { document } = this.commitImage(current, item, undefined, bytes);
+      return { document, image: this.canvasImageInfo(current.id, item) };
+    });
+  }
+
+  private canvasVideoFile(canonicalCanvasId: string, fileName: string): string {
+    if (typeof fileName !== 'string' || !SAFE_VIDEO_NAME_PATTERN.test(fileName)) {
+      throw new SvgStoreError('视频文件名无效。', 400, 'UNSAFE_PATH');
+    }
+    return this.safeFile(`${this.canvasRootRelative}/${canonicalCanvasId}/videos/${fileName}`);
+  }
+
+  private statVideoFile(filePath: string) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      throw new SvgStoreError('视频文件不存在。', 404, 'NOT_FOUND');
+    }
+    if (stat.size > MAX_VIDEO_BYTES) {
+      throw new SvgStoreError('单个视频不能超过 120 MiB。', 413, 'VIDEO_TOO_LARGE');
+    }
+    const ext = path.extname(filePath).slice(1).toLowerCase();
+    const mimeType = videoMimeForExt(ext);
+    const version = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join('-');
+    return { mimeType, etag: `W/"${version}"`, filePath, byteSize: stat.size };
+  }
+
+  async statCanvasVideo(canvasId: string, fileName: string) {
+    return this.withCanvasRead(canvasId, (id) =>
+      this.statVideoFile(this.canvasVideoFile(id, fileName))
+    );
+  }
+
+  async readCanvasVideo(canvasId: string, fileName: string) {
+    return this.withCanvasRead(canvasId, (id) => {
+      const info = this.statVideoFile(this.canvasVideoFile(id, fileName));
+      return { ...info, content: fs.readFileSync(info.filePath) };
+    });
+  }
+
+  private validateCanvasVideoAsset(fileName: string, content: Buffer, mimeType: string) {
+    const validated = validateVideoBytes(content, mimeType);
+    if (validated.ext !== path.extname(fileName).slice(1).toLowerCase()) {
+      throw new SvgStoreError('视频内容与文件扩展名不一致。', 400, 'INVALID_VIDEO');
+    }
+    return validated;
+  }
+
+  async copyCanvasVideo(sourceCanvasId: string, targetCanvasId: string, fileName: string) {
+    const { content, mimeType } = await this.readCanvasVideo(sourceCanvasId, fileName);
+    const { ext, assetHash } = this.validateCanvasVideoAsset(fileName, content, mimeType);
+    const targetId = normalizeUuid(targetCanvasId, '画布标识');
+    return this.withCanvasLock(targetId, () => {
+      this.canvasFilePath(targetId);
+      const folder = this.ensureDir(path.join(this.canvasRootAbsolute(true)!, targetId, 'videos'));
+      const videoPath = randomUUID() + '.' + ext;
+      this.atomicWrite(folder, videoPath, content);
+      return { videoPath, assetHash };
+    });
+  }
+
+  resolveProjectVideoPath(relativePath: string): string {
+    if (!this.projectRoot) {
+      throw new SvgStoreError('当前不是项目模式，无法读取项目视频素材。', 400, 'NOT_IN_PROJECT');
+    }
+    const clean = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!clean.startsWith('assets/video/') || clean.includes('..')) {
+      throw new SvgStoreError('项目视频路径无效。', 400, 'UNSAFE_PATH');
+    }
+    const resolved = path.resolve(this.projectRoot, clean);
+    const base = path.resolve(this.projectRoot, 'assets', 'video');
+    if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+      throw new SvgStoreError('项目视频路径越界。', 400, 'UNSAFE_PATH');
+    }
+    return resolved;
+  }
+
+  private videoDimensionsForRatio(ratio?: string): { width: number; height: number } {
+    const clean = (ratio || '16:9').trim();
+    const m = clean.match(/^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/);
+    if (m) {
+      const rw = Number(m[1]);
+      const rh = Number(m[2]);
+      if (rw > 0 && rh > 0) {
+        const scale = 420 / Math.max(rw, rh);
+        return {
+          width: Math.max(160, Math.round(rw * scale)),
+          height: Math.max(120, Math.round(rh * scale)),
+        };
+      }
+    }
+    return { width: 420, height: 240 };
+  }
+
+  private commitVideo(
+    current: SvgCanvasDocument,
+    item: SvgVideoItem,
+    bytes?: Buffer,
+    referenceIds?: string[],
+    linkFrom?: { fromId: string; fromSide?: SvgEdgeSide; toSide?: SvgEdgeSide; label?: string }
+  ) {
+    const previousItems = current.items ?? [];
+    const exists = previousItems.some((entry) => entry.id === item.id);
+    if (!exists && previousItems.length >= MAX_SVG_CANVAS_ITEMS) {
+      throw new SvgStoreError('画布对象数量已达上限。', 413, 'STORAGE_LIMIT');
+    }
+    if (bytes && item.videoPath) {
+      if (!/^[a-zA-Z0-9._-]+\.(mp4|webm|mov)$/i.test(item.videoPath)) {
+        throw new SvgStoreError('视频文件名无效。', 400, 'UNSAFE_PATH');
+      }
+      const folder = this.ensureDir(
+        path.join(this.canvasRootAbsolute(true)!, current.id, 'videos')
+      );
+      this.atomicWrite(folder, item.videoPath, bytes);
+    }
+    const items = exists
+      ? previousItems.map((entry) => (entry.id === item.id ? item : entry))
+      : [...previousItems, item];
+    const existingEdges = current.edges ?? [];
+    let edges = existingEdges;
+    if (referenceIds && referenceIds.length > 0) {
+      const prevMap = new Map(
+        existingEdges
+          .filter((e) => e.kind === 'reference' && e.toId === item.id)
+          .map((e) => [e.fromId, e])
+      );
+      edges = existingEdges.filter((e) => e.kind !== 'reference' || e.toId !== item.id);
+      referenceIds.forEach((fromId, order) => {
+        if (fromId === item.id) return;
+        if (!previousItems.some((e) => e.id === fromId && e.type === 'image')) return;
+        edges.push({
+          ...(prevMap.get(fromId) ?? { id: randomUUID(), fromId, toId: item.id }),
+          kind: 'reference',
+          order,
+          label: referenceIds.length === 2 ? (order === 0 ? '首帧' : '尾帧') : order === 0 ? '首帧' : `参考${order + 1}`,
+        });
+      });
+    }
+    if (linkFrom?.fromId && linkFrom.fromId !== item.id && !edges.some((e) => e.fromId === linkFrom.fromId && e.toId === item.id)) {
+      edges = [
+        ...edges,
+        {
+          id: randomUUID(),
+          fromId: linkFrom.fromId,
+          toId: item.id,
+          ...(linkFrom.fromSide ? { fromSide: linkFrom.fromSide } : {}),
+          ...(linkFrom.toSide ? { toSide: linkFrom.toSide } : {}),
+          ...(linkFrom.label ? { label: linkFrom.label } : {}),
+        },
+      ];
+    }
+    const zOrder = exists ? current.zOrder : [...(current.zOrder ?? []), item.id];
+    const document: SvgCanvasDocument = {
+      ...current,
+      revision: current.revision + 1,
+      updatedAt: new Date().toISOString(),
+      items,
+      edges,
+      zOrder,
+    };
+    this.writeDocument(document);
+    return { document, item };
+  }
+
+  async reserveVideo(
+    canvasId: string,
+    options: {
+      name?: string;
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      prompt?: string;
+      provider?: SvgVideoProviderKind;
+      mode?: SvgVideoMode;
+      model?: string;
+      durationSec?: number;
+      ratio?: string;
+      resolution?: string;
+      requestId?: string;
+      externalSource?: string;
+      referenceItemIds?: string[];
+      slotDraft?: SvgVideoSlotDraft;
+      expectedRevision?: number;
+    } = {}
+  ) {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const merge = mergeTargetRevision(current, options.expectedRevision, 1);
+      const now = new Date().toISOString();
+      const refSnapshots: SvgVideoReferenceSnapshot[] = [];
+      const refIds = (options.referenceItemIds ?? []).filter(Boolean);
+      const mode: SvgVideoMode =
+        options.mode ??
+        (refIds.length === 0
+          ? 'text_to_video'
+          : refIds.length === 1
+            ? 'first_frame'
+            : refIds.length === 2
+              ? 'first_last_frame'
+              : 'multi_modal_reference');
+      if (refIds.length > 0) {
+        const snapped = this.snapshotReferences(current, refIds);
+        snapped.forEach(({ snapshot }, idx) => {
+          refSnapshots.push({
+            itemId: snapshot.itemId,
+            order: idx,
+            role:
+              mode === 'first_frame'
+                ? 'first_frame'
+                : mode === 'first_last_frame'
+                  ? idx === 0
+                    ? 'first_frame'
+                    : 'last_frame'
+                  : 'reference_image',
+            imagePath: snapshot.imagePath ?? '',
+            naturalWidth: snapshot.naturalWidth ?? 0,
+            naturalHeight: snapshot.naturalHeight ?? 0,
+            assetHash: snapshot.assetHash,
+          });
+        });
+      }
+      const dims = this.videoDimensionsForRatio(options.ratio);
+      const w = options.width ? Math.max(160, Math.round(options.width)) : dims.width;
+      const h = options.height ? Math.max(120, Math.round(options.height)) : dims.height;
+      let defaultX = options.x;
+      let defaultY = options.y;
+      if (defaultX === undefined && refIds.length > 0) {
+        const firstImg = current.items?.find((e) => e.id === refIds[0]);
+        if (firstImg) {
+          defaultX = Math.round(firstImg.x + firstImg.width + 64);
+          defaultY = Math.round(firstImg.y);
+        }
+      }
+      const pos = this.nextNodePosition(current.nodes, w, h, defaultX, defaultY);
+      const item: SvgVideoItem = {
+        id: randomUUID(),
+        type: 'video',
+        videoPath: '',
+        name: sanitizeSvgTitle(options.name, 'AI 视频').slice(0, 64),
+        x: pos.x,
+        y: pos.y,
+        width: w,
+        height: h,
+        naturalWidth: w,
+        naturalHeight: h,
+        durationSec: options.durationSec ?? 4,
+        muted: false,
+        loop: true,
+        status: 'generating',
+        generation: {
+          prompt: options.prompt?.trim().slice(0, 2000),
+          provider: options.provider ?? 'mcp',
+          mode,
+          ...(options.model ? { model: options.model } : {}),
+          durationSec: options.durationSec ?? 4,
+          ...(options.ratio ? { ratio: options.ratio } : {}),
+          ...(options.resolution ? { resolution: options.resolution } : {}),
+          ...(refSnapshots.length > 0 ? { sourceItemId: refSnapshots[0].itemId, refs: refSnapshots } : {}),
+          ...(options.requestId ? { requestId: options.requestId } : {}),
+          ...(options.externalSource ? { externalSource: options.externalSource } : {}),
+          attemptId: randomUUID(),
+          executionState: options.provider === 'maker' ? 'queued' : 'pending',
+          deliveryState: 'pending',
+          startedAt: now,
+          updatedAt: now,
+        },
+        ...(options.slotDraft ? { slotDraft: options.slotDraft } : {}),
+        mutationRevision: current.revision + 1,
+      };
+      return {
+        ...this.commitVideo(current, item, undefined, refIds),
+        ...merge,
+      };
+    });
+  }
+
+  async pushVideo(
+    canvasId: string,
+    options: {
+      itemId?: string;
+      attemptId?: string;
+      bytes?: Buffer;
+      dataBase64?: string;
+      filePath?: string;
+      mimeType?: string;
+      name?: string;
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      naturalWidth?: number;
+      naturalHeight?: number;
+      durationSec?: number;
+      provider?: SvgVideoProviderKind;
+      externalSource?: string;
+      prompt?: string;
+      referenceItemIds?: string[];
+      expectedRevision?: number;
+      allowLocked?: boolean;
+    }
+  ) {
+    const validated = options.bytes
+      ? validateVideoBytes(options.bytes, options.mimeType)
+      : options.dataBase64
+        ? decodeVideoBase64(options.dataBase64, options.mimeType)
+        : options.filePath
+          ? validateVideoBytes(fs.readFileSync(options.filePath), options.mimeType)
+          : (() => {
+              throw new SvgStoreError('缺少视频数据（需要 filePath、dataBase64 或 bytes）。', 400, 'INVALID_ARGS');
+            })();
+
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const priorRaw = options.itemId
+        ? current.items?.find((e) => e.id === options.itemId)
+        : undefined;
+      if (options.itemId && priorRaw?.type !== 'video') {
+        throw new SvgStoreError('目标视频卡不存在。', 404, 'NOT_FOUND');
+      }
+      const prior = priorRaw?.type === 'video' ? priorRaw : undefined;
+      if (prior?.locked && !options.allowLocked) {
+        throw new SvgStoreError('视频卡已锁定，请先解锁后再修改。', 409, 'ITEM_LOCKED');
+      }
+      if (prior && options.attemptId && prior.generation?.attemptId && prior.generation.attemptId !== options.attemptId) {
+        throw new SvgStoreError('视频任务 attemptId 不匹配，已拒绝覆盖。', 409, 'ATTEMPT_MISMATCH');
+      }
+      const merge = mergeTargetRevision(current, options.expectedRevision, 1);
+      const videoPath = `${randomUUID()}.${validated.ext}`;
+      const now = new Date().toISOString();
+      const natW = Math.max(160, Math.round(options.naturalWidth ?? prior?.naturalWidth ?? 640));
+      const natH = Math.max(120, Math.round(options.naturalHeight ?? prior?.naturalHeight ?? 360));
+      const scale = Math.min(1, 460 / Math.max(natW, natH));
+      const cardW = prior ? prior.width : Math.max(160, Math.round(options.width ?? natW * scale));
+      const cardH = prior ? prior.height : Math.max(120, Math.round(options.height ?? natH * scale));
+      const pos = prior
+        ? { x: prior.x, y: prior.y }
+        : this.nextNodePosition(current.nodes, cardW, cardH, options.x, options.y);
+
+      const nextGen: SvgVideoGenerationMeta | undefined =
+        prior?.generation || options.provider || options.prompt || options.externalSource
+          ? {
+              ...(prior?.generation ?? {}),
+              ...(options.provider ? { provider: options.provider } : {}),
+              ...(options.externalSource ? { externalSource: options.externalSource } : {}),
+              ...(options.prompt ? { prompt: options.prompt.slice(0, 2000) } : {}),
+              executionState: 'succeeded',
+              deliveryState: 'delivered',
+              remoteStatus: 'succeeded',
+              recoverable: false,
+              updatedAt: now,
+            }
+          : undefined;
+      if (nextGen) {
+        delete nextGen.error;
+        delete nextGen.stopWaiting;
+      }
+
+      const item: SvgVideoItem = {
+        ...(prior ?? {
+          id: randomUUID(),
+          type: 'video' as const,
+          x: pos.x,
+          y: pos.y,
+          width: cardW,
+          height: cardH,
+          muted: false,
+          loop: true,
+        }),
+        name: sanitizeSvgTitle(
+          options.name,
+          prior?.name || (options.filePath ? path.basename(options.filePath, path.extname(options.filePath)) : '视频素材')
+        ).slice(0, 64),
+        videoPath,
+        naturalWidth: natW,
+        naturalHeight: natH,
+        ...(options.durationSec !== undefined
+          ? { durationSec: options.durationSec }
+          : prior?.durationSec !== undefined
+            ? { durationSec: prior.durationSec }
+            : {}),
+        assetHash: validated.assetHash,
+        status: 'ready',
+        ...(nextGen ? { generation: nextGen } : {}),
+        mutationRevision: current.revision + 1,
+      };
+      return {
+        ...this.commitVideo(current, item, validated.bytes, options.referenceItemIds),
+        ...merge,
+      };
+    });
+  }
+
+  async updateVideoGeneration(
+    canvasId: string,
+    itemId: string,
+    patch: Partial<SvgVideoGenerationMeta> & {
+      status?: 'ready' | 'generating' | 'failed' | 'stopped';
+      allowLocked?: boolean;
+    }
+  ) {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const prior = current.items?.find((e) => e.id === itemId);
+      if (prior?.type !== 'video') {
+        throw new SvgStoreError('目标视频卡不存在。', 404, 'NOT_FOUND');
+      }
+      const { status, allowLocked: _allowLocked, ...genPatch } = patch;
+      const item: SvgVideoItem = {
+        ...prior,
+        ...(status ? { status } : {}),
+        generation: {
+          ...(prior.generation ?? {}),
+          ...genPatch,
+          updatedAt: new Date().toISOString(),
+        },
+        mutationRevision: current.revision + 1,
+      };
+      return this.commitVideo(current, item);
+    });
+  }
+
+  async failVideo(
+    canvasId: string,
+    itemId: string,
+    errorMessage: string,
+    options: {
+      attemptId?: string;
+      expectedRevision?: number;
+      executionState?: SvgVideoExecutionState;
+      remoteStatus?: 'pending' | 'succeeded' | 'failed';
+      taskId?: string;
+      allowLocked?: boolean;
+    } = {}
+  ) {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const prior = current.items?.find((e) => e.id === itemId);
+      if (prior?.type !== 'video') {
+        throw new SvgStoreError('目标视频卡不存在。', 404, 'NOT_FOUND');
+      }
+      if (prior.locked && !options.allowLocked) {
+        throw new SvgStoreError('视频卡已锁定。', 409, 'ITEM_LOCKED');
+      }
+      const merge = mergeTargetRevision(current, options.expectedRevision, 1);
+      const item: SvgVideoItem = {
+        ...prior,
+        status: 'failed',
+        generation: {
+          ...(prior.generation ?? {}),
+          ...(options.taskId ? { taskId: options.taskId } : {}),
+          ...(options.remoteStatus ? { remoteStatus: options.remoteStatus } : {}),
+          executionState: options.executionState ?? 'failed',
+          error: activityText(errorMessage, 500) ?? '视频生成未完成。',
+          updatedAt: new Date().toISOString(),
+        },
+        mutationRevision: current.revision + 1,
+      };
+      return { ...this.commitVideo(current, item), ...merge };
+    });
+  }
+
+  async cancelVideo(
+    canvasId: string,
+    itemId: string,
+    options: {
+      attemptId?: string;
+      expectedRevision?: number;
+      preserveSlot?: boolean;
+    } = {}
+  ) {
+    return this.withCanvasLock(canvasId, () => {
+      const current = this.readDocument(canvasId, false);
+      const prior = current.items?.find((e) => e.id === itemId);
+      if (prior?.type !== 'video') {
+        throw new SvgStoreError('目标视频卡不存在。', 404, 'NOT_FOUND');
+      }
+      const merge = mergeTargetRevision(current, options.expectedRevision, 1);
+      const hasPaidTask = Boolean(
+        prior.generation?.taskId ||
+          prior.generation?.provider === 'maker' ||
+          prior.videoPath ||
+          options.preserveSlot
+      );
+      if (hasPaidTask) {
+        const item: SvgVideoItem = {
+          ...prior,
+          status: 'stopped',
+          generation: {
+            ...(prior.generation ?? {}),
+            stopWaiting: true,
+            executionState: prior.generation?.executionState === 'unknown' ? 'unknown' : 'stopped',
+            updatedAt: new Date().toISOString(),
+          },
+          mutationRevision: current.revision + 1,
+        };
+        return { ...this.commitVideo(current, item), ...merge };
+      }
+      const document: SvgCanvasDocument = {
         ...current,
         revision: current.revision + 1,
         updatedAt: new Date().toISOString(),
-        items: [...(current.items ?? []), item],
+        items: current.items?.filter((entry) => entry.id !== prior.id),
+        edges: current.edges?.filter((edge) => edge.fromId !== prior.id && edge.toId !== prior.id),
+        zOrder: current.zOrder?.filter((id) => id !== prior.id),
       };
-      const folder = this.ensureDir(
-        path.join(this.canvasRootAbsolute(true)!, current.id, 'images')
-      );
-      this.atomicWrite(folder, imagePath, content);
-      try {
-        this.writeDocument(updated);
-      } catch (error) {
-        fs.rmSync(path.join(folder, imagePath), { force: true });
-        throw error;
-      }
-      return { document: updated, image: this.canvasImageInfo(current.id, item) };
+      this.writeDocument(document);
+      return { document, removedItemId: prior.id, ...merge };
     });
   }
 
   async readArtboardSvg(
     canvasId: string,
     nodeId: string
-  ): Promise<{ content: Buffer; file: string; etag: string }> {
-    const { content, file, node } = await this.inspectNodeSnapshot(canvasId, nodeId);
-    return { content, file, etag: `"${node.contentHash}"` };
+  ): Promise<{ content: Buffer; file: string; etag: string; contentHash: string }> {
+    const { content, file, node } = await this.readNodeSvgSnapshot(canvasId, nodeId);
+    return { content, file, etag: `"${node.contentHash}"`, contentHash: node.contentHash };
+  }
+
+  async snapshotDiff(canvasId: string, nodeId: string, options: SnapshotDiffOptions = {}) {
+    const timesMs = snapshotDiffFrames(options.timesMs);
+    const crop = snapshotDiffCrop(options.crop);
+    const cellWidth = options.width ?? 320;
+    const ids = [nodeId, ...(options.compareNodeId ? [options.compareNodeId] : [])].map((id) =>
+      normalizeUuid(id, '画板标识')
+    );
+    if (!Number.isInteger(cellWidth) || cellWidth < 1 || cellWidth > 2048) {
+      throw new SvgStoreError('width 必须为 1 至 2048 的整数。', 400, 'INVALID_ARGS');
+    }
+    let outputPath: string | undefined;
+    if (options.outputPath) {
+      const requested = path.resolve(this.projectRoot ?? process.cwd(), options.outputPath);
+      const parent = path.dirname(requested);
+      if (!fs.statSync(parent, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new SvgStoreError('PNG 输出目录不存在。', 400, 'INVALID_ARGS');
+      }
+      const realParent = fs.realpathSync.native(parent);
+      const tempRoot = fs.realpathSync.native(os.tmpdir());
+      if (
+        !/\.png$/i.test(requested) ||
+        !(
+          inside(tempRoot, realParent) ||
+          (this.projectRoot && inside(this.projectRoot, realParent))
+        )
+      ) {
+        throw new SvgStoreError(
+          'output_path 必须是项目或系统临时目录中的 PNG 路径。',
+          400,
+          'UNSAFE_PATH'
+        );
+      }
+      outputPath = path.join(realParent, path.basename(requested));
+      if (storedStat(outputPath)) {
+        throw new SvgStoreError('PNG 输出路径已存在。', 409, 'OUTPUT_EXISTS');
+      }
+    }
+    const { document, sources } = await this.withDocumentSnapshot(canvasId, (document) => ({
+      document,
+      sources: ids.map((id) => {
+        const node = document.nodes.find((candidate) => candidate.id === id);
+        if (!node || node.generationPending) {
+          throw new SvgStoreError('SVG 画板不存在或尚未生成。', 404, 'NOT_FOUND', { nodeId: id });
+        }
+        const { content } = this.readVerifiedSvg(node.svgPath, node.contentHash, node.byteSize);
+        return { node, source: content.toString('utf8') };
+      }),
+    }));
+    const primary = sources[0].node.viewBox;
+    const cellHeight = Math.max(
+      1,
+      Math.round((cellWidth * (primary.height * crop.height)) / (primary.width * crop.width))
+    );
+    const width = cellWidth * timesMs.length;
+    const height = cellHeight * sources.length;
+    if (height > 8192 || width * height > 16 * 1024 * 1024) {
+      throw new SvgStoreError('PNG 拼图超过渲染尺寸限制，请缩小单格宽度。', 400, 'INVALID_ARGS');
+    }
+    const sheet: SnapshotRaster = { width, height, data: Buffer.alloc(width * height * 4) };
+    for (const [row, { node, source }] of sources.entries()) {
+      const { width: svgWidth, height: svgHeight } = node.viewBox;
+      const ratio = (svgWidth * crop.width) / (svgHeight * crop.height);
+      const fittedWidth = Math.min(cellWidth, cellHeight * ratio);
+      const scale = Math.min(
+        fittedWidth / (svgWidth * crop.width),
+        4096 / Math.max(svgWidth, svgHeight),
+        Math.sqrt((8 * 1024 * 1024) / (svgWidth * svgHeight))
+      );
+      const rasterWidth = Math.max(1, Math.round(svgWidth * scale));
+      const rasterHeight = Math.max(1, Math.round(svgHeight * scale));
+      const frames = await withTransparentSvgFrames(
+        source,
+        node.spec,
+        rasterWidth,
+        rasterHeight,
+        (render) => render(timesMs)
+      );
+      for (const [col, frame] of frames.entries()) {
+        blitSnapshotCell(sheet, snapshotPng.sync.read(frame), crop, {
+          x: col * cellWidth,
+          y: row * cellHeight,
+          width: cellWidth,
+          height: cellHeight,
+        });
+      }
+    }
+    const png = snapshotPng.sync.write(sheet);
+    if (options.pushAsImageCard) this.validateImageBytes(png, 'image/png');
+    const tempDirectory = outputPath
+      ? undefined
+      : fs.mkdtempSync(path.join(os.tmpdir(), 'maker-svg-snapshot-'));
+    const output = outputPath ?? path.join(tempDirectory!, 'snapshot.png');
+    try {
+      fs.writeFileSync(output, png, { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if (tempDirectory) fs.rmdirSync(tempDirectory);
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new SvgStoreError('PNG 输出路径已存在。', 409, 'OUTPUT_EXISTS');
+      }
+      throw error;
+    }
+    const written = fs.statSync(output);
+    const card = options.pushAsImageCard
+      ? await this.pushImage(document.id, {
+          dataBase64: png.toString('base64'),
+          mimeType: 'image/png',
+          name: sources.map(({ node }) => node.title).join(' / '),
+        }).catch((error) => {
+          const current = storedStat(output);
+          if (current && sameFileVersion(written, current)) fs.unlinkSync(output);
+          if (tempDirectory && fs.readdirSync(tempDirectory).length === 0)
+            fs.rmdirSync(tempDirectory);
+          throw error;
+        })
+      : undefined;
+    return {
+      canvasId: document.id,
+      nodeId: ids[0],
+      ...(ids[1] ? { compareNodeId: ids[1] } : {}),
+      sourceRevision: document.revision,
+      timesMs,
+      crop,
+      width,
+      height,
+      cellWidth,
+      cellHeight,
+      outputPath: output,
+      ...(card ? { item: card.item, revision: card.document.revision } : {}),
+    };
+  }
+
+  async readNodeMetaSnapshot(canvasId: string, nodeId: string) {
+    const canonicalNodeId = normalizeUuid(nodeId, '画板标识');
+    return this.withDocumentSnapshot(
+      canvasId,
+      (document) => {
+        const node = document.nodes.find((item) => item.id === canonicalNodeId);
+        if (!node) {
+          throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
+        }
+        const file = this.safeFile(node.svgPath);
+        return { document, node, file };
+      },
+      false,
+      true
+    );
+  }
+
+  async readNodeSvgSnapshot(canvasId: string, nodeId: string) {
+    const canonicalNodeId = normalizeUuid(nodeId, '画板标识');
+    return this.withDocumentSnapshot(
+      canvasId,
+      (document) => {
+        const node = document.nodes.find((item) => item.id === canonicalNodeId);
+        if (!node) {
+          throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
+        }
+        const { file, content } = this.readVerifiedSvg(node.svgPath, node.contentHash, node.byteSize);
+        return { document, node, content, file };
+      },
+      false,
+      true
+    );
   }
 
   async inspectNodeSnapshot(canvasId: string, nodeId: string) {
     const canonicalNodeId = normalizeUuid(nodeId, '画板标识');
-    return this.withDocumentSnapshot(canvasId, (document) => {
-      const node = document.nodes.find((item) => item.id === canonicalNodeId);
-      if (!node) {
-        throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
-      }
-      const { file, content } = this.readVerifiedSvg(node.svgPath, node.contentHash, node.byteSize);
-      const structure = this.inspectVerifiedSvg(file, content, node.contentHash);
-      return { document, node, content, file, structure };
-    });
+    return this.withDocumentSnapshot(
+      canvasId,
+      (document) => {
+        const node = document.nodes.find((item) => item.id === canonicalNodeId);
+        if (!node) {
+          throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
+        }
+        const { file, content } = this.readVerifiedSvg(node.svgPath, node.contentHash, node.byteSize);
+        const structure = this.inspectVerifiedSvg(file, content, node.contentHash);
+        return { document, node, content, file, structure };
+      },
+      false,
+      true
+    );
   }
 
   async inspectArtboardGeometry(
@@ -5095,7 +7584,7 @@ export class SvgCanvasFiles {
     nodeId: string,
     options: SvgGeometryOptions = {}
   ) {
-    const { document, node, content } = await this.inspectNodeSnapshot(canvasId, nodeId);
+    const { document, node, content } = await this.readNodeSvgSnapshot(canvasId, nodeId);
     return {
       document,
       node,
@@ -5104,7 +7593,7 @@ export class SvgCanvasFiles {
   }
 
   async readArtboardInline(canvasId: string, nodeId: string): Promise<ArtboardInlinePayload> {
-    const { node, content, structure } = await this.inspectNodeSnapshot(canvasId, nodeId);
+    const { node, content, file, structure } = await this.inspectNodeSnapshot(canvasId, nodeId);
     const info = applySvgSpec(
       structure,
       this.declaredSpec(node.spec, node.assembly),
@@ -5117,11 +7606,17 @@ export class SvgCanvasFiles {
           .digest('hex')
           .slice(0, 12)
       : 'none';
+    const inlineKey = `${file}:${node.id}:${info.contentHash}`;
+    let svg = inlineSvgCache.get(inlineKey)?.svg;
+    if (svg === undefined) {
+      svg = sanitizeAndScopeSvg(content.toString('utf8'), node.id);
+      lruSet(inlineSvgCache, inlineKey, { file, svg }, MAX_CACHED_INLINE_SVGS);
+    }
     return {
       id: node.id,
       contentHash: info.contentHash,
       etag: `"inline-${info.contentHash}-${specHash}"`,
-      svg: sanitizeAndScopeSvg(content.toString('utf8'), node.id),
+      svg,
       viewBox: info.viewBox,
       layers: info.layers,
       capabilities,

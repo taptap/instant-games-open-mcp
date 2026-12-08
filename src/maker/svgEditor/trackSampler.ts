@@ -16,6 +16,7 @@ type Key = { atMs: number; value: KeyValue; ease?: TrackEase };
 type CompiledTrack = { track: SvgTimelineTrack; pivot?: Vec2 };
 export interface CompileTimelineTracksOptions {
   resolvePivot?: (targetId: string) => Vec2 | undefined;
+  tracksOverride?: readonly SvgTimelineTrack[];
 }
 
 function cubic(a: number, b: number, u: number): number {
@@ -32,6 +33,17 @@ function parameterAt([x1, , x2]: CubicBezier, x: number): number {
     else high = mid;
   }
   return (low + high) / 2;
+}
+
+export function isDegenerateBezier(ease: TrackEase | undefined): boolean {
+  if (!ease || typeof ease !== 'object') return false;
+  const [x1, y1, x2, y2] = ease.cubicBezier;
+  return Math.abs(x1 - y1) < 1e-3 && Math.abs(x2 - y2) < 1e-3;
+}
+
+export function isDegenerateBezierSegment(keys: readonly { ease?: TrackEase }[] | SvgTimelineTrack['keys'], index: number): boolean {
+  const key = keys[index];
+  return index < keys.length - 1 && Boolean(key && 'ease' in key && isDegenerateBezier(key.ease));
 }
 
 export function evaluateCubicBezier(bezier: CubicBezier, t: number): number {
@@ -109,7 +121,8 @@ export function compileTimelineTracks(
   options: CompileTimelineTracksOptions = {}
 ): CompiledTrack[] {
   const baked = new Set(spec?.baked?.compiledTrackIds ?? []);
-  return (spec?.timeline?.tracks ?? [])
+  const sourceTracks = options.tracksOverride ?? spec?.timeline?.tracks ?? [];
+  return sourceTracks
     .filter(({ id }) => !baked.has(id))
     .map((track) => ({
       track,

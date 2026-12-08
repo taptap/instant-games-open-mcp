@@ -38,3 +38,21 @@ When multiple sources fit one declarative artboard, prefer `svg compose` and the
    - **UrhoX animated assets (primary)**: use `svg export-urhox-sprite` / MCP `export_urhox_sprite` to render transparent headless frames into `UI.Sprite`-compatible `spritesheet.{json,png}` (or multi-clip `sprite.json`) + official `.meta` (never crop `--strip`, never fabricate UUIDs).
    - **Standard single-file Web SVG**: use `svg bake --profile web-css` / MCP `bake` (`web-css`) to compile tracks into pure JS-free CSS `@keyframes` SVG with `baked.compiledTrackIds` anti-double-animation metadata. Never claim a `web-css` file plays animations in UrhoX `UI.Svg`.
    - **UrhoX static vector precheck**: `urhox-svg` conservatively validates static vectors and flags `filter`/`mask`/CSS animations to route to `UI.Sprite`.
+
+## Image & video cards, snapshot_diff, hot-reload & multi-agent concurrency
+
+- **Discover pending image/video jobs & plugin versions**: `context` and `inspect` return `activeAgents`, `pendingImageJobs`, `pendingVideoJobs`, and `pluginVersions`.
+- **Image cards (`reserve_image` / `push_image`)**: call MCP `maker_svg_canvas` with `action="reserve_image"` (optional `agent_id`, `prompt`, `operation`, `source_item_id`, `aspect_ratio`, `mask_bbox`, `link_from`) to place a generating card on the canvas and receive `item_id`, `attempt_id`, and `nextAction` / `failAction` / `cancelAction`. Once the external image tool produces a file, call `action="push_image"` with `item_id`, `attempt_id`, `expected_revision`, and `file_path` (or `data_base64` + `mime_type`; PNG/JPEG/WebP/GIF, ≤12 MiB) to fill the exact slot in place. Existing local images can also be pushed directly without a prior reserve.
+- **Video cards (`reserve_video` / `push_video` / `fail_video` / `cancel_video`)**: for external video providers (such as Mivo), use `reserve_video` (`mode`: `text_to_video` | `first_frame` | `first_last_frame` | `multi_modal_reference`, `duration_sec`, `aspect_ratio`, `reference_item_ids`, `external_source`) and then `push_video` with `item_id`, `attempt_id`, and `file_path`, HTTPS `source_url`, or `data_base64` (MP4/WebM/MOV, ≤120 MiB). Paid Maker Seedance 2.0/2.5 video jobs require explicit user confirmation; stopping local wait never cancels a remote paid task.
+- **Fast visual diff & plugin hot-reload**: prefer `maker_svg_canvas(action="snapshot_diff")` / CLI `taptap-maker svg snapshot-diff` (up to 8 `times_ms`, optional `compare_node_id`, normalized `crop`, optional `push_as_image_card`) instead of writing ad-hoc Python/Playwright contact-sheet scripts. When iterating on an iframe plugin, use `taptap-maker svg plugin watch --dir PATH --canvas-id ID [--plugin-id ID] [--bind-stage]` for automatic versioned hot-reload (`maker:prepare-reload` / `maker:state-snapshot` / `hotReloadState`).
+- **Failure, local cancel & paid boundary**: call `action="fail_image"` / `"fail_video"` to record a failed slot and `action="cancel_image"` / `"cancel_video"` to stop local waiting (stopping local wait never cancels a remote provider job). MCP slot actions only touch local canvas files and never submit paid generation on their own; paid requests must confirm separately and never blindly replay an `unknown` result.
+- **Disjoint multi-agent writes**: multiple agents writing distinct SVG artboards, image cards, or video cards on the same canvas automatically merge on non-overlapping mutations while preserving per-card revision and `attempt_id` guards.
+
+## 画板权威源与插件验收
+
+- **零副本**。插件从绑定画板读取 SVG 和 Spec，禁止内联美术或手绘回退。
+- **缺则明报**。缺板、缺片段或缺宿主能力时，在舞台明确显示缺项。
+- **同源实测**。在唯一正式控制台，用相同片段、时刻和控件值比较原生与插件帧，并验证编辑后的实时同步。
+- **不动原稿骨架**。规范对齐时保留已定型的图层 ID、层级、变换和动作结构。
+
+读取 `taptap-maker svg capabilities --json` 中的 `boardContracts` 获取四类标准预设。大窗需要回写时，由宿主明确展示目标与变更并确认，记录落在画板权威源。

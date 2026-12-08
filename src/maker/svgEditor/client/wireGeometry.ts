@@ -41,6 +41,53 @@ export function computeFrameSideAnchor(box: SvgWorldRect, side: SvgEdgeSide): Wi
   }
 }
 
+export function oppositeEdgeSide(side: SvgEdgeSide): SvgEdgeSide {
+  switch (side) {
+    case 'left':
+      return 'right';
+    case 'right':
+      return 'left';
+    case 'top':
+      return 'bottom';
+    case 'bottom':
+      return 'top';
+  }
+}
+
+function distanceToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 0) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+export function pickNearestEdgeSide(box: SvgWorldRect, point: WirePoint): SvgEdgeSide {
+  const x0 = box.x;
+  const y0 = box.y;
+  const x1 = box.x + box.width;
+  const y1 = box.y + box.height;
+  const candidates: Array<{ side: SvgEdgeSide; dist: number }> = [
+    { side: 'top', dist: distanceToSegment(point.x, point.y, x0, y0, x1, y0) },
+    { side: 'right', dist: distanceToSegment(point.x, point.y, x1, y0, x1, y1) },
+    { side: 'bottom', dist: distanceToSegment(point.x, point.y, x0, y1, x1, y1) },
+    { side: 'left', dist: distanceToSegment(point.x, point.y, x0, y0, x0, y1) },
+  ];
+  let best = candidates[0];
+  for (let i = 1; i < candidates.length; i += 1) {
+    if (candidates[i].dist < best.dist) best = candidates[i];
+  }
+  return best.side;
+}
+
 export function pickNaturalEdgeSides(
   fromBox: SvgWorldRect,
   toBox: SvgWorldRect

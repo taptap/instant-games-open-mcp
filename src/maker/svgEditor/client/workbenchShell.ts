@@ -13,6 +13,21 @@ import {
   workbenchDockToggleBtn,
 } from './editorDom.js';
 import { selectedNode, state, timelinePlayers } from './editorState.js';
+import { updateToolsDockPosition } from './toolbar.js';
+
+export async function showConsoleSessionNotice() {
+  const notice = document.querySelector<HTMLElement>('#console-session-notice');
+  if (!notice) return;
+  try {
+    const response = await fetch('/api/maker/console/status', { cache: 'no-store' });
+    if (!response.ok) return;
+    const status = await response.json() as { isPrimarySession?: boolean; isIsolatedHome?: boolean; port?: number; primaryOrigin?: string | null };
+    notice.hidden = !status.isIsolatedHome && status.isPrimarySession !== false;
+    if (notice.hidden) return;
+    const instance = status.isIsolatedHome ? '隔离 Home 控制台' : '临时控制台实例';
+    notice.textContent = '当前为' + instance + '（端口 ' + status.port + '）。请核对操作目标。' + (status.primaryOrigin ? ' 主会话 ' + status.primaryOrigin : '');
+  } catch { /* Older hosts may not expose their session identity. */ }
+}
 
 export type WorkspaceMode = 'canvas' | 'studio';
 export type TimelineDockPref = 'auto' | 'expanded' | 'collapsed';
@@ -43,13 +58,16 @@ export interface StudioViewportInsets {
 const MODE_STORAGE_KEY = 'maker.svgEditor.workspaceMode.v1';
 const DOCK_PREF_STORAGE_KEY = 'maker.svgEditor.timelineDockPref.v1';
 const DOCK_HEIGHT_STORAGE_KEY = 'maker.svgEditor.timelineDockHeight.v1';
+const INSPECTOR_WIDTH_STORAGE_KEY = 'maker.svgEditor.inspectorWidth.v1';
 
 export const STUDIO_HEADER_HEIGHT = 42;
 export const STUDIO_STATUS_HEIGHT = 26;
 export const STUDIO_INSPECTOR_WIDTH = 296;
-const MIN_DOCK_HEIGHT = 176;
-const MAX_DOCK_HEIGHT = 380;
-const DEFAULT_DOCK_HEIGHT = 244;
+const MIN_INSPECTOR_WIDTH = 248;
+const MAX_INSPECTOR_WIDTH = 480;
+const MIN_DOCK_HEIGHT = 204;
+const MAX_DOCK_HEIGHT = 540;
+const DEFAULT_DOCK_HEIGHT = 308;
 
 const registeredLenses = new Map<string, WorkspaceLensDefinition>();
 const registeredDocks: WorkbenchDockModule[] = [];
@@ -59,6 +77,9 @@ let activeDockNodeId: string | null = null;
 let workspaceMode: WorkspaceMode = loadWorkspaceMode();
 let dockPref: TimelineDockPref = loadDockPref();
 let dockHeightPx = loadDockHeight();
+let inspectorWidthPx = loadInspectorWidth();
+let dockMaximized = false;
+let preMaxDockHeightPx = dockHeightPx;
 const layoutListeners = new Set<() => void>();
 let inspectorOpenBridge: ((open: boolean) => void) | null = null;
 
@@ -94,6 +115,14 @@ function loadDockHeight(): number {
     return Math.round(raw);
   }
   return DEFAULT_DOCK_HEIGHT;
+}
+
+function loadInspectorWidth(): number {
+  const raw = Number(readStorage(INSPECTOR_WIDTH_STORAGE_KEY));
+  if (Number.isFinite(raw) && raw >= MIN_INSPECTOR_WIDTH && raw <= MAX_INSPECTOR_WIDTH) {
+    return Math.round(raw);
+  }
+  return STUDIO_INSPECTOR_WIDTH;
 }
 
 export function registerWorkspaceLens(lens: WorkspaceLensDefinition) {
@@ -135,12 +164,37 @@ export function isWorkbenchDockOpen(): boolean {
   return Boolean(workbenchDock && !workbenchDock.hidden && activeDockModule);
 }
 
+export function isWorkbenchDockMaximized(): boolean {
+  return dockMaximized && isWorkbenchDockOpen();
+}
+
+export function toggleWorkbenchDockMaximized(): boolean {
+  if (!isWorkbenchDockOpen()) {
+    const opened = toggleWorkbenchDock(true);
+    if (!opened) return false;
+  }
+  if (!dockMaximized) {
+    preMaxDockHeightPx = dockHeightPx;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+    dockHeightPx = Math.max(340, Math.min(MAX_DOCK_HEIGHT, Math.round(vh * 0.54)));
+    dockMaximized = true;
+  } else {
+    dockHeightPx = Math.max(MIN_DOCK_HEIGHT, Math.min(MAX_DOCK_HEIGHT, preMaxDockHeightPx));
+    dockMaximized = false;
+  }
+  if (workbenchDock) workbenchDock.style.height = `${dockHeightPx}px`;
+  applyShellCssMetrics();
+  activeDockModule?.onResize?.(dockHeightPx);
+  notifyLayoutChange();
+  return dockMaximized;
+}
+
 export function getStudioViewportInsets(): StudioViewportInsets {
   const inspectorOpen = Boolean(inspectorPanel && !inspectorPanel.hidden);
   const dockOpen = isWorkbenchDockOpen();
   return {
     top: STUDIO_HEADER_HEIGHT,
-    right: inspectorOpen ? STUDIO_INSPECTOR_WIDTH : 0,
+    right: inspectorOpen ? inspectorWidthPx : 0,
     bottom: STUDIO_STATUS_HEIGHT + (dockOpen ? dockHeightPx : 0),
     left: 0,
   };
@@ -156,6 +210,7 @@ function applyShellCssMetrics() {
   canvas.style.setProperty('--studio-status-h', `${STUDIO_STATUS_HEIGHT}px`);
   canvas.style.setProperty('--studio-inspector-w', `${insets.right}px`);
   canvas.style.setProperty('--studio-dock-h', `${isWorkbenchDockOpen() ? dockHeightPx : 0}px`);
+  updateToolsDockPosition();
 }
 
 function syncModeButtons() {
@@ -311,6 +366,7 @@ export function syncWorkbenchShell() {
 }
 
 export function bindWorkbenchShell() {
+  void showConsoleSessionNotice();
   registerWorkspaceLens({ id: 'svg', label: 'SVG 动效', available: true });
 
   studioModeCanvasBtn?.addEventListener('click', () => setWorkspaceMode('canvas'));
@@ -365,6 +421,58 @@ export function bindWorkbenchShell() {
     };
     resizeHandle.addEventListener('pointerup', finishResize);
     resizeHandle.addEventListener('pointercancel', finishResize);
+  }
+
+  // Mount draggable left-edge splitter on Right Studio Inspector sidebar
+  if (inspectorPanel && !inspectorPanel.querySelector('.studio-inspector-resize')) {
+    const inspHandle = document.createElement('div');
+    inspHandle.className = 'studio-inspector-resize';
+    inspHandle.title = '左右拖动调节侧边栏宽度';
+    inspHandle.setAttribute('role', 'separator');
+    inspHandle.setAttribute('aria-orientation', 'vertical');
+    inspectorPanel.append(inspHandle);
+
+    let resizingInsp = false;
+    let inspStartX = 0;
+    let inspStartW = inspectorWidthPx;
+    inspHandle.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || inspectorPanel.hidden) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      resizingInsp = true;
+      inspStartX = ev.clientX;
+      inspStartW = inspectorWidthPx;
+      inspHandle.dataset.active = 'true';
+      try {
+        inspHandle.setPointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+    });
+    inspHandle.addEventListener('pointermove', (ev) => {
+      if (!resizingInsp) return;
+      const dx = inspStartX - ev.clientX;
+      const maxDynamic = Math.min(
+        MAX_INSPECTOR_WIDTH,
+        Math.max(MIN_INSPECTOR_WIDTH, Math.round(window.innerWidth * 0.44))
+      );
+      const nextW = Math.round(
+        Math.max(MIN_INSPECTOR_WIDTH, Math.min(maxDynamic, inspStartW + dx))
+      );
+      if (nextW === inspectorWidthPx) return;
+      inspectorWidthPx = nextW;
+      applyShellCssMetrics();
+      notifyLayoutChange();
+    });
+    const finishInspResize = () => {
+      if (!resizingInsp) return;
+      resizingInsp = false;
+      delete inspHandle.dataset.active;
+      writeStorage(INSPECTOR_WIDTH_STORAGE_KEY, String(inspectorWidthPx));
+      activeDockModule?.onResize?.(dockHeightPx);
+    };
+    inspHandle.addEventListener('pointerup', finishInspResize);
+    inspHandle.addEventListener('pointercancel', finishInspResize);
   }
 
   // Keep inspector button aria-pressed synchronized

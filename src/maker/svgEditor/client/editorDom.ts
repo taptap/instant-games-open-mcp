@@ -53,6 +53,8 @@ export const redoBtn = canvas.querySelector<HTMLButtonElement>('#redo-btn')!;
 
 export const searchJumpBtn = canvas.querySelector<HTMLButtonElement>('#search-jump-btn')!;
 
+export const studioBackpackBtn = canvas.querySelector<HTMLButtonElement>('#studio-backpack-btn');
+
 export const storageFootnote = canvas.querySelector<HTMLElement>('#storage-footnote')!;
 
 export const saveStatus = canvas.querySelector<HTMLElement>('#save-status')!;
@@ -145,6 +147,12 @@ export const stageWindow = canvas.querySelector<HTMLElement>('#stage-modal')!;
 
 export const minimapToggleBtn = canvas.querySelector<HTMLButtonElement>('#minimap-toggle-btn')!;
 
+export const studioImageGenBtn = canvas.querySelector<HTMLButtonElement>('#studio-image-gen-btn');
+
+export const studioVideoGenBtn = canvas.querySelector<HTMLButtonElement>('#studio-video-gen-btn');
+
+export const collabAgentsPill = canvas.querySelector<HTMLButtonElement>('#collab-agents-pill');
+
 export const shortcutsBtn = canvas.querySelector<HTMLButtonElement>('#shortcuts-btn')!;
 
 export const canvasSettingsBtn = canvas.querySelector<HTMLButtonElement>('#canvas-settings-btn')!;
@@ -174,6 +182,15 @@ export const selectionBarDynamic = canvas.querySelector<HTMLElement>('#selection
 export const selectionBarSingle = canvas.querySelector<HTMLElement>('#selection-bar-single')!;
 
 export const editAssemblyBtn = canvas.querySelector<HTMLButtonElement>('#edit-assembly-btn')!;
+
+export const editLayoutArtboardBtn = canvas.querySelector<HTMLButtonElement>(
+  '#edit-layout-artboard-btn'
+);
+
+export const aspectArtboardBtn = canvas.querySelector<HTMLButtonElement>('#aspect-artboard-btn');
+
+export const safeAreaArtboardBtn =
+  canvas.querySelector<HTMLButtonElement>('#safe-area-artboard-btn');
 
 export const inspectArtboardBtn = canvas.querySelector<HTMLButtonElement>('#inspect-artboard-btn')!;
 

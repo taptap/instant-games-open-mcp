@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { rulerDrop, rulerTicks, snapGuidePosition } from '../client/rulers.js';
+import {
+  rulerDrop,
+  rulerStep,
+  rulerTicks,
+  snapGuidePosition,
+  snapGuideWithTicks,
+} from '../client/rulers.js';
 import { closestAlignment, snapResize } from '../client/resizeSnap.js';
 import { SvgCanvasFiles } from '../files.js';
 
@@ -10,6 +16,7 @@ jest.mock('../client/canvasPersistence.js', () => ({}));
 jest.mock('../client/canvasSelection.js', () => ({}));
 jest.mock('../client/editorDom.js', () => ({}));
 jest.mock('../client/editorState.js', () => ({}));
+jest.mock('../client/workbenchShell.js', () => ({ getStudioViewportInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }));
 
 test('ruler marks retain world coordinates as the viewport pans or zooms', () => {
   expect(rulerTicks(10, 1, 220).filter((tick) => tick.label)).toEqual([
@@ -41,6 +48,29 @@ test('guides snap to the closest object edge or center on their own axis', () =>
   expect(snapGuidePosition('x', 43.4, boxes, 3)).toBe(40.5);
   expect(snapGuidePosition('y', 178, boxes, 3)).toBe(180);
   expect(snapGuidePosition('x', 178.2, boxes, 3)).toBe(178);
+});
+
+test('rulerStep aligns major/minor steps and snapGuideWithTicks snaps to ruler ticks on Shift', () => {
+  expect(rulerStep(1)).toEqual({ major: 100, minor: 20 });
+  expect(rulerStep(2)).toEqual({ major: 50, minor: 10 });
+  expect(rulerStep(0.5)).toEqual({ major: 200, minor: 40 });
+
+  // Open space with snapTicks=true snaps directly to minor ruler tick (multiples of 20 at scale=1)
+  expect(snapGuideWithTicks('x', 137.2, [], 6, 1, { snapTicks: true })).toEqual({
+    position: 140,
+    source: 'tick',
+  });
+  // Alt / free mode ignores snapping
+  expect(snapGuideWithTicks('x', 137.2, [], 6, 1, { snapTicks: true, free: true })).toEqual({
+    position: 137,
+    source: 'free',
+  });
+  // Object anchor wins when closer than tick
+  const boxes = [{ x: 136, y: 0, width: 100, height: 100 }];
+  expect(snapGuideWithTicks('x', 137.2, boxes, 6, 1, { snapTicks: true })).toEqual({
+    position: 136,
+    source: 'object',
+  });
 });
 
 test('a ruler guide can align an object even if there are no neighboring objects', () => {

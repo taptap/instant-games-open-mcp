@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { claimRecoveryMutex as claimSharedRecoveryMutex } from '../system/recoveryMutex.js';
-import { getMakerHome } from '../storage.js';
+import { getDefaultMakerHome, getMakerHome } from '../storage.js';
 import {
   getMakerProjectRegistryPath,
   getLegacyMakerProjectRegistryPath,
@@ -39,8 +39,21 @@ type Session = {
 function home(): string {
   return path.join(getMakerHome(), 'console');
 }
-function sessionPath(): string {
-  return path.join(home(), 'session.json');
+function sessionPath(makerHome = getMakerHome()): string {
+  return path.join(makerHome, 'console', 'session.json');
+}
+
+export function consoleSessionStatusOptions() {
+  const formalHome = getDefaultMakerHome();
+  const canonical = (dir: string) => {
+    try { return fs.realpathSync.native(dir); } catch { return path.resolve(dir); }
+  };
+  return {
+    isIsolatedHome: path.relative(canonical(formalHome), canonical(getMakerHome())) !== '',
+    readPrimarySession: () => {
+      try { return readSession(true, sessionPath(formalHome)); } catch { return undefined; }
+    },
+  };
 }
 export function createConsoleLauncherIdentity(
   version: string,
@@ -98,10 +111,10 @@ function launcherIdentity(): string {
     mtimeMs: fs.statSync(entry).mtimeMs,
   });
 }
-function readSession(allowInvalid = false): Session | undefined {
+function readSession(allowInvalid = false, file = sessionPath()): Session | undefined {
   let contents: string;
   try {
-    contents = fs.readFileSync(sessionPath(), 'utf8');
+    contents = fs.readFileSync(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
@@ -132,7 +145,7 @@ function readSession(allowInvalid = false): Session | undefined {
   if (!allowInvalid) {
     throw new ConsoleError(
       'Invalid local console session at ' +
-        sessionPath() +
+        file +
         '. Run console open to recover it after checking the console owner.'
     );
   }
@@ -229,8 +242,23 @@ export async function runConsoleSupervisor(): Promise<void> {
     const instanceId = randomUUID();
     const userHost = process.argv[2] === 'console' && process.argv[3] === 'serve';
     const previewOwner = new PreviewOwner();
+    const lastPortPath = path.join(home(), 'last-port');
+    const readSavedPort = (): number | undefined => {
+      try {
+        const n = Number(fs.readFileSync(lastPortPath, 'utf8').trim());
+        return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const rawPreferredPort = Number(process.env.TAPTAP_MAKER_CONSOLE_PORT);
+    const preferredPort =
+      Number.isInteger(rawPreferredPort) && rawPreferredPort >= 1024 && rawPreferredPort <= 65535
+        ? rawPreferredPort
+        : readSavedPort();
     const server = await startConsoleServer({
       registry,
+      preferredPort,
       hasActivePreview: () => previewOwner.active,
       closePreviews: () => previewOwner.close(),
       runtimeRelease: fetchRuntimeRelease().catch(() => undefined),
@@ -241,6 +269,7 @@ export async function runConsoleSupervisor(): Promise<void> {
       historyFile: path.join(home(), 'tasks.json'),
       preferencesFile: path.join(home(), 'preferences.json'),
       instanceId,
+      ...consoleSessionStatusOptions(),
       execute: createConsoleExecutor({
         entry: process.argv[1],
         previewOwner,
@@ -264,6 +293,14 @@ export async function runConsoleSupervisor(): Promise<void> {
     };
     try {
       writePrivateJson(sessionPath(), record);
+      const boundPort = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(server.origin)?.[1];
+      if (boundPort) {
+        try {
+          fs.writeFileSync(lastPortPath, boundPort, 'utf8');
+        } catch {
+          /* best-effort port reuse hint */
+        }
+      }
     } catch (error) {
       await server.close();
       throw error;

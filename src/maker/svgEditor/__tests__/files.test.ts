@@ -17,6 +17,8 @@ import { runSvgCli } from '../cli.js';
 import { runMakerCli } from '../../cli/commands.js';
 import * as svgRender from '../render.js';
 import { handleStandaloneSvgEditorRoute } from '../routes.js';
+import * as customImage from '../../console/customImageApi.js';
+import * as visionSettings from '../../console/visionSettings.js';
 import {
   inspectSvgContent,
   inspectSvgStructure,
@@ -328,6 +330,210 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
     for (const dir of dirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('normalizes group colors and removes only dangling group edges after deletion', async () => {
+    const baseDir = makeTempDir('svg-group-edges-');
+    dirs.push(baseDir);
+    const store = new SvgCanvasFiles({ mode: 'standalone', baseDir });
+    const canvas = await store.create();
+    const artboard = await store.importSvgContent(canvas.id, { content: SAMPLE_SVG });
+    const frame = { id: 'frame_main', type: 'frame', x: 0, y: 0, width: 500, height: 500 };
+    const groups = [
+      { id: 'group_hex', name: 'Hex', color: ' #4c8df6 ' },
+      { id: 'group_named', name: 'Named', color: 'plum' },
+      { id: 'group_invalid', name: 'Invalid', color: 'url(#tone)' },
+      { id: 'group_long', name: 'Long', color: 'blue' + ' '.repeat(64) },
+      { id: 'group_inherited', name: 'Inherited', color: 'constructor' },
+      { id: 'group_alpha', name: 'Alpha hex', color: '#4c8df680' },
+      { id: 'group_rgba', name: 'RGBA', color: 'rgba(76, 141, 246, 0.5)' },
+    ];
+    const expectedGroups = groups.map((group, index) =>
+      index < 2
+        ? { ...group, color: group.color.trim() }
+        : index >= 5
+          ? { ...group, color: '#4c8df6' }
+          : { id: group.id, name: group.name }
+    );
+    const edges = [
+      { id: 'group_frame', fromId: 'group_hex', toId: frame.id, fromSide: 'top', toSide: 'bottom' },
+      { id: 'frame_group', fromId: frame.id, toId: 'group_hex', fromSide: 'left', toSide: 'right' },
+      {
+        id: 'frame_art',
+        fromId: frame.id,
+        toId: artboard.node.id,
+        fromSide: 'right',
+        toSide: 'left',
+      },
+    ] as const;
+    const saved = await store.save(canvas.id, {
+      revision: artboard.document.revision,
+      nodes: [{ ...artboard.node, groupId: 'group_hex' }],
+      items: [frame],
+      groups,
+      edges: [...edges],
+    });
+    expect(saved.groups).toEqual(expectedGroups);
+    const reloaded = await new SvgCanvasFiles({ mode: 'standalone', baseDir }).get(canvas.id);
+    expect(reloaded.groups).toEqual(expectedGroups);
+    expect(reloaded.edges).toEqual(edges);
+    await expect(
+      store.save(canvas.id, {
+        revision: reloaded.revision,
+        nodes: reloaded.nodes,
+        groups: Array.from({ length: 65 }, (_, i) => ({ id: 'group_' + i, name: 'Group' })),
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_DOCUMENT' });
+    const relinked = await store.link(
+      canvas.id,
+      {
+        fromId: 'group_hex',
+        toId: frame.id,
+        toSide: 'left',
+        label: 'Updated',
+      },
+      reloaded.revision
+    );
+    expect(relinked.edge).toEqual({ ...edges[0], toSide: 'left', label: 'Updated' });
+
+    await store.save(canvas.id, {
+      revision: relinked.document.revision,
+      nodes: reloaded.nodes,
+      groups: groups.slice(1),
+    });
+    const withoutGroup = await store.get(canvas.id);
+    expect(withoutGroup.groups).toEqual(expectedGroups.slice(1));
+    expect(withoutGroup.nodes[0]).not.toHaveProperty('groupId');
+    expect(withoutGroup.edges).toEqual([edges[2]]);
+  });
+
+  test('merges disjoint image and SVG writes while keeping target and layout conflicts strict', async () => {
+    const baseDir = makeTempDir('svg-image-slots-');
+    dirs.push(baseDir);
+    const store = new SvgCanvasFiles({ mode: 'standalone', baseDir });
+    const canvas = await store.create();
+    const svg = await store.createSvgArtboard(canvas.id, {
+      generationPending: true,
+      agentId: 'svg-agent',
+    });
+    const revision = svg.document.revision;
+    const [first, second] = await Promise.all([
+      store.reserveImage(canvas.id, {
+        name: 'Wide image',
+        prompt: ' Test image ',
+        provider: 'mcp',
+        agentId: 'image-agent',
+        aspectRatio: '16:9',
+        maskBbox: { x: 0, y: 0, width: -10, height: 25 },
+        linkFrom: { fromId: svg.node.id, fromSide: 'right', toSide: 'left' },
+        expectedRevision: revision,
+      }),
+      store.reserveImage(canvas.id, {
+        title: 'Second',
+        provider: 'local',
+        expectedRevision: revision,
+      }),
+    ]);
+    expect([first, second].filter((result) => result.mergedFromRevision === revision)).toHaveLength(
+      1
+    );
+    expect(first.item).toMatchObject({
+      status: 'generating',
+      imagePath: '',
+      width: 384,
+      height: 216,
+      generation: { prompt: 'Test image', provider: 'mcp', agentId: 'image-agent' },
+    });
+    expect(first.item.generation).not.toHaveProperty('maskBbox');
+    expect(second.item.x).not.toBe(first.item.x);
+    expect(first.edge).toMatchObject({ fromId: svg.node.id, toId: first.item.id });
+    const bundled = await store.exportCanvasBundle(canvas.id);
+    expect(bundled.images).toEqual({});
+    const current = await store.get(canvas.id);
+    const payload = PNG.sync.write(new PNG({ width: 2, height: 2 })).toString('base64');
+    await expect(
+      store.pushImage(canvas.id, {
+        itemId: first.item.id,
+        dataBase64: 'aGVsbG8=',
+        mimeType: 'image/png',
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_IMAGE' });
+    const completedSvg = await store.updateArtboardSvg(canvas.id, svg.node.id, {
+      generation: 'complete',
+      content: SAMPLE_SVG,
+      expectedRevision: revision,
+    });
+    expect(completedSvg.mergedFromRevision).toBe(revision);
+    const complete = await store.pushImage(canvas.id, {
+      itemId: first.item.id,
+      dataBase64: payload,
+      mimeType: 'image/png',
+      attemptId: first.item.generation?.attemptId,
+      expectedRevision: current.revision,
+    });
+    expect(complete).toMatchObject({
+      mergedFromRevision: current.revision,
+      item: { status: 'ready', naturalWidth: 2, width: 384 },
+    });
+    expect(
+      (await store.readCanvasImage(canvas.id, complete.item.imagePath)).content.toString('base64')
+    ).toBe(payload);
+    await expect(
+      store.pushImage(canvas.id, {
+        itemId: first.item.id,
+        dataBase64: payload,
+        expectedRevision: current.revision,
+      })
+    ).rejects.toMatchObject({ status: 409, code: 'REVISION_CONFLICT' });
+    await expect(
+      store.save(canvas.id, { revision: current.revision, nodes: current.nodes })
+    ).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
+    const moved = await store.updateImageItem(canvas.id, first.item.id, {
+      name: ' Sharpened ',
+      opacity: 3,
+      adjustments: {
+        brightness: -1,
+        contrast: 500,
+        saturate: 'bad',
+        hueRotate: -10,
+        flipX: true,
+        rotateDeg: 17,
+        backdrop: 'checker',
+      },
+      generation: {
+        provider: 'invalid',
+        agentId: ' editor ',
+        prompt: ' x '.repeat(2500),
+        attemptId: 'forged',
+      },
+    });
+    expect(moved.item).toMatchObject({
+      name: 'Sharpened',
+      opacity: 1,
+      adjustments: {
+        brightness: 0,
+        contrast: 400,
+        hueRotate: 350,
+        flipX: true,
+        backdrop: 'checker',
+      },
+      generation: {
+        provider: 'mcp',
+        agentId: 'editor',
+        attemptId: first.item.generation?.attemptId,
+      },
+    });
+    expect(moved.item.adjustments).not.toHaveProperty('rotateDeg');
+    expect(moved.item.generation?.prompt).toHaveLength(4000);
+    const failed = await store.failImage(canvas.id, second.item.id, '\u0000 Invalid image ', {
+      expectedRevision: current.revision,
+    });
+    expect(failed).toMatchObject({
+      mergedFromRevision: current.revision,
+      item: { status: 'failed', generation: { error: 'Invalid image' } },
+    });
+    const cancelled = await store.cancelImage(canvas.id, second.item.id);
+    expect(cancelled.document.items?.map(({ id }) => id)).toEqual([first.item.id]);
   });
 
   test('inspectSvgContent parses negative viewBox, layers, capabilities and QA pass', () => {
@@ -1239,7 +1445,7 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       const target = { ...opts, canvas_id: id, node_id: nodeId };
       expect(
         await cliCall('update', { ...target, file, expected_revision: String(doc.revision) })
-      ).toMatchObject({ code: 'REVISION_CONFLICT' });
+      ).toMatchObject({ ok: true, mergedFromRevision: doc.revision });
       fs.appendFileSync(file, '\n');
       const denied = await cliCall('update', { ...target, file });
       expect(denied).toMatchObject({
@@ -1582,6 +1788,185 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
           ]),
         },
       });
+      const reviewId = 'timeline_http';
+      const stamp = {
+        id: reviewId,
+        type: 'stamp',
+        stampId: 'revise',
+        label: '返修',
+        x: 0,
+        y: 0,
+        width: 80,
+        height: 30,
+        review: {
+          targetNodeId: node.id,
+          mode: 'in-place',
+          status: 'open',
+          round: 1,
+          timelineTarget: {
+            trackIds: ['', 1, 'bad id', ...Array.from({ length: 38 }, (_, i) => 'track_' + i)],
+            atMs: -10,
+            rangeMs: [200, -4],
+            segmentId: 'S'.repeat(90),
+            intent: ' \u0000' + '调'.repeat(250),
+          },
+        },
+      };
+      const opened = await call('', 'PUT', {
+        revision: patched.canvas.revision,
+        nodes: [{ ...patched.node, locked: false }],
+        items: [
+          ...patched.canvas.items,
+          stamp,
+          {
+            ...stamp,
+            id: 'empty_timeline',
+            review: { ...stamp.review, timelineTarget: { trackIds: [' ', null] } },
+          },
+        ],
+        edges: patched.canvas.edges,
+      });
+      expect(opened.status).toBe(200);
+      const before = await store.inspectNodeSnapshot(canvas.id, node.id);
+      const reviewStamp = before.document.items?.find((item) => item.id === reviewId);
+      expect(reviewStamp?.type === 'stamp' && reviewStamp.review?.timelineTarget).toEqual({
+        trackIds: Array.from({ length: 32 }, (_, i) => 'track_' + i),
+        segmentId: 'S'.repeat(64),
+        intent: '调'.repeat(240),
+      });
+      expect(
+        before.document.items?.find((item) => item.id === 'empty_timeline')
+      ).not.toHaveProperty('review.timelineTarget');
+      const spec = {
+        schema: 1,
+        controls: [],
+        timeline: {
+          durationMs: 100,
+          tracks: [
+            {
+              id: 'track_0',
+              kind: 'appearance',
+              property: 'opacity',
+              targetId: 'shorts',
+              keys: [
+                { atMs: 0, value: 1 },
+                { atMs: 100, value: 0.8 },
+              ],
+            },
+          ],
+        },
+      };
+      const withoutRevision = await call(board, 'PUT', { spec, reviewId });
+      expect(withoutRevision.status).toBe(400);
+      expect(await withoutRevision.json()).toMatchObject({ code: 'EXPECTED_REVISION_REQUIRED' });
+      const update = {
+        expectedRevision: before.document.revision,
+        spec,
+        reviewId,
+        summary: '微调轨道',
+      };
+      const sideUpdate = await call(board, 'PUT', {
+        ...update,
+        freezeBase: false,
+        coverTimeMs: 20,
+      });
+      expect(sideUpdate.status).toBe(400);
+      expect(await sideUpdate.json()).toMatchObject({ code: 'TIMELINE_REVIEW_SPEC_ONLY' });
+      const reply = await call(board, 'PUT', update);
+      expect(reply.status).toBe(200);
+      const after = await reply.json();
+      expect(after.canvas.items).toContainEqual(
+        expect.objectContaining({
+          id: reviewId,
+          review: expect.objectContaining({
+            status: 'revised',
+            resolutionSummary: '微调轨道',
+            revisedAtRevision: before.document.revision + 1,
+          }),
+        })
+      );
+      expect(
+        (await store.inspectNodeSnapshot(canvas.id, node.id)).content.equals(before.content)
+      ).toBe(true);
+      const provider = jest.spyOn(visionSettings, 'generationProvider').mockReturnValue({
+        source: 'custom',
+        profile: {
+          id: 'fixture',
+          name: 'Fixture',
+          model: 'fixture-image',
+          baseUrl: 'https://example.invalid/v1',
+          apiKey: 'fixture-secret',
+        },
+      });
+      const paid = jest.spyOn(customImage, 'generateCustomImage');
+      try {
+        const providers = await call('/image-providers', 'GET');
+        expect(providers.status).toBe(200);
+        const channels = await providers.json();
+        expect(channels).toMatchObject({
+          maker: { available: false },
+          custom: { available: true, models: [{ id: 'fixture-image' }] },
+          mcp: { available: true },
+        });
+        expect(JSON.stringify(channels)).not.toContain('fixture-secret');
+        const unconfirmed = await call('/images/generate', 'POST', {
+          provider: 'custom',
+          prompt: 'Fixture art',
+          confirmed: 'true',
+        });
+        expect(unconfirmed.status).toBe(400);
+        expect(await unconfirmed.json()).toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+        expect(paid).not.toHaveBeenCalled();
+
+        const bytes = PNG.sync.write(new PNG({ width: 2, height: 3 }));
+        paid.mockImplementationOnce(async () => {
+          expect((await store.get(canvas.id)).items).toContainEqual(
+            expect.objectContaining({ type: 'image', status: 'generating', imagePath: '' })
+          );
+          return { bytes };
+        });
+        const generated = await call('/images/generate', 'POST', {
+          provider: 'custom',
+          prompt: 'Fixture art',
+          confirmed: true,
+        });
+        expect(generated.status).toBe(200);
+        const completedJob = await generated.json();
+        expect(completedJob).toMatchObject({
+          remoteStatus: 'succeeded',
+          item: { status: 'ready', naturalWidth: 2, naturalHeight: 3 },
+        });
+        paid.mockRejectedValueOnce(new Error('simulated timeout'));
+        const interrupted = await call('/images/generate', 'POST', {
+          provider: 'custom',
+          prompt: 'Fixture art',
+          confirmed: true,
+        });
+        expect(interrupted.status).toBe(200);
+        expect(await interrupted.json()).toMatchObject({
+          remoteStatus: 'unknown',
+          item: { status: 'failed', imagePath: '', generation: { executionState: 'unknown' } },
+        });
+        expect(paid).toHaveBeenCalledTimes(2);
+
+        const slot = await call('/images/reserve', 'POST', {
+          provider: 'mcp',
+          name: 'External job',
+        });
+        expect(slot.status).toBe(201);
+        const { item: external } = await slot.json();
+        const payload = await call('/images/' + external.id + '/complete', 'POST', {
+          attemptId: external.generation.attemptId,
+          dataBase64: bytes.toString('base64'),
+          mimeType: 'image/png',
+        });
+        expect(payload.status).toBe(200);
+        expect(await payload.json()).toMatchObject({ item: { id: external.id, status: 'ready' } });
+      } finally {
+        paid.mockRestore();
+        provider.mockRestore();
+      }
+      expect((await call(board, 'PUT', { locked: true })).status).toBe(200);
       expect((await call(board, 'DELETE')).status).toBe(409);
       const deleted = await (await call(board + '?force=true', 'DELETE')).json();
       expect(deleted).toMatchObject({ canvas: { edges: [], nodes: [] } });
@@ -2042,6 +2427,32 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
       expect(studioDoc?.content).toContain(binding);
     }
     expect(getCanvasGuideDocById('canvas-handbook')?.content).toContain('先做原生验收');
+    const foundationDoc = getCanvasGuideDocById('svg-asset-foundation');
+    for (const token of [
+      '通用高质量制作提示词骨架',
+      '同画风 Few-shot',
+      'timeline.tracks',
+      '--profile animated',
+      'warnCount === 0',
+      'DEAD_ANIMATION_ZERO_MOTION',
+      'TRACK_PROPERTY_CONFLICT',
+      'svg snapshot-diff',
+    ]) {
+      expect(foundationDoc?.content).toContain(token);
+    }
+    const propWeaponDoc = getCanvasGuideDocById('svg-prop-weapon-studio');
+    for (const token of [
+      '同画风 Few-shot',
+      'timeline.tracks',
+      '--profile animated',
+      'warnCount === 0',
+      'DEAD_ANIMATION_ZERO_MOTION',
+      'TRACK_PROPERTY_CONFLICT',
+      'svg snapshot-diff',
+      'svg link',
+    ]) {
+      expect(propWeaponDoc?.content).toContain(token);
+    }
     expect(getAiPluginStarterPrompt({ kind: 'character' })).toContain(
       '同一 SVG 画板的 SvgAssetSpec'
     );

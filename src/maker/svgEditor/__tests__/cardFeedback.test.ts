@@ -9,7 +9,7 @@ import {
 } from '../client/artboardFeedback.js';
 
 test('retains generation feedback until the replacement SVG is ready', () => {
-  expect(resolveArtboardFeedback({ generationPending: true, hasPreview: false })).toEqual({
+  expect(resolveArtboardFeedback({ generationPending: true })).toEqual({
     label: '生成中',
     tone: 'active',
   });
@@ -17,32 +17,28 @@ test('retains generation feedback until the replacement SVG is ready', () => {
     resolveArtboardFeedback({
       awaitingGeneratedPreview: true,
       preview: 'loading',
-      hasPreview: false,
     })
   ).toEqual({ label: '正在呈现', tone: 'active' });
-  expect(resolveArtboardFeedback({ hasPreview: true })).toBeUndefined();
+  expect(resolveArtboardFeedback({})).toBeUndefined();
 });
 
 test('ordinary SVG loading uses the shared active feedback', () => {
-  expect(resolveArtboardFeedback({ preview: 'loading', hasPreview: false })).toEqual({
+  expect(resolveArtboardFeedback({ preview: 'loading' })).toEqual({
     label: '加载 SVG',
     tone: 'active',
   });
 });
 
-test('repair summary stays visible on the old preview and new content waits to present', () => {
+test('repair keeps a short status and new content waits to present', () => {
   expect(
     resolveArtboardFeedback({
       workStatus: 'repairing',
-      repairSummary: '更新发丝动效',
-      hasPreview: true,
     })
-  ).toEqual({ label: '返修中 · 更新发丝动效', tone: 'active' });
+  ).toEqual({ label: '返修中', tone: 'active' });
   expect(
     resolveArtboardFeedback({
       awaitingActivityPreview: true,
       preview: 'loading',
-      hasPreview: true,
     })
   ).toEqual({ label: '正在呈现', tone: 'active' });
 });
@@ -65,7 +61,7 @@ test('remote results distinguish content, layout and terminal actions', () => {
     workStatus: 'review',
     lastActivity: {
       kind: 'patch_layer',
-      label: '已更新图层',
+      label: '已更新图层 · 更新发丝动效',
       status: 'done',
       at: '2026-01-01',
       revision: 2,
@@ -73,7 +69,7 @@ test('remote results distinguish content, layout and terminal actions', () => {
   };
   captureRemoteArtboardFeedback(doc(prior), doc(complete));
   expect(getArtboardNotice('collaboration', 'node')).toMatchObject({
-    feedback: { label: '已更新图层' },
+    feedback: { label: '已更新图层', detail: '更新发丝动效' },
     highlight: 'done',
     waitsForPreview: true,
   });
@@ -99,16 +95,26 @@ test('remote results distinguish content, layout and terminal actions', () => {
   clearArtboardNotices('collaboration');
 });
 
-test('repairs and review keep the previous picture free of centered waiting artwork', () => {
+test('repair feedback takes priority during preview loading', () => {
   expect(
-    resolveArtboardFeedback({ workStatus: 'repairing', preview: 'loading', hasPreview: true })
+    resolveArtboardFeedback({ workStatus: 'repairing', preview: 'loading' })
   ).toEqual({ label: '返修中', tone: 'active' });
   expect(
-    resolveArtboardFeedback({ workStatus: 'review', preview: 'loading', hasPreview: true })
+    resolveArtboardFeedback({ workStatus: 'review', preview: 'loading' })
   ).toEqual({ label: '正在呈现', tone: 'active' });
-  expect(resolveArtboardFeedback({ workStatus: 'review', hasPreview: true })).toEqual({
+  expect(resolveArtboardFeedback({ workStatus: 'review' })).toEqual({
     label: '待验收',
   });
+  expect(
+    resolveArtboardFeedback({ workStatus: 'review', reviewApproved: true })
+  ).toBeUndefined();
+  expect(
+    resolveArtboardFeedback({
+      workStatus: 'review',
+      reviewApproved: true,
+      preview: 'loading',
+    })
+  ).toEqual({ label: '加载 SVG', tone: 'active' });
 });
 
 test('load failure ends motion and cancellation leaves a regular blank SVG', () => {
@@ -116,14 +122,13 @@ test('load failure ends motion and cancellation leaves a regular blank SVG', () 
     resolveArtboardFeedback({
       workStatus: 'review',
       preview: 'failed',
-      hasPreview: true,
     })
   ).toEqual({ label: 'SVG 加载失败', tone: 'error' });
-  expect(resolveArtboardFeedback({ workStatus: 'failed', hasPreview: true })).toEqual({
+  expect(resolveArtboardFeedback({ workStatus: 'failed' })).toEqual({
     label: '制作未完成',
     tone: 'error',
   });
-  expect(resolveArtboardFeedback({ hasPreview: false })).toBeUndefined();
+  expect(resolveArtboardFeedback({})).toBeUndefined();
 });
 
 test('the waiting mark shares the four rays and two stars with the console mark', () => {

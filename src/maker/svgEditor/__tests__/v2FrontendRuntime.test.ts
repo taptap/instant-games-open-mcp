@@ -1,15 +1,37 @@
 import { evaluateAutoPulseNormalized, resolveSliderNormalizedValue } from '../controlEval.js';
-import { validateSvgAssetSpec } from '../controls.js';
-import { buildKeyframeRepairPrompt, buildReviewPrompt } from '../client/qaPromptBuilder.js';
+import { resolveActiveAnimationTimeline, validateSvgAssetSpec } from '../controls.js';
 import {
+  buildBatchReviewPrompt,
+  buildKeyframeRepairPrompt,
+  buildReviewPrompt,
+} from '../client/qaPromptBuilder.js';
+import {
+  applySeamlessLoopToTracks,
   chooseRulerStepMs,
+  chooseRulerTicks,
   EASE_OPTIONS,
+  TRACK_PROP_META,
   easeToSelectValue,
   formatEaseShort,
+  normalizePoseValue,
+  reverseSelectedKeys,
+  sampleValueForTrackAt,
   selectValueToTrackEase,
+  shiftSelectedKeys,
+  stretchSelectedKeys,
+  tryReverseSelectedKeys,
+  tryShiftSelectedKeys,
+  tryStretchSelectedKeys,
 } from '../client/timelineDockUtils.js';
 import { NativeTimelinePlayer } from '../client/timelinePlayer.js';
 import { createTrackRuntimeAdapter } from '../client/trackRuntime.js';
+import {
+  buildBezierCurveBetweenPoints,
+  computeFrameSideAnchor,
+  oppositeEdgeSide,
+  pickNearestEdgeSide,
+} from '../client/wireGeometry.js';
+import { getSvgEditorPageHtml } from '../page.js';
 import type { SvgArtboardNode } from '../model.js';
 import type { SvgTimelineTrack } from '../tracksContract.js';
 
@@ -775,4 +797,344 @@ describe('SVG V2 frontend NativeTimelinePlayer runtime', () => {
     expect(reviewPrompt).toContain('不要调用整板 `repair: "begin"`');
     expect(reviewPrompt).not.toContain('2. **先在原板启动返修**');
   });
+
+  test('batch shift, proportional time stretch, reverse, seamless loop, and interpolated sampling work accurately (Pro Workbench)', () => {
+    const tracks: SvgTimelineTrack[] = [
+      {
+        id: 'arm-pose',
+        kind: 'transform',
+        targetId: 'arm',
+        property: 'pose',
+        keys: [
+          { atMs: 0, value: { translate: [0, 0], rotateDeg: 0 } },
+          { atMs: 200, value: { translate: [-10, 4], rotateDeg: -20 } },
+          { atMs: 400, value: { translate: [-20, 8], rotateDeg: -40 } },
+        ],
+      },
+      {
+        id: 'alpha',
+        kind: 'appearance',
+        targetId: 'arm',
+        property: 'opacity',
+        keys: [
+          { atMs: 0, value: 0.2 },
+          { atMs: 400, value: 1 },
+        ],
+      },
+    ];
+
+    // Interpolated mid-frame sampling for +Key / Auto-Key
+    const midPose = sampleValueForTrackAt(tracks[0], 100) as {
+      translate?: [number, number];
+      rotateDeg?: number;
+    };
+    expect(midPose.translate?.[0]).toBeCloseTo(-5, 1);
+    expect(midPose.rotateDeg).toBeCloseTo(-10, 1);
+    expect(normalizePoseValue({ translate: [0, 0], rotateDeg: 0, scale: [1, 1] })).toEqual({});
+
+    // Batch shift moves selected keys across tracks cleanly
+    const shifted = shiftSelectedKeys(
+      tracks,
+      [
+        { trackId: 'arm-pose', keyIndex: 1 },
+        { trackId: 'arm-pose', keyIndex: 2 },
+      ],
+      100,
+      900
+    );
+    expect(shifted.length).toBe(2);
+    expect(tracks[0].keys.map((k) => k.atMs)).toEqual([0, 300, 500]);
+
+    // Proportional Time Stretch compresses [300, 500] to 50% anchored at 300 => [300, 400]
+    const stretched = stretchSelectedKeys(tracks, shifted, 300, 0.5, 900);
+    expect(tracks[0].keys.map((k) => k.atMs)).toEqual([0, 300, 400]);
+
+    // Reverse mirrors selected timestamps in-place
+    reverseSelectedKeys(tracks, stretched);
+    expect(tracks[0].keys[1].atMs).toBe(300);
+    expect((tracks[0].keys[1].value as { rotateDeg?: number }).rotateDeg).toBe(-40);
+    expect((tracks[0].keys[2].value as { rotateDeg?: number }).rotateDeg).toBe(-20);
+
+    // Seamless loop syncs start value (t=0) to end (t=900)
+    const touched = applySeamlessLoopToTracks(tracks, 0, 900);
+    expect(touched).toBe(2);
+    expect(tracks[1].keys[tracks[1].keys.length - 1]).toEqual({ atMs: 900, value: 0.2 });
+
+    // Ruler major + minor ticks stay well-formed
+    const { majorTicks, minorTicks } = chooseRulerTicks(900, 800);
+    expect(majorTicks[0]).toBe(0);
+    expect(majorTicks.length).toBeLessThanOrEqual(20);
+    expect(minorTicks.length).toBeGreaterThan(majorTicks.length);
+  });
+
+  test('NativeTimelinePlayer supports temporary workRange loop and previewFps throttle', () => {
+    const svg = makeFakeSvg();
+    const player = new NativeTimelinePlayer(svg, {
+      fps: 60,
+      durationMs: 1000,
+      segments: [{ id: 'idle', label: '待机', startMs: 0, endMs: 1000, loop: false }],
+      defaultSegmentId: 'idle',
+    });
+
+    player.setWorkRange({ startMs: 200, endMs: 450 });
+    expect(player.start).toBe(200);
+    expect(player.end).toBe(450);
+    expect(player.loop).toBe(true);
+
+    player.setPreviewFps(15);
+    expect(player.previewFps).toBe(15);
+
+    player.setWorkRange(null);
+    expect(player.start).toBe(0);
+    expect(player.end).toBe(1000);
+    expect(player.loop).toBe(false);
+
+    // replay(segmentId) clears temporary workRange and full-range seek stays unclamped by workRange
+    player.setActivity(true, false);
+    player.setWorkRange({ startMs: 200, endMs: 450 });
+    player.seek(800);
+    expect(player.displayTime).toBe(800);
+    expect(player.replay('idle')).toBe(true);
+    expect(player.workRange).toBeNull();
+    expect(player.start).toBe(0);
+    expect(player.end).toBe(1000);
+    player.dispose();
+  });
+
+  test('review fixes: preserves mirror scale, rejects key collisions, mirrors bezier on reverse, anchors both loop ends, and emits timelineTarget spec-only prompts', () => {
+    // 1. Negative mirror scale [-1, 1] is preserved cleanly
+    expect(normalizePoseValue({ translate: [12, 0], scale: [-1, 1] })).toEqual({
+      translate: [12, 0],
+      scale: [-1, 1],
+    });
+
+    // 2. Shift/stretch/reverse reject collisions without swallowing keys or mutating untouched fractional keys
+    const tracks: SvgTimelineTrack[] = [
+      {
+        id: 't1',
+        kind: 'appearance',
+        targetId: 'part',
+        property: 'opacity',
+        keys: [
+          { atMs: 12.5, value: 0.1 },
+          { atMs: 100, value: 0.4, ease: { cubicBezier: [0.2, 0.8, 0.4, 1] } },
+          { atMs: 200, value: 0.9 },
+          { atMs: 250, value: 1 },
+        ],
+      },
+    ];
+    const shiftCollision = tryShiftSelectedKeys(tracks, [{ trackId: 't1', keyIndex: 2 }], 50, 500);
+    expect(shiftCollision.ok).toBe(false);
+    expect(tracks[0].keys.map((k) => k.atMs)).toEqual([12.5, 100, 200, 250]);
+
+    const stretchCollision = tryStretchSelectedKeys(
+      tracks,
+      [
+        { trackId: 't1', keyIndex: 1 },
+        { trackId: 't1', keyIndex: 2 },
+      ],
+      100,
+      1.5,
+      500
+    );
+    expect(stretchCollision.ok).toBe(false);
+    expect(tracks[0].keys.length).toBe(4);
+
+    // Reverse mirrors outgoing cubicBezier [x1, y1, x2, y2] -> [1-x2, 1-y2, 1-x1, 1-y1]
+    const revOk = tryReverseSelectedKeys(tracks, [
+      { trackId: 't1', keyIndex: 1 },
+      { trackId: 't1', keyIndex: 2 },
+    ]);
+    expect(revOk.ok).toBe(true);
+    expect(tracks[0].keys[0].atMs).toBe(12.5);
+    expect((tracks[0].keys[1] as { ease?: { cubicBezier?: number[] } }).ease).toEqual({
+      cubicBezier: [0.6, 0, 0.8, 0.2],
+    });
+
+    // 3. Mid-range seamless loop anchors BOTH rangeStartMs and rangeEndMs with pre-mutation start value
+    const loopTracks: SvgTimelineTrack[] = [
+      {
+        id: 'op',
+        kind: 'appearance',
+        targetId: 'part',
+        property: 'opacity',
+        keys: [
+          { atMs: 0, value: 0 },
+          { atMs: 100, value: 1 },
+        ],
+      },
+    ];
+    applySeamlessLoopToTracks(loopTracks, 25, 75);
+    const kStart = loopTracks[0].keys.find((k) => k.atMs === 25);
+    const kEnd = loopTracks[0].keys.find((k) => k.atMs === 75);
+    expect(kStart?.value).toBeCloseTo(0.25, 3);
+    expect(kEnd?.value).toBeCloseTo(0.25, 3);
+
+    // 4. qaPromptBuilder routes timelineTarget reviews to spec-only push (no repair:begin / svg)
+    const node: SvgArtboardNode = {
+      id: 'node-tt',
+      type: 'svg',
+      title: 'Weapon Board',
+      svgPath: 'w.svg',
+      x: 0,
+      y: 0,
+      width: 320,
+      height: 200,
+      viewBox: { minX: 0, minY: 0, width: 320, height: 200 },
+      byteSize: 500,
+      contentHash: 'hash-tt',
+      baseFrozenHash: 'hash-tt',
+    };
+    const stamp = {
+      id: 'st-tt',
+      type: 'stamp' as const,
+      label: '动效待修',
+      stampId: 'revise',
+      x: 10,
+      y: 10,
+      width: 24,
+      height: 24,
+    };
+    const review = {
+      targetNodeId: node.id,
+      status: 'open' as const,
+      mode: 'in-place' as const,
+      round: 1,
+      comment: '补一点回弹过冲',
+      timelineTarget: { trackIds: ['arm-pose'], rangeMs: [150, 450] as [number, number] },
+    };
+    const singlePrompt = buildReviewPrompt({
+      canvasId: 'c1',
+      canvasRevision: 7,
+      node,
+      stamp,
+      review,
+    });
+    expect(singlePrompt).toContain('Spec-only');
+    expect(singlePrompt).toContain('expected_revision: 7');
+    expect(singlePrompt).toContain('review_id: "st-tt"');
+    expect(singlePrompt).not.toContain('repair: "begin", base_content_hash');
+
+    const batchPrompt = buildBatchReviewPrompt({
+      canvasId: 'c1',
+      canvasRevision: 7,
+      entries: [{ node, stamp, review }],
+    });
+    expect(batchPrompt).toContain('Spec-only');
+    expect(batchPrompt).toContain('expected_revision: 7');
+    expect(batchPrompt).toContain('`arm-pose`');
+  });
+
+  test('4-side edge geometry selects nearest port side and routes vertical/horizontal Bezier paths cleanly', () => {
+    expect(oppositeEdgeSide('left')).toBe('right');
+    expect(oppositeEdgeSide('right')).toBe('left');
+    expect(oppositeEdgeSide('top')).toBe('bottom');
+    expect(oppositeEdgeSide('bottom')).toBe('top');
+
+    const box = { x: 100, y: 100, width: 200, height: 100 };
+    expect(pickNearestEdgeSide(box, { x: 200, y: 80 })).toBe('top');
+    expect(pickNearestEdgeSide(box, { x: 200, y: 220 })).toBe('bottom');
+    expect(pickNearestEdgeSide(box, { x: 70, y: 150 })).toBe('left');
+    expect(pickNearestEdgeSide(box, { x: 330, y: 150 })).toBe('right');
+
+    const upper = { x: 100, y: 0, width: 200, height: 120 };
+    const lower = { x: 100, y: 260, width: 200, height: 120 };
+    const p0 = computeFrameSideAnchor(upper, 'bottom');
+    const p1 = computeFrameSideAnchor(lower, 'top');
+    const geom = buildBezierCurveBetweenPoints(p0, 'bottom', p1, 'top');
+    expect(geom.fromSide).toBe('bottom');
+    expect(geom.toSide).toBe('top');
+    expect(geom.p0).toEqual({ x: 200, y: 120 });
+    expect(geom.p1).toEqual({ x: 200, y: 260 });
+    expect(geom.d).toContain('M 200 120 C ');
+  });
+
+  test('SVG editor page injects shared design system tokens, backpack trigger, animations tab, and stage isolation CSS', () => {
+    const html = getSvgEditorPageHtml();
+    expect(html).toContain('--mk-page');
+    expect(html).toContain('id="studio-backpack-btn"');
+    expect(html).toContain('data-tab="animations"');
+    expect(html).toContain('.canvas[data-stage-active] :is(');
+    expect(html).toContain('.studio-header-bar');
+    expect(html).toContain('.backpack-modal');
+    expect(html).toContain('.group-envelope');
+  });
+
+  test('timeline.animations validates independent clips and resolves active animation cleanly', () => {
+    const spec = validateSvgAssetSpec({
+      schema: 1,
+      controls: [],
+      timeline: {
+        fps: 60,
+        defaultAnimationId: 'walk',
+        animations: [
+          {
+            id: 'idle',
+            label: '待机',
+            durationMs: 1600,
+            loop: 'loop',
+            tracks: [
+              {
+                id: 'idle_body',
+                kind: 'transform',
+                targetId: 'body',
+                property: 'pose',
+                keys: [
+                  { atMs: 0, value: { translate: [0, 0] } },
+                  { atMs: 800, value: { translate: [0, -3] } },
+                  { atMs: 1600, value: { translate: [0, 0] } },
+                ],
+              },
+            ],
+          },
+          {
+            id: 'walk',
+            label: '走路',
+            durationMs: 900,
+            loop: 'once',
+            tracks: [
+              {
+                id: 'walk_leg',
+                kind: 'transform',
+                targetId: 'leg_l',
+                property: 'pose',
+                keys: [
+                  { atMs: 0, value: { rotateDeg: -15 } },
+                  { atMs: 900, value: { rotateDeg: 15 } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const def = resolveActiveAnimationTimeline(spec);
+    expect(def.isMultiClip).toBe(true);
+    expect(def.activeAnimationId).toBe('walk');
+    expect(def.loopMode).toBe('once');
+    expect(def.tracks.map((t) => t.id)).toEqual(['walk_leg']);
+
+    const picked = resolveActiveAnimationTimeline(spec, 'idle');
+    expect(picked.activeAnimationId).toBe('idle');
+    expect(picked.loopMode).toBe('loop');
+    expect(picked.durationMs).toBe(1600);
+    expect(picked.tracks.map((t) => t.id)).toEqual(['idle_body']);
+
+    expect(() =>
+      validateSvgAssetSpec({
+        schema: 1,
+        controls: [],
+        timeline: {
+          defaultAnimationId: 'missing',
+          animations: [{ id: 'idle', label: '待机', durationMs: 1000 }],
+        },
+      })
+    ).toThrow(/defaultAnimationId/);
+  });
+});
+
+test('timeline property and shared easing labels use general motion terms', () => {
+  expect(TRACK_PROP_META.affineClip.label).toBe('仿射裁切');
+  expect(EASE_OPTIONS.map(({ label }) => label)).toEqual(expect.arrayContaining(['急停 Snap', '预备回弹 Back']));
 });

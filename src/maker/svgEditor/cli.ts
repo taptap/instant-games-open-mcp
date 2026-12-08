@@ -12,6 +12,7 @@ import {
   buildArtboardWorkflowHint,
   svgCompletionGuidance,
   svgQualityChecklist,
+  SVG_BOARD_CONTRACT_PRESETS, SVG_BOARD_CONTRACT_GUIDANCE, SVG_BOARD_SOURCE_RULES,
 } from './workflowGuidance.js';
 import {
   SvgStoreError,
@@ -38,12 +39,14 @@ import {
   isCanvasGuideCategory,
 } from './pluginSdkDocs.js';
 import {
+  MAKER_SVG_HOST_CAPABILITIES,
   MAKER_SVG_PLUGIN_PROTOCOL,
   MAX_SVG_CANVAS_PLUGIN_BYTES,
   validatePluginRelPath,
 } from './pluginProtocol.js';
 import { renderSvgSnapshot, verifySvgMotion, type SvgRenderOptions } from './render.js';
 import { normalizeSandboxSpec } from './sandbox.js';
+import { scaffoldSvgPlugin } from './pluginScaffold.js';
 import {
   inspectSvgContent,
   MAX_SVG_BYTES,
@@ -118,10 +121,14 @@ const commands = {
   stage:
     canvas + ' [--stage-id ID] [--config JSON_PATH | --export JSON_PATH]' + placement + revision,
   'plugin list': canvas,
+  'plugin init': '--dir PATH [--plugin-id ID] [--name NAME] [--force]',
   'plugin push':
     canvas +
     ' --dir FOLDER [--plugin-id ID] [--name TEXT] [--entry index.html] [--bind-stage [--stage-id ID] [--stage-title TEXT]]' +
     revision,
+  'plugin watch':
+    canvas +
+    ' --dir FOLDER [--plugin-id ID] [--name TEXT] [--entry index.html] [--bind-stage [--stage-id ID] [--stage-title TEXT]]',
   'plugin remove': canvas + ' --plugin-id ID' + revision,
   'image list': canvas,
   'image add': canvas + ' --file IMAGE_PATH [--name TEXT] [--x N --y N]' + revision,
@@ -136,6 +143,9 @@ const commands = {
   'export-urhox-sprite':
     '--target-dir PATH --canvas-id ID --node-id ID --to assets/sprites/name [--segment-ids ID,ID] [--fps N] [--width N] [--height N] [--padding N] [--pivot X,Y] [--write-meta=false] [--overwrite]' +
     revision,
+  'snapshot-diff':
+    node +
+    ' [--compare-node-id ID] [--times-ms JSON_OR_MS,MS] [--crop JSON] [--width N] [--output-path PNG_PATH] [--push-as-image-card=true]',
   render:
     '(--file PATH' +
     specFlag +
@@ -184,6 +194,7 @@ const templates = {
 };
 
 const capabilities = {
+  boardContracts: { presets: SVG_BOARD_CONTRACT_PRESETS, guidance: SVG_BOARD_CONTRACT_GUIDANCE, sourceRules: SVG_BOARD_SOURCE_RULES },
   svgBakeProfiles: ['web-css', 'urhox-svg'],
   urhoxSpriteExport: true,
   [TIMELINE_TRACKS_CAPABILITY]: true,
@@ -312,21 +323,57 @@ const capabilities = {
     ],
   },
   attributes: {
+    'data-anchor-<name>': '图层局部 x,y 坐标，name 为小写 ASCII 字母开头，后续允许字母、数字和连字符。',
     'data-pivot': 'x,y，单位为 SVG 用户坐标；提供稳定 id 以生成旋转滑块。',
     'data-seal': 'leftY,rightY，用于 path[data-seal] 的仿射裁剪封线。',
   },
   iframe: {
     protocol: MAKER_SVG_PLUGIN_PROTOCOL,
+    hostCapabilities: MAKER_SVG_HOST_CAPABILITIES,
+    artboardFields: ['assetKind', 'tags', 'mutationRevision', 'contentHash', 'hasTimeline', 'animationIds', 'reviewState'],
+    svgResponseFields: ['svg', 'spec', 'mutationRevision', 'contentHash', 'reviewState'],
     envelope: ['protocol', 'type', 'stageId'],
-    hostToPlugin: ['maker:init', 'maker:canvas-updated', 'maker:lifecycle', 'maker:svg-response'],
+    hostToPlugin: [
+      'maker:init',
+      'maker:canvas-updated',
+      'maker:lifecycle',
+      'maker:svg-response',
+      'maker:prepare-reload',
+      'maker:node-updated',
+      'maker:theme-changed',
+      'maker:writeback-result',
+    ],
     pluginToHost: [
       'maker:ready',
       'maker:save-spec',
       'maker:request-svg',
+      'maker:state-snapshot',
+      'maker:pin-feedback',
+      'maker:knobs-commit',
+      'maker:commit-board-anchors',
+      'maker:patch-board-meta',
       'maker:open-modal',
       'maker:toast',
     ],
     saveSpecPatch: ['pluginState'],
+    runtime: {
+      url: '/api/maker/svg/runtime/svg-board-runtime.js',
+      globalName: 'MakerSvgBoardRuntime',
+      requestFormat: 'runtime',
+      visibleContainerRequired: true,
+      methods: ['mountBoard', 'play', 'pause', 'seek', 'advance', 'selectAnimation', 'selectSegment', 'setControls', 'dispose'],
+      lifecycleNote: 'maker:lifecycle.active reflects foreground visibility; spec.autoPlay only sets initial play state.',
+    },
+    nodeUpdated: { fields: ['nodeId', 'mutationRevision', 'contentHash', 'changed', 'artboard'], changed: ['svg', 'spec', 'review', 'meta'] },
+    reviewState: ['latestStatus', 'openCount', 'revisedCount', 'approvedCount', 'latestStamp'],
+    writeback: {
+      anchors: ['requestId', 'nodeId', 'expectedMutationRevision', 'expectedContentHash?', 'anchors', 'note?'],
+      meta: ['requestId', 'nodeId', 'expectedMutationRevision', 'expectedContentHash?', 'patch', 'note?'],
+      metaPatch: ['tags', 'assetKind', 'controlDefaults'],
+      result: ['requestId', 'nodeId', 'ok', 'cancelled', 'mutationRevision', 'error'],
+      baselineRule: 'expectedMutationRevision (and optional expectedContentHash) must come from a successful maker:svg-response read in the active modal; re-read on conflict.',
+    },
+    bindingRule: ['mode', 'assetKinds', 'tags', 'includeNodeIds', 'excludeNodeIds'],
   },
   qaRules: {
     MISSING_VIEWBOX: 'warn',
@@ -343,6 +390,11 @@ const capabilities = {
     EMBEDDED_RASTER: 'error',
     MAIN_THREAD_CSS_ANIMATION: 'warn',
     HEAVY_SVG_EFFECT: 'warn',
+    SVG_HEAVY_BYTES: 'warn',
+    SVG_HEAVY_DOM: 'warn',
+    SVG_DUPLICATED_FRAME_ANTIPATTERN: 'warn',
+    SVG_EXCESSIVE_KEYFRAMES: 'warn',
+    TIMELINE_DEGENERATE_BEZIER: 'warn',
     SUSPECTED_AUTO_TRACE: 'warn',
     UNREACHABLE_HIDDEN_LAYER: 'warn',
     ANIMATED_SVG_NO_TIMELINE: 'warn',
@@ -521,7 +573,13 @@ function penSummary(item: SvgPenItem) {
 function linkedAnnotations(doc: SvgCanvasDocument): SvgLinkedAnnotation[] {
   const linked: SvgLinkedAnnotation[] = [];
   for (const item of doc.items ?? []) {
-    if (item.type === 'frame' || item.type === 'image' || item.type === 'sandbox') continue;
+    if (
+      item.type === 'frame' ||
+      item.type === 'image' ||
+      item.type === 'video' ||
+      item.type === 'sandbox'
+    )
+      continue;
     const box =
       item.type === 'arrow'
         ? { x: item.x + item.to[0], y: item.y + item.to[1], width: 0, height: 0 }
@@ -568,7 +626,10 @@ function serializeItem(store: SvgCanvasFiles, canvasId: string, item: SvgCanvasI
   return { ...fields, ...penSummary(item) };
 }
 
-function readPluginFolder(dir: string): Record<string, string> {
+function readPluginFolder(
+  dir: string,
+  onDirectory?: (directory: string) => void
+): Record<string, string> {
   const root = path.resolve(dir);
   if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
     throw new SvgStoreError('本地插件目录不存在。', 404, 'NOT_FOUND');
@@ -578,6 +639,7 @@ function readPluginFolder(dir: string): Record<string, string> {
   let count = 0;
   const visit = (directory: string, prefix: string, depth: number) => {
     if (depth > 16) return;
+    onDirectory?.(directory);
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
       const file = path.join(directory, entry.name);
@@ -593,6 +655,146 @@ function readPluginFolder(dir: string): Record<string, string> {
   };
   visit(root, '', 0);
   return files;
+}
+
+async function watchPluginFolder(
+  directory: string,
+  push: (files: Record<string, string>) => Promise<object>,
+  print: (value: unknown) => void
+) {
+  const watchers = new Map<string, { watcher: fs.FSWatcher; dev: number; ino: number }>();
+  if (!fs.statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new SvgStoreError('本地插件目录不存在。', 404, 'NOT_FOUND');
+  }
+  directory = fs.realpathSync.native(directory);
+  const parent = path.dirname(directory);
+  const basename = path.basename(directory);
+  // Windows directory handles prevent renaming descendants when each one is watched directly.
+  const recursiveParent = process.platform === 'win32' && parent !== directory;
+  let timer: NodeJS.Timeout | undefined;
+  let pending: Promise<void> | undefined;
+  let fingerprint: string | undefined;
+  let stopped = false;
+  let changed = false;
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const reportError = (error: unknown) =>
+    print({
+      event: 'error',
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+      ...(error instanceof SvgStoreError ? { code: error.code } : {}),
+    });
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    parentWatcher?.close();
+    for (const { watcher } of watchers.values()) watcher.close();
+    finish();
+  };
+  const schedule = () => {
+    if (stopped) return;
+    changed = true;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      run();
+    }, 80);
+  };
+  const ignoredName = (name: string) =>
+    name.startsWith('.') ||
+    name === 'node_modules' ||
+    /(?:~|\.(?:tmp|temp|swp|swx|bak))$/i.test(name);
+  const flush = async () => {
+    if (!fs.statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+      for (const { watcher } of watchers.values()) watcher.close();
+      watchers.clear();
+      return;
+    }
+    const directories = new Set<string>();
+    const files = readPluginFolder(
+      directory,
+      recursiveParent
+        ? undefined
+        : (folder) => {
+            directories.add(folder);
+            const { dev, ino } = fs.statSync(folder);
+            const prior = watchers.get(folder);
+            if (prior?.dev === dev && prior.ino === ino) return;
+            prior?.watcher.close();
+            watchers.delete(folder);
+            const watcher = fs.watch(folder, (_event, filename) => {
+              if (filename && ignoredName(filename)) return;
+              schedule();
+            });
+            watcher.on('error', (error) => {
+              if (watchers.get(folder)?.watcher !== watcher) return;
+              watcher.close();
+              watchers.delete(folder);
+              reportError(error);
+              schedule();
+            });
+            watchers.set(folder, { watcher, dev, ino });
+          }
+    );
+    for (const [folder, { watcher }] of watchers) {
+      if (directories.has(folder)) continue;
+      watcher.close();
+      watchers.delete(folder);
+    }
+    const next = createHash('sha256')
+      .update(
+        JSON.stringify(
+          Object.keys(files)
+            .sort()
+            .map((name) => [name, files[name]])
+        )
+      )
+      .digest('hex');
+    if (fingerprint === next) return;
+    print({ event: 'pushed', ...(await push(files)) });
+    fingerprint = next;
+  };
+  const run = () => {
+    if (stopped || pending || !changed) return;
+    changed = false;
+    pending = flush()
+      .catch((error) => {
+        reportError(error);
+        if (!parentWatcher && !watchers.has(directory)) stop();
+      })
+      .finally(() => {
+        pending = undefined;
+        if (!timer && changed) run();
+      });
+  };
+  const parentWatcher =
+    parent === directory
+      ? undefined
+      : fs.watch(parent, { recursive: recursiveParent }, (_event, filename) => {
+          if (!filename) return schedule();
+          const [root, ...children] = filename.split(/[\\/]/);
+          if (root === basename && children.every((name) => !ignoredName(name))) schedule();
+        });
+  parentWatcher?.on('error', (error) => {
+    reportError(error);
+    stop();
+  });
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  print({ event: 'watching', ok: true, directory: path.resolve(directory) });
+  changed = true;
+  run();
+  try {
+    await done;
+    await pending;
+    print({ event: 'stopped', ok: true });
+  } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+  }
 }
 
 function validationProfile(raw?: string): SvgValidationProfile | undefined {
@@ -829,6 +1031,12 @@ export async function runSvgCli(
         'UNKNOWN_ACTION'
       );
     }
+    if (name === 'plugin init') {
+      print({ ok: true, ...scaffoldSvgPlugin(requireOption('dir'), {
+        pluginId: str('plugin_id'), name: str('name'), force: options.force === true,
+      }) });
+      return;
+    }
     if (action === 'guides') {
       const id = str('id');
       const category = options.category === undefined ? undefined : requireOption('category');
@@ -956,6 +1164,22 @@ export async function runSvgCli(
         (review, node) => {
           const flags = ['--canvas-id', doc.id, '--review-id', review.reviewId];
           const summary = reviewText(review.comment, 80);
+          if (review.timelineTarget) {
+            return receipt(
+              'update',
+              [
+                ...flags,
+                '--node-id',
+                node.id,
+                '--expected-revision',
+                String(doc.revision),
+                '--spec',
+                'SPEC.json',
+                '--summary=简述轨道调整',
+              ],
+              '先 inspect --geometry=true。将 SPEC.json 替换为只修改 timeline.tracks 的完整 Spec，填写反馈并省略 --file。'
+            );
+          }
           return review.mode === 'branch'
             ? receipt('push', [
                 ...flags,
@@ -1204,10 +1428,12 @@ export async function runSvgCli(
         document,
         node,
         edge,
+        mergedFromRevision,
       }: {
         document: SvgCanvasDocument;
         node: SvgArtboardNode;
         edge?: SvgCanvasEdge;
+        mergedFromRevision?: number;
       },
       phase?: 'reserve' | 'begin' | 'complete'
     ) => {
@@ -1249,6 +1475,7 @@ export async function runSvgCli(
         revision: document.revision,
         node,
         workflowHint: workflowHint(node, document.id),
+        ...(mergedFromRevision !== undefined ? { mergedFromRevision } : {}),
         ...(edge ? { edge } : {}),
         ...actions,
         ...(phase === 'complete'
@@ -1432,6 +1659,29 @@ export async function runSvgCli(
       (action === 'patch-layer'
         ? ((await resolveReadCanvas()) ?? (await missingCanvas(store)))
         : await missingCanvas(store));
+    if (action === 'snapshot-diff') {
+      const times = str('times_ms');
+      const crop = str('crop');
+      const pushCard = options.push_as_image_card;
+      if (pushCard !== undefined && ![true, false, 'true', 'false'].includes(pushCard)) {
+        throw new SvgStoreError('--push-as-image-card 只接受 true 或 false。', 400, 'INVALID_ARGS');
+      }
+      const result = await store.snapshotDiff(id, requireOption('node_id'), {
+        compareNodeId: str('compare_node_id'),
+        timesMs:
+          times === undefined
+            ? undefined
+            : times.startsWith('[')
+              ? parseJson(times, '--times-ms', 'INVALID_ARGS')
+              : times.split(',').map((time) => (time.trim() ? Number(time) : NaN)),
+        crop: crop === undefined ? undefined : parseJson(crop, '--crop', 'INVALID_ARGS'),
+        width: num('width'),
+        outputPath: str('output_path'),
+        pushAsImageCard: pushCard === true || pushCard === 'true',
+      });
+      print({ ok: true, ...result });
+      return;
+    }
     if (action === 'link' || action === 'unlink') {
       const edgeId = str('edge_id');
       const fromId = str('from');
@@ -1580,6 +1830,9 @@ export async function runSvgCli(
       const summary = str('summary');
       const reviewId = options.review_id === undefined ? undefined : requireOption('review_id');
       const taskId = str('task_id');
+      const specReview = Boolean(
+        reviewId && specPath && !file && !complete && !cancel && !repairPhase
+      );
       const frozenFlag = (key: string) => {
         const raw = options[key];
         if (raw === undefined) return undefined;
@@ -1609,7 +1862,8 @@ export async function runSvgCli(
         ((options.summary !== undefined || reviewId !== undefined) &&
           !complete &&
           repairPhase !== 'begin' &&
-          repairPhase !== 'complete')
+          repairPhase !== 'complete' &&
+          !specReview)
       ) {
         throw new SvgStoreError(
           '请指定有效的 --repair 阶段。只有完成返修时可执行 SVG 验收。',
@@ -1669,7 +1923,7 @@ export async function runSvgCli(
           }),
           preflight,
           ...(complete || cancel ? { generation: complete ? 'complete' : 'cancel' } : {}),
-          ...(complete ? { reviewId, summary } : {}),
+          ...(complete || specReview ? { reviewId, summary } : {}),
           ...(repairPhase
             ? {
                 repair: {
@@ -1816,31 +2070,58 @@ export async function runSvgCli(
         options.bind_stage === true
           ? { id: str('stage_id'), title: str('stage_title') }
           : undefined;
-      const plugin = await store.savePlugin(
-        id,
-        {
-          id: pluginId,
-          name: str('name') ?? fallback,
-          entry: str('entry') ?? 'index.html',
-          files: readPluginFolder(directory),
-        },
-        { expectedRevision, bindStage }
-      );
-      const doc = await store.get(id);
-      const stage = bindStage
-        ? doc.items?.find(
-            (item) =>
-              item.type === 'sandbox' &&
-              (bindStage.id ? item.id === bindStage.id : item.spec.pluginId === pluginId)
-          )
-        : undefined;
-      print({
-        ok: true,
-        canvasId: id,
-        revision: doc.revision,
-        plugin,
-        ...(stage ? { stage } : {}),
-      });
+      const push = async (files: Record<string, string>, expectedRevision?: number) => {
+        const plugin = await store.savePlugin(
+          id,
+          {
+            id: pluginId,
+            name: str('name') ?? fallback,
+            entry: str('entry') ?? 'index.html',
+            files,
+          },
+          { expectedRevision, bindStage }
+        );
+        const doc = await store.get(id);
+        const stage = bindStage
+          ? doc.items?.find(
+              (item) =>
+                item.type === 'sandbox' &&
+                (bindStage.id ? item.id === bindStage.id : item.spec.pluginId === pluginId)
+            )
+          : undefined;
+        return {
+          ok: true,
+          canvasId: id,
+          revision: doc.revision,
+          plugin,
+          bundleVersion: doc.pluginVersions?.[pluginId],
+          audit: plugin.audit,
+          ...(stage ? { stage } : {}),
+        };
+      };
+      if (operation === 'watch') {
+        await watchPluginFolder(
+          directory,
+          async (files) => {
+            for (let attempt = 0; ; attempt++) {
+              const doc = await store.get(id, { refreshSvgMeta: false });
+              try {
+                return await push(files, doc.revision);
+              } catch (error) {
+                if (
+                  !(error instanceof SvgStoreError) ||
+                  error.code !== 'REVISION_CONFLICT' ||
+                  attempt >= 2
+                )
+                  throw error;
+              }
+            }
+          },
+          (value) => process.stdout.write(JSON.stringify(value) + '\n')
+        );
+      } else {
+        print(await push(readPluginFolder(directory), expectedRevision));
+      }
       return;
     }
     if (action === 'image') {

@@ -1,5 +1,11 @@
 import { SvgStoreError } from './model.js';
-import { TRACK_LIMITS, type SvgBakedMetadata, type SvgTimelineTrack } from './tracksContract.js';
+import {
+  TRACK_LIMITS,
+  type SvgAnimationClip,
+  type SvgAnimationLoopMode,
+  type SvgBakedMetadata,
+  type SvgTimelineTrack,
+} from './tracksContract.js';
 
 export { embedSvgSpec, extractInlineSvgSpec, stripInlineSvgSpec } from './svgInfo.js';
 export * from './tracksContract.js';
@@ -110,6 +116,8 @@ export interface SvgTimelineSpec {
   defaultSegmentId?: string;
   segments?: SvgTimelineSegment[];
   tracks?: SvgTimelineTrack[];
+  defaultAnimationId?: string;
+  animations?: SvgAnimationClip[];
 }
 
 export interface SvgActionControl {
@@ -251,12 +259,94 @@ function validateTimeline(raw: unknown): SvgTimelineSpec {
       'INVALID_SPEC'
     );
   }
+  if (t.animations !== undefined && (!Array.isArray(t.animations) || t.animations.length > MAX_IDS)) {
+    throw new SvgStoreError(
+      `timeline.animations 必须是长度不超过 ${MAX_IDS} 的数组。`,
+      400,
+      'INVALID_SPEC'
+    );
+  }
+  const animIds = new Set<string>();
+  const animations = (t.animations as unknown[] | undefined)?.map((rawAnim): SvgAnimationClip => {
+    if (!rawAnim || typeof rawAnim !== 'object' || Array.isArray(rawAnim)) {
+      throw new SvgStoreError('动画条目必须是对象。', 400, 'INVALID_SPEC');
+    }
+    const a = rawAnim as Record<string, unknown>;
+    const id = assertId(a.id, 'animation.id');
+    if (animIds.has(id)) throw new SvgStoreError(`动画 id 重复：${id}`, 400, 'INVALID_SPEC');
+    animIds.add(id);
+    const label = shortText(a.label, 'animation.label');
+    const animDurationMs = timelineNumber(
+      a.durationMs,
+      `animation.${id}.durationMs`,
+      1,
+      Number.MAX_SAFE_INTEGER
+    );
+    const animFps =
+      a.fps === undefined ? undefined : timelineNumber(a.fps, `animation.${id}.fps`, 1, 240);
+    let loop: SvgAnimationLoopMode | undefined;
+    if (a.loop !== undefined) {
+      if (a.loop === 'loop' || a.loop === 'once' || a.loop === 'hold') loop = a.loop;
+      else if (typeof a.loop === 'boolean') loop = a.loop ? 'loop' : 'once';
+      else throw new SvgStoreError(`动画 ${id} 的 loop 无效。`, 400, 'INVALID_SPEC');
+    }
+    const segmentId =
+      a.segmentId === undefined ? undefined : assertId(a.segmentId, `animation.${id}.segmentId`);
+    if (segmentId && !ids.has(segmentId)) {
+      throw new SvgStoreError(
+        `animation.${id}.segmentId "${segmentId}" 必须引用已声明的片段。`,
+        400,
+        'INVALID_SPEC'
+      );
+    }
+    let controlOverrides: Record<string, string | number | boolean> | undefined;
+    if (a.controlOverrides !== undefined) {
+      if (
+        !a.controlOverrides ||
+        typeof a.controlOverrides !== 'object' ||
+        Array.isArray(a.controlOverrides)
+      ) {
+        throw new SvgStoreError(`animation.${id}.controlOverrides 必须是对象。`, 400, 'INVALID_SPEC');
+      }
+      controlOverrides = {};
+      for (const [k, v] of Object.entries(a.controlOverrides as Record<string, unknown>)) {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          controlOverrides[k] = v;
+        }
+      }
+    }
+    const animTracks =
+      a.tracks !== undefined ? validateTracks(a.tracks, animDurationMs) : undefined;
+    return {
+      id,
+      label,
+      durationMs: animDurationMs,
+      ...(animFps !== undefined ? { fps: animFps } : {}),
+      ...(loop !== undefined ? { loop } : {}),
+      ...(segmentId ? { segmentId } : {}),
+      ...(controlOverrides && Object.keys(controlOverrides).length > 0 ? { controlOverrides } : {}),
+      ...(animTracks ? { tracks: animTracks } : {}),
+    };
+  });
+  const defaultAnimationId =
+    t.defaultAnimationId === undefined
+      ? undefined
+      : assertId(t.defaultAnimationId, 'timeline.defaultAnimationId');
+  if (defaultAnimationId && !animIds.has(defaultAnimationId)) {
+    throw new SvgStoreError(
+      'timeline.defaultAnimationId 必须引用已声明的动画。',
+      400,
+      'INVALID_SPEC'
+    );
+  }
   return {
     ...(fps !== undefined ? { fps } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(defaultSegmentId ? { defaultSegmentId } : {}),
     ...(segments ? { segments } : {}),
     ...(t.tracks !== undefined ? { tracks: validateTracks(t.tracks, durationMs) } : {}),
+    ...(defaultAnimationId ? { defaultAnimationId } : {}),
+    ...(animations ? { animations } : {}),
   };
 }
 

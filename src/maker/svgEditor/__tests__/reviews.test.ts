@@ -7,6 +7,7 @@ import * as consoleCli from '../../console/cli.js';
 import { SvgCanvasFiles } from '../files.js';
 import { handleMakerSvgCanvasTool } from '../mcpTools.js';
 import type { SvgStampItem } from '../model.js';
+import { isArtboardReviewApproved } from '../reviews.js';
 import { handleStandaloneSvgEditorRoute } from '../routes.js';
 import { UNIVERSAL_SVG_INVARIANTS } from '../workflowGuidance.js';
 
@@ -447,5 +448,75 @@ describe('SVG artboard review workflow', () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  test('approving an artboard clears workStatus review while a newer repair re-arms it', async () => {
+    const canvas = await store.create('Approve Clear');
+    const reserved = await store.createSvgArtboard(canvas.id, {
+      title: '示例武器',
+      generationPending: true,
+    });
+    const completed = await store.updateArtboardSvg(canvas.id, reserved.node.id, {
+      content: svg,
+      generation: 'complete',
+    });
+    expect(completed.node.workStatus).toBe('review');
+
+    const approvedAt = new Date(Date.now() + 1000).toISOString();
+    const approveStamp: SvgStampItem = {
+      id: 'stamp-approve-1',
+      type: 'stamp',
+      x: 40,
+      y: 20,
+      width: 96,
+      height: 96,
+      stampId: 'approve',
+      label: '通过',
+      color: '#34d399',
+      review: {
+        targetNodeId: reserved.node.id,
+        status: 'approved',
+        mode: 'in-place',
+        round: 1,
+        updatedAt: approvedAt,
+      },
+    };
+    const saved = await store.save(canvas.id, {
+      revision: completed.document.revision,
+      nodes: completed.document.nodes,
+      items: [approveStamp],
+    });
+    const approvedNode = saved.nodes.find((n) => n.id === reserved.node.id)!;
+    expect(approvedNode.workStatus).toBeUndefined();
+    expect(isArtboardReviewApproved(approvedNode, saved.items)).toBe(true);
+
+    // An older approval must not suppress a newer repair completion.
+    const newerActivityNode = {
+      id: reserved.node.id,
+      lastActivity: {
+        kind: 'repair' as const,
+        label: '返修完成',
+        status: 'done' as const,
+        at: new Date(Date.now() + 5000).toISOString(),
+        revision: saved.revision + 1,
+      },
+    };
+    expect(isArtboardReviewApproved(newerActivityNode, saved.items)).toBe(false);
+
+    // A remaining open stamp prevents clearing review even if another stamp is approved.
+    const openStamp: SvgStampItem = {
+      ...approveStamp,
+      id: 'stamp-open-2',
+      stampId: 'revise',
+      label: '待修改',
+      review: {
+        targetNodeId: reserved.node.id,
+        status: 'open',
+        mode: 'in-place',
+        round: 2,
+        updatedAt: new Date(Date.now() + 2000).toISOString(),
+      },
+    };
+    expect(isArtboardReviewApproved(approvedNode, [approveStamp, openStamp])).toBe(false);
   });
 });

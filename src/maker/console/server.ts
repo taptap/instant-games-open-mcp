@@ -50,6 +50,7 @@ import {
 import {
   handleProjectSvgEditorRoute,
   handleStandaloneSvgEditorRoute,
+  serveSvgBoardRuntime,
 } from '../svgEditor/routes.js';
 import { writePrivateJson } from '../system/privateJson.js';
 import { logLifecycleEvent } from '../lifecycle.js';
@@ -92,6 +93,23 @@ function readConsolePreferences(filename?: string): ConsolePreferences {
   }
 }
 
+import { SVG_BOARD_RUNTIME_PATH } from '../svgEditor/boardRuntime.js';
+
+export function consoleSessionIdentity(
+  origin: string,
+  instanceId: string | undefined,
+  pid: number,
+  primary?: { origin: string; instanceId: string; pid: number },
+  isIsolatedHome = false
+) {
+  return {
+    origin, port: Number(new URL(origin).port), pid, instanceId: instanceId ?? null,
+    isIsolatedHome,
+    isPrimarySession: Boolean(!isIsolatedHome && primary && primary.origin === origin && primary.instanceId === instanceId && primary.pid === pid),
+    primaryOrigin: primary?.origin ?? null,
+  };
+}
+
 export async function startConsoleServer(options: {
   registry: ConsoleProjects;
   execute: ConsoleExecutor;
@@ -102,6 +120,8 @@ export async function startConsoleServer(options: {
   historyFile?: string;
   preferencesFile?: string;
   instanceId?: string;
+  isIsolatedHome?: boolean;
+  readPrimarySession?: () => { origin: string; instanceId: string; pid: number } | undefined;
   idleMs?: number;
   hasActivePreview?: () => boolean;
   now?: () => number;
@@ -111,6 +131,7 @@ export async function startConsoleServer(options: {
   runtimeRelease?: Promise<RuntimeRelease | undefined>;
   plugins?: readonly ConsolePlugin[];
   remoteProxyManager?: MakerRemoteProxyManager;
+  preferredPort?: number;
 }) {
   const now = options.now || Date.now;
   const idleMs = options.idleMs ?? 30 * 60 * 1000;
@@ -248,6 +269,7 @@ export async function startConsoleServer(options: {
       )
         throw new ConsoleError('Console is shutting down. No new operations are accepted.', 503);
       const url = new URL(request.url || '/', origin);
+      const isSvgRuntimeRead = (request.method === 'GET' || request.method === 'HEAD') && url.pathname === SVG_BOARD_RUNTIME_PATH;
       const isSandboxedPluginAssetRead =
         (request.method === 'GET' || request.method === 'HEAD') &&
         request.headers.origin === 'null' &&
@@ -258,10 +280,14 @@ export async function startConsoleServer(options: {
         request.headers.host !== new URL(origin).host ||
         (request.headers.origin &&
           request.headers.origin !== origin &&
-          !isSandboxedPluginAssetRead) ||
-        request.headers['sec-fetch-site'] === 'cross-site'
+          !isSandboxedPluginAssetRead && !(isSvgRuntimeRead && request.headers.origin === 'null')) ||
+        (request.headers['sec-fetch-site'] === 'cross-site' && !isSvgRuntimeRead)
       ) {
         throw new ConsoleError('Foreign host or origin rejected.', 403);
+      }
+      if (isSvgRuntimeRead) {
+        serveSvgBoardRuntime(response, request.method ?? 'GET');
+        return;
       }
       if (request.method === 'GET' && url.pathname === '/ui-motion/runtime-reference') {
         json(200, bundledRuntimeReference());
@@ -395,6 +421,10 @@ export async function startConsoleServer(options: {
         request.headers.origin !== origin
       )
         throw new ConsoleError('Same-origin writes are required.', 403);
+      if (request.method === 'GET' && url.pathname === '/api/maker/console/status') {
+        json(200, consoleSessionIdentity(origin, options.instanceId, process.pid, options.readPrimarySession?.(), options.isIsolatedHome));
+        return;
+      }
       if (request.method === 'GET' && url.pathname === '/api/health') {
         json(200, { instanceId: options.instanceId, draining, shutdownError });
         return;
@@ -404,6 +434,8 @@ export async function startConsoleServer(options: {
           await handleStandaloneSvgEditorRoute({
             request,
             response,
+            remoteProxyManager,
+            trackOperation: trackCanvasOperation,
             method: request.method || 'GET',
             pathname: url.pathname,
           })
@@ -621,6 +653,8 @@ export async function startConsoleServer(options: {
           await handleProjectSvgEditorRoute({
             request,
             response,
+            remoteProxyManager,
+            trackOperation: trackCanvasOperation,
             method: request.method || 'GET',
             suffix,
             key,
@@ -880,13 +914,30 @@ export async function startConsoleServer(options: {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.removeListener('error', reject);
-      resolve();
+  const listenLoopback = (port: number) =>
+    new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
     });
-  });
+  const preferredPort =
+    typeof options.preferredPort === 'number' &&
+    Number.isInteger(options.preferredPort) &&
+    options.preferredPort >= 1024 &&
+    options.preferredPort <= 65535
+      ? options.preferredPort
+      : 0;
+  try {
+    await listenLoopback(preferredPort);
+  } catch (error) {
+    if (preferredPort > 0 && (error as NodeJS.ErrnoException)?.code === 'EADDRINUSE') {
+      await listenLoopback(0);
+    } else {
+      throw error;
+    }
+  }
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Console failed to bind loopback.');
   origin = `http://127.0.0.1:${address.port}`;

@@ -8,10 +8,10 @@ import {
   deliverPanel,
   importPanel,
   inspectorPanel,
+  reviewQueuePanel,
   shortcutsPanel,
   specDocBackdrop,
   stageModalBackdrop,
-  stageWindow,
 } from './editorDom.js';
 import {
   clientToWorld,
@@ -23,6 +23,7 @@ import {
   zoomBy,
 } from './camera.js';
 import { createBlankSvg, importImageFile, importLocalFile, setImportOpen } from './importExport.js';
+import { uploadLocalVideoFile } from './videoInspector.js';
 import {
   selectedIds,
   selectedNode,
@@ -30,8 +31,12 @@ import {
   state,
   timelinePlayers,
 } from './editorState.js';
-import { copySelected, duplicateSelected, pasteCanvasClipboard } from './clipboardActions.js';
-import { copySingleSelectionToSystemClipboard } from './systemClipboard.js';
+import {
+  copySelected,
+  duplicateSelected,
+  isCanvasClipboardToken,
+  pasteCanvasClipboard,
+} from './clipboardActions.js';
 import { setCanvasSettingsOpen } from './canvasSettings.js';
 import {
   ensureCanvas,
@@ -46,7 +51,12 @@ import { closeSpecDocModal, settleConfirm } from './dialogs.js';
 import { closeCustomSelectPopover } from './customSelect.js';
 import { createSandboxStageAt, pluginHost } from './stage.js';
 import { closeContextMenu, hideTooltip } from './editorInput.js';
-import { closeReviewPopover, isReviewPopoverOpen, quickStampArtboard } from './reviewWorkflow.js';
+import {
+  closeReviewPopover,
+  isReviewPopoverOpen,
+  quickStampArtboard,
+  setReviewQueueOpen,
+} from './reviewWorkflow.js';
 import {
   exitAssemblyEditMode,
   liveUpdateAssemblyGroupDom,
@@ -73,7 +83,13 @@ import {
 import { setCanvasMenuOpen } from './canvasMenu.js';
 import { applyNodeQaVisuals, getQaState } from './controlsRuntime.js';
 import { renderInspector, setInspectorOpen } from './inspector.js';
-import { toggleWorkbenchDock } from './workbenchShell.js';
+import { getTimelineDockShortcutBridge } from './timelineDock.js';
+import {
+  getWorkspaceMode,
+  isWorkbenchDockOpen,
+  toggleWorkbenchDock,
+  toggleWorkbenchDockMaximized,
+} from './workbenchShell.js';
 import {
   closeRegionOverview,
   closeSearchPalette,
@@ -84,6 +100,14 @@ import {
 import { nextTabConsumeState } from './spring.js';
 
 export function bindEditorShortcuts() {
+  let peekBasePlayerId: string | null = null;
+  const releasePeekBase = () => {
+    if (!peekBasePlayerId) return;
+    const player = timelinePlayers.get(peekBasePlayerId);
+    peekBasePlayerId = null;
+    if (player?.basePreviewMode) player.setBasePreviewMode(false);
+  };
+
   canvas.addEventListener('dragover', (event) => {
     if (event.dataTransfer?.types.includes('Files')) {
       event.preventDefault();
@@ -99,55 +123,60 @@ export function bindEditorShortcuts() {
 
   canvas.addEventListener('drop', (event) => {
     delete canvas.dataset.dropActive;
+    const isVideoFile = (item: File) =>
+      /^video\/(mp4|webm|quicktime)$/i.test(item.type) || /\.(mp4|webm|mov)$/i.test(item.name);
     const files = Array.from(event.dataTransfer?.files || []).filter(
       (item) =>
         /\.svg$/i.test(item.name) ||
         item.type === 'image/svg+xml' ||
         /^image\/(png|jpeg|jpg|webp|gif)$/i.test(item.type) ||
-        /\.(png|jpe?g|webp|gif)$/i.test(item.name)
+        /\.(png|jpe?g|webp|gif)$/i.test(item.name) ||
+        isVideoFile(item)
     );
     if (files.length === 0) return;
     event.preventDefault();
     const [wx, wy] = clientToWorld(event.clientX, event.clientY);
     files.forEach((file, idx) => {
-      void importLocalFile(file, wx + idx * 32, wy + idx * 32);
+      if (isVideoFile(file)) {
+        void uploadLocalVideoFile(file, { x: wx + idx * 32, y: wy + idx * 32 }).catch((err) =>
+          showToast((err as Error).message || '导入视频失败', 'error')
+        );
+      } else {
+        void importLocalFile(file, wx + idx * 32, wy + idx * 32);
+      }
     });
   });
 
   window.addEventListener('copy', (event) => {
+    if (event.defaultPrevented) return;
+    if (!stageModalBackdrop.hidden || canvas.hasAttribute('data-stage-active')) return;
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
+    const dockFocused = Boolean(
+      target?.closest?.('#workbench-dock') ||
+        (document.activeElement as HTMLElement | null)?.closest?.('#workbench-dock')
+    );
+    if (dockFocused && getTimelineDockShortcutBridge()?.hasActiveKeySelection()) return;
     if (selectedIds.size === 0 || window.getSelection()?.toString()) return;
-    if (copySingleSelectionToSystemClipboard()) {
-      event.preventDefault();
-      return;
-    }
-    let tok = state.lastCanvasClipboardToken;
-    if (!tok || Date.now() - state.lastCopyAt > 150) {
-      state.inCopyEvent = true;
-      try {
-        tok = copySelected();
-      } finally {
-        state.inCopyEvent = false;
-      }
-    }
-    if (tok && event.clipboardData) {
-      event.clipboardData.setData('text/plain', tok);
-      event.preventDefault();
-    }
+    if (event.clipboardData && copySelected(event.clipboardData)) event.preventDefault();
   });
 
   window.addEventListener('paste', (event) => {
+    if (!stageModalBackdrop.hidden || canvas.hasAttribute('data-stage-active')) return;
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
+    const dockFocused = Boolean(
+      target?.closest?.('#workbench-dock') ||
+        (document.activeElement as HTMLElement | null)?.closest?.('#workbench-dock')
+    );
+    if (dockFocused && getTimelineDockShortcutBridge()?.hasActiveKeySelection()) return;
 
     const dt = event.clipboardData;
     if (dt) {
       const text = dt.getData('text/plain')?.trim() || '';
-      // 1. Internal canvas clipboard token ALWAYS wins over any stale OS clipboard screenshot!
-      if (text.startsWith('__MAKER_SVG_CLIPBOARD__:') && state.doc) {
+      if (isCanvasClipboardToken(text)) {
         event.preventDefault();
         void pasteCanvasClipboard(text);
         return;
@@ -163,16 +192,14 @@ export function bindEditorShortcuts() {
         return;
       }
       // 2. Pasted image blob (fresh screenshot / copied image from design tools, browser, explorer)
-      const imgItem = Array.from(dt.items || []).find((it) =>
-        /^image\/(png|jpeg|jpg|webp|gif)$/i.test(it.type)
-      );
-      if (imgItem) {
-        const blob = imgItem.getAsFile();
-        if (blob) {
-          event.preventDefault();
-          void importImageFile(blob, blob.name || '粘贴参考图');
-          return;
-        }
+      const isRaster = (type: string) => /^image\/(png|jpeg|jpg|webp|gif)$/i.test(type);
+      const imgItem = Array.from(dt.items || []).find((it) => isRaster(it.type));
+      const image =
+        imgItem?.getAsFile() ?? Array.from(dt.files).find((file) => isRaster(file.type));
+      if (image) {
+        event.preventDefault();
+        void importImageFile(image, image.name || '粘贴参考图');
+        return;
       }
       // 3. Pasted raw <svg>...</svg> markup
       if (/^<(?:!DOCTYPE\s+svg|\?xml[^>]*>\s*<svg|svg[\s>])/i.test(text) && /<\/svg>/i.test(text)) {
@@ -215,12 +242,6 @@ export function bindEditorShortcuts() {
         return;
       }
     }
-
-    // An unrelated clipboard value (such as a copied stage ID) must not paste an older object.
-    if (!dt?.types.length && state.canvasClipboard && state.doc) {
-      event.preventDefault();
-      void pasteCanvasClipboard();
-    }
   });
 
   window.addEventListener('keydown', (event) => {
@@ -244,11 +265,7 @@ export function bindEditorShortcuts() {
       closeSpecDocModal();
       return;
     }
-    if (
-      !stageModalBackdrop.hidden &&
-      event.target instanceof Node &&
-      stageWindow.contains(event.target)
-    ) {
+    if (!stageModalBackdrop.hidden || canvas.hasAttribute('data-stage-active')) {
       if (event.key === 'Escape') {
         event.preventDefault();
         pluginHost.closeModal();
@@ -260,6 +277,10 @@ export function bindEditorShortcuts() {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
       if (event.key === 'Escape') {
         target?.blur();
+        if (state.regionOverviewOpen) closeRegionOverview();
+        if (reviewQueuePanel && !reviewQueuePanel.hidden) {
+          setReviewQueueOpen(false);
+        }
         closeContextMenu();
         setImportOpen(false);
         setComposeOpen(false);
@@ -300,11 +321,26 @@ export function bindEditorShortcuts() {
         syncSelectionDom();
         return;
       }
-      if (key === 'c' && selectedIds.size > 0) {
-        if (window.getSelection()?.toString()) return;
-        event.preventDefault();
-        if (!copySingleSelectionToSystemClipboard()) copySelected();
-        return;
+      if (key === 'c') {
+        const dockFocused = Boolean(
+          (document.activeElement as HTMLElement | null)?.closest?.('#workbench-dock')
+        );
+        const bridge = getTimelineDockShortcutBridge();
+        if (dockFocused && bridge?.hasActiveKeySelection()) {
+          event.preventDefault();
+          bridge.copySelectedKeys();
+          return;
+        }
+      }
+      if (key === 'v') {
+        const dockFocused = Boolean(
+          (document.activeElement as HTMLElement | null)?.closest?.('#workbench-dock')
+        );
+        const bridge = getTimelineDockShortcutBridge();
+        if (dockFocused && bridge?.pasteCopiedKeys()) {
+          event.preventDefault();
+          return;
+        }
       }
       if (key === 'd' && selectedIds.size > 0) {
         event.preventDefault();
@@ -340,7 +376,15 @@ export function bindEditorShortcuts() {
       return;
     }
 
-    if (event.altKey) return;
+    if (event.altKey) {
+      if (event.key === '[' || event.key === ']') {
+        const bridge = getTimelineDockShortcutBridge();
+        if (bridge?.jumpKeyframe(event.key === ']' ? 1 : -1)) {
+          event.preventDefault();
+        }
+      }
+      return;
+    }
 
     if (event.key === 'Tab') {
       event.preventDefault();
@@ -353,7 +397,9 @@ export function bindEditorShortcuts() {
     if (event.key === 'Escape') {
       if (state.searchOpen) closeSearchPalette();
       else if (state.regionOverviewOpen) closeRegionOverview();
-      else if (!contextMenuEl.hidden) closeContextMenu();
+      else if (reviewQueuePanel && !reviewQueuePanel.hidden) {
+        setReviewQueueOpen(false);
+      } else if (!contextMenuEl.hidden) closeContextMenu();
       else if (isReviewPopoverOpen()) closeReviewPopover();
       else if (!canvasSettingsPanel.hidden) setCanvasSettingsOpen(false);
       else if (!shortcutsPanel.hidden) setShortcutsOpen(false);
@@ -380,9 +426,54 @@ export function bindEditorShortcuts() {
       return;
     }
 
+    const workbenchActive = getWorkspaceMode() === 'studio' || isWorkbenchDockOpen();
+    const dockFocused = Boolean(
+      (document.activeElement as HTMLElement | null)?.closest?.('#workbench-dock')
+    );
+
     if (event.code === 'Space') {
       event.preventDefault();
+      if (workbenchActive) {
+        const node = selectedNode();
+        const player = node ? timelinePlayers.get(node.id) : undefined;
+        if (player?.available) {
+          if (!event.repeat) player.toggle();
+          return;
+        }
+      }
       setSpaceHeld(true);
+      return;
+    }
+
+    if (workbenchActive && (event.key === 'Home' || event.key === 'End')) {
+      const node = selectedNode();
+      const player = node ? timelinePlayers.get(node.id) : undefined;
+      if (player?.available) {
+        event.preventDefault();
+        player.seek(event.key === 'Home' ? player.start : player.end);
+        return;
+      }
+    }
+
+    if (workbenchActive && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const node = selectedNode();
+      const player = node ? timelinePlayers.get(node.id) : undefined;
+      if (player?.available && !state.editingAssemblyId) {
+        event.preventDefault();
+        if (event.altKey) {
+          getTimelineDockShortcutBridge()?.jumpKeyframe(event.key === 'ArrowRight' ? 1 : -1);
+          return;
+        }
+        const frameMs = 1000 / Math.max(1, player.fps);
+        const stepMs = event.shiftKey ? frameMs * 5 : frameMs;
+        const dir = event.key === 'ArrowRight' ? 1 : -1;
+        player.seek(player.displayTime + dir * stepMs);
+        return;
+      }
+    }
+
+    // When focus is inside the timeline dock, prevent single-letter canvas drawing tools from hijacking keys.
+    if (dockFocused && !event.shiftKey && ['f', 'r', 't', 's', 'p', 'a', 'e', 'n', 'g'].includes(key)) {
       return;
     }
 
@@ -405,7 +496,10 @@ export function bindEditorShortcuts() {
         renderInspector();
       }
     } else if (key === 'h') setTool('hand');
-    else if (key === 'f') setTool('frame');
+    else if (key === 'f' && event.shiftKey) {
+      event.preventDefault();
+      toggleWorkbenchDockMaximized();
+    } else if (key === 'f') setTool('frame');
     else if (key === 'r' && event.shiftKey) {
       const node = selectedNode();
       if (node) {
@@ -473,6 +567,23 @@ export function bindEditorShortcuts() {
         event.preventDefault();
         player.setBasePreviewMode(!player.basePreviewMode);
       }
+    } else if (key === 'b' && !event.shiftKey && !event.repeat) {
+      const node = selectedNode();
+      const player = node ? timelinePlayers.get(node.id) : undefined;
+      if (player?.available && !player.basePreviewMode) {
+        event.preventDefault();
+        peekBasePlayerId = node!.id;
+        player.setBasePreviewMode(true);
+      }
+    } else if (key === 'j') {
+      const node = selectedNode();
+      const player = node ? timelinePlayers.get(node.id) : undefined;
+      if (player?.available) {
+        event.preventDefault();
+        const speeds = [0.25, 0.5, 1, 2];
+        const idx = speeds.indexOf(player.speed);
+        player.setSpeed(speeds[Math.max(0, (idx < 0 ? 2 : idx) - 1)]);
+      }
     } else if (key === 'o') {
       const node = selectedNode();
       if (node) {
@@ -537,20 +648,31 @@ export function bindEditorShortcuts() {
       renderAll();
       window.clearTimeout(state.nudgeSaveTimer);
       state.nudgeSaveTimer = window.setTimeout(() => queueSave(), 250);
-    } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedIds.size > 0) {
-      if (state.editingAssemblyId) return;
-      event.preventDefault();
-      deleteSelected();
+    } else if (event.key === 'Delete' || event.key === 'Backspace') {
+      const bridge = getTimelineDockShortcutBridge();
+      if ((dockFocused || workbenchActive) && bridge?.hasActiveKeySelection()) {
+        event.preventDefault();
+        bridge.deleteSelectedKeys();
+        return;
+      }
+      if (dockFocused) return;
+      if (selectedIds.size > 0) {
+        if (state.editingAssemblyId) return;
+        event.preventDefault();
+        deleteSelected();
+      }
     }
   });
 
   window.addEventListener('keyup', (event) => {
     if (event.code === 'Space') setSpaceHeld(false);
+    if (event.key.toLowerCase() === 'b') releasePeekBase();
     if (event.key === 'Tab') state.heldTabState = nextTabConsumeState('keyup');
   });
 
   window.addEventListener('blur', () => {
     setSpaceHeld(false);
+    releasePeekBase();
     state.heldTabState = nextTabConsumeState('blur');
     hideTooltip();
     closeContextMenu();

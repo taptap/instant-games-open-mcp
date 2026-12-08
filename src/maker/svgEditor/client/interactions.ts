@@ -43,6 +43,7 @@ import {
 import { setShortcutsOpen, setTool } from './toolbar.js';
 import { renderInspector } from './inspector.js';
 import { selectLayerOnArtboardByPath } from './layers.js';
+import { handleSvgLayerEditPointerDown } from './svgLayerEdit.js';
 import { reconcileArtboardLod } from './artboardView.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
 import { renderCanvasItems, spawnCanvasItemAt } from './canvasItems.js';
@@ -66,9 +67,11 @@ import { computeWheelZoomFactor, createAdaptiveWheelClassifier } from './spring.
 import {
   findConnectableTargetAt,
   finishWireDrag,
+  getConnectableRectById,
   renderWires,
   updateWireDragPreview,
 } from './wires.js';
+import { computeFrameSideAnchor } from './wireGeometry.js';
 
 import { hitTestArtboardLayerPath } from './layerHelpers.js';
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
@@ -191,7 +194,25 @@ function applyMoveFrame(clientX: number, clientY: number, shiftKey: boolean, alt
       el.style.top = nextY + 'px';
     }
   }
-  if (state.doc.edges?.some((e) => movingIds.has(e.from) || movingIds.has(e.to))) {
+  const movingGroupIds = new Set<string>();
+  for (const n of state.doc.nodes) {
+    if (movingIds.has(n.id) && n.groupId) movingGroupIds.add(n.groupId);
+  }
+  for (const i of state.doc.items || []) {
+    if (movingIds.has(i.id) && i.groupId) movingGroupIds.add(i.groupId);
+  }
+  if (movingGroupIds.size > 0) {
+    renderGroupOutlines();
+  }
+  if (
+    state.doc.edges?.some(
+      (e) =>
+        movingIds.has(e.fromId) ||
+        movingIds.has(e.toId) ||
+        movingGroupIds.has(e.fromId) ||
+        movingGroupIds.has(e.toId)
+    )
+  ) {
     renderWires();
   }
 }
@@ -218,7 +239,13 @@ function schedulePendingPointerFrame(frame: PendingPointerFrame) {
 }
 
 function endInteraction(event: PointerEvent) {
-  if (!state.interaction || state.interaction.pointerId !== event.pointerId) return;
+  if (
+    !state.interaction ||
+    state.interaction.pointerId !== event.pointerId ||
+    state.interaction.kind === 'dock-drag'
+  ) {
+    return;
+  }
   flushPendingPointerFrame();
   cachedDragDom = null;
   if (state.interaction.kind === 'wire-drag') {
@@ -356,7 +383,7 @@ export function bindInteractions() {
       if (!target) return;
       if (
         target.closest(
-          '.chrome, .modal-backdrop, .modal-card, .custom-select-popover, .context-menu, .canvas-ruler, .canvas-ruler-guide'
+          '.chrome, .canvas-header, .studio-header-bar, .inspector-dock, .studio-inspector-dock, #inspector-panel, .studio-inspector-panel, .studio-workbench-dock, #workbench-dock, .studio-status-bar, .modal-backdrop, .modal-card, .custom-select-popover, .context-menu, .canvas-ruler, .canvas-ruler-guide'
         )
       ) {
         return;
@@ -399,7 +426,7 @@ export function bindInteractions() {
         state.regionOverviewOpen ||
         state.activeCustomSelectPopover ||
         (event.target as Element).closest(
-          '.chrome, .modal-backdrop, .modal-card, .custom-select-popover'
+          '.chrome, .canvas-header, .studio-header-bar, .inspector-dock, .studio-inspector-dock, #inspector-panel, .studio-inspector-panel, .studio-workbench-dock, #workbench-dock, .studio-status-bar, .modal-backdrop, .modal-card, .custom-select-popover'
         )
       ) {
         return;
@@ -453,20 +480,19 @@ export function bindInteractions() {
     if (portEl && event.button === 0 && !state.interaction && state.doc) {
       const fromId = portEl.dataset.portOwner || '';
       const fromSide = (portEl.dataset.side as SvgEdgeSide) || 'right';
-      const box = getAllBoxes().find((b) => b.id === fromId);
+      const box = getConnectableRectById(fromId);
       if (box) {
         event.preventDefault();
         event.stopPropagation();
         const [wx, wy] = clientToWorld(event.clientX, event.clientY);
-        const startWorldX = box.x + (fromSide === 'right' ? box.width : 0);
-        const startWorldY = box.y + box.height / 2;
+        const anchor = computeFrameSideAnchor(box, fromSide);
         state.interaction = {
           kind: 'wire-drag',
           pointerId: event.pointerId,
           fromId,
           fromSide,
-          startWorldX,
-          startWorldY,
+          startWorldX: anchor.x,
+          startWorldY: anchor.y,
           currentWorldX: wx,
           currentWorldY: wy,
         };
@@ -483,6 +509,15 @@ export function bindInteractions() {
     }
     if (
       target.closest('.chrome') ||
+      target.closest('.canvas-header') ||
+      target.closest('.studio-header-bar') ||
+      target.closest('.inspector-dock') ||
+      target.closest('.studio-inspector-dock') ||
+      target.closest('#inspector-panel') ||
+      target.closest('.studio-inspector-panel') ||
+      target.closest('.studio-workbench-dock') ||
+      target.closest('#workbench-dock') ||
+      target.closest('.studio-status-bar') ||
       target.closest('.empty-actions') ||
       target.closest('.modal-backdrop') ||
       target.closest('.modal-card') ||
@@ -526,6 +561,11 @@ export function bindInteractions() {
     if (!composePanel.hidden) setComposeOpen(false);
     if (!shortcutsPanel.hidden) setShortcutsOpen(false);
     if (!canvasSettingsPanel.hidden) setCanvasSettingsOpen(false);
+
+    // Direct On-Canvas Merged-SVG Layer Layout Editing Mode
+    if (state.editingSvgLayoutNodeId && handleSvgLayerEditPointerDown(event)) {
+      return;
+    }
 
     // Direct On-Canvas Assembly Part & Group Editing Mode
     if (state.editingAssemblyId && state.doc) {
@@ -965,6 +1005,7 @@ export function bindInteractions() {
       state.interaction.currentWorldY = wy;
       const hit = findConnectableTargetAt(wx, wy, state.interaction.fromId);
       state.interaction.snapTargetId = hit?.id;
+      state.interaction.snapTargetSide = hit?.side;
       state.hoveredConnectableId = hit?.id;
       updateWireDragPreview();
       return;

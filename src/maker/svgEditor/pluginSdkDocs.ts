@@ -2,6 +2,7 @@ import {
   assetFoundationGuide,
   canvasHandbook,
   characterRigStudio,
+  iframeStageAuthoringSteps,
   pluginSdk,
   propWeaponStudio,
   sceneEnvironmentStudio,
@@ -75,7 +76,7 @@ export function getCanvasGuideDocs(): CanvasGuideDoc[] {
       fileName: 'maker-svg-canvas-plugin-sdk.md',
       category: 'tech',
       label: 'iframe 验收台协议',
-      description: '画布级插件打包、一次性握手与 MessageChannel 通信、生命周期停帧与状态持久化。',
+      description: '开工前的验收台制作提示词、画布绑定、插件打包与运行协议。',
       content: pluginSdk,
     }),
     defineGuide({
@@ -84,7 +85,7 @@ export function getCanvasGuideDocs(): CanvasGuideDoc[] {
       category: 'production',
       label: '通用 SVG 资产规范',
       description:
-        '适用于所有 2D 纯矢量资产的通用母规范：参考对齐、分层枢轴、动效性能与视觉验收门禁。',
+        '适用于角色/道具/武器/场景/UI 的通用高质量母规范与提示词骨架：范本对齐、分层枢轴、V2 动效与零警实图验收。',
       content: assetFoundationGuide,
     }),
     defineGuide({
@@ -169,7 +170,8 @@ export function getAiPluginStarterPrompt(
   const context = `目标画布：${canvasId}；目标舞台：${stageId}。`;
   const constraints =
     '遵循 maker-svg-canvas-v1。iframe 无外网依赖，禁止访问父 DOM；' +
-    '校验消息来源和舞台 ID，未激活不运行 RAF。请给出可验证结果，不改原 SVG 或画布核心。';
+    '校验消息来源和舞台 ID。lifecycle.active 表示可见性，spec.autoPlay 仅决定初始播放状态。' +
+    '提交画板锚点或元数据回写时，从用于计算改动的 maker:svg-response 携带 expectedMutationRevision 和可选 expectedContentHash。';
   if (options.kind === 'writeback') {
     return [
       context,
@@ -196,6 +198,7 @@ export function getAiPluginStarterPrompt(
   return [
     '仅在用户指定 iframe，或能指出原生画板与 svg compose 无法满足的连续外部输入、实时求解、独立跨资产状态时使用此模板。显隐、预设、发丝轻摆、眼球位置、眨眼和短片段请提交同一 SVG 画板的 SvgAssetSpec，在右侧「验收」使用各控件，不创建 HTML。',
     context,
+    ...iframeStageAuthoringSteps,
     taskLineByKind[kind],
     constraints,
     '交付 manifest 和 files/index.html。用 maker:save-spec 写回 pluginState，验证宿主回读、静止封面、跨画布粘贴和分享包导入。',

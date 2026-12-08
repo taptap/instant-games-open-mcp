@@ -8,7 +8,7 @@ import { renderMinimap } from './navigation.js';
 import { interpolateSpringProgress, prefersReducedMotion, sampleSpring } from './spring.js';
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
 import { beginCanvasPerformance } from './performanceMetrics.js';
-import { renderRulers } from './rulers.js';
+import { renderRulers, rulerStep } from './rulers.js';
 import { syncReviewPopover } from './reviewWorkflow.js';
 import { getStudioViewportInsets } from './workbenchShell.js';
 import type { SvgArtboardNode, SvgWorldRect } from '../model.js';
@@ -76,7 +76,9 @@ export function updateView() {
   const { width: vw, height: vh } = readViewportSize();
   const ox = vw / 2 + camera.left;
   const oy = vh / 2 + camera.top;
-  const gap = 36 * camera.scale;
+  const { major, minor } = rulerStep(camera.scale);
+  const gap = minor * camera.scale;
+  const majorGap = major * camera.scale;
   const moving = canvas.hasAttribute('data-camera-interacting');
   if (!moving) {
     world.style.setProperty('--canvas-zoom', String(camera.scale));
@@ -87,12 +89,16 @@ export function updateView() {
     refreshVisiblePivotOverlays();
     syncAnimationSelection();
   }
-  const dense = String(gap < 16);
+  const dense = String(gap < 14);
   if (canvas.dataset.denseGrid !== dense) canvas.dataset.denseGrid = dense;
-  grid.style.setProperty('--grid-x', (ox % (gap * 4)) + 'px');
-  grid.style.setProperty('--grid-y', (oy % (gap * 4)) + 'px');
+  const rx = Math.round(ox);
+  const ry = Math.round(oy);
+  const posMod = (n: number, m: number) => (m > 0 ? ((n % m) + m) % m : 0);
+  grid.style.setProperty('--grid-x', posMod(rx, majorGap) + 'px');
+  grid.style.setProperty('--grid-y', posMod(ry, majorGap) + 'px');
   grid.style.setProperty('--grid-gap', gap + 'px');
-  world.style.transform = `translate3d(${Math.round(ox)}px, ${Math.round(oy)}px, 0) scale(${camera.scale})`;
+  grid.style.setProperty('--grid-major', majorGap + 'px');
+  world.style.transform = `translate3d(${rx}px, ${ry}px, 0) scale(${camera.scale})`;
   renderRulers(ox, oy, camera.scale, vw, vh);
   const zoomLabel = Math.round(camera.scale * 100) + '%';
   if (zoomValue.value !== zoomLabel) zoomValue.value = zoomLabel;

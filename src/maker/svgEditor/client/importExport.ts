@@ -46,13 +46,14 @@ import {
   state,
 } from './editorState.js';
 import { apiJson, setStatus, showToast } from './api.js';
+import { replaceCanvasImageItem } from './imageJobsClient.js';
 import type {
   ProjectSvgEntry,
   SvgArtboardNode,
   SvgCanvasDocument,
   SvgImageItem,
 } from '../model.js';
-import { renderAll } from './editorView.js';
+import { renderAll, syncSelectionDom } from './editorView.js';
 import { clientToWorld, fitAllNodes, focusNodeAt } from './camera.js';
 import { formatBytes, rawSvgUrl, renderArtboards } from './artboardView.js';
 import { askConfirm } from './dialogs.js';
@@ -204,7 +205,29 @@ export async function importImageFile(
     }
     state.savingCount += 1;
     uploading = true;
-    setStatus('上传参考图…', 'saving');
+    setStatus(replaceId ? '替换图片…' : '上传参考图…', 'saving');
+    if (replaceId) {
+      const prior = state.doc?.items?.find(
+        (entry) => entry.id === replaceId && entry.type === 'image'
+      );
+      if (!prior) return false;
+      pushUndoSnapshot();
+      const replaced = await replaceCanvasImageItem(current.id, replaceId, {
+        dataBase64: dataUrl,
+        mimeType: mime,
+        name: (nameHint || (file instanceof File ? file.name : '图片')).slice(0, 64),
+        expectedRevision: state.doc?.revision,
+      });
+      if (state.doc?.id !== current.id) return false;
+      if (mergeServerCanvasResponse(replaced.canvas)) {
+        setImportOpen(false);
+        renderAll();
+        syncSelectionDom();
+      }
+      setStatus('已保存到 ' + state.editorInfo.storageHint, 'saved');
+      if (!batch) showToast('已替换图片（支持撤销）');
+      return true;
+    }
     const saved = await apiJson<{ imagePath: string }>(
       '/canvases/' + encodeURIComponent(current.id) + '/images',
       {
@@ -218,10 +241,6 @@ export async function importImageFile(
       }
     );
     if (state.doc?.id !== current.id) return false;
-    const prior = replaceId
-      ? state.doc.items?.find((entry) => entry.id === replaceId && entry.type === 'image')
-      : undefined;
-    if (replaceId && !prior) return false;
     const item: SvgImageItem = {
       id: makeItemId('img'),
       type: 'image',
@@ -235,20 +254,13 @@ export async function importImageFile(
       naturalHeight: dims.h,
     };
     pushUndoSnapshot();
-    if (prior?.type === 'image') {
-      prior.imagePath = item.imagePath;
-      prior.name = item.name;
-      prior.naturalWidth = item.naturalWidth;
-      prior.naturalHeight = item.naturalHeight;
-    } else {
-      ensureItems().push(item);
-      setSingleSelection(item.id);
-    }
+    ensureItems().push(item);
+    setSingleSelection(item.id);
     setImportOpen(false);
     renderAll();
     queueSave();
     setStatus('已保存到 ' + state.editorInfo.storageHint, 'saved');
-    if (!batch) showToast(prior ? '已替换参考图' : '已添加参考图');
+    if (!batch) showToast('已添加参考图');
     return true;
   } catch (error) {
     if (batch) throw error;

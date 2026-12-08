@@ -1,8 +1,16 @@
-import { SvgStoreError } from './model.js';
+import { normalizeSvgTags, SVG_ASSET_KINDS, SvgStoreError, type SvgAssetKind, type SvgCanvasDocument } from './model.js';
 import { validatePluginId, validatePluginRelPath } from './pluginProtocol.js';
 
 export type SvgSceneType = 'plugin-iframe' | 'custom-url';
 export type SvgStageBackground = 'studio-dark' | 'studio-light' | 'checker' | 'transparent';
+
+export interface SvgStageBindingRule {
+  mode: 'manual' | 'dynamic';
+  assetKinds?: SvgAssetKind[];
+  tags?: string[];
+  includeNodeIds?: string[];
+  excludeNodeIds?: string[];
+}
 
 export interface SvgSandboxSpec {
   schema: 1;
@@ -13,6 +21,7 @@ export interface SvgSandboxSpec {
   pluginState?: Record<string, unknown>;
   sceneUrl?: string;
   boundNodeIds?: string[];
+  bindingRule?: SvgStageBindingRule;
   background?: SvgStageBackground;
   stageZoom?: number;
   playbackSpeed?: number;
@@ -87,6 +96,29 @@ export function normalizeBoundNodeId(id: string): string {
     : id;
 }
 
+function normalizeNodeIds(raw: unknown): string[] {
+  return Array.isArray(raw) ? [...new Set(raw
+    .filter((id): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(id))
+    .map(normalizeBoundNodeId))] : [];
+}
+
+export function resolveStageBoundNodeIds(doc: Pick<SvgCanvasDocument, 'nodes'>, spec: SvgSandboxSpec): Set<string> {
+  const rule = spec.bindingRule;
+  if (rule?.mode !== 'dynamic') {
+    const bound = spec.boundNodeIds && new Set(spec.boundNodeIds.map(normalizeBoundNodeId));
+    return new Set(doc.nodes.map((node) => normalizeBoundNodeId(node.id)).filter((id) => !bound || bound.has(id)));
+  }
+  const included = new Set(rule.includeNodeIds?.map(normalizeBoundNodeId));
+  const excluded = new Set(rule.excludeNodeIds?.map(normalizeBoundNodeId));
+  const tags = new Set(rule.tags);
+  const kinds = new Set(rule.assetKinds);
+  return new Set(doc.nodes.flatMap((node) => {
+    const id = normalizeBoundNodeId(node.id);
+    return !excluded.has(id) && (included.has(id) || kinds.has(node.assetKind ?? 'general') ||
+      node.tags?.some((tag) => tags.has(tag))) ? [id] : [];
+  }));
+}
+
 export function normalizeSandboxSpec(raw: unknown, fallbackTitle = '交互验收舞台'): SvgSandboxSpec {
   const obj = record(raw);
   const sceneUrl = normalizeCustomStageUrl(obj.sceneUrl);
@@ -108,13 +140,17 @@ export function normalizeSandboxSpec(raw: unknown, fallbackTitle = '交互验收
   const rawBoundCandidates = hasExplicitBoundList
     ? (obj.boundNodeIds as unknown[])
     : [legacyActorId, legacyWeaponId];
-  const boundNodeIds = [
-    ...new Set(
-      rawBoundCandidates
-        .filter((id): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(id))
-        .map(normalizeBoundNodeId)
-    ),
-  ];
+  const boundNodeIds = normalizeNodeIds(rawBoundCandidates);
+  const rule = record(obj.bindingRule);
+  const assetKinds: unknown[] = Array.isArray(rule.assetKinds) ? rule.assetKinds : [];
+  const bindingRule: SvgStageBindingRule | undefined =
+    rule.mode === 'manual' || rule.mode === 'dynamic' ? {
+      mode: rule.mode,
+      assetKinds: SVG_ASSET_KINDS.filter((kind) => assetKinds.includes(kind)),
+      tags: normalizeSvgTags(rule.tags),
+      includeNodeIds: normalizeNodeIds(rule.includeNodeIds),
+      excludeNodeIds: normalizeNodeIds(rule.excludeNodeIds),
+    } : undefined;
   const pluginId = validatePluginId(obj.pluginId) ? obj.pluginId : undefined;
   const pluginEntry = validatePluginRelPath(obj.pluginEntry) ? obj.pluginEntry : 'index.html';
   const pluginState = normalizePluginState(obj.pluginState);
@@ -136,6 +172,7 @@ export function normalizeSandboxSpec(raw: unknown, fallbackTitle = '交互验收
     ...(pluginState ? { pluginState } : {}),
     ...(sceneUrl ? { sceneUrl } : {}),
     ...(hasExplicitBoundList || boundNodeIds.length > 0 ? { boundNodeIds } : {}),
+    ...(bindingRule ? { bindingRule } : {}),
     ...(stageZoom !== undefined ? { stageZoom } : {}),
     ...(playbackSpeed !== undefined ? { playbackSpeed } : {}),
     ...(typeof obj.autoPlay === 'boolean' ? { autoPlay: obj.autoPlay } : {}),

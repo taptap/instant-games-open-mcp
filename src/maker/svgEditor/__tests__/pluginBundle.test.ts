@@ -391,7 +391,12 @@ describe('SVG canvas plugin storage and portable bundles', () => {
     expect(imported.id).not.toBe(source.id);
     expect(imported.revision).toBe(1);
     expect(imported.groups).toEqual(saved.groups);
-    expect(imported.items).toEqual(saved.items);
+    const stripMutationRevision = (items: typeof saved.items) =>
+      items?.map((item) =>
+        item.type === 'image' ? { ...item, mutationRevision: undefined } : item
+      );
+    expect(stripMutationRevision(imported.items)).toEqual(stripMutationRevision(saved.items));
+    expect(imported.items?.[0]).toMatchObject({ type: 'image', mutationRevision: 1 });
     expect(imported.nodes[0]).toMatchObject({ id: node.id, groupId: placement.groupId });
     expect(imported.nodes[0].svgPath).not.toBe(node.svgPath);
     await store.deleteCanvas(source.id);
@@ -595,7 +600,7 @@ describe('SVG canvas plugin storage and portable bundles', () => {
       const camera = { left: 12, top: 16, scale: 2 };
       expect(
         await (await fetch(targetBase + '/camera', jsonRequest('POST', { camera }))).json()
-      ).toMatchObject({ camera, revision: target.revision });
+      ).toMatchObject({ camera, revision: target.revision + 1 });
       const spec = { schema: 1, timeline: { durationMs: 1000 }, controls: [] };
       const created = await (
         await fetch(

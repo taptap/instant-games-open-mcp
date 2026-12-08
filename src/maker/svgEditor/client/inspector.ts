@@ -19,7 +19,8 @@ import {
   makeSvgIcon,
   world,
 } from './editorDom.js';
-import type { SvgArtboardNode } from '../model.js';
+import { SVG_ASSET_KINDS, normalizeSvgTags, type SvgArtboardNode, type SvgCanvasDocument } from '../model.js';
+import { setAnchorGizmoEnabled, anchorGizmoEnabled, syncAnchorGizmo } from './poseGizmo.js';
 import type { SvgControlSpec, SvgViewPreset } from '../controls.js';
 import { animateCameraTo, focusNodeAt } from './camera.js';
 import {
@@ -33,27 +34,90 @@ import {
 } from './controlsRuntime.js';
 import { renderNativeTimeline } from './timelinePlayer.js';
 import { isWorkbenchDockOpen, syncWorkbenchShell, toggleWorkbenchDock } from './workbenchShell.js';
-import { formatViewBox, renderArtboards, startInlineArtboardRename } from './artboardView.js';
+import {
+  formatViewBox,
+  rawSvgUrl,
+  refreshArtboardDebugPreview,
+  renderArtboards,
+  startInlineArtboardRename,
+} from './artboardView.js';
+import { renderImageInspector, selectedImageItem } from './imageInspector.js';
+import { renderVideoInspector, selectedVideoItem } from './videoInspector.js';
+import { rasterizeSvgUrlToPngBase64 } from './imageProcessEngine.js';
+import { GAME_RESOLUTION_PRESETS, type ResolutionReflowMode } from './artboardLayout.js';
+import {
+  applyArtboardResolutionPreset,
+  createBlankPresetArtboard,
+  enterSvgLayerEditMode,
+  exitSvgLayerEditMode,
+  isSafeAreaOverlayEnabled,
+  spawnMultiDeviceComparison,
+  toggleSafeAreaOverlay,
+} from './svgLayerEdit.js';
+import { apiJson } from './api.js';
+import { mergeServerCanvasResponse, runSerializedMutation } from './canvasPersistence.js';
 import { renderAssemblyCard } from './assembly.js';
 import { clearControlVisibilityOverrides, resetControls, toggleControl } from './controlState.js';
 import { openSpecDocModal } from './dialogs.js';
 import { showToast } from './api.js';
-import { buildQaRepairPrompt, describeQaIssueForHuman } from './qaPromptBuilder.js';
-import { syncSelectionDom } from './editorView.js';
+import { buildLiveKnobsCommitPrompt, buildQaRepairPrompt, describeQaIssueForHuman } from './qaPromptBuilder.js';
+import { snapshotControlValues } from './reviewWorkflow.js';
+import { renderAll, syncSelectionDom } from './editorView.js';
 import {
+  convertGroupToFrame,
   getGroupMemberIds,
   pushUndoSnapshot,
+  renameCanvasGroup,
   toggleLockSelected,
   ungroupSelected,
 } from './canvasSelection.js';
 import { markLayoutEdited, queueSave } from './canvasPersistence.js';
 import { pluginHost, selectedSandboxItem } from './stage.js';
 import { renderLayersTab } from './layers.js';
+import { renderAnimationsTab } from './animationsTab.js';
 import { removeCanvasEdge } from './wires.js';
 import { fitWorldRectInCanvas } from './navigation.js';
 
 let releaseTimeline: (() => void) | undefined;
 let lastInspectorRenderKey = '';
+
+export function openInlineNameEditor(
+  anchor: HTMLElement,
+  options: { label: string; value?: string; placeholder?: string; maxLength: number },
+  submit: (value: string) => void
+): void {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'svg-inline-name-input';
+  input.setAttribute('aria-label', options.label);
+  input.value = options.value ?? '';
+  input.placeholder = options.placeholder ?? '';
+  input.maxLength = options.maxLength;
+  const rect = anchor.getBoundingClientRect();
+  const width = Math.min(216, window.innerWidth - 16);
+  input.style.width = `${width}px`;
+  input.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
+  input.style.top = `${rect.bottom + 36 < window.innerHeight ? rect.bottom + 4 : Math.max(8, rect.top - 34)}px`;
+  let finished = false;
+  const finish = (commit: boolean, restoreFocus = false) => {
+    if (finished) return;
+    finished = true;
+    const value = input.value.trim();
+    input.remove();
+    if (restoreFocus && anchor.isConnected) anchor.focus();
+    if (commit && anchor.isConnected && value && value !== options.value?.trim()) submit(value);
+  };
+  input.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
+    event.preventDefault();
+    finish(event.key === 'Enter', true);
+  });
+  input.addEventListener('blur', () => finish(true));
+  document.body.append(input);
+  input.focus();
+  input.select();
+}
 
 function copyAiRepairPrompt(text: string, labelEl?: HTMLElement, successToast?: string) {
   const finish = (ok: boolean) => {
@@ -288,11 +352,59 @@ function renderQaTab(node: SvgArtboardNode) {
   const badge = document.createElement('span');
   badge.className = 'qa-summary-badge';
   badge.dataset.tone = hasIssues ? 'muted' : 'ok';
+  const dimText = `${Math.round(node.viewBox.width)}×${Math.round(node.viewBox.height)}`;
   badge.textContent = hasIssues
-    ? `${node.layers?.length ?? 0} 层`
-    : `${node.layers?.length ?? 0} 层 · 纯矢量`;
-  summary.append(sumLeft, badge);
-  identityCard.append(summary);
+    ? `${dimText} · ${node.layers?.length ?? 0} 层`
+    : `${dimText} · ${node.layers?.length ?? 0} 层 · 纯矢量`;
+  summary.append(sumLeft);
+  identityCard.append(summary, badge);
+  const metadata = document.createElement('div');
+  metadata.className = 'qa-board-metadata';
+  const kind = document.createElement('select');
+  for (const value of SVG_ASSET_KINDS) kind.add(new Option(value, value));
+  kind.value = node.assetKind ?? 'general';
+  kind.setAttribute('aria-label', '画板分类');
+  const tags = document.createElement('input');
+  tags.value = node.tags?.join(', ') ?? '';
+  tags.placeholder = '逗号分隔';
+  tags.setAttribute('aria-label', '画板标签');
+  const updateMetadata = async (patch: object) => {
+    const canvasId = state.doc?.id;
+    if (!canvasId) return;
+    try {
+      await runSerializedMutation(canvasId, '保存画板信息…', async () => {
+        const result = await apiJson<{ canvas: SvgCanvasDocument }>(
+          '/canvases/' + encodeURIComponent(canvasId) + '/artboards/' + encodeURIComponent(node.id),
+          { method: 'PUT', body: JSON.stringify({ ...patch, expectedRevision: state.doc!.revision }) }
+        );
+        mergeServerCanvasResponse(result.canvas);
+        renderAll();
+      });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '画板信息保存失败', 'error');
+    }
+  };
+  kind.disabled = tags.disabled = Boolean(node.locked || node.generationPending || node.repairTask);
+  kind.addEventListener('change', () => void updateMetadata({ assetKind: kind.value }));
+  tags.addEventListener('change', () => void updateMetadata({ tags: normalizeSvgTags(tags.value.split(',')) }));
+  const labelField = (label: string, field: HTMLElement) => {
+    const element = document.createElement('label');
+    element.append(label, field);
+    return element;
+  };
+  const anchors = document.createElement('button');
+  anchors.className = 'pill-btn';
+  anchors.type = 'button';
+  anchors.textContent = '枢轴与锚点';
+  anchors.setAttribute('aria-pressed', String(anchorGizmoEnabled(node.id)));
+  anchors.addEventListener('click', () => {
+    const active = !anchorGizmoEnabled(node.id);
+    setAnchorGizmoEnabled(node.id, active);
+    anchors.setAttribute('aria-pressed', String(active));
+    syncAnchorGizmo(node);
+  });
+  metadata.append(labelField('分类', kind), labelField('标签', tags), anchors);
+  identityCard.append(metadata);
 
   if (player?.available || hasTracks || hasFrozen) {
     const modeStrip = document.createElement('div');
@@ -634,6 +746,7 @@ function renderQaTab(node: SvgArtboardNode) {
             }
           }
           applyNodeQaVisuals(node);
+          refreshArtboardDebugPreview(node.id);
           renderInspector();
         });
         rightMeta.append(resetBtn);
@@ -675,6 +788,7 @@ function renderQaTab(node: SvgArtboardNode) {
               if (b.kind === 'visibility') clearControlVisibilityOverrides(st, b.targetIds);
             }
             applyNodeQaVisuals(node);
+            refreshArtboardDebugPreview(node.id);
             renderInspector();
           });
           toggleRow.append(btn);
@@ -730,6 +844,7 @@ function renderQaTab(node: SvgArtboardNode) {
               st.values[control.id] = opt.value;
               clearControlVisibilityOverrides(st, allManagedIds);
               applyNodeQaVisuals(node);
+              refreshArtboardDebugPreview(node.id);
               renderInspector();
             });
             row.append(btn);
@@ -757,6 +872,7 @@ function renderQaTab(node: SvgArtboardNode) {
             st.values[control.id] = nextVal;
             sVal.textContent = `${nextVal}${unit}`;
             applyNodeQaVisuals(node);
+            refreshArtboardDebugPreview(node.id);
           });
           sliderRow.append(sLabel, range, sVal);
           card.append(sliderRow);
@@ -773,6 +889,7 @@ function renderQaTab(node: SvgArtboardNode) {
               btn.addEventListener('click', () => {
                 st.values[control.id] = val;
                 applyNodeQaVisuals(node);
+                refreshArtboardDebugPreview(node.id);
                 renderInspector();
               });
               presetRow.append(btn);
@@ -810,6 +927,39 @@ function renderQaTab(node: SvgArtboardNode) {
       }
       inspectorBody.append(card);
       isFirstGroup = false;
+    }
+    if (controls.some((control) => control.type !== 'action')) {
+      const copyKnobs = document.createElement('button');
+      copyKnobs.type = 'button';
+      copyKnobs.className = 'anim-ghost-btn qa-copy-knobs';
+      copyKnobs.textContent = '锁定当前参数给 AI';
+      copyKnobs.addEventListener('click', () => {
+        const doc = state.doc;
+        const current = doc?.nodes.find((entry) => entry.id === node.id);
+        if (!doc || !current) return;
+        const changed = snapshotControlValues(current, true);
+        if (!Object.keys(changed).length) {
+          showToast('还没有调整过参数，改动控件后即可复制');
+          return;
+        }
+        try {
+          copyAiRepairPrompt(
+            buildLiveKnobsCommitPrompt({
+              canvasId: doc.id,
+              canvasTitle: doc.title,
+              projectKey: projectKey || undefined,
+              nodeId: current.id,
+              controls: changed,
+              note: '以我在验收面板调好的参数作为默认值。',
+            }),
+            copyKnobs,
+            '已复制当前参数快照，发给 AI 即可固化'
+          );
+        } catch (error) {
+          showToast(error instanceof Error ? error.message : '无法生成参数指令', 'error');
+        }
+      });
+      inspectorBody.append(copyKnobs);
     }
   }
 
@@ -995,6 +1145,106 @@ function renderQaTab(node: SvgArtboardNode) {
   viewCard.append(specBtnRow);
   inspectorBody.append(viewCard);
 
+  // ── Merged-SVG Direct Layout Editing, Safe Area & Multi-Device Resolution Reflow ──
+  const layoutCard = document.createElement('section');
+  layoutCard.className = 'inspector-card';
+  layoutCard.dataset.section = 'game-layout';
+  const layoutTitle = document.createElement('div');
+  layoutTitle.className = 'inspector-card-title';
+  layoutTitle.textContent = '布局微调与多端画幅';
+  layoutCard.append(layoutTitle);
+
+  const editRow = document.createElement('div');
+  editRow.className = 'chip-grid';
+  const isEditingLayers = state.editingSvgLayoutNodeId === node.id;
+  const editLayersBtn = document.createElement('button');
+  editLayersBtn.type = 'button';
+  editLayersBtn.className = isEditingLayers ? 'toggle-pill' : 'action-btn compact';
+  editLayersBtn.id = 'inspector-svg-layer-edit-btn';
+  if (isEditingLayers) editLayersBtn.setAttribute('aria-pressed', 'true');
+  editLayersBtn.textContent = isEditingLayers ? '退出内部微调' : '微调内部图层';
+  editLayersBtn.title =
+    '像 PS/Figma 一样在画布内直接拖动/缩放已合并 SVG 的按钮与角色（双击画板也可进入）';
+  editLayersBtn.addEventListener('click', () => {
+    if (isEditingLayers) exitSvgLayerEditMode();
+    else enterSvgLayerEditMode(node.id);
+  });
+
+  const safeOn = isSafeAreaOverlayEnabled(node.id);
+  const safeAreaBtn = document.createElement('button');
+  safeAreaBtn.type = 'button';
+  safeAreaBtn.className = 'toggle-pill';
+  safeAreaBtn.id = 'inspector-safe-area-btn';
+  safeAreaBtn.setAttribute('aria-pressed', String(safeOn));
+  safeAreaBtn.textContent = safeOn ? '安全区：开' : '安全区参考';
+  safeAreaBtn.title = '叠加游戏 UI 安全区（刘海/手势条避让）、4:3 核心视野与三分构图线';
+  safeAreaBtn.addEventListener('click', () => {
+    toggleSafeAreaOverlay(node.id);
+    renderInspector();
+  });
+  editRow.append(editLayersBtn, safeAreaBtn);
+  layoutCard.append(editRow);
+
+  const reflowLbl = document.createElement('div');
+  reflowLbl.className = 'control-sublabel';
+  reflowLbl.textContent = '分辨率与多端适配';
+  const reflowModeGroup = document.createElement('div');
+  reflowModeGroup.className = 'seg-group';
+  let reflowMode: ResolutionReflowMode = 'anchor';
+  const modeBtns: HTMLButtonElement[] = [];
+  for (const [m, text] of [
+    ['anchor', '锚点智能适配'],
+    ['center', '居中扩裁'],
+  ] as const) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'seg-btn';
+    b.textContent = text;
+    b.setAttribute('aria-pressed', String(m === reflowMode));
+    b.addEventListener('click', () => {
+      reflowMode = m;
+      for (const other of modeBtns) other.setAttribute('aria-pressed', String(other === b));
+    });
+    modeBtns.push(b);
+    reflowModeGroup.append(b);
+  }
+
+  const presetGrid = document.createElement('div');
+  presetGrid.className = 'layout-preset-grid';
+  const curRatio = node.viewBox.width / Math.max(1, node.viewBox.height);
+  for (const preset of GAME_RESOLUTION_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'layout-preset-btn';
+    btn.dataset.presetId = preset.id;
+    const isCurrent = Math.abs(preset.width / preset.height - curRatio) < 0.04;
+    if (isCurrent) btn.dataset.active = 'true';
+    btn.textContent = preset.short;
+    btn.title = `${preset.label}（${preset.width}×${preset.height}）`;
+    btn.addEventListener('click', () => {
+      void applyArtboardResolutionPreset(node, preset.width, preset.height, reflowMode);
+    });
+    presetGrid.append(btn);
+  }
+
+  const compareBtn = document.createElement('button');
+  compareBtn.type = 'button';
+  compareBtn.className = 'action-btn compact layout-compare-btn';
+  compareBtn.id = 'inspector-multi-device-btn';
+  compareBtn.textContent = '一键生成多端对照（4:3 / 16:9 / 20:9）';
+  compareBtn.title = '在右侧派生其余主流游戏比例画板，自动按边缘锚点重排 HUD 并开启安全区';
+  compareBtn.addEventListener('click', () => {
+    compareBtn.disabled = true;
+    compareBtn.textContent = '正在生成多端对照…';
+    void spawnMultiDeviceComparison(node, reflowMode).finally(() => {
+      compareBtn.disabled = false;
+      compareBtn.textContent = '一键生成多端对照（4:3 / 16:9 / 20:9）';
+    });
+  });
+
+  layoutCard.append(reflowLbl, reflowModeGroup, presetGrid, compareBtn);
+  inspectorBody.append(layoutCard);
+
   // Connected Upstream / Downstream Lineage Card
   const edges = (state.doc?.edges || []).filter((e) => e.fromId === node.id || e.toId === node.id);
   if (edges.length > 0 && state.doc) {
@@ -1016,11 +1266,13 @@ function renderQaTab(node: SvgArtboardNode) {
         const name =
           it.type === 'image'
             ? it.name || '参考图'
-            : it.type === 'sandbox'
-              ? it.spec?.title || '验收台'
-              : it.type === 'note'
-                ? it.text?.slice(0, 14) || '便签'
-                : '对象';
+            : it.type === 'video'
+              ? it.name || '视频素材'
+              : it.type === 'sandbox'
+                ? it.spec?.title || '验收台'
+                : it.type === 'note'
+                  ? it.text?.slice(0, 14) || '便签'
+                  : '对象';
         return { label: name, node: undefined, rect: it };
       }
       return null;
@@ -1069,6 +1321,27 @@ function renderBoardsTab() {
   const nodes = state.doc?.nodes ?? [];
   const stages = state.doc?.items?.filter((item) => item.type === 'sandbox') ?? [];
   const groups = state.doc?.groups ?? [];
+
+  // Quick game-resolution blank artboard creator (so users aren't stuck with square defaults)
+  const createCard = document.createElement('div');
+  createCard.className = 'boards-preset-bar';
+  const createLbl = document.createElement('div');
+  createLbl.className = 'control-sublabel';
+  createLbl.textContent = '快速新建游戏画幅画板';
+  const createRow = document.createElement('div');
+  createRow.className = 'layout-preset-grid';
+  for (const preset of GAME_RESOLUTION_PRESETS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'layout-preset-btn';
+    b.textContent = `+ ${preset.short}`;
+    b.title = `新建 ${preset.label}（${preset.width}×${preset.height}）画板`;
+    b.addEventListener('click', () => void createBlankPresetArtboard(preset));
+    createRow.append(b);
+  }
+  createCard.append(createLbl, createRow);
+  inspectorBody.append(createCard);
+
   if (nodes.length === 0 && stages.length === 0) {
     const p = document.createElement('p');
     p.className = 'layer-empty';
@@ -1117,6 +1390,31 @@ function renderBoardsTab() {
     const label = document.createElement('span');
     label.className = 'layer-row-name';
     label.textContent = `${grp.name} (${members.length})`;
+    const renameBtn = document.createElement('button');
+    renameBtn.type = 'button';
+    renameBtn.className = 'svg-icon-btn';
+    renameBtn.dataset.tooltip = '重命名分组';
+    renameBtn.append(makeSvgIcon('pencil'));
+    renameBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openInlineNameEditor(
+        renameBtn,
+        { label: '重命名分组', value: grp.name, maxLength: 40 },
+        (name) => {
+          renameCanvasGroup(grp.id, name);
+        }
+      );
+    });
+    const toFrameBtn = document.createElement('button');
+    toFrameBtn.type = 'button';
+    toFrameBtn.className = 'svg-icon-btn';
+    toFrameBtn.dataset.tooltip = '转为区域框（可自由拖入拖出）';
+    toFrameBtn.innerHTML =
+      '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5 2v12M11 2v12M2 5h12M2 11h12"/></svg>';
+    toFrameBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      convertGroupToFrame(grp.id);
+    });
     const ungrpBtn = document.createElement('button');
     ungrpBtn.type = 'button';
     ungrpBtn.className = 'svg-icon-btn';
@@ -1128,7 +1426,7 @@ function renderBoardsTab() {
       for (const id of getGroupMemberIds(grp.id)) selectedIds.add(id);
       ungroupSelected();
     });
-    header.append(folderIcon, label, ungrpBtn);
+    header.append(folderIcon, label, renameBtn, toFrameBtn, ungrpBtn);
     header.addEventListener('click', () => {
       selectedIds.clear();
       for (const id of getGroupMemberIds(grp.id)) selectedIds.add(id);
@@ -1173,11 +1471,16 @@ function renderBoardsTab() {
 }
 
 export function renderInspector() {
+  syncAnchorGizmo(selectedNode() ?? null);
   if (inspectorPanel.hidden) return;
   const activeTargetId =
     state.activeTab === 'boards'
       ? '__boards__'
-      : (selectedSandboxItem()?.id ?? selectedNode()?.id ?? '__none__');
+      : (selectedSandboxItem()?.id ??
+          selectedImageItem()?.id ??
+          selectedVideoItem()?.id ??
+          selectedNode()?.id ??
+          '__none__');
   const nextRenderKey = `${state.activeTab}:${activeTargetId}`;
   const preserveScroll = nextRenderKey === lastInspectorRenderKey;
   const prevBodyScroll = preserveScroll ? inspectorBody.scrollTop : 0;
@@ -1193,19 +1496,79 @@ export function renderInspector() {
     renderBoardsTab();
   } else {
     const sandbox = selectedSandboxItem();
+    const imgItem = selectedImageItem();
+    const videoItem = selectedVideoItem();
     if (sandbox) {
       pluginHost.renderInspector(sandbox, inspectorBody);
+    } else if (imgItem) {
+      renderImageInspector(inspectorBody, imgItem);
+    } else if (videoItem) {
+      renderVideoInspector(inspectorBody, videoItem);
     } else {
       const node = selectedNode();
       if (!node) {
         const p = document.createElement('p');
         p.className = 'layer-empty';
-        p.textContent = '选择 SVG 画板或项目验收台';
+        p.textContent = '选择 SVG 画板、图片、视频素材或项目验收台';
         inspectorBody.append(p);
       } else if (state.activeTab === 'layers') {
         renderLayersTab(node);
+      } else if (state.activeTab === 'animations') {
+        releaseTimeline = renderAnimationsTab(node);
       } else {
         renderQaTab(node);
+        // Append clean SVG -> Image Card conversion footer for bidirectional SVG <-> Image interop
+        if (state.doc && !node.generationPending) {
+          const bridgeWrap = document.createElement('div');
+          bridgeWrap.className = 'img-insp-section';
+          const rasterBtn = document.createElement('button');
+          rasterBtn.type = 'button';
+          rasterBtn.className = 'mk-btn';
+          rasterBtn.style.width = '100%';
+          rasterBtn.textContent = '栅格化为图片卡（用于抠图/画圈改图）';
+          rasterBtn.addEventListener('click', () => {
+            if (!state.doc) return;
+            const docId = state.doc.id;
+            const svgUrl = rawSvgUrl(docId, node);
+            rasterBtn.disabled = true;
+            rasterBtn.textContent = '正在栅格化…';
+            void rasterizeSvgUrlToPngBase64(svgUrl, node.width * 2, node.height * 2)
+              .then((baked) =>
+                apiJson<{ canvas: import('../model.js').SvgCanvasDocument; item: { id: string } }>(
+                  '/canvases/' + encodeURIComponent(docId) + '/images/new/complete',
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      name: `${node.title} · PNG`,
+                      dataBase64: baked.dataBase64,
+                      mimeType: 'image/png',
+                      linkFrom: { fromId: node.id, label: '栅格化' },
+                      x: Math.round(node.x + node.width + 64),
+                      y: Math.round(node.y),
+                      width: Math.round(node.width),
+                      height: Math.round(node.height),
+                      expectedRevision: state.doc?.revision,
+                    }),
+                  }
+                )
+              )
+              .then((res) => {
+                mergeServerCanvasResponse(res.canvas);
+                setSingleSelection(res.item.id);
+                renderAll();
+                syncSelectionDom();
+                showToast(`已将「${node.title}」栅格化为图片卡并连线`);
+              })
+              .catch((err) => showToast((err as Error).message || '栅格化失败', 'error'))
+              .finally(() => {
+                rasterBtn.disabled = false;
+                rasterBtn.textContent = '栅格化为图片卡（用于抠图/画圈改图）';
+              });
+          });
+          bridgeWrap.append(rasterBtn);
+          inspectorBody.append(bridgeWrap);
+        }
       }
     }
   }

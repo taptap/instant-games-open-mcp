@@ -25,17 +25,20 @@ import {
   undoStack,
 } from './editorState.js';
 import {
+  aspectArtboardBtn,
   canvas,
   composePanel,
   deleteArtboardBtn,
   deliverPanel,
   deliverSvgBtn,
   editAssemblyBtn,
+  editLayoutArtboardBtn,
   guidesLayer,
   importPanel,
   lockArtboardBtn,
   makeSvgIcon,
   redoBtn,
+  safeAreaArtboardBtn,
   selectionBar,
   selectionBarDynamic,
   selectionBarSingle,
@@ -43,8 +46,8 @@ import {
   undoBtn,
   world,
 } from './editorDom.js';
-import { renderAll } from './editorView.js';
-import { openReviewPopover } from './reviewWorkflow.js';
+import type { SvgImageItem, SvgVideoItem } from '../model.js';
+import { renderAll, syncSelectionDom } from './editorView.js';
 import { markLayoutEdited, queueSave } from './canvasPersistence.js';
 import { showToast } from './api.js';
 import { exitAssemblyEditMode, openComposePanel } from './assembly.js';
@@ -207,6 +210,49 @@ export function registerSpecUndoCommitter(committer: SpecCommitter) {
   specCommitter = committer;
 }
 
+export interface ImageToolbarHandlers {
+  startMaskInpaint: (item: SvgImageItem) => void;
+  runLocalCutout: (item: SvgImageItem, tolerance?: number) => Promise<void>;
+  openImageGen: (options: {
+    referenceItem?: SvgImageItem;
+    referenceItems?: SvgImageItem[];
+    slotItem?: SvgImageItem;
+    operation?: 'generate' | 'edit' | 'variant';
+    anchorEl?: HTMLElement | null;
+  }) => void;
+  openVideoGen: (options: {
+    firstFrameItem?: SvgImageItem;
+    lastFrameItem?: SvgImageItem;
+    referenceItems?: SvgImageItem[];
+    slotItem?: SvgVideoItem;
+    mode?: 'text_to_video' | 'first_frame' | 'first_last_frame' | 'multi_modal_reference';
+    anchorEl?: HTMLElement | null;
+  }) => void;
+  openCrop: (item: SvgImageItem) => void;
+  openOutpaint: (item: SvgImageItem) => void;
+  replaceImage: (item: SvgImageItem) => void;
+}
+let imageToolbarHandlers: ImageToolbarHandlers | undefined;
+
+export function registerImageToolbarHandlers(handlers: ImageToolbarHandlers) {
+  imageToolbarHandlers = handlers;
+}
+
+export interface VideoToolbarHandlers {
+  togglePlay: (item: SvgVideoItem) => void;
+  extractFrame: (item: SvgVideoItem) => Promise<void>;
+  replaceVideo: (item: SvgVideoItem) => void;
+  openVideoGen: (options: {
+    slotItem?: SvgVideoItem;
+    anchorEl?: HTMLElement | null;
+  }) => void;
+}
+let videoToolbarHandlers: VideoToolbarHandlers | undefined;
+
+export function registerVideoToolbarHandlers(handlers: VideoToolbarHandlers) {
+  videoToolbarHandlers = handlers;
+}
+
 function insertHistoryInOrder(entry: HistorySnapshot) {
   const seq = entry.seq ?? ++state.historySeq;
   entry.seq = seq;
@@ -227,6 +273,7 @@ function captureLayoutSnapshot(
     kind: 'layout',
     canvasId: doc.id,
     seq: ++state.historySeq,
+    baseRevision: doc.revision,
     nodes: JSON.parse(JSON.stringify(doc.nodes)) as SvgArtboardNode[],
     items: JSON.parse(JSON.stringify(doc.items || [])) as SvgCanvasItem[],
     groups: JSON.parse(JSON.stringify(doc.groups || [])) as SvgCanvasGroup[],
@@ -340,17 +387,112 @@ function applyLayoutSnapshotLocally(snap: Extract<HistorySnapshot, { kind: 'layo
       return merged;
     }
   );
-  const restoredItems = (JSON.parse(JSON.stringify(snap.items)) as SvgCanvasItem[]).map((item) => ({
-    ...item,
-    locked: Boolean(item.locked),
-  }));
+  const liveItemsById = new Map((state.doc.items || []).map((i) => [i.id, i]));
+  const restoredItems: SvgCanvasItem[] = (
+    JSON.parse(JSON.stringify(snap.items)) as SvgCanvasItem[]
+  ).map((item) => {
+    const live = liveItemsById.get(item.id);
+    if (item.type === 'image' && live?.type === 'image') {
+      // Never regress a server-completed image card back to empty/generating during layout undo,
+      // while still allowing explicit user image replacement to undo back to a previous valid imagePath.
+      const canRestoreImagePath =
+        Boolean(item.imagePath) &&
+        live.status !== 'generating' &&
+        item.status !== 'generating';
+      return {
+        ...item,
+        locked: Boolean(item.locked),
+        imagePath: canRestoreImagePath ? item.imagePath : live.imagePath || item.imagePath,
+        status: live.status ?? item.status,
+        naturalWidth: canRestoreImagePath
+          ? item.naturalWidth || live.naturalWidth
+          : live.naturalWidth || item.naturalWidth,
+        naturalHeight: canRestoreImagePath
+          ? item.naturalHeight || live.naturalHeight
+          : live.naturalHeight || item.naturalHeight,
+        generation: live.generation ?? item.generation,
+        mutationRevision: live.mutationRevision ?? item.mutationRevision,
+      };
+    }
+    if (item.type === 'video' && live?.type === 'video') {
+      const canRestoreVideoPath =
+        Boolean(item.videoPath) &&
+        live.status !== 'generating' &&
+        item.status !== 'generating';
+      return {
+        ...item,
+        locked: Boolean(item.locked),
+        videoPath: canRestoreVideoPath ? item.videoPath : live.videoPath || item.videoPath,
+        status: live.status ?? item.status,
+        naturalWidth: canRestoreVideoPath
+          ? item.naturalWidth || live.naturalWidth
+          : live.naturalWidth || item.naturalWidth,
+        naturalHeight: canRestoreVideoPath
+          ? item.naturalHeight || live.naturalHeight
+          : live.naturalHeight || item.naturalHeight,
+        durationSec: canRestoreVideoPath
+          ? item.durationSec ?? live.durationSec
+          : live.durationSec ?? item.durationSec,
+        generation: live.generation ?? item.generation,
+        mutationRevision: live.mutationRevision ?? item.mutationRevision,
+      };
+    }
+    return {
+      ...item,
+      locked: Boolean(item.locked),
+    };
+  });
+  const snapNodeIds = new Set(restoredNodes.map((n) => n.id));
+  const snapItemIds = new Set(restoredItems.map((i) => i.id));
+  const preservedNewIds = new Set<string>();
+  const snapBaseRev = snap.baseRevision;
+  if (typeof snapBaseRev === 'number') {
+    // Preserve server/agent-created nodes & items that arrived strictly after this snapshot
+    // so undoing an earlier drag never silently deletes freshly generated cards.
+    for (const liveNode of state.doc.nodes) {
+      if (!snapNodeIds.has(liveNode.id) && (liveNode.mutationRevision ?? 0) > snapBaseRev) {
+        restoredNodes.push(liveNode);
+        preservedNewIds.add(liveNode.id);
+      }
+    }
+    for (const liveItem of state.doc.items || []) {
+      const mutRev = (liveItem as { mutationRevision?: number }).mutationRevision ?? 0;
+      if (!snapItemIds.has(liveItem.id) && mutRev > snapBaseRev) {
+        restoredItems.push(liveItem);
+        preservedNewIds.add(liveItem.id);
+      }
+    }
+  }
+  const restoredEdges = JSON.parse(JSON.stringify(snap.edges || [])) as SvgCanvasEdge[];
+  const restoredZOrder = snap.zOrder ? [...snap.zOrder] : [];
+  if (preservedNewIds.size > 0) {
+    const allSurvivingIds = new Set<string>([
+      ...restoredNodes.map((n) => n.id),
+      ...restoredItems.map((i) => i.id),
+    ]);
+    const edgeIds = new Set(restoredEdges.map((e) => e.id));
+    for (const liveEdge of state.doc.edges || []) {
+      if (
+        !edgeIds.has(liveEdge.id) &&
+        (preservedNewIds.has(liveEdge.fromId) || preservedNewIds.has(liveEdge.toId)) &&
+        allSurvivingIds.has(liveEdge.fromId) &&
+        allSurvivingIds.has(liveEdge.toId)
+      ) {
+        restoredEdges.push(liveEdge);
+        edgeIds.add(liveEdge.id);
+      }
+    }
+    for (const newId of preservedNewIds) {
+      if (!restoredZOrder.includes(newId)) restoredZOrder.push(newId);
+    }
+  }
   state.doc = {
     ...state.doc,
     nodes: restoredNodes,
     items: restoredItems,
     groups: JSON.parse(JSON.stringify(snap.groups || [])) as SvgCanvasGroup[],
-    edges: JSON.parse(JSON.stringify(snap.edges || [])) as SvgCanvasEdge[],
-    zOrder: snap.zOrder ? [...snap.zOrder] : [],
+    edges: restoredEdges,
+    zOrder: restoredZOrder,
     guides: structuredClone(snap.guides ?? []),
   };
   const valid = new Set<string>([
@@ -364,7 +506,29 @@ function applyLayoutSnapshotLocally(snap: Extract<HistorySnapshot, { kind: 'layo
   renderAll();
 }
 
+const pendingSvgHistory = new Map<string, Set<Promise<unknown>>>();
+
+export function trackPendingSvgHistory(canvasId: string, saving: Promise<unknown>) {
+  const pending = pendingSvgHistory.get(canvasId) ?? new Set<Promise<unknown>>();
+  pendingSvgHistory.set(canvasId, pending);
+  pending.add(saving);
+  const finish = () => {
+    pending.delete(saving);
+    if (!pending.size) pendingSvgHistory.delete(canvasId);
+  };
+  void saving.then(finish, finish);
+}
+
 function runHistoryStep(direction: 'undo' | 'redo') {
+  const canvasId = state.doc?.id;
+  const pending = canvasId && pendingSvgHistory.get(canvasId);
+  if (pending) {
+    void Promise.allSettled(pending).then((results) => {
+      if (state.doc?.id === canvasId && results.every(({ status }) => status === 'fulfilled'))
+        runHistoryStep(direction);
+    });
+    return;
+  }
   const sourceStack = direction === 'undo' ? undoStack : redoStack;
   const targetStack = direction === 'undo' ? redoStack : undoStack;
   if (!state.doc || state.undoInFlight || sourceStack.length === 0) return;
@@ -818,8 +982,197 @@ export function ungroupSelected() {
   showToast(lockedGids.size > 0 ? '已取消未锁定分组（跳过含锁定对象的分组）' : '已取消打组');
 }
 
+export const GROUP_FLAT_COLORS: readonly string[] = [
+  '#4c8df6',
+  '#4ea87a',
+  '#c9a25e',
+  '#d47f5d',
+  '#9783d6',
+  '#d96b6b',
+];
+
+const GROUP_TONE_HEX: Readonly<Record<string, string>> = {
+  blue: '#4c8df6',
+  green: '#4ea87a',
+  amber: '#c9a25e',
+  coral: '#d47f5d',
+  plum: '#9783d6',
+  crimson: '#d96b6b',
+};
+
+const MAX_CANVAS_GROUPS = 64;
+
+export function resolveGroupAccentColor(rawColor: string | undefined, fallbackIndex = 0): string {
+  const fallback = GROUP_FLAT_COLORS[fallbackIndex % GROUP_FLAT_COLORS.length];
+  if (!rawColor) return fallback;
+  const trimmed = rawColor.trim().toLowerCase();
+  if (GROUP_TONE_HEX[trimmed]) return GROUP_TONE_HEX[trimmed];
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed;
+  if (/^#[0-9a-f]{3}$/i.test(trimmed)) {
+    return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`;
+  }
+  if (/^#[0-9a-f]{8}$/i.test(trimmed)) return trimmed.slice(0, 7);
+  const rgba = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(trimmed);
+  if (rgba) {
+    const toHex = (s: string) =>
+      Math.max(0, Math.min(255, Number(s)))
+        .toString(16)
+        .padStart(2, '0');
+    return `#${toHex(rgba[1])}${toHex(rgba[2])}${toHex(rgba[3])}`;
+  }
+  return fallback;
+}
+
+export function getGroupBoundingBox(
+  groupId: string,
+  pad = 14
+): { x: number; y: number; width: number; height: number } | null {
+  if (!state.doc) return null;
+  const members = getAllBoxes().filter((b) => getBoxGroupId(b) === groupId);
+  if (members.length === 0) return null;
+  const minX = Math.min(...members.map((m) => m.x)) - pad;
+  const minY = Math.min(...members.map((m) => m.y)) - pad;
+  const maxX = Math.max(...members.map((m) => m.x + m.width)) + pad;
+  const maxY = Math.max(...members.map((m) => m.y + m.height)) + pad;
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(24, maxX - minX),
+    height: Math.max(24, maxY - minY),
+  };
+}
+
+export function renameCanvasGroup(groupId: string, nextName: string): boolean {
+  if (!state.doc?.groups) return false;
+  const grp = state.doc.groups.find((g) => g.id === groupId);
+  const trimmed = nextName.trim().slice(0, 40);
+  if (!grp || !trimmed || grp.name === trimmed) return false;
+  pushUndoSnapshot();
+  grp.name = trimmed;
+  markLayoutEdited();
+  renderAll();
+  void queueSave();
+  showToast(`分组已重命名为「${trimmed}」`);
+  return true;
+}
+
+export function setCanvasGroupColor(groupId: string, color: string): boolean {
+  if (!state.doc?.groups) return false;
+  const grp = state.doc.groups.find((g) => g.id === groupId);
+  if (!grp) return false;
+  pushUndoSnapshot();
+  grp.color = color;
+  markLayoutEdited();
+  renderAll();
+  void queueSave();
+  return true;
+}
+
+export function convertGroupToFrame(groupId: string): boolean {
+  if (!state.doc?.groups) return false;
+  const grpIndex = state.doc.groups.findIndex((g) => g.id === groupId);
+  if (grpIndex < 0) return false;
+  const grp = state.doc.groups[grpIndex];
+  const members = getAllBoxes().filter((b) => getBoxGroupId(b) === groupId);
+  if (members.some((m) => isBoxLocked(m))) {
+    showToast('分组内包含已锁定对象，请先解锁后再转为区域框', 'error');
+    return false;
+  }
+  const bbox = getGroupBoundingBox(groupId, 24);
+  if (!bbox) return false;
+  pushUndoSnapshot();
+  const frameId = makeItemId('frame');
+  if (!Array.isArray(state.doc.items)) state.doc.items = [];
+  state.doc.items.push({
+    id: frameId,
+    type: 'frame',
+    title: grp.name,
+    color: resolveGroupAccentColor(grp.color, grpIndex),
+    x: Math.round(bbox.x),
+    y: Math.round(bbox.y),
+    width: Math.round(bbox.width),
+    height: Math.round(bbox.height),
+  });
+  for (const n of state.doc.nodes) {
+    if (n.groupId === groupId) delete n.groupId;
+  }
+  for (const i of state.doc.items) {
+    if (i.groupId === groupId) delete i.groupId;
+  }
+  for (const edge of state.doc.edges || []) {
+    if (edge.fromId === groupId) edge.fromId = frameId;
+    if (edge.toId === groupId) edge.toId = frameId;
+  }
+  state.doc.groups = state.doc.groups.filter((g) => g.id !== groupId);
+  selectedIds.clear();
+  selectedIds.add(frameId);
+  markLayoutEdited();
+  renderAll();
+  syncSelectionDom();
+  void queueSave();
+  showToast(`已将分组「${grp.name}」转为区域框`);
+  return true;
+}
+
+export function convertFrameToGroup(frameId: string): boolean {
+  if (!state.doc?.items) return false;
+  const idx = state.doc.items.findIndex((i) => i.id === frameId && i.type === 'frame');
+  if (idx < 0) return false;
+  const frame = state.doc.items[idx];
+  if (frame.type !== 'frame') return false;
+  if (frame.locked) {
+    showToast('该区域框已锁定，请先解锁后再转为打组', 'error');
+    return false;
+  }
+  if ((state.doc.groups?.length ?? 0) >= MAX_CANVAS_GROUPS) {
+    showToast(`画布最多支持 ${MAX_CANVAS_GROUPS} 个分组，请先整理旧分组`, 'error');
+    return false;
+  }
+  const inside = getAllBoxes().filter((b) => {
+    if (b.id === frameId || b.item?.type === 'frame' || isBoxLocked(b)) return false;
+    const cx = b.x + b.width / 2;
+    const cy = b.y + b.height / 2;
+    return (
+      cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height
+    );
+  });
+  if (inside.length < 2) {
+    showToast('区域框内至少需要 2 个未锁定对象才能转为打组');
+    return false;
+  }
+  pushUndoSnapshot();
+  if (!Array.isArray(state.doc.groups)) state.doc.groups = [];
+  const groupId = makeItemId('grp');
+  const resolvedColor = resolveGroupAccentColor(frame.color, state.doc.groups.length);
+  const newGroup: SvgCanvasGroup = {
+    id: groupId,
+    name: frame.title || `分组 ${state.doc.groups.length + 1}`,
+    color: resolvedColor,
+  };
+  state.doc.groups.push(newGroup);
+  for (const b of inside) {
+    if (b.node) b.node.groupId = groupId;
+    else if (b.item) b.item.groupId = groupId;
+  }
+  for (const edge of state.doc.edges || []) {
+    if (edge.fromId === frameId) edge.fromId = groupId;
+    if (edge.toId === frameId) edge.toId = groupId;
+  }
+  state.doc.items.splice(idx, 1);
+  selectedIds.clear();
+  for (const b of inside) selectedIds.add(b.id);
+  markLayoutEdited();
+  renderAll();
+  syncSelectionDom();
+  void queueSave();
+  showToast(`已将区域框「${newGroup.name}」转为打组（${inside.length} 项）`);
+  return true;
+}
+
 export function renderGroupOutlines() {
-  for (const old of Array.from(world.querySelectorAll('.group-outline-box, .multi-select-box'))) {
+  for (const old of Array.from(
+    world.querySelectorAll('.group-outline-box, .group-envelope, .multi-select-box')
+  )) {
     old.remove();
   }
   if (!state.doc || state.editingAssemblyId) return;
@@ -830,29 +1183,82 @@ export function renderGroupOutlines() {
       const gid = getBoxGroupId(b);
       if (gid) activeGroupIds.add(gid);
     }
-    for (const gid of activeGroupIds) {
-      const grp = state.doc.groups.find((g) => g.id === gid);
-      if (!grp) continue;
-      const members = getAllBoxes().filter((b) => getBoxGroupId(b) === gid);
-      if (members.length < 2) continue;
-      const pad = 10;
-      const minX = Math.min(...members.map((m) => m.x)) - pad;
-      const minY = Math.min(...members.map((m) => m.y)) - pad;
-      const maxX = Math.max(...members.map((m) => m.x + m.width)) + pad;
-      const maxY = Math.max(...members.map((m) => m.y + m.height)) + pad;
+    state.doc.groups.forEach((grp, grpIndex) => {
+      const members = getAllBoxes().filter((b) => getBoxGroupId(b) === grp.id);
+      if (members.length < 2) return;
+      const bbox = getGroupBoundingBox(grp.id, 14);
+      if (!bbox) return;
+      const isSelected = activeGroupIds.has(grp.id);
+      const accent = resolveGroupAccentColor(grp.color, grpIndex);
+
       const box = document.createElement('div');
-      box.className = 'group-outline-box';
-      box.style.left = minX + 'px';
-      box.style.top = minY + 'px';
-      box.style.width = maxX - minX + 'px';
-      box.style.height = maxY - minY + 'px';
-      const tag = document.createElement('span');
+      box.className = 'group-outline-box group-envelope';
+      box.dataset.groupId = grp.id;
+      box.dataset.selected = String(isSelected);
+      box.style.setProperty('--grp-accent', accent);
+      box.style.left = bbox.x + 'px';
+      box.style.top = bbox.y + 'px';
+      box.style.width = bbox.width + 'px';
+      box.style.height = bbox.height + 'px';
+
+      const tag = document.createElement('button');
+      tag.type = 'button';
       tag.className = 'group-outline-tag';
-      tag.textContent = `${grp.name} · ${members.length} 项`;
-      tag.title = tag.textContent;
+      tag.textContent = `${grp.name} · ${members.length}`;
+      tag.title = `${grp.name}（单击选中整组 · 双击重命名）`;
+      tag.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        ev.stopPropagation();
+      });
+      tag.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (ev.detail >= 2) return;
+        selectedIds.clear();
+        for (const m of members) selectedIds.add(m.id);
+        syncSelectionDom();
+      });
+      tag.addEventListener('dblclick', (ev) => {
+        ev.stopPropagation();
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'group-rename-input';
+        inp.value = grp.name;
+        inp.maxLength = 40;
+        tag.replaceWith(inp);
+        inp.focus();
+        inp.select();
+        let committed = false;
+        const commit = (save: boolean) => {
+          if (committed) return;
+          committed = true;
+          const changed = save && renameCanvasGroup(grp.id, inp.value);
+          if (!changed) renderGroupOutlines();
+        };
+        inp.addEventListener('pointerdown', (e) => e.stopPropagation());
+        inp.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') commit(true);
+          else if (e.key === 'Escape') commit(false);
+        });
+        inp.addEventListener('blur', () => commit(true));
+      });
       box.append(tag);
+
+      // 4-side wire ports directly on the visual Group envelope!
+      for (const side of ['top', 'right', 'bottom', 'left'] as const) {
+        const port = document.createElement('button');
+        port.type = 'button';
+        port.className = 'wire-port';
+        port.dataset.side = side;
+        port.dataset.portOwner = grp.id;
+        port.tabIndex = -1;
+        port.setAttribute('aria-label', `从分组「${grp.name}」拖出连线`);
+        port.dataset.tooltip = '拖拽连线（支持上下左右 4 向）';
+        box.append(port);
+      }
+
       world.append(box);
-    }
+    });
   }
 
   const selected = getSelectedBoxes();
@@ -1063,13 +1469,26 @@ function renderSelectionBar() {
     return;
   }
 
-  // Single SVG artboard -> keep crisp built-in single SVG bar
+  // Single SVG artboard -> rich grouped floating SVG Toolbar
   if (boxes.length === 1 && boxes[0].kind === 'node') {
     const node = boxes[0].node!;
     const isLocked = Boolean(node.locked);
     selectionBarSingle.hidden = false;
     selectionBarDynamic.hidden = true;
     editAssemblyBtn.hidden = !node.assembly || isLocked;
+    if (editLayoutArtboardBtn) {
+      editLayoutArtboardBtn.hidden =
+        Boolean(node.assembly) || isLocked || Boolean(node.generationPending);
+    }
+    if (aspectArtboardBtn) {
+      aspectArtboardBtn.hidden = isLocked || Boolean(node.generationPending);
+    }
+    if (safeAreaArtboardBtn) {
+      safeAreaArtboardBtn.setAttribute(
+        'aria-pressed',
+        String(state.safeAreaEnabledNodes.has(node.id))
+      );
+    }
     deliverSvgBtn.hidden = state.editorInfo.mode !== 'project';
     lockArtboardBtn.setAttribute('aria-pressed', String(isLocked));
     const lockLabel = isLocked ? '解锁画板' : '锁定画板';
@@ -1152,18 +1571,217 @@ function renderSelectionBar() {
       return;
     }
     if (item.type === 'image') {
-      for (const op of [1, 0.7, 0.4, 0.2]) {
-        addBtn(
-          `${Math.round(op * 100)}%`,
-          `参考图不透明度 ${Math.round(op * 100)}%`,
-          () =>
-            changeSelectedItem(canvasId, id, 'image', () => ({
-              opacity: op === 1 ? undefined : op,
-            })),
-          (item.opacity ?? 1) === op,
-          item.locked
+      const ext = item as SvgImageItem & { status?: string };
+      const isReady =
+        Boolean(item.imagePath) && ext.status !== 'generating' && ext.status !== 'failed';
+      const addToolbarAction = (
+        svgInner: string,
+        label: string,
+        tip: string,
+        onClick: (btn: HTMLButtonElement) => void,
+        disabled = false
+      ) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'qb-btn';
+        btn.dataset.tooltip = tip;
+        btn.disabled = disabled;
+        const ico = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        ico.setAttribute('viewBox', '0 0 16 16');
+        ico.setAttribute('width', '13');
+        ico.setAttribute('height', '13');
+        ico.setAttribute('fill', 'none');
+        ico.setAttribute('stroke', 'currentColor');
+        ico.setAttribute('stroke-width', '1.6');
+        ico.setAttribute('stroke-linecap', 'round');
+        ico.setAttribute('stroke-linejoin', 'round');
+        ico.setAttribute('aria-hidden', 'true');
+        ico.innerHTML = svgInner;
+        const span = document.createElement('span');
+        span.textContent = label;
+        btn.append(ico, span);
+        btn.addEventListener('click', () => onClick(btn));
+        selectionBarDynamic.append(btn);
+        return btn;
+      };
+
+      if (isReady) {
+        // Group 1: Direct Image Edit & AI Operations (in-canvas / anchored popover)
+        addToolbarAction(
+          '<circle cx="8" cy="8" r="5.5" stroke-dasharray="2.5 2"/><path d="M5.6 8.6 7.4 10.4 11 6.2"/>',
+          '画圈修改',
+          '直接在画布内聚焦此图画圈涂抹局部修改',
+          () => imageToolbarHandlers?.startMaskInpaint(ext)
         );
+        addToolbarAction(
+          '<circle cx="5" cy="5" r="2"/><circle cx="5" cy="11" r="2"/><path d="M13 3 6.7 9.3M6.7 6.7 13 13"/>',
+          '一键抠图',
+          '本地零成本边缘去底并生成透明图卡',
+          (btn) => {
+            if (!imageToolbarHandlers) return;
+            btn.disabled = true;
+            void imageToolbarHandlers
+              .runLocalCutout(ext, 34)
+              .catch((err) => showToast((err as Error).message || '抠图失败', 'error'))
+              .finally(() => {
+                btn.disabled = false;
+              });
+          }
+        );
+        addToolbarAction(
+          '<path d="M8 2v2.4M8 11.6V14M2 8h2.4M11.6 8H14M4 4l1.6 1.6M10.4 10.4 12 12M12 4l-1.6 1.6M5.6 10.4 4 12"/>',
+          '改图',
+          '基于此图展开浮窗做 AI 改图、衍生变体或批量生图',
+          (btn) =>
+            imageToolbarHandlers?.openImageGen({
+              referenceItem: ext,
+              operation: 'edit',
+              anchorEl: btn,
+            })
+        );
+        addToolbarAction(
+          '<rect x="1.8" y="3.5" width="9.2" height="9" rx="1.6"/><path d="m11 6.5 3.2-1.8v6.6L11 9.5"/><polygon points="5.2,6.2 8.2,8 5.2,9.8" fill="currentColor" stroke="none"/>',
+          '图生视频',
+          '以此图为首帧生成视频（支持 Maker Seedance 与外部 Mivo MCP）',
+          (btn) =>
+            imageToolbarHandlers?.openVideoGen({
+              firstFrameItem: ext,
+              mode: 'first_frame',
+              anchorEl: btn,
+            })
+        );
+        addToolbarAction(
+          '<path d="M4 2.5v9h9"/><path d="M2.5 4h9v9"/>',
+          '裁剪',
+          '按自由或固定比例精确裁剪图片',
+          () => imageToolbarHandlers?.openCrop(ext)
+        );
+        addToolbarAction(
+          '<rect x="4.5" y="4.5" width="7" height="7" rx="1"/><path d="M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3"/>',
+          '扩图',
+          '设置四周延展边距并生成扩图',
+          () => imageToolbarHandlers?.openOutpaint(ext)
+        );
+        addToolbarAction(
+          '<path d="M3 8a5 5 0 0 1 8.5-3.5L13 6M13 8a5 5 0 0 1-8.5 3.5L3 10"/><path d="M13 3v3h-3M3 13v-3h3"/>',
+          '换图',
+          '替换此卡片的原图片（支持撤销）',
+          () => imageToolbarHandlers?.replaceImage(ext),
+          Boolean(item.locked)
+        );
+        addSep();
       }
+
+      // Group 3: Quick Opacity cycle & Detailed Parameters Sidebar
+      const opacities = [1, 0.7, 0.4, 0.2];
+      const curOp = item.opacity ?? 1;
+      addBtn(
+        `${Math.round(curOp * 100)}%`,
+        '点击切换透明度（100% / 70% / 40% / 20%）',
+        () => {
+          const idx = opacities.findIndex((o) => Math.abs(o - curOp) < 0.05);
+          const next = opacities[(idx + 1) % opacities.length];
+          changeSelectedItem(canvasId, id, 'image', () => ({
+            opacity: next === 1 ? undefined : next,
+          }));
+        },
+        false,
+        item.locked
+      );
+      addToolbarAction(
+        '<path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.6" fill="currentColor"/><circle cx="10" cy="11" r="1.6" fill="currentColor"/>',
+        '详细',
+        '展开右侧详细参数面板（调色、翻转、去底容差与导出）',
+        () => {
+          state.inspectorManuallyClosed = false;
+          setInspectorOpen(true, 'qa');
+        }
+      );
+
+      addSelectionActions(Boolean(item.locked));
+      return;
+    }
+    if (item.type === 'video') {
+      const isReady =
+        Boolean(item.videoPath) &&
+        item.status !== 'generating' &&
+        item.status !== 'failed' &&
+        item.status !== 'stopped';
+      const addVideoAction = (
+        svgInner: string,
+        label: string,
+        tip: string,
+        onClick: (btn: HTMLButtonElement) => void,
+        disabled = false
+      ) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'qb-btn';
+        btn.dataset.tooltip = tip;
+        btn.disabled = disabled;
+        const ico = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        ico.setAttribute('viewBox', '0 0 16 16');
+        ico.setAttribute('width', '13');
+        ico.setAttribute('height', '13');
+        ico.setAttribute('fill', 'none');
+        ico.setAttribute('stroke', 'currentColor');
+        ico.setAttribute('stroke-width', '1.6');
+        ico.setAttribute('stroke-linecap', 'round');
+        ico.setAttribute('stroke-linejoin', 'round');
+        ico.setAttribute('aria-hidden', 'true');
+        ico.innerHTML = svgInner;
+        const span = document.createElement('span');
+        span.textContent = label;
+        btn.append(ico, span);
+        btn.addEventListener('click', () => onClick(btn));
+        selectionBarDynamic.append(btn);
+        return btn;
+      };
+      if (isReady) {
+        addVideoAction(
+          '<polygon points="4.5,3 13,8 4.5,13" fill="currentColor" stroke="none"/>',
+          '播放/暂停',
+          '切换当前视频卡片播放或暂停',
+          () => videoToolbarHandlers?.togglePlay(item)
+        );
+        addVideoAction(
+          '<rect x="2.2" y="3" width="11.6" height="10" rx="1.8"/><circle cx="6" cy="6.5" r="1.1"/><path d="m3 11.4 3.1-3 2.3 2.1 1.8-1.6 2.8 2.5"/>',
+          '抽当前帧',
+          '将当前视频画面抽帧为一张独立图片卡（可用于继续生图或二次图生视频）',
+          (btn) => {
+            if (!videoToolbarHandlers) return;
+            btn.disabled = true;
+            void videoToolbarHandlers.extractFrame(item).finally(() => {
+              btn.disabled = false;
+            });
+          }
+        );
+        addVideoAction(
+          '<path d="M3 8a5 5 0 0 1 8.5-3.5L13 6M13 8a5 5 0 0 1-8.5 3.5L3 10"/><path d="M13 3v3h-3M3 13v-3h3"/>',
+          '换视频',
+          '上传本地 MP4/WebM/MOV 替换当前视频',
+          () => videoToolbarHandlers?.replaceVideo(item),
+          Boolean(item.locked)
+        );
+        addSep();
+      } else {
+        addVideoAction(
+          '<path d="M8 2v2.4M8 11.6V14M2 8h2.4M11.6 8H14"/>',
+          '编辑参数',
+          '在视频浮窗中修改提示词或切换 Maker / Mivo 通道',
+          (btn) => videoToolbarHandlers?.openVideoGen({ slotItem: item, anchorEl: btn })
+        );
+        addSep();
+      }
+      addVideoAction(
+        '<path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.6" fill="currentColor"/><circle cx="10" cy="11" r="1.6" fill="currentColor"/>',
+        '详细',
+        '展开右侧视频属性、循环/倍速、任务查询与导出面板',
+        () => {
+          state.inspectorManuallyClosed = false;
+          setInspectorOpen(true, 'qa');
+        }
+      );
       addSelectionActions(Boolean(item.locked));
       return;
     }
@@ -1213,7 +1831,7 @@ function renderSelectionBar() {
       addBtn(
         revStatus === 'revised' ? '复审' : '评审意见',
         revStatus === 'revised' ? '查看 AI 修改并复审通过或继续打回' : '填写评审意见并复制给 AI',
-        () => openReviewPopover(id, revStatus !== 'revised'),
+        () => void import('./reviewWorkflow.js').then(({ openReviewPopover }) => openReviewPopover(id, revStatus !== 'revised')),
         revStatus === 'revised' || revStatus === 'open',
         item.locked
       );
@@ -1283,6 +1901,53 @@ function renderSelectionBar() {
     addIconBtn('compose', '将选中 SVG 组合成装配画板', () =>
       openComposePanel(selectedSvgs.map((b) => b.id))
     );
+  }
+  const selectedReadyImages = boxes
+    .filter(
+      (b): b is typeof b & { item: SvgImageItem } =>
+        b.kind === 'item' &&
+        b.item?.type === 'image' &&
+        Boolean(b.item.imagePath) &&
+        b.item.status !== 'generating' &&
+        b.item.status !== 'failed' &&
+        b.item.status !== 'stopped'
+    )
+    .map((b) => b.item);
+  if (selectedReadyImages.length >= 2) {
+    addSep();
+    const multiRefBtn = document.createElement('button');
+    multiRefBtn.type = 'button';
+    multiRefBtn.className = 'qb-btn primary';
+    multiRefBtn.dataset.tooltip = `以选中的 ${selectedReadyImages.length} 张图片作为有序参考生图`;
+    multiRefBtn.textContent = `多图参考生图 (${selectedReadyImages.length})`;
+    multiRefBtn.addEventListener('click', () =>
+      imageToolbarHandlers?.openImageGen({
+        referenceItems: selectedReadyImages,
+        operation: 'edit',
+        anchorEl: multiRefBtn,
+      })
+    );
+    selectionBarDynamic.append(multiRefBtn);
+
+    const multiVideoBtn = document.createElement('button');
+    multiVideoBtn.type = 'button';
+    multiVideoBtn.className = 'qb-btn';
+    multiVideoBtn.dataset.tooltip =
+      selectedReadyImages.length === 2
+        ? '以选中的 2 张图片作为首尾帧生成视频'
+        : `以选中的 ${selectedReadyImages.length} 张图片作为多图参考生成视频`;
+    multiVideoBtn.textContent =
+      selectedReadyImages.length === 2
+        ? '首尾帧视频'
+        : `多图生视频 (${selectedReadyImages.length})`;
+    multiVideoBtn.addEventListener('click', () =>
+      imageToolbarHandlers?.openVideoGen({
+        referenceItems: selectedReadyImages,
+        mode: selectedReadyImages.length === 2 ? 'first_last_frame' : 'multi_modal_reference',
+        anchorEl: multiVideoBtn,
+      })
+    );
+    selectionBarDynamic.append(multiVideoBtn);
   }
   addSelectionActions(boxes.every(isBoxLocked), '复制选中', '删除选中');
 }

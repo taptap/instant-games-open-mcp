@@ -26,6 +26,128 @@ import { positionSelectionBar } from './canvasSelection.js';
 import { state } from './editorState.js';
 import { initCanvasPerformancePanel } from './performancePanel.js';
 
+export interface CanvasPreferences {
+  showTypeBadges: boolean;
+  autoOpenInspector: boolean;
+  defaultImageProvider: 'mcp' | 'maker' | 'custom';
+  defaultAspectRatio: '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
+  defaultImageBackdrop: 'checker' | 'none' | 'dark' | 'light';
+}
+
+const PREFS_STORAGE_KEY = 'maker-canvas-prefs-v2';
+const LEGACY_PREFS_STORAGE_KEY = 'maker-canvas-prefs-v1';
+
+const DEFAULT_CANVAS_PREFS: CanvasPreferences = {
+  showTypeBadges: true,
+  autoOpenInspector: true,
+  defaultImageProvider: 'maker',
+  defaultAspectRatio: '1:1',
+  defaultImageBackdrop: 'checker',
+};
+
+let canvasPrefs: CanvasPreferences = { ...DEFAULT_CANVAS_PREFS };
+
+function loadCanvasPreferences(): CanvasPreferences {
+  try {
+    const rawV2 = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<CanvasPreferences>;
+      return {
+        showTypeBadges:
+          typeof parsed.showTypeBadges === 'boolean'
+            ? parsed.showTypeBadges
+            : DEFAULT_CANVAS_PREFS.showTypeBadges,
+        autoOpenInspector:
+          typeof parsed.autoOpenInspector === 'boolean'
+            ? parsed.autoOpenInspector
+            : DEFAULT_CANVAS_PREFS.autoOpenInspector,
+        defaultImageProvider:
+          parsed.defaultImageProvider === 'maker' ||
+          parsed.defaultImageProvider === 'custom' ||
+          parsed.defaultImageProvider === 'mcp'
+            ? parsed.defaultImageProvider
+            : DEFAULT_CANVAS_PREFS.defaultImageProvider,
+        defaultAspectRatio:
+          parsed.defaultAspectRatio === '16:9' ||
+          parsed.defaultAspectRatio === '9:16' ||
+          parsed.defaultAspectRatio === '4:3' ||
+          parsed.defaultAspectRatio === '3:4' ||
+          parsed.defaultAspectRatio === '1:1'
+            ? parsed.defaultAspectRatio
+            : DEFAULT_CANVAS_PREFS.defaultAspectRatio,
+        defaultImageBackdrop:
+          parsed.defaultImageBackdrop === 'none' ||
+          parsed.defaultImageBackdrop === 'dark' ||
+          parsed.defaultImageBackdrop === 'light' ||
+          parsed.defaultImageBackdrop === 'checker'
+            ? parsed.defaultImageBackdrop
+            : DEFAULT_CANVAS_PREFS.defaultImageBackdrop,
+      };
+    }
+    const rawV1 = window.localStorage.getItem(LEGACY_PREFS_STORAGE_KEY);
+    if (!rawV1) return { ...DEFAULT_CANVAS_PREFS };
+    const parsed = JSON.parse(rawV1) as Partial<CanvasPreferences>;
+    return {
+      showTypeBadges:
+        typeof parsed.showTypeBadges === 'boolean'
+          ? parsed.showTypeBadges
+          : DEFAULT_CANVAS_PREFS.showTypeBadges,
+      autoOpenInspector:
+        typeof parsed.autoOpenInspector === 'boolean'
+          ? parsed.autoOpenInspector
+          : DEFAULT_CANVAS_PREFS.autoOpenInspector,
+      // Migrate legacy v1 default ('mcp') to 'maker'; keep explicit 'custom' choice.
+      defaultImageProvider:
+        parsed.defaultImageProvider === 'custom' ? 'custom' : DEFAULT_CANVAS_PREFS.defaultImageProvider,
+      defaultAspectRatio:
+        parsed.defaultAspectRatio === '16:9' ||
+        parsed.defaultAspectRatio === '9:16' ||
+        parsed.defaultAspectRatio === '4:3' ||
+        parsed.defaultAspectRatio === '3:4' ||
+        parsed.defaultAspectRatio === '1:1'
+          ? parsed.defaultAspectRatio
+          : DEFAULT_CANVAS_PREFS.defaultAspectRatio,
+      defaultImageBackdrop:
+        parsed.defaultImageBackdrop === 'none' ||
+        parsed.defaultImageBackdrop === 'dark' ||
+        parsed.defaultImageBackdrop === 'light' ||
+        parsed.defaultImageBackdrop === 'checker'
+          ? parsed.defaultImageBackdrop
+          : DEFAULT_CANVAS_PREFS.defaultImageBackdrop,
+    };
+  } catch {
+    return { ...DEFAULT_CANVAS_PREFS };
+  }
+}
+
+function saveCanvasPreferences() {
+  try {
+    window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(canvasPrefs));
+  } catch {
+    // Ignore restricted storage environments
+  }
+}
+
+function applyCanvasPreferencesToDom() {
+  canvas.toggleAttribute('data-hide-type-badges', !canvasPrefs.showTypeBadges);
+  canvas.dataset.defaultImageBackdrop = canvasPrefs.defaultImageBackdrop;
+}
+
+export function getCanvasPreference<K extends keyof CanvasPreferences>(
+  key: K
+): CanvasPreferences[K] {
+  return canvasPrefs[key];
+}
+
+export function setCanvasPreference<K extends keyof CanvasPreferences>(
+  key: K,
+  value: CanvasPreferences[K]
+) {
+  canvasPrefs = { ...canvasPrefs, [key]: value };
+  applyCanvasPreferencesToDom();
+  saveCanvasPreferences();
+}
+
 let currentBg: CanvasBgPreset = 'dots';
 let customColors: CanvasBgColorMap = { ...DEFAULT_CANVAS_BG_COLORS };
 let writes = Promise.resolve();
@@ -220,4 +342,54 @@ export function initCanvasSettings() {
     if (currentBg !== 'studio' && currentBg !== 'blueprint') return;
     applyCanvasBgColor(currentBg, DEFAULT_CANVAS_BG_COLORS[currentBg], true);
   });
+
+  canvasPrefs = loadCanvasPreferences();
+  applyCanvasPreferencesToDom();
+
+  const badgesCb = canvasSettingsPanel.querySelector<HTMLInputElement>('#pref-show-type-badges');
+  if (badgesCb) {
+    badgesCb.checked = canvasPrefs.showTypeBadges;
+    badgesCb.addEventListener('change', () => {
+      setCanvasPreference('showTypeBadges', badgesCb.checked);
+    });
+  }
+  const autoInspCb = canvasSettingsPanel.querySelector<HTMLInputElement>(
+    '#pref-auto-open-inspector'
+  );
+  if (autoInspCb) {
+    autoInspCb.checked = canvasPrefs.autoOpenInspector;
+    autoInspCb.addEventListener('change', () => {
+      setCanvasPreference('autoOpenInspector', autoInspCb.checked);
+    });
+  }
+  const provSel = canvasSettingsPanel.querySelector<HTMLSelectElement>('#pref-image-provider');
+  if (provSel) {
+    provSel.value = canvasPrefs.defaultImageProvider;
+    provSel.addEventListener('change', () => {
+      setCanvasPreference(
+        'defaultImageProvider',
+        provSel.value as CanvasPreferences['defaultImageProvider']
+      );
+    });
+  }
+  const ratioSel = canvasSettingsPanel.querySelector<HTMLSelectElement>('#pref-aspect-ratio');
+  if (ratioSel) {
+    ratioSel.value = canvasPrefs.defaultAspectRatio;
+    ratioSel.addEventListener('change', () => {
+      setCanvasPreference(
+        'defaultAspectRatio',
+        ratioSel.value as CanvasPreferences['defaultAspectRatio']
+      );
+    });
+  }
+  const bgSel = canvasSettingsPanel.querySelector<HTMLSelectElement>('#pref-image-backdrop');
+  if (bgSel) {
+    bgSel.value = canvasPrefs.defaultImageBackdrop;
+    bgSel.addEventListener('change', () => {
+      setCanvasPreference(
+        'defaultImageBackdrop',
+        bgSel.value as CanvasPreferences['defaultImageBackdrop']
+      );
+    });
+  }
 }

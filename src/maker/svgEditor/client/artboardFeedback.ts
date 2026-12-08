@@ -4,31 +4,22 @@ import type { CardFeedbackState } from './cardFeedback.js';
 export function resolveArtboardFeedback(input: {
   generationPending?: boolean;
   workStatus?: SvgArtboardNode['workStatus'];
+  reviewApproved?: boolean;
   awaitingGeneratedPreview?: boolean;
-  repairSummary?: string;
   awaitingActivityPreview?: boolean;
   preview?: 'loading' | 'failed';
-  hasPreview: boolean;
 }): CardFeedbackState | undefined {
+  const pendingReview = input.workStatus === 'review' && !input.reviewApproved;
   if (input.generationPending) return { label: '生成中', tone: 'active' };
   if (input.preview === 'failed') return { label: 'SVG 加载失败', tone: 'error' };
+  if (input.workStatus === 'repairing') return { label: '返修中', tone: 'active' };
   if (input.preview === 'loading') {
-    if (
-      input.awaitingGeneratedPreview ||
-      input.awaitingActivityPreview ||
-      input.workStatus === 'review'
-    ) {
+    if (input.awaitingGeneratedPreview || input.awaitingActivityPreview || pendingReview) {
       return { label: '正在呈现', tone: 'active' };
     }
-    if (input.workStatus !== 'repairing' || !input.hasPreview) {
-      return { label: '加载 SVG', tone: 'active' };
-    }
+    return { label: '加载 SVG', tone: 'active' };
   }
-  if (input.workStatus === 'repairing') {
-    const summary = input.repairSummary?.trim();
-    return { label: summary ? '返修中 · ' + summary : '返修中', tone: 'active' };
-  }
-  if (input.workStatus === 'review') return { label: '待验收' };
+  if (pendingReview) return { label: '待验收' };
   if (input.workStatus === 'failed') return { label: '制作未完成', tone: 'error' };
 }
 
@@ -62,6 +53,17 @@ export function clearArtboardNotices(canvasId: string) {
   notices.delete(canvasId);
 }
 
+const feedbackSpecSigCache = new WeakMap<object, string>();
+function cachedSpecSig(spec: SvgArtboardNode['spec']): string {
+  if (!spec) return '';
+  let sig = feedbackSpecSigCache.get(spec);
+  if (sig === undefined) {
+    sig = JSON.stringify(spec);
+    feedbackSpecSigCache.set(spec, sig);
+  }
+  return sig;
+}
+
 export function captureRemoteArtboardFeedback(
   previous: SvgCanvasDocument,
   next: SvgCanvasDocument
@@ -73,7 +75,8 @@ export function captureRemoteArtboardFeedback(
     const activityChanged =
       activity && JSON.stringify(activity) !== JSON.stringify(prior?.lastActivity);
     const contentChanged = prior?.contentHash !== node.contentHash;
-    const specChanged = JSON.stringify(prior?.spec) !== JSON.stringify(node.spec);
+    const specChanged =
+      prior?.spec !== node.spec && cachedSpecSig(prior?.spec) !== cachedSpecSig(node.spec);
     if (node.generationPending || node.workStatus === 'repairing') {
       setArtboardNotice(next.id, node.id);
       continue;
@@ -116,10 +119,14 @@ export function captureRemoteArtboardFeedback(
                   : contentChanged
                     ? '已更新 SVG'
                     : '已更新验收参数';
+    const [shortLabel, ...summary] = label.split(' · ');
+    const detail = [summary.join(' · '), activityChanged && activity.detail]
+      .filter(Boolean)
+      .join('\n');
     setArtboardNotice(next.id, node.id, {
       feedback: {
-        label,
-        ...(activityChanged && activity.detail ? { detail: activity.detail } : {}),
+        label: shortLabel,
+        ...(detail ? { detail } : {}),
         ...(status === 'failed' ? { tone: 'error' } : {}),
       },
       highlight: status,

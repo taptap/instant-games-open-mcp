@@ -8,7 +8,13 @@ import {
   state,
   syncPrimarySelectedId,
 } from './editorState.js';
-import { getBoxGroupId, getSelectedBoxes, pushUndoSnapshot } from './canvasSelection.js';
+import {
+  computeUnifiedZOrder,
+  getBoxGroupId,
+  getSelectedBoxes,
+  pushUndoSnapshot,
+} from './canvasSelection.js';
+import { MAX_SVG_CANVAS_ITEMS } from '../model.js';
 import type {
   SvgArtboardNode,
   SvgCanvasDocument,
@@ -19,8 +25,12 @@ import type {
 import { apiJson, setStatus, showToast } from './api.js';
 import { canvas } from './editorDom.js';
 import { clientToWorld } from './camera.js';
+import { renderCanvasMenu, setCanvasMenuOpen } from './canvasMenu.js';
 import { clipboardOffset, sortNodesByAssemblyDependencies } from './clipboard.js';
 import {
+  activateCanvas,
+  beginCanvasNavigation,
+  flushCanvasBeforeNavigation,
   mergeServerCanvasResponse,
   queueSave,
   refreshCanvasRevision,
@@ -28,13 +38,47 @@ import {
 } from './canvasPersistence.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
 
-export function copySelected(): string {
+const TOKEN_PREFIX = '__MAKER_SVG_CLIPBOARD__:';
+
+export function isCanvasClipboardToken(value: string) {
+  return value.startsWith(TOKEN_PREFIX) && value.length > TOKEN_PREFIX.length;
+}
+
+function readStoredClipboard() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(apiBase + ':clipboard') ?? 'null') as {
+      token: string;
+      data?: typeof state.canvasClipboard;
+      canvas?: typeof state.wholeCanvasClipboard;
+    } | null;
+    if (
+      typeof stored?.token === 'string' &&
+      isCanvasClipboardToken(stored.token) &&
+      (stored.data || stored.canvas)
+    )
+      return stored;
+  } catch {
+    // The active page can still use its in-memory clipboard.
+  }
+}
+
+export function hasCanvasClipboard() {
+  return Boolean(state.canvasClipboard || state.wholeCanvasClipboard || readStoredClipboard());
+}
+
+export function clipboardContainsWholeCanvas() {
+  const stored = readStoredClipboard();
+  return Boolean(stored ? stored.canvas : state.wholeCanvasClipboard);
+}
+
+export function copySelected(clipboardData?: DataTransfer): string {
   if (!state.doc || selectedIds.size === 0) return '';
   const boxes = getSelectedBoxes();
   const nodeIds = boxes.filter((b) => b.kind === 'node').map((b) => b.id);
   const items = boxes
     .filter((b) => b.item)
     .map((b) => JSON.parse(JSON.stringify(b.item!)) as SvgCanvasItem);
+  if (!nodeIds.length && !items.length) return '';
   const gids = new Set<string>();
   for (const b of boxes) {
     const gid = getBoxGroupId(b);
@@ -53,40 +97,132 @@ export function copySelected(): string {
       height: n.height,
       spec: n.spec ? structuredClone(n.spec) : undefined,
       assembly: n.assembly ? structuredClone(n.assembly) : undefined,
+      coverTimeMs: n.coverTimeMs,
       groupId: n.groupId,
     }));
   const copiedSet = new Set(boxes.map((b) => b.id));
   const edges = (state.doc.edges || [])
     .filter((e) => copiedSet.has(e.fromId) && copiedSet.has(e.toId))
     .map((e) => ({ ...e }));
-  state.canvasClipboard = { sourceCanvasId: state.doc.id, nodeIds, nodeMeta, items, groups, edges };
-  state.lastCanvasClipboardToken = `__MAKER_SVG_CLIPBOARD__:${makeItemId('copy')}`;
+  const zOrder = computeUnifiedZOrder(state.doc).filter((id) => copiedSet.has(id));
+  state.canvasClipboard = {
+    sourceCanvasId: state.doc.id,
+    nodeIds,
+    nodeMeta,
+    items,
+    groups,
+    edges,
+    zOrder,
+  };
+  state.wholeCanvasClipboard = null;
+  const token = writeCanvasClipboard(clipboardData);
+  showToast(`已复制 ${nodeIds.length + items.length} 个对象`);
+  return token;
+}
+
+export async function copyWholeCanvas() {
+  if (!state.doc) return;
+  const { id } = state.doc;
+  const generation = state.canvasNavGen;
+  const priorToken = state.lastCanvasClipboardToken;
+  setCanvasMenuOpen(false);
+  if (
+    state.savingCount ||
+    state.layoutDirty ||
+    state.hasDirtyLocalEdits ||
+    state.nudgeSaveTimer !== undefined
+  ) {
+    if (!(await flushCanvasBeforeNavigation(generation)) || state.doc?.id !== id) return;
+    if ((state.layoutDirty || state.hasDirtyLocalEdits) && !(await queueSave())) return;
+  }
+  if (
+    state.doc?.id !== id ||
+    generation !== state.canvasNavGen ||
+    priorToken !== state.lastCanvasClipboardToken
+  )
+    return;
+  state.canvasClipboard = null;
+  state.wholeCanvasClipboard = { sourceCanvasId: id, revision: state.doc.revision };
+  writeCanvasClipboard();
+  showToast('已复制整张画布');
+}
+
+function writeCanvasClipboard(clipboardData?: DataTransfer) {
+  const token = TOKEN_PREFIX + makeItemId('copy');
+  state.lastCanvasClipboardToken = token;
   try {
     localStorage.setItem(
       apiBase + ':clipboard',
       JSON.stringify({
-        token: state.lastCanvasClipboardToken,
+        token,
         data: state.canvasClipboard,
+        canvas: state.wholeCanvasClipboard,
       })
     );
   } catch {
     // In-page canvas switching also works with storage disabled.
   }
-  state.lastCopyAt = Date.now();
-  if (!state.inCopyEvent) {
+  if (clipboardData) {
+    clipboardData.setData('text/plain', token);
+  } else {
+    const copyToken = (event: ClipboardEvent) => {
+      if (!event.clipboardData) return;
+      event.clipboardData.setData('text/plain', token);
+      event.preventDefault();
+    };
+    window.addEventListener('copy', copyToken, true);
     try {
-      document.execCommand('copy');
+      if (!document.execCommand('copy')) {
+        void navigator.clipboard?.writeText(token).catch(() => {});
+      }
     } catch {
-      /* Fallback below */
+      void navigator.clipboard?.writeText(token).catch(() => {});
+    } finally {
+      window.removeEventListener('copy', copyToken, true);
     }
   }
+  return token;
+}
+
+let pastingWholeCanvas = false;
+
+async function pasteWholeCanvas(clipboard: NonNullable<typeof state.wholeCanvasClipboard>) {
+  if (pastingWholeCanvas) return;
+  pastingWholeCanvas = true;
+  const generation = beginCanvasNavigation();
   try {
-    void navigator.clipboard?.writeText?.(state.lastCanvasClipboardToken).catch(() => {});
-  } catch {
-    /* Handled synchronously via copy event when available */
+    if (!(await flushCanvasBeforeNavigation(generation))) return;
+    setStatus('正在粘贴整张画布…', 'saving');
+    const { canvas: pasted } = await apiJson<{ canvas: SvgCanvasDocument }>(
+      '/canvases/' + encodeURIComponent(clipboard.sourceCanvasId) + '/copy-bundle',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedRevision: clipboard.revision }),
+      }
+    );
+    if (generation === state.canvasNavGen) {
+      activateCanvas(pasted, false);
+      if (typeof window !== 'undefined' && window.location) {
+        const url = new URL(window.location.href);
+        url.searchParams.set('canvasId', pasted.id);
+        window.history.replaceState(window.history.state, '', url);
+      }
+    }
+    syncSummaryFromDoc(pasted);
+    renderCanvasMenu();
+    if (generation === state.canvasNavGen) showToast('已粘贴为新画布「' + pasted.title + '」');
+  } catch (error) {
+    const err = error as Error & { code?: string };
+    if (generation !== state.canvasNavGen) return;
+    setStatus('画布粘贴失败', 'error');
+    showToast(
+      err.code === 'REVISION_CONFLICT' ? '源画布已更新，请重新复制整张画布。' : err.message,
+      'error'
+    );
+  } finally {
+    pastingWholeCanvas = false;
   }
-  showToast(`已复制 ${nodeIds.length + items.length} 个对象`);
-  return state.lastCanvasClipboardToken;
 }
 
 async function cloneObjectsToCanvas(
@@ -94,12 +230,21 @@ async function cloneObjectsToCanvas(
   sourceItems: SvgCanvasItem[],
   sourceGroups: SvgCanvasGroup[],
   clipboard?: NonNullable<typeof state.canvasClipboard>,
-  sourceEdges?: SvgCanvasEdge[]
+  sourceEdges?: SvgCanvasEdge[],
+  sourceZOrder?: string[]
 ) {
-  if (!state.doc || state.savingCount || nodeIds.length + sourceItems.length === 0) return;
+  if (!state.doc || nodeIds.length + sourceItems.length === 0) return;
+  if (state.savingCount) {
+    showToast('画布正在保存，请稍后粘贴。', 'error');
+    return;
+  }
   const targetId = state.doc.id;
   const sourceId = clipboard?.sourceCanvasId ?? targetId;
   const cross = targetId !== sourceId;
+  if ((state.doc.items?.length ?? 0) + sourceItems.length > MAX_SVG_CANVAS_ITEMS) {
+    showToast('画布对象数量已达上限。', 'error');
+    return;
+  }
   const nodes = clipboard?.nodeMeta ?? state.doc.nodes.filter((node) => nodeIds.includes(node.id));
   const rect = canvas.getBoundingClientRect();
   const [x, y] = clientToWorld(rect.left, rect.top);
@@ -131,6 +276,7 @@ async function cloneObjectsToCanvas(
   const createdItems: SvgCanvasItem[] = [];
   const copiedNodeIds = new Map<string, string>();
   const pastedNodeGroups = new Map<string, string>();
+  const pastedCoverTimes = new Map<string, number | null>();
   const createdGroups = new Set<string>();
   const orderedNodes = sortNodesByAssemblyDependencies(nodes);
   state.savingCount += 1;
@@ -143,51 +289,55 @@ async function cloneObjectsToCanvas(
       const placement = { x: node.x + offset.x, y: node.y + offset.y, groupId };
       try {
         let result: { canvas: SvgCanvasDocument; node: SvgArtboardNode };
-        if (cross) {
-          const remappedParts =
-            node.assembly && node.assembly.parts.every((p) => copiedNodeIds.has(p.sourceNodeId))
-              ? node.assembly.parts.map((p) => ({
-                  ...p,
-                  sourceNodeId: copiedNodeIds.get(p.sourceNodeId)!,
-                }))
-              : null;
-          if (node.assembly && remappedParts) {
-            result = await post('/assemblies', {
-              ...placement,
-              title: node.title,
-              width: node.assembly.width,
-              height: node.assembly.height,
-              parts: remappedParts,
-              groups: node.assembly.groups,
-              spec: node.spec?.source === 'explicit' ? node.spec : undefined,
-              expectedRevision: state.doc.revision,
-            });
-          } else {
-            const response = await fetch(
-              `${apiBase}/canvases/${encodeURIComponent(sourceId)}/artboards/${encodeURIComponent(node.id)}/svg`
-            );
-            if (!response.ok) throw new Error('读取来源画板失败');
-            const content = await response.text();
-            if (state.doc?.id !== targetId) return;
-            result = await post('/import', {
-              ...placement,
-              title: node.title,
-              content,
-              width: node.width,
-              height: node.height,
-              spec: node.spec,
-              expectedRevision: state.doc.revision,
-            });
-          }
+        const remappedParts = node.assembly?.parts.map((part) => ({
+          ...part,
+          sourceNodeId:
+            copiedNodeIds.get(part.sourceNodeId) ?? (cross ? undefined : part.sourceNodeId),
+        }));
+        if (
+          node.assembly &&
+          remappedParts?.every((part) => part.sourceNodeId) &&
+          (cross || node.assembly.parts.some((part) => copiedNodeIds.has(part.sourceNodeId)))
+        ) {
+          result = await post('/assemblies', {
+            ...placement,
+            title: cross || clipboard ? node.title : node.title + ' 副本',
+            width: node.assembly.width,
+            height: node.assembly.height,
+            parts: remappedParts,
+            groups: node.assembly.groups,
+            spec: node.spec?.source === 'explicit' ? node.spec : undefined,
+            expectedRevision: state.doc.revision,
+          });
+        } else if (cross) {
+          const response = await fetch(
+            `${apiBase}/canvases/${encodeURIComponent(sourceId)}/artboards/${encodeURIComponent(node.id)}/svg`
+          );
+          if (!response.ok) throw new Error('读取来源画板失败');
+          const content = await response.text();
+          if (state.doc?.id !== targetId) return;
+          result = await post('/import', {
+            ...placement,
+            title: node.title,
+            content,
+            width: node.width,
+            height: node.height,
+            spec: node.spec,
+            expectedRevision: state.doc.revision,
+          });
         } else {
           result = await post('/artboards/' + encodeURIComponent(node.id) + '/duplicate', {
             ...placement,
+            ...(clipboard ? { title: node.title } : {}),
             expectedRevision: state.doc.revision,
           });
         }
         if (state.doc?.id !== targetId) return;
         mergeServerCanvasResponse(result.canvas, { addedNodeIds: [result.node.id] });
         copiedNodeIds.set(node.id, result.node.id);
+        if (node.coverTimeMs !== undefined && node.coverTimeMs !== result.node.coverTimeMs) {
+          pastedCoverTimes.set(result.node.id, node.coverTimeMs);
+        }
         if (groupId) {
           createdGroups.add(groupId);
           pastedNodeGroups.set(result.node.id, groupId);
@@ -199,6 +349,17 @@ async function cloneObjectsToCanvas(
     }
     const copiedPlugins = new Map<string, string>();
     const copiedImages = new Map<string, string>();
+    const copiedVideos = new Map<string, { videoPath: string; assetHash: string }>();
+    const copyImage = async (imagePath: string) => {
+      const existing = copiedImages.get(imagePath);
+      if (existing) return existing;
+      const copied = await post<{ imagePath: string }>('/images/copy', {
+        sourceCanvasId: sourceId,
+        imagePath,
+      });
+      copiedImages.set(imagePath, copied.imagePath);
+      return copied.imagePath;
+    };
     const copiedItemIds = new Map<string, string>();
     for (const item of sourceItems) {
       if (state.doc?.id !== targetId) return;
@@ -208,41 +369,105 @@ async function cloneObjectsToCanvas(
       clone.x += offset.x;
       clone.y += offset.y;
       clone.groupId = mapped(clone.groupId);
-      copiedItemIds.set(item.id, clone.id);
       try {
-        if (cross && clone.type === 'image') {
-          const oldPath = clone.imagePath;
-          let imagePath = copiedImages.get(oldPath);
-          if (!imagePath) {
-            ({ imagePath } = await post<{ imagePath: string }>('/images/copy', {
-              sourceCanvasId: sourceId,
-              imagePath: oldPath,
-            }));
-            copiedImages.set(oldPath, imagePath);
+        if (clone.type === 'image') {
+          // Strip transient in-flight job metadata so duplicating never creates orphan generating cards.
+          const gen = clone.generation as Record<string, unknown> | undefined;
+          if (gen) {
+            for (const k of [
+              'attemptId',
+              'jobId',
+              'requestId',
+              'batchId',
+              'batchIndex',
+              'batchSize',
+              'executionState',
+              'deliveryState',
+              'recoverable',
+              'stopWaiting',
+              'error',
+              'startedAt',
+            ]) {
+              delete gen[k];
+            }
           }
-          clone.imagePath = imagePath;
-        } else if (cross && clone.type === 'sandbox') {
-          if (clone.spec.pluginId) {
+          if (!clone.imagePath) {
+            if (clone.status === 'generating') clone.status = 'stopped';
+          } else if (cross) {
+            clone.imagePath = await copyImage(clone.imagePath);
+            clone.status = 'ready';
+          } else if (clone.status === 'generating') {
+            clone.status = 'ready';
+          }
+        } else if (clone.type === 'video') {
+          if (cross && clone.videoPath) {
+            const sourcePath = clone.videoPath;
+            const copied =
+              copiedVideos.get(sourcePath) ??
+              (await post<{ videoPath: string; assetHash: string }>('/videos/copy', {
+                sourceCanvasId: sourceId,
+                videoPath: sourcePath,
+              }));
+            copiedVideos.set(sourcePath, copied);
+            Object.assign(clone, copied, { status: 'ready' });
+          }
+          if (cross && clone.posterPath) clone.posterPath = await copyImage(clone.posterPath);
+          const gen = clone.generation as Record<string, unknown> | undefined;
+          if (gen) {
+            for (const k of [
+              'attemptId',
+              'taskId',
+              'requestId',
+              'executionState',
+              'stopWaiting',
+              'error',
+              'startedAt',
+              'remoteStatus',
+              'lastQueriedAt',
+            ]) {
+              delete gen[k];
+            }
+          }
+          if (!clone.videoPath && clone.status === 'generating') {
+            clone.status = 'stopped';
+          }
+        } else if (clone.type === 'sandbox') {
+          if (cross && clone.spec.pluginId) {
             const sourcePluginId = clone.spec.pluginId;
             let pluginId = copiedPlugins.get(sourcePluginId);
             if (!pluginId) {
-              const result = await post<{ plugin: { id: string } }>('/plugins/copy', {
-                sourceCanvasId: sourceId,
-                sourcePluginId,
-              });
+              const result = await post<{ plugin: { id: string }; canvas?: SvgCanvasDocument }>(
+                '/plugins/copy',
+                {
+                  sourceCanvasId: sourceId,
+                  sourcePluginId,
+                }
+              );
+              // The copy writes a revision even though the current route returns only the manifest.
+              const latest =
+                result.canvas ?? (await apiJson<{ canvas: SvgCanvasDocument }>(route)).canvas;
+              if (state.doc?.id !== targetId) return;
+              if (latest.id !== targetId || !mergeServerCanvasResponse(latest)) {
+                throw new Error('无法同步插件复制后的目标画布版本。');
+              }
               pluginId = result.plugin.id;
               copiedPlugins.set(sourcePluginId, pluginId);
             }
             clone.spec.pluginId = pluginId;
           }
-          if (clone.spec.boundNodeIds) {
-            clone.spec.boundNodeIds = clone.spec.boundNodeIds.flatMap((id) => {
-              const cloned = copiedNodeIds.get(id);
-              return cloned ? [cloned] : [];
-            });
+          const remapBoardIds = (ids?: string[]) => ids?.flatMap((id) => {
+            const cloned = copiedNodeIds.get(id);
+            return cloned ? [cloned] : cross ? [] : [id];
+          });
+          clone.spec.boundNodeIds = remapBoardIds(clone.spec.boundNodeIds);
+          if (clone.spec.bindingRule) {
+            const binding = clone.spec.bindingRule;
+            binding.includeNodeIds = remapBoardIds(binding.includeNodeIds);
+            binding.excludeNodeIds = remapBoardIds(binding.excludeNodeIds);
           }
         }
         if (clone.groupId) createdGroups.add(clone.groupId);
+        copiedItemIds.set(item.id, clone.id);
         createdItems.push(clone);
         createdIds.push(clone.id);
       } catch (error) {
@@ -250,6 +475,41 @@ async function cloneObjectsToCanvas(
       }
     }
     if (state.doc?.id !== targetId) return;
+    const mapItem = (id: string) => copiedItemIds.get(id) ?? (cross ? undefined : id);
+    for (const item of createdItems) {
+      if (item.type === 'stamp' && item.review) {
+        const review = item.review;
+        const target =
+          copiedNodeIds.get(review.targetNodeId) ?? (cross ? undefined : review.targetNodeId);
+        if (!target) delete item.review;
+        else {
+          review.targetNodeId = target;
+          if (review.resolvedByNodeId) {
+            review.resolvedByNodeId =
+              copiedNodeIds.get(review.resolvedByNodeId) ??
+              (cross ? undefined : review.resolvedByNodeId);
+          }
+        }
+      }
+      if (item.type !== 'image' && item.type !== 'video') continue;
+      delete item.mutationRevision;
+      if (item.slotDraft?.referenceItemIds) {
+        item.slotDraft.referenceItemIds = item.slotDraft.referenceItemIds.flatMap(
+          (id) => mapItem(id) ?? []
+        );
+      }
+      const generation = item.generation;
+      if (generation?.sourceItemId) generation.sourceItemId = mapItem(generation.sourceItemId);
+      if (item.type === 'image' && item.generation?.refs) {
+        item.generation.refs = item.generation.refs.flatMap((ref) => {
+          const itemId = mapItem(ref.itemId);
+          if (!itemId) return [];
+          const imagePath =
+            cross && ref.imagePath ? copiedImages.get(ref.imagePath) : ref.imagePath;
+          return [{ ...ref, itemId, imagePath }];
+        });
+      }
+    }
     const rawEdges = sourceEdges ?? clipboard?.edges ?? [];
     const idMap = new Map<string, string>([...copiedNodeIds, ...copiedItemIds]);
     const clonedEdges: SvgCanvasEdge[] = rawEdges.flatMap((e) => {
@@ -265,7 +525,14 @@ async function cloneObjectsToCanvas(
         },
       ];
     });
-    if (createdItems.length || createdGroups.size || clonedEdges.length) {
+    const originalZOrder = sourceZOrder ?? clipboard?.zOrder;
+    if (
+      createdItems.length ||
+      createdGroups.size ||
+      clonedEdges.length ||
+      pastedCoverTimes.size ||
+      (originalZOrder && copiedNodeIds.size > 1)
+    ) {
       ensureItems().push(...createdItems);
       if (clonedEdges.length) ensureEdges().push(...clonedEdges);
       const groupRecords = [...groups.values()].filter((group) => createdGroups.has(group.id));
@@ -276,8 +543,23 @@ async function cloneObjectsToCanvas(
       for (const node of state.doc.nodes) {
         const groupId = pastedNodeGroups.get(node.id);
         if (groupId) node.groupId = groupId;
+        if (pastedCoverTimes.has(node.id)) node.coverTimeMs = pastedCoverTimes.get(node.id);
       }
-      queueSave();
+      if (originalZOrder) {
+        const pastedIds = new Set(idMap.values());
+        const order = computeUnifiedZOrder(state.doc);
+        const pastedOrder = originalZOrder.flatMap((id) => idMap.get(id) ?? []);
+        state.doc.zOrder = [
+          ...new Set([...order.filter((id) => !pastedIds.has(id)), ...pastedOrder, ...order]),
+        ];
+      }
+      if ((await queueSave()) === false) {
+        renderAll();
+        syncSelectionDom();
+        showToast('部分对象尚未保存。请在画布状态栏核对后重试保存。', 'error');
+        return;
+      }
+      if (state.doc?.id !== targetId) return;
     }
     if (createdIds.length) {
       selectedIds.clear();
@@ -301,22 +583,22 @@ async function cloneObjectsToCanvas(
 }
 
 export async function pasteCanvasClipboard(token?: string) {
-  if (token && token !== state.lastCanvasClipboardToken) {
-    try {
-      const stored = JSON.parse(localStorage.getItem(apiBase + ':clipboard') ?? 'null') as {
-        token: string;
-        data: typeof state.canvasClipboard;
-      } | null;
-      if (stored?.token !== token || !stored.data) return;
-      state.canvasClipboard = stored.data;
-      state.lastCanvasClipboardToken = token;
-    } catch {
-      return;
-    }
+  const stored = readStoredClipboard();
+  if (token && token !== (stored?.token ?? state.lastCanvasClipboardToken)) {
+    showToast('当前画布作用域找不到这次复制的对象。', 'error');
+    return;
   }
+  if (stored && stored.token !== state.lastCanvasClipboardToken) {
+    state.canvasClipboard = stored.data ?? null;
+    state.wholeCanvasClipboard = stored.canvas ?? null;
+    state.lastCanvasClipboardToken = stored.token;
+  }
+  if (state.wholeCanvasClipboard) return pasteWholeCanvas(state.wholeCanvasClipboard);
   if (!state.canvasClipboard || !state.doc) return;
   const clipboard = state.canvasClipboard;
+  const targetId = state.doc.id;
   await state.saveQueue;
+  if (state.doc?.id !== targetId) return;
   await cloneObjectsToCanvas(clipboard.nodeIds, clipboard.items, clipboard.groups, clipboard);
 }
 
@@ -337,5 +619,10 @@ export function duplicateSelected() {
   const edges = (state.doc.edges || [])
     .filter((e) => copiedSet.has(e.fromId) && copiedSet.has(e.toId))
     .map((e) => ({ ...e }));
-  void state.saveQueue.then(() => cloneObjectsToCanvas(nodeIds, items, groups, undefined, edges));
+  const zOrder = computeUnifiedZOrder(state.doc).filter((id) => copiedSet.has(id));
+  const targetId = state.doc.id;
+  void state.saveQueue.then(() => {
+    if (state.doc?.id === targetId)
+      return cloneObjectsToCanvas(nodeIds, items, groups, undefined, edges, zOrder);
+  });
 }

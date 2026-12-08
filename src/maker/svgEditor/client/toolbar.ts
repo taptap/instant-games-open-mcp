@@ -34,8 +34,182 @@ export function updateToolIndicator() {
   }
 }
 
-export function applyDockEdge(edge: 'bottom' | 'left' | 'right' | 'top', persist = true) {
+const TOOLS_DOCK_EDGE_KEY = 'maker-svg-tools-dock';
+const TOOLS_DOCK_OFFSET_KEY = 'maker-svg-tools-dock-offset';
+
+function readCanvasPxVar(name: string, fallback: number): number {
+  try {
+    const raw = window.getComputedStyle(canvas).getPropertyValue(name).trim();
+    const parsed = parseFloat(raw);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function getSafeCanvasBounds() {
+  const rect = canvas.getBoundingClientRect();
+  const headerH = readCanvasPxVar('--studio-header-h', 42);
+  const statusH = readCanvasPxVar('--studio-status-h', 26);
+  const dockH = readCanvasPxVar('--studio-dock-h', 0);
+  const inspectorW = readCanvasPxVar('--studio-inspector-w', 0);
+  const rulerInset = canvas.dataset.rulers === 'off' ? 0 : 20;
+  const pad = 12;
+  const safeTop = headerH + rulerInset + pad;
+  const safeBottom = Math.max(safeTop + 80, rect.height - statusH - dockH - pad);
+  const safeLeft = rulerInset + pad;
+  const safeRight = Math.max(safeLeft + 120, rect.width - inspectorW - pad);
+  return { rect, headerH, statusH, dockH, inspectorW, safeTop, safeBottom, safeLeft, safeRight };
+}
+
+export function updateToolsDockPosition() {
+  if (!toolsDock || !canvas) return;
+  const edge = state.dockEdge;
+  const ratio = Math.max(0, Math.min(1, Number.isFinite(state.dockOffsetRatio) ? state.dockOffsetRatio : 0.5));
+  const { rect, statusH, dockH, safeTop, safeBottom, safeLeft, safeRight } = getSafeCanvasBounds();
+  const maxAvailH = Math.max(120, Math.floor(safeBottom - safeTop));
+  const maxAvailW = Math.max(180, Math.floor(safeRight - safeLeft));
+
+  if (edge === 'left' || edge === 'right') {
+    toolsDock.style.maxHeight = `${maxAvailH}px`;
+    toolsDock.style.maxWidth = '';
+    const measuredH = Math.min(maxAvailH, toolsDock.scrollHeight || toolsDock.offsetHeight || 420);
+    const availH = Math.max(0, safeBottom - safeTop - measuredH);
+    const topPx = Math.round(safeTop + availH * ratio);
+    toolsDock.style.top = `${topPx}px`;
+    toolsDock.style.bottom = 'auto';
+    toolsDock.style.transform = 'none';
+    if (edge === 'left') {
+      toolsDock.style.left = `${Math.round(safeLeft)}px`;
+      toolsDock.style.right = 'auto';
+    } else {
+      toolsDock.style.right = `${Math.round(rect.width - safeRight)}px`;
+      toolsDock.style.left = 'auto';
+    }
+  } else {
+    toolsDock.style.maxWidth = `${maxAvailW}px`;
+    toolsDock.style.maxHeight = '';
+    const measuredW = Math.min(maxAvailW, toolsDock.scrollWidth || toolsDock.offsetWidth || 420);
+    const availW = Math.max(0, safeRight - safeLeft - measuredW);
+    const leftPx = Math.round(safeLeft + availW * ratio);
+    toolsDock.style.left = `${leftPx}px`;
+    toolsDock.style.right = 'auto';
+    toolsDock.style.transform = 'none';
+    if (edge === 'top') {
+      toolsDock.style.top = `${Math.round(safeTop)}px`;
+      toolsDock.style.bottom = 'auto';
+    } else {
+      toolsDock.style.bottom = `${Math.round(statusH + dockH + 12)}px`;
+      toolsDock.style.top = 'auto';
+    }
+  }
+}
+
+export function computeDockDragPlacement(
+  clientX: number,
+  clientY: number,
+  previewEl?: HTMLElement | null
+): { edge: 'bottom' | 'left' | 'right' | 'top'; offsetRatio: number } {
+  const { rect, safeTop, safeBottom, safeLeft, safeRight } = getSafeCanvasBounds();
+  const localX = clientX - rect.left;
+  const localY = clientY - rect.top;
+  const safeW = Math.max(1, safeRight - safeLeft);
+  const safeH = Math.max(1, safeBottom - safeTop);
+  const relX = Math.max(0, Math.min(1, (localX - safeLeft) / safeW));
+  const relY = Math.max(0, Math.min(1, (localY - safeTop) / safeH));
+  const distLeft = relX;
+  const distRight = 1 - relX;
+  const distTop = relY;
+  const distBottom = 1 - relY;
+  const minDist = Math.min(distLeft, distRight, distTop, distBottom);
+  const edge: 'bottom' | 'left' | 'right' | 'top' =
+    minDist === distLeft
+      ? 'left'
+      : minDist === distRight
+        ? 'right'
+        : minDist === distTop
+          ? 'top'
+          : 'bottom';
+
+  const pillLong = Math.min(
+    edge === 'left' || edge === 'right' ? safeH : safeW,
+    Math.max(toolsDock.scrollWidth, toolsDock.scrollHeight, 360)
+  );
+  const pillShort = 52;
+  let offsetRatio = 0.5;
+
+  if (edge === 'left' || edge === 'right') {
+    const availH = Math.max(1, safeH - pillLong);
+    const desiredTop = localY - pillLong / 2;
+    offsetRatio = Math.max(0, Math.min(1, (desiredTop - safeTop) / availH));
+    if (previewEl) {
+      const clampedTop = Math.round(rect.top + safeTop + availH * offsetRatio);
+      previewEl.dataset.edge = edge;
+      previewEl.style.width = `${pillShort}px`;
+      previewEl.style.height = `${Math.round(pillLong)}px`;
+      previewEl.style.top = `${clampedTop}px`;
+      previewEl.style.bottom = 'auto';
+      previewEl.style.transform = 'none';
+      if (edge === 'left') {
+        previewEl.style.left = `${Math.round(rect.left + safeLeft)}px`;
+        previewEl.style.right = 'auto';
+      } else {
+        previewEl.style.left = `${Math.round(rect.left + safeRight - pillShort)}px`;
+        previewEl.style.right = 'auto';
+      }
+    }
+  } else {
+    const availW = Math.max(1, safeW - pillLong);
+    const desiredLeft = localX - pillLong / 2;
+    offsetRatio = Math.max(0, Math.min(1, (desiredLeft - safeLeft) / availW));
+    if (previewEl) {
+      const clampedLeft = Math.round(rect.left + safeLeft + availW * offsetRatio);
+      previewEl.dataset.edge = edge;
+      previewEl.style.width = `${Math.round(pillLong)}px`;
+      previewEl.style.height = `${pillShort}px`;
+      previewEl.style.left = `${clampedLeft}px`;
+      previewEl.style.right = 'auto';
+      previewEl.style.transform = 'none';
+      if (edge === 'top') {
+        previewEl.style.top = `${Math.round(rect.top + safeTop)}px`;
+        previewEl.style.bottom = 'auto';
+      } else {
+        previewEl.style.top = `${Math.round(rect.top + safeBottom - pillShort)}px`;
+        previewEl.style.bottom = 'auto';
+      }
+    }
+  }
+
+  return { edge, offsetRatio: Math.round(offsetRatio * 1000) / 1000 };
+}
+
+export function loadSavedToolsDockPlacement(): {
+  edge: 'bottom' | 'left' | 'right' | 'top' | null;
+  offsetRatio: number;
+} {
+  try {
+    const rawEdge = window.localStorage.getItem(TOOLS_DOCK_EDGE_KEY);
+    const edge =
+      rawEdge === 'bottom' || rawEdge === 'left' || rawEdge === 'right' || rawEdge === 'top'
+        ? rawEdge
+        : null;
+    const rawOff = Number(window.localStorage.getItem(TOOLS_DOCK_OFFSET_KEY));
+    const offsetRatio = Number.isFinite(rawOff) ? Math.max(0, Math.min(1, rawOff)) : 0.5;
+    return { edge, offsetRatio };
+  } catch {
+    return { edge: null, offsetRatio: 0.5 };
+  }
+}
+
+export function applyDockEdge(
+  edge: 'bottom' | 'left' | 'right' | 'top',
+  persist = true,
+  offsetRatio?: number
+) {
   state.dockEdge = edge;
+  if (typeof offsetRatio === 'number' && Number.isFinite(offsetRatio)) {
+    state.dockOffsetRatio = Math.max(0, Math.min(1, offsetRatio));
+  }
   toolsDock.dataset.dock = edge;
   canvas.dataset.toolsDock = edge;
   const tipPlace = edge === 'left' ? 'right' : edge === 'right' ? 'left' : '';
@@ -45,12 +219,17 @@ export function applyDockEdge(edge: 'bottom' | 'left' | 'right' | 'top', persist
   }
   if (persist) {
     try {
-      window.localStorage.setItem('maker-svg-tools-dock', edge);
+      window.localStorage.setItem(TOOLS_DOCK_EDGE_KEY, edge);
+      window.localStorage.setItem(TOOLS_DOCK_OFFSET_KEY, String(state.dockOffsetRatio));
     } catch {
       /* Ignore storage errors */
     }
   }
-  window.requestAnimationFrame(() => updateToolIndicator());
+  updateToolsDockPosition();
+  window.requestAnimationFrame(() => {
+    updateToolsDockPosition();
+    updateToolIndicator();
+  });
 }
 
 export function appendArrowStyles(

@@ -1,15 +1,7 @@
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
-import { nativeMotionDuration } from '../animationDuration.js';
+import { advanceTime, captureCssAnimations, resolveDurationMs, resolveLoopMode, resolveSegment, resolveTimelineSegments, type TimelineSegment } from '../boardRuntime.js';
+export type { TimelineSegment } from '../boardRuntime.js';
 import type { SvgTimelineTrack } from '../tracksContract.js';
-
-export interface TimelineSegment {
-  id: string;
-  label: string;
-  startMs: number;
-  endMs: number;
-  loop?: boolean;
-  nextSegmentId?: string;
-}
 
 export interface TimelineSpec {
   fps?: number;
@@ -17,6 +9,7 @@ export interface TimelineSpec {
   defaultSegmentId?: string;
   segments?: TimelineSegment[];
   tracks?: SvgTimelineTrack[];
+  defaultAnimationId?: string;
 }
 
 export type TimelinePoseReason = 'sync' | 'tick';
@@ -33,22 +26,8 @@ function prefersReducedMotion(): boolean {
   }
 }
 
-function trackDurationMs(tracks?: SvgTimelineTrack[]): number {
-  if (!tracks?.length) return 0;
-  let maxMs = 0;
-  for (const track of tracks) {
-    for (const key of track.keys) {
-      if (Number.isFinite(key.atMs) && key.atMs > maxMs) maxMs = key.atMs;
-    }
-  }
-  return maxMs;
-}
-
 export function advanceTimeline(time: number, start: number, end: number, loop: boolean) {
-  if (time < end) return { time, ended: false };
-  return loop && end > start
-    ? { time: start + ((time - start) % (end - start)), ended: false }
-    : { time: end, ended: true };
+  return advanceTime(time, start, end, loop ? 'loop' : 'once');
 }
 
 export function timelineFrame(ms: number, fps = 60) {
@@ -68,7 +47,8 @@ function collectKeyframeTicks(tracks?: SvgTimelineTrack[]): KeyframeTickSummary[
   if (!tracks?.length) return [];
   const grouped = new Map<number, Set<string>>();
   for (const track of tracks) {
-    const label = `${track.targetId}.${track.property}`;
+    const targetRef = track.property === 'affineClip' ? track.controlId : track.targetId;
+    const label = `${targetRef}.${track.property}`;
     for (const key of track.keys) {
       if (!Number.isFinite(key.atMs)) continue;
       const t = Math.max(0, Math.round(key.atMs));
@@ -98,14 +78,19 @@ export class NativeTimelinePlayer {
   readonly smil: boolean;
   readonly animations: Animation[];
   readonly naturalLoop: boolean;
+  readonly activeAnimationId?: string;
   readonly hasTracks: boolean;
   readonly trackCount: number;
   readonly keyframeTicks: readonly KeyframeTickSummary[];
   segment?: TimelineSegment;
   time: number;
+  poseGeneration = 0;
   speed = 1;
   playing = true;
   private active = false;
+  get isActive(): boolean {
+    return this.active;
+  }
   private frozen = false;
   private _basePreviewMode = false;
   private startedAt: number | undefined;
@@ -122,48 +107,84 @@ export class NativeTimelinePlayer {
     private readonly svg: SVGSVGElement,
     spec?: TimelineSpec,
     coverTime?: number | null,
-    declaredDuration = 0
+    declaredDuration = 0,
+    loopMode?: 'loop' | 'once' | 'hold'
   ) {
-    this.animations = svg.getAnimations?.({ subtree: true }) ?? [];
+    this.animations = captureCssAnimations(svg);
     const smilElements = Array.from(
       svg.querySelectorAll('animate, animateTransform, animateMotion, set')
     );
     this.smil = smilElements.length > 0 && typeof svg.setCurrentTime === 'function';
+    this.activeAnimationId = spec?.defaultAnimationId;
     this.hasTracks = Boolean(spec?.tracks?.length);
     this.trackCount = spec?.tracks?.length ?? 0;
     this.keyframeTicks = collectKeyframeTicks(spec?.tracks);
-    const tracksDur = trackDurationMs(spec?.tracks);
     this.available = Boolean(
       spec || this.animations.length || this.smil || declaredDuration > 0 || this.hasTracks
     );
     this.fps = spec?.fps && spec.fps > 0 ? spec.fps : 60;
-    this.segments =
-      spec?.segments?.filter((seg) => seg.startMs >= 0 && seg.endMs > seg.startMs) ?? [];
-    this.segment = this.segments.find((seg) => seg.id === spec?.defaultSegmentId);
+    this.segments = resolveTimelineSegments(spec?.segments);
+    this.segment = resolveSegment(this.segments, spec?.defaultSegmentId);
     this.customCoverTime = coverTime;
     this.time = this.start;
     this.displayTime = this.start;
     if (prefersReducedMotion()) this.playing = false;
 
-    const timings = this.animations.map((animation) => animation.effect?.getComputedTiming());
-    this.duration = Math.max(
-      spec?.durationMs ||
-        tracksDur ||
-        declaredDuration ||
-        nativeMotionDuration(svg, this.animations) ||
-        DEFAULT_DURATION,
-      tracksDur,
-      ...this.segments.map((seg) => seg.endMs)
-    );
-    this.naturalLoop =
-      !spec?.durationMs &&
-      (timings.some((timing) => timing?.iterations === Infinity) ||
-        smilElements.some((el) => el.getAttribute('repeatCount') === 'indefinite') ||
-        (!this.animations.length && !this.smil && (declaredDuration > 0 || this.hasTracks)));
+    this.duration = resolveDurationMs(svg, this.animations, {
+      ...spec, segments: this.segments, declaredDuration, fallback: DEFAULT_DURATION,
+    });
+    this.naturalLoop = resolveLoopMode(svg, this.animations, {
+      mode: loopMode, tracks: spec?.tracks,
+      declaredOnly: !spec?.durationMs && !this.animations.length && !this.smil && declaredDuration > 0,
+    }) === 'loop';
     if (this.available) this.syncMedia(this.coverTime);
   }
 
+  private _previewFps: number | null = null;
+  private _workRange: { startMs: number; endMs: number } | null = null;
+  private _loopOverride: boolean | null = null;
+
+  get previewFps(): number | null {
+    return this._previewFps;
+  }
+
+  setPreviewFps(fps: number | null) {
+    const next =
+      typeof fps === 'number' && Number.isFinite(fps) && fps > 0 ? Math.round(fps) : null;
+    if (this._previewFps === next) return;
+    this._previewFps = next;
+    for (const listener of this.listeners) listener();
+  }
+
+  get workRange(): { startMs: number; endMs: number } | null {
+    return this._workRange;
+  }
+
+  setWorkRange(range: { startMs: number; endMs: number } | null) {
+    if (range) {
+      const a = Math.max(
+        0,
+        Math.min(this.duration, Math.round(Math.min(range.startMs, range.endMs)))
+      );
+      const b = Math.max(
+        0,
+        Math.min(this.duration, Math.round(Math.max(range.startMs, range.endMs)))
+      );
+      this._workRange = b - a >= 20 ? { startMs: a, endMs: b } : null;
+    } else {
+      this._workRange = null;
+    }
+    if (
+      this._workRange &&
+      (this.time < this._workRange.startMs || this.time > this._workRange.endMs)
+    ) {
+      this.time = this._workRange.startMs;
+    }
+    this.reconcile();
+  }
+
   get start() {
+    if (this._workRange) return this._workRange.startMs;
     return this.segment?.startMs ?? 0;
   }
   get coverTime() {
@@ -203,10 +224,29 @@ export class NativeTimelinePlayer {
     for (const listener of this.listeners) listener();
   }
   get end() {
+    if (this._workRange) return this._workRange.endMs;
     return this.segment?.endMs ?? this.duration;
   }
   get loop() {
+    if (this._workRange) return true;
+    if (this._loopOverride !== null) return this._loopOverride;
     return this.segment ? Boolean(this.segment.loop) : this.naturalLoop;
+  }
+
+  setLoop(enabled: boolean) {
+    this.captureTime();
+    this._loopOverride = enabled;
+    if (enabled && !this.playing && this.time >= this.end) {
+      this.time = this.start;
+      this.playing = true;
+      this.onPlayStateChange?.(true);
+    }
+    this.reconcile();
+    for (const listener of this.listeners) listener();
+  }
+
+  toggleLoop() {
+    this.setLoop(!this.loop);
   }
 
   subscribe(listener: () => void) {
@@ -235,15 +275,38 @@ export class NativeTimelinePlayer {
       this.onBasePreviewChange?.(false);
     }
     this.playing = !this.playing;
-    if (this.playing && this.time >= this.end) this.time = this.start;
+    if (this.playing && (this.time < this.start || this.time >= this.end)) this.time = this.start;
     this.onPlayStateChange?.(this.playing);
     this.reconcile();
   }
 
+  pause() {
+    this.captureTime();
+    if (!this.playing) return;
+    this.playing = false;
+    this.onPlayStateChange?.(false);
+    this.reconcile();
+  }
+
+  selectSegment(segmentId?: string) {
+    this._workRange = null;
+    if (segmentId === undefined) {
+      this.segment = undefined;
+    } else {
+      const segment = resolveSegment(this.segments, segmentId);
+      if (!segment) return false;
+      this.segment = segment;
+    }
+    this.time = this.start;
+    this.reconcile();
+    return true;
+  }
+
   replay(segmentId?: string) {
     if (segmentId !== undefined) {
-      const segment = this.segments.find((candidate) => candidate.id === segmentId);
+      const segment = resolveSegment(this.segments, segmentId);
       if (!segment) return false;
+      this._workRange = null;
       this.segment = segment;
     }
     if (this._basePreviewMode) {
@@ -264,7 +327,8 @@ export class NativeTimelinePlayer {
     }
     const wasPlaying = this.playing;
     this.playing = false;
-    this.time = Math.max(this.start, Math.min(this.end, time));
+    const maxEnd = Math.max(this.duration, this.end);
+    this.time = Math.max(0, Math.min(maxEnd, time));
     if (wasPlaying) this.onPlayStateChange?.(false);
     this.reconcile();
     this.onSeek?.(this.time);
@@ -285,7 +349,7 @@ export class NativeTimelinePlayer {
   private resolveChainedSegment(): TimelineSegment | undefined {
     const nextId = this.segment?.nextSegmentId;
     if (!nextId) return undefined;
-    return this.segments.find((s) => s.id === nextId && s.id !== this.segment?.id);
+    return nextId === this.segment?.id ? undefined : resolveSegment(this.segments, nextId);
   }
 
   private captureTime() {
@@ -354,12 +418,18 @@ export class NativeTimelinePlayer {
       this.reconcile();
       return;
     }
-    if (this.smil && this.speed !== 1) this.svg.setCurrentTime(next.time / 1000);
-    this.onPose?.(next.time, 'tick');
+    const poseTime =
+      this._previewFps && this._previewFps > 0
+        ? Math.floor(next.time / (1000 / this._previewFps)) * (1000 / this._previewFps)
+        : next.time;
+    if (this.smil && this.speed !== 1) this.svg.setCurrentTime(poseTime / 1000);
+    this.poseGeneration++;
+    this.onPose?.(poseTime, 'tick');
     this.emit(next.time);
   };
 
   private syncMedia(time: number, running = false, suppressPose = false) {
+    this.poseGeneration++;
     for (const animation of this.animations) {
       animation.playbackRate = this.speed;
       if (running) animation.play();
@@ -434,7 +504,9 @@ export function renderNativeTimeline(
     },
     'action-btn compact'
   );
-  transport.append(play, replayBtn);
+  const loopToggleBtn = makeButton('↻ 循环', () => player.toggleLoop(), 'action-btn compact');
+  loopToggleBtn.title = '切换循环播放';
+  transport.append(play, replayBtn, loopToggleBtn);
   const speeds = document.createElement('div');
   speeds.className = 'seg-group compact';
   speeds.setAttribute('role', 'radiogroup');
@@ -554,6 +626,7 @@ export function renderNativeTimeline(
   if (segments.length) panel.append(segmentList);
   host.append(panel);
   let lastPlaying: boolean | undefined;
+  let lastLoop: boolean | undefined;
   let lastSpeed: number | undefined;
   let lastSegment: TimelineSegment | undefined | null = null;
   let lastStart: number | undefined;
@@ -592,6 +665,12 @@ export function renderNativeTimeline(
       lastPlaying = player.playing;
       play.textContent = player.playing ? '⏸ 暂停' : '▶ 播放';
       play.setAttribute('aria-pressed', String(player.playing));
+    }
+    if (lastLoop !== player.loop) {
+      lastLoop = player.loop;
+      loopToggleBtn.setAttribute('aria-pressed', String(player.loop));
+      loopToggleBtn.dataset.active = String(player.loop);
+      loopToggleBtn.textContent = player.loop ? '↻ 循环中' : '↻ 单次';
     }
     if (lastSpeed !== player.speed) {
       lastSpeed = player.speed;

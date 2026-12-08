@@ -8,7 +8,29 @@ export const UNIVERSAL_SVG_INVARIANTS = [
   '主体和运动范围留在 viewBox 安全区，UI 分组留距，文字图标互不遮挡。',
 ] as const;
 
+/** Starting points for new boards. Preserve the geometry and layer IDs of an approved board. */
+export const SVG_BOARD_CONTRACT_PRESETS = {
+  character: { viewBox: [0, 0, 512, 512], ground: 448, layers: ['back', 'root', 'body', 'front'], anchors: ['origin', 'ground', 'attach'], clips: ['idle', 'active'], controls: ['variant', 'intensity'] },
+  prop: { viewBox: [0, 0, 512, 512], ground: 448, layers: ['back', 'root', 'body', 'moving', 'front'], anchors: ['origin', 'ground', 'attach'], clips: ['idle', 'activate'], controls: ['state', 'amount'] },
+  vfx: { viewBox: [0, 0, 512, 512], ground: 448, layers: ['back', 'root', 'core', 'front'], anchors: ['origin', 'ground', 'extent'], clips: ['enter', 'sustain', 'exit'], controls: ['intensity', 'scale'] },
+  'interactive-object': { viewBox: [0, 0, 512, 512], ground: 448, layers: ['back', 'root', 'surface', 'feedback', 'front'], anchors: ['origin', 'ground', 'focus'], clips: ['idle', 'activate', 'reset'], controls: ['state', 'progress'] },
+} as const satisfies Partial<Record<SvgAssetKind, unknown>>;
+
+export const SVG_BOARD_SOURCE_RULES = [
+  '零副本。插件从已绑定画板读取 SVG 与 Spec，禁止内联美术或手绘回退。',
+  '缺则明报。缺画板、片段或宿主能力时，在舞台明确显示缺项。',
+  '同源实测。在唯一正式控制台，以相同片段、时刻和控件值核对原生与插件帧，验证编辑后的实时同步。',
+  '不动原稿骨架。对齐契约时保留定型稿组织结构、图层 ID、父子关系及轨道。',
+] as const;
+
+export const SVG_BOARD_CONTRACT_GUIDANCE = [
+  '新板建议采用 viewBox 0 0 512 512 与 ground=448，在安全区预留动作空间。零件与无地面资产可使用原点，不必虚构绘制地线。',
+  '用稳定图层 ID 与从后到前的顺序组织层次；用 data-pivot 标记旋转中心、data-anchor-<name> 标记挂点，坐标均为所属图层的局部坐标。',
+  '用 SvgAssetSpec 声明命名动画片段和控件。先按对应的 static、layered、rigged 或 animated 档位运行 svg validate，再对照片段和极限帧检查。',
+] as const;
+
 const KIND_CHECKS: Record<SvgAssetKind, readonly string[]> = {
+  'interactive-object': ['核对默认、悬停、激活及禁用状态。', '各状态沿用同一边界与定位锚点。'],
   general: ['缩到实际使用尺寸检查轮廓辨识度。', '统一线宽、圆角和明暗方向。'],
   character: [
     '先核对整体比例和剪影，再刻画面部焦点。',
@@ -74,7 +96,7 @@ export function buildArtboardWorkflowHint(
     { spec: 'SPEC' },
     'update',
     ['--spec', 'SPEC.json'],
-    '用保留现有字段的完整 Spec 替换 SPEC，仅编辑 timeline.tracks 或 controls。省略 SVG 内容。'
+    '提交保留原有字段的完整 Spec。若 pendingReviews 有 timelineTarget，先 inspect(include_geometry=true)，按选区编辑 timeline.tracks，附上 review_id（CLI --review-id）和 summary，省略 SVG 内容。'
   );
   const outputs = () => [
     command('bake', { profile: 'web-css' }, 'bake', ['--profile', 'web-css']),

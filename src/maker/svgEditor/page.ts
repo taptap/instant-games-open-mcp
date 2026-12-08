@@ -1,4 +1,5 @@
 import { consoleThemeScript, consoleThemeStyles } from '../webTheme.js';
+import { buildDesignSystemCss } from '../designSystem/index.js';
 import { markdownReaderScript } from '../markdownReader.js';
 import { createRequire as createSvgPageRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
@@ -14,11 +15,12 @@ import {
 } from './canvasBackgroundPreferences.js';
 
 declare const __MAKER_SVG_EDITOR_SCRIPT__: string | undefined;
+declare const __MAKER_SVG_BOARD_RUNTIME_SCRIPT__: string | undefined;
 let sourceClientBundle: string | undefined;
 
-function getClientBundle() {
-  if (typeof __MAKER_SVG_EDITOR_SCRIPT__ === 'string') return __MAKER_SVG_EDITOR_SCRIPT__;
-  if (sourceClientBundle !== undefined) return sourceClientBundle;
+let sourceRuntimeBundle: string | undefined;
+
+function bundleSvgBrowserEntry(entry: string) {
   // Jest runs this module as CommonJS, where import.meta.url cannot be parsed.
   const { getCallSites } = nodeUtil as typeof nodeUtil & {
     getCallSites?: (count: number) => Array<{ scriptName: string }>;
@@ -31,8 +33,8 @@ function getClientBundle() {
         ? fileURLToPath(script)
         : resolve('src/maker/svgEditor/page.ts');
   const { buildSync } = createSvgPageRequire(pageFile)('esbuild') as typeof import('esbuild');
-  sourceClientBundle = buildSync({
-    entryPoints: [resolve(dirname(pageFile), 'client/index.ts')],
+  return buildSync({
+    entryPoints: [resolve(dirname(pageFile), entry)],
     bundle: true,
     platform: 'browser',
     target: 'es2020',
@@ -41,7 +43,16 @@ function getClientBundle() {
     write: false,
     legalComments: 'none',
   }).outputFiles[0].text;
-  return sourceClientBundle;
+}
+
+function getClientBundle() {
+  if (typeof __MAKER_SVG_EDITOR_SCRIPT__ === 'string') return __MAKER_SVG_EDITOR_SCRIPT__;
+  return (sourceClientBundle ??= bundleSvgBrowserEntry('client/index.ts'));
+}
+
+export function getSvgBoardRuntimeScript() {
+  if (typeof __MAKER_SVG_BOARD_RUNTIME_SCRIPT__ === 'string') return __MAKER_SVG_BOARD_RUNTIME_SCRIPT__;
+  return (sourceRuntimeBundle ??= bundleSvgBrowserEntry('boardRuntimeEntry.ts'));
 }
 
 const icons = {
@@ -114,7 +125,7 @@ export function getSvgEditorPageHtml(
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SVG 编辑器</title>
-    <style>${consoleThemeStyles}${svgCanvasStyles}</style>
+    <style>${consoleThemeStyles}${buildDesignSystemCss()}${svgCanvasStyles}</style>
   </head>
   <body>
     <main id="svg-canvas" class="canvas" tabindex="0" aria-label="SVG 画布"
@@ -129,6 +140,7 @@ export function getSvgEditorPageHtml(
       </div>
       <div id="marquee-box" class="marquee-box" hidden aria-hidden="true"></div>
 
+      <div id="console-session-notice" role="status" hidden></div>
       <header class="canvas-header studio-header-bar">
         <div class="studio-header-left">
           <button type="button" id="canvas-menu-trigger" class="canvas-trigger"
@@ -144,6 +156,18 @@ export function getSvgEditorPageHtml(
             aria-label="重做" data-tooltip="重做" data-tooltip-key="⌘⇧Z">${icon('redo')}</button>
           <button type="button" id="search-jump-btn" class="mini-icon-btn"
             aria-label="快速搜索与跳转" data-tooltip="搜索跳转" data-tooltip-key="⌘K">${icon('search')}</button>
+          <button type="button" id="studio-backpack-btn" class="mini-icon-btn"
+            aria-label="资产预览" data-tooltip="资产预览" data-tooltip-key="Tab">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          </button>
+          <button type="button" id="studio-image-gen-btn" class="mini-icon-btn"
+            aria-label="AI 生图" data-tooltip="AI 生图">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="14" rx="2.5"/><circle cx="7.5" cy="8.5" r="1.4"/><path d="m3.8 15.5 3.6-3.4 2.8 2.5 2.4-2.1 3.6 3.5"/><path d="M19.5 3.5v4M17.5 5.5h4"/></svg>
+          </button>
+          <button type="button" id="studio-video-gen-btn" class="mini-icon-btn"
+            aria-label="AI 视频" data-tooltip="AI 视频（文生/图生视频 · Maker / Mivo）">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="14" height="14" rx="2.5"/><path d="m17 10 4-2.5v9L17 14"/><polygon points="8.5,9.2 13.2,12 8.5,14.8" fill="currentColor" stroke="none"/></svg>
+          </button>
           <span id="save-status" class="canvas-feedback-status" data-state="idle" aria-label="就绪"></span>
           <span id="sync-status" class="canvas-feedback-status" data-state="idle" aria-label="画布同步"></span>
         </div>
@@ -165,6 +189,8 @@ export function getSvgEditorPageHtml(
             data-tooltip="开启或暂停画布内全部画板的动画预演">全局动效</button>
           <button type="button" id="open-sdk-guide-btn" class="header-guide-btn"
             data-tooltip="技术规范、资产制作与合成联调">AI 手册</button>
+          <button type="button" id="collab-agents-pill" class="header-collab-pill" hidden
+            data-tooltip="点击定位正在生成的协作任务卡"></button>
           <button type="button" id="review-queue-btn" class="header-review-btn" hidden
             aria-haspopup="menu" aria-expanded="false" aria-controls="review-queue-panel"
             data-tooltip="查看画布待返修与待复审清单"></button>
@@ -189,6 +215,9 @@ export function getSvgEditorPageHtml(
           </button>
           <button type="button" id="open-tutorial-canvas-btn" class="menu-item" role="menuitem">
             <span class="menu-item-left">${icon('note')}<span class="menu-item-name">打开默认教程画布</span></span>
+          </button>
+          <button type="button" id="copy-whole-canvas-btn" class="menu-item" role="menuitem">
+            <span class="menu-item-left">${icon('copy')}<span class="menu-item-name">复制整张画布</span></span>
           </button>
           <button type="button" id="export-canvas-bundle-btn" class="menu-item" role="menuitem">
             <span class="menu-item-left">${icon('download')}<span class="menu-item-name">导出/分享画布 (.smc)</span></span>
@@ -231,6 +260,7 @@ export function getSvgEditorPageHtml(
           <div class="inspector-tabs studio-inspector-tabs" role="tablist" aria-label="检视视图">
             <button type="button" class="inspector-tab" role="tab" data-tab="qa" aria-selected="true">验收</button>
             <button type="button" class="inspector-tab" role="tab" data-tab="layers" aria-selected="false">图层</button>
+            <button type="button" class="inspector-tab" role="tab" data-tab="animations" aria-selected="false">动画</button>
             <button type="button" class="inspector-tab" role="tab" data-tab="boards" aria-selected="false">画板</button>
           </div>
           <div id="inspector-body" class="inspector-body"></div>
@@ -241,12 +271,17 @@ export function getSvgEditorPageHtml(
         <div id="selection-bar-dynamic" class="selection-bar-dynamic"></div>
         <div id="selection-bar-single" class="selection-bar-single">
           <button type="button" id="edit-assembly-btn" class="qb-btn primary" hidden>${icon('moveParts')}<span>编辑部件</span></button>
-          <button type="button" id="inspect-artboard-btn" class="qb-btn">${icon('sliders')}<span>详细</span></button>
+          <button type="button" id="edit-layout-artboard-btn" class="qb-btn" data-tooltip="画布内直接拖动与缩放合并后的内部图层">${icon('moveParts')}<span>微调布局</span></button>
+          <button type="button" id="aspect-artboard-btn" class="qb-btn" data-tooltip="切换 4:3 / 16:9 / 20:9 游戏画幅或生成多端对照">${icon('frame')}<span>画幅</span></button>
+          <button type="button" id="safe-area-artboard-btn" class="qb-btn" aria-pressed="false" data-tooltip="开关游戏 UI 安全区与三分构图参考">${icon('rectangle')}<span>安全区</span></button>
+          <span class="separator" aria-hidden="true"></span>
           <button type="button" id="review-artboard-btn" class="qb-btn" data-tooltip="给当前画板打评审标并写返修意见" data-tooltip-key="⇧R">${icon('stamp')}<span>评审</span></button>
-          <button type="button" id="duplicate-artboard-btn" class="qb-btn icon-only" aria-label="复制画板" data-tooltip="复制副本" data-tooltip-key="⌘D">${icon('copy')}</button>
+          <button type="button" id="inspect-artboard-btn" class="qb-btn">${icon('sliders')}<span>详细</span></button>
+          <span class="separator" aria-hidden="true"></span>
           <button type="button" id="download-svg-btn" class="qb-btn">${icon('download')}<span>下载</span></button>
           <button type="button" id="deliver-svg-btn" class="qb-btn primary" hidden>${icon('send')}<span>交付</span></button>
           <span class="separator" aria-hidden="true"></span>
+          <button type="button" id="duplicate-artboard-btn" class="qb-btn icon-only" aria-label="复制画板" data-tooltip="复制副本" data-tooltip-key="⌘D">${icon('copy')}</button>
           <button type="button" id="lock-artboard-btn" class="qb-btn icon-only"
             aria-label="锁定画板" aria-pressed="false" data-tooltip="锁定 / 解锁" data-tooltip-key="⇧L">${icon('lock')}</button>
           <button type="button" id="delete-artboard-btn" class="qb-btn icon-only"
@@ -429,6 +464,47 @@ export function getSvgEditorPageHtml(
                 <input type="color" id="canvas-bg-color-input" aria-label="自定义背景颜色" value="${DEFAULT_CANVAS_BG_COLORS.studio}">
               </label>
             </div>
+          </div>
+          <div class="canvas-settings-section">
+            <span class="canvas-settings-label">SVG 与工作台偏好</span>
+            <label class="canvas-pref-row">
+              <span>显示卡片类型徽章图标（SVG / 图片 / 验收台）</span>
+              <input type="checkbox" id="pref-show-type-badges" checked>
+            </label>
+            <label class="canvas-pref-row">
+              <span>工作室选中卡片时自动展开详情栏</span>
+              <input type="checkbox" id="pref-auto-open-inspector" checked>
+            </label>
+          </div>
+          <div class="canvas-settings-section">
+            <span class="canvas-settings-label">图片与生图偏好</span>
+            <label class="canvas-pref-select-row">
+              <span>默认生图渠道</span>
+              <select id="pref-image-provider" class="canvas-pref-select">
+                <option value="maker" selected>Maker 内置生图</option>
+                <option value="custom">自定义图像 API</option>
+                <option value="mcp">仅建画布待办 (MCP)</option>
+              </select>
+            </label>
+            <label class="canvas-pref-select-row">
+              <span>默认画幅比例</span>
+              <select id="pref-aspect-ratio" class="canvas-pref-select">
+                <option value="1:1">1:1 方形</option>
+                <option value="16:9">16:9 横版</option>
+                <option value="9:16">9:16 竖版</option>
+                <option value="4:3">4:3 标准</option>
+                <option value="3:4">3:4 竖图</option>
+              </select>
+            </label>
+            <label class="canvas-pref-select-row">
+              <span>透明图默认底色</span>
+              <select id="pref-image-backdrop" class="canvas-pref-select">
+                <option value="checker">棋盘格</option>
+                <option value="none">透明无底</option>
+                <option value="dark">深色底</option>
+                <option value="light">浅色底</option>
+              </select>
+            </label>
           </div>
           <label class="canvas-performance-option">
             <span class="canvas-performance-option-label">性能监控 <small>Debug</small></span>
@@ -613,6 +689,7 @@ export function getSvgEditorPageHtml(
               <button type="button" id="stage-modal-close-btn" class="stage-window-btn stage-window-icon stage-window-close" aria-label="关闭" title="关闭">${icon('close')}</button>
             </div>
           </header>
+          <details class="stage-source-diagnostics"><summary>权威源诊断</summary><div id="stage-source-diagnostics"></div></details>
           <div class="stage-modal-body">
             <div id="stage-modal-web" class="stage-modal-web"></div>
             <aside id="stage-modal-inspector" class="stage-modal-inspector" aria-label="验收台设置" hidden></aside>

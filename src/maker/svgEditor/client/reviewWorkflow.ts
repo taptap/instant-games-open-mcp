@@ -9,22 +9,39 @@ import type {
   SvgWorldRect,
 } from '../model.js';
 import {
+  activeAnimations,
   camera,
   ensureItems,
   makeItemId,
   projectKey,
+  qaStates,
   setSingleSelection,
   STAMP_PRESETS,
   state,
   timelinePlayers,
 } from './editorState.js';
-import { canvas, reviewPopover, reviewQueueBtn, reviewQueuePanel } from './editorDom.js';
+import { canvas, reviewPopover, reviewQueueBtn, reviewQueuePanel, world } from './editorDom.js';
 import { ensureCanvas, markLayoutEdited, queueSave } from './canvasPersistence.js';
-import { pushUndoSnapshot } from './canvasSelection.js';
+import { getVisualZIndex, pushUndoSnapshot } from './canvasSelection.js';
 import { focusNodeAt, originX, originY } from './camera.js';
 import { flashButtonCopied, showToast } from './api.js';
-import { buildBatchReviewPrompt, buildReviewPrompt } from './qaPromptBuilder.js';
+import {
+  buildBatchReviewPrompt,
+  buildLiveKnobsCommitPrompt,
+  buildReviewPrompt,
+  buildStagePinPrompt,
+  originalPreviewId,
+  reviewBranchTitle,
+  type LiveKnobsCommitPromptInput,
+  type StagePinPromptInput,
+  type TimelinePreviewContext,
+  type TimelineReviewTarget,
+} from './qaPromptBuilder.js';
+import { switchArtboardAnimation } from './artboardView.js';
+import { getArtboardSvgRoot } from './shadowSvg.js';
+import { resolveActiveAnimationTimeline } from '../tracksContract.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
+import { toggleWorkbenchDock } from './workbenchShell.js';
 
 export const REVIEW_QUICK_TAGS: readonly string[] = [
   '层级遮挡',
@@ -37,6 +54,7 @@ export const REVIEW_QUICK_TAGS: readonly string[] = [
 
 let activeReviewStampId: string | null = null;
 let reviewQueueOpen = false;
+let reviewQueueFilter: 'all' | 'open' | 'revised' = 'all';
 let renderedPopoverKey = '';
 let commentSaveTimer: number | undefined;
 
@@ -77,8 +95,10 @@ export function findTargetNodeForPoint(
   let inside: SvgArtboardNode | undefined;
   let nearest: SvgArtboardNode | undefined;
   let bestDist = Infinity;
-  for (let i = doc.nodes.length - 1; i >= 0; i -= 1) {
-    const node = doc.nodes[i];
+  const visualOrder = doc.nodes
+    .map((node) => ({ node, zIndex: getVisualZIndex(doc, node.id) }))
+    .sort((a, b) => b.zIndex - a.zIndex);
+  for (const { node } of visualOrder) {
     if (wx >= node.x && wx <= node.x + node.width && wy >= node.y && wy <= node.y + node.height) {
       inside = node;
       break;
@@ -94,34 +114,151 @@ export function findTargetNodeForPoint(
   return inside ?? nearest;
 }
 
-/** Hit-test the most specific foreground layer bbox on an artboard for normalized [rx, ry] in [0..1]. */
-export function hitTestNodeLayer(
-  node: SvgArtboardNode,
-  rx: number,
-  ry: number
-): { id: string; label?: string } | undefined {
-  const layers = node.layers;
-  const vb = node.viewBox;
-  if (!layers?.length || !vb || vb.width <= 0 || vb.height <= 0) return undefined;
-  const sx = vb.minX + rx * vb.width;
-  const sy = vb.minY + ry * vb.height;
-  const vbArea = vb.width * vb.height;
-  let hit: { id: string; label?: string; depth: number; area: number; isBg: boolean } | undefined;
-  for (const layer of layers) {
-    const b = layer.bbox;
-    if (!b || b.width <= 0 || b.height <= 0) continue;
-    if (sx < b.x || sx > b.x + b.width || sy < b.y || sy > b.y + b.height) continue;
-    const area = b.width * b.height;
-    const isBg = area >= vbArea * 0.72;
-    if (
-      !hit ||
-      (hit.isBg && !isBg) ||
-      (hit.isBg === isBg && (area < hit.area || (area === hit.area && layer.depth > hit.depth)))
-    ) {
-      hit = { id: layer.id, label: layer.label, depth: layer.depth, area, isBg };
+type LayerHit = { id: string; label?: string; chain?: string[] };
+
+function layerHitFromElement(svg: SVGSVGElement, element: Element, nodeId: string): LayerHit | undefined {
+  const chain: string[] = [];
+  let label: string | undefined;
+  for (let cur: Element | null = element; cur && cur !== svg; cur = cur.parentElement) {
+    const id = originalPreviewId(cur, nodeId);
+    if (!id) continue;
+    if (chain.length === 0) label = cur.getAttribute('data-label') || undefined;
+    chain.unshift(id);
+  }
+  const id = chain.at(-1);
+  return id ? { id, label, chain } : undefined;
+}
+
+const NON_RENDERING_SVG = 'defs, clipPath, mask, marker, pattern, symbol, [data-qa-overlay]';
+
+function inScreenBounds(el: Element, x: number, y: number): boolean {
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+function inspectPaint(el: Element, svg: SVGSVGElement) {
+  const style = getComputedStyle(el);
+  let visible = style.visibility === 'visible';
+  let clipped = false;
+  for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+    const css = cur === el ? style : getComputedStyle(cur);
+    visible &&= css.display !== 'none' && Number(css.opacity) !== 0;
+    clipped ||= css.clipPath !== 'none' || css.maskImage !== 'none';
+    if (cur === svg) break;
+  }
+  return { style, visible, clipped };
+}
+
+function hitByGeometry(svg: SVGSVGElement, x: number, y: number): Element | undefined {
+  const point = new DOMPoint(x, y);
+  const candidates = svg.querySelectorAll<SVGGeometryElement>('path, rect, circle, ellipse, line, polyline, polygon, text, use, image');
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const element = candidates[i];
+    if (element.closest(NON_RENDERING_SVG) || !element.getClientRects().length) continue;
+    const { style, visible, clipped } = inspectPaint(element, svg);
+    if (!visible) continue;
+    if (typeof element.isPointInFill !== 'function') {
+      // Text and use bounds can cover empty space or clipped paint. Only native hit testing can resolve them.
+      if (inScreenBounds(element, x, y)) return undefined;
+      continue;
+    }
+    const matrix = element.getScreenCTM();
+    if (!matrix) continue;
+    const local = point.matrixTransform(matrix.inverse());
+    if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) continue;
+    if ((style.fill !== 'none' && Number(style.fillOpacity) !== 0 && element.isPointInFill(local)) ||
+        (style.stroke !== 'none' && Number(style.strokeOpacity) !== 0 && element.isPointInStroke(local))) {
+      return clipped ? undefined : element;
     }
   }
-  return hit ? { id: hit.id, label: hit.label } : undefined;
+  return undefined;
+}
+
+function hitLiveSvgLayer(svg: SVGSVGElement, nodeId: string, x: number, y: number): LayerHit | undefined {
+  const shadow = svg.getRootNode() as ShadowRoot;
+  const host = shadow.host as HTMLElement | undefined;
+  if (!host) return undefined;
+  const previous = host.style.getPropertyValue('pointer-events');
+  const priority = host.style.getPropertyPriority('pointer-events');
+  host.style.setProperty('pointer-events', 'visiblePainted', 'important');
+  try {
+    if (typeof shadow.elementsFromPoint === 'function') {
+      for (const el of shadow.elementsFromPoint(x, y)) {
+        if (el === svg || !svg.contains(el) || el.closest(NON_RENDERING_SVG)) continue;
+        if (!inspectPaint(el, svg).visible) continue;
+        const textOrUse = el.closest('text, use');
+        if (textOrUse && !inScreenBounds(textOrUse, x, y)) continue;
+        // The native painted hit already accounts for transforms, clip paths and reused symbols.
+        return layerHitFromElement(svg, el, nodeId);
+      }
+      return undefined;
+    }
+    const hit = hitByGeometry(svg, x, y);
+    return hit && layerHitFromElement(svg, hit, nodeId);
+  } finally {
+    if (previous) host.style.setProperty('pointer-events', previous, priority);
+    else host.style.removeProperty('pointer-events');
+  }
+}
+
+export function snapshotControlValues(
+  node: SvgArtboardNode,
+  changedOnly = false
+): Record<string, unknown> {
+  const values = qaStates.get(node.id)?.values;
+  return Object.fromEntries(
+    (node.spec?.controls ?? []).flatMap((control) => {
+      if (control.type === 'action') return [];
+      const value = Object.prototype.hasOwnProperty.call(values ?? {}, control.id)
+        ? values?.[control.id]
+        : control.defaultValue;
+      return changedOnly && value === control.defaultValue ? [] : [[control.id, value]];
+    })
+  );
+}
+
+interface ReviewEvidence {
+  hitLayerChain?: string[];
+  preview?: TimelinePreviewContext;
+  controlValues: Record<string, unknown>;
+}
+
+const pendingReviewEvidence = new WeakMap<SvgStampReview, ReviewEvidence>();
+const reviewEvidence = new Map<string, ReviewEvidence>();
+let evidenceCanvasId: string | undefined;
+
+function rememberReviewEvidence(stamp: SvgStampItem) {
+  const canvasId = state.doc?.id;
+  if (evidenceCanvasId !== canvasId) {
+    reviewEvidence.clear();
+    evidenceCanvasId = canvasId;
+  }
+  const pending = stamp.review && pendingReviewEvidence.get(stamp.review);
+  if (pending) reviewEvidence.set(stamp.id, pending);
+}
+
+function readReviewEvidence(stamp: SvgStampItem, node: SvgArtboardNode): ReviewEvidence {
+  rememberReviewEvidence(stamp);
+  return reviewEvidence.get(stamp.id) ?? captureReviewEvidence(node);
+}
+
+function captureReviewEvidence(node: SvgArtboardNode, chain?: string[]): ReviewEvidence {
+  const player = timelinePlayers.get(node.id);
+  const { activeClip } = resolveActiveAnimationTimeline(node.spec, activeAnimations.get(node.id));
+  return {
+    hitLayerChain: chain,
+    preview:
+      player?.available || activeClip
+        ? {
+            timeMs: player?.displayTime,
+            segmentId: player?.segment?.id ?? activeClip?.id,
+            segmentLabel: player?.segment?.label ?? activeClip?.label,
+            speed: player?.speed ?? qaStates.get(node.id)?.playbackSpeed,
+            basePreviewMode: player?.basePreviewMode ?? qaStates.get(node.id)?.basePreviewMode,
+          }
+        : undefined,
+    controlValues: snapshotControlValues(node, true),
+  };
 }
 
 /** Collect nearby red boxes, arrows, notes, texts and pen marks on the same artboard. */
@@ -135,6 +272,7 @@ export function collectNearbyReviewAnnotations(
     if (
       item.type === 'frame' ||
       item.type === 'image' ||
+      item.type === 'video' ||
       item.type === 'sandbox' ||
       item.type === 'stamp'
     ) {
@@ -206,20 +344,36 @@ export function createBoundReviewForStamp(
 ): SvgStampReview | undefined {
   const target = findTargetNodeForPoint(doc, wx, wy);
   if (!target) return undefined;
-  const rx = target.width > 0 ? clamp01((wx - target.x) / target.width) : 0.5;
-  const ry = target.height > 0 ? clamp01((wy - target.y) / target.height) : 0.5;
-  const hit = hitTestNodeLayer(target, rx, ry);
+  const rx = target.width > 0 ? (wx - target.x) / target.width : 0.5;
+  const ry = target.height > 0 ? (wy - target.y) / target.height : 0.5;
+  const svg = getArtboardSvgRoot(world, target.id);
+  const frame = world.querySelector(
+    `.artboard[data-node-id="${CSS.escape(target.id)}"] .artboard-frame`
+  );
+  const rect = frame?.getBoundingClientRect();
+  const inside =
+    wx >= target.x &&
+    wx <= target.x + target.width &&
+    wy >= target.y &&
+    wy <= target.y + target.height;
+  const liveHit =
+    svg && rect && inside
+      ? hitLiveSvgLayer(svg, target.id, rect.left + rect.width * rx, rect.top + rect.height * ry)
+      : undefined;
   const status: SvgReviewStatus = stampId === 'approve' ? 'approved' : 'open';
-  const mode: SvgReviewMode = stampId === 'revise' ? 'branch' : 'in-place';
-  return {
+  const review: SvgStampReview = {
     targetNodeId: target.id,
     status,
-    mode,
+    mode: 'in-place',
     round: 1,
-    relPoint: [rx, ry],
-    ...(hit ? { hitLayerId: hit.id, ...(hit.label ? { hitLayerLabel: hit.label } : {}) } : {}),
+    relPoint: [clamp01(rx), clamp01(ry)],
+    ...(liveHit
+      ? { hitLayerId: liveHit.id, ...(liveHit.label ? { hitLayerLabel: liveHit.label } : {}) }
+      : {}),
     updatedAt: new Date().toISOString(),
   };
+  pendingReviewEvidence.set(review, captureReviewEvidence(target, liveHit?.chain));
+  return review;
 }
 
 export function getNodeReviewStatus(
@@ -266,13 +420,62 @@ async function copyText(text: string): Promise<boolean> {
     area.style.opacity = '0';
     document.body.append(area);
     area.select();
-    const ok = document.execCommand('copy');
-    area.remove();
-    return ok;
+    try {
+      return document.execCommand('copy');
+    } finally {
+      area.remove();
+    }
   } catch {
     return false;
   }
 }
+
+async function copyFeedbackPrompt(build: () => string, success: string) {
+  let prompt: string;
+  try {
+    prompt = build();
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '无法生成参数指令', 'error');
+    return;
+  }
+  if (await copyText(prompt)) showToast(success);
+  else showToast('复制失败，请检查浏览器剪贴板权限', 'error');
+}
+
+if (typeof window !== 'undefined') window.addEventListener('maker-stage-pin-feedback', (event) => {
+  const detail = (event as CustomEvent<StagePinPromptInput>).detail;
+  if (!detail?.stageId || (detail.canvasId && detail.canvasId !== state.doc?.id)) return;
+  void copyFeedbackPrompt(
+    () =>
+      buildStagePinPrompt({
+        ...detail,
+        projectKey: projectKey || undefined,
+        canvasTitle: state.doc?.title,
+        canvasId: detail.canvasId ?? state.doc?.id,
+      }),
+    '已复制定位改图指令，可直接发给 AI'
+  );
+});
+
+if (typeof window !== 'undefined') window.addEventListener('maker-stage-knobs-commit', (event) => {
+  const detail = (event as CustomEvent<LiveKnobsCommitPromptInput>).detail;
+  if (
+    !detail?.stageId ||
+    (detail.canvasId && detail.canvasId !== state.doc?.id) ||
+    (!detail.params && !detail.controls)
+  )
+    return;
+  void copyFeedbackPrompt(
+    () =>
+      buildLiveKnobsCommitPrompt({
+        ...detail,
+        projectKey: projectKey || undefined,
+        canvasTitle: state.doc?.title,
+        canvasId: detail.canvasId ?? state.doc?.id,
+      }),
+    '已复制当前参数快照，发给 AI 即可固化'
+  );
+});
 
 export function isReviewPopoverOpen(): boolean {
   return Boolean(activeReviewStampId && reviewPopover && !reviewPopover.hidden);
@@ -348,6 +551,7 @@ export function openReviewPopover(stampItemId: string, focusComment = false) {
       queueSave();
     }
   }
+  rememberReviewEvidence(stamp);
   activeReviewStampId = stamp.id;
   renderedPopoverKey = '';
   setReviewQueueOpen(false);
@@ -585,20 +789,22 @@ function renderReviewPopoverContent(stamp: SvgStampItem, focusComment = false) {
 
   // status === 'open': mode switch + quick tags + human comment textarea + copy prompt
   const modeRow = document.createElement('div');
-  modeRow.className = 'seg-group review-mode-switch';
+  modeRow.className = 'review-mode-switch';
   modeRow.setAttribute('role', 'radiogroup');
   modeRow.setAttribute('aria-label', '返修方式');
   const modes: Array<[SvgReviewMode, string]> = [
-    ['branch', '衍生新板 · 自动连线'],
-    ['in-place', '原地返修原板'],
+    ['in-place', '原地微创（默认）'],
+    ['branch', '新开对照分支'],
   ];
   for (const [m, label] of modes) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'seg-btn';
+    btn.className = 'anim-ghost-btn';
     btn.setAttribute('role', 'radio');
-    btn.setAttribute('aria-checked', String(review.mode === m));
-    btn.setAttribute('aria-pressed', String(review.mode === m));
+    const checked = (review.mode ?? 'in-place') === m;
+    btn.setAttribute('aria-checked', String(checked));
+    btn.setAttribute('aria-pressed', String(checked));
+    if (m === 'branch') btn.title = reviewBranchTitle(node.title, review.round);
     btn.textContent = label;
     btn.addEventListener('click', () => {
       const live = getLiveStamp(stamp.id);
@@ -683,23 +889,16 @@ function renderReviewPopoverContent(stamp: SvgStampItem, focusComment = false) {
     const liveReview = live.review ?? review;
     const liveNode = liveDoc.nodes.find((n) => n.id === liveReview.targetNodeId) ?? node;
     queueSave();
-    const livePlayer = timelinePlayers.get(liveNode.id);
     const prompt = buildReviewPrompt({
       canvasId: liveDoc.id,
       canvasTitle: liveDoc.title,
+      canvasRevision: liveDoc.revision,
       projectKey: projectKey || undefined,
       node: liveNode,
       stamp: liveStamp,
       review: liveReview,
       annotations: collectNearbyReviewAnnotations(liveDoc, liveNode),
-      preview: livePlayer?.available
-        ? {
-            timeMs: livePlayer.displayTime,
-            segmentId: livePlayer.segment?.id,
-            segmentLabel: livePlayer.segment?.label,
-            basePreviewMode: livePlayer.basePreviewMode,
-          }
-        : undefined,
+      ...readReviewEvidence(liveStamp, liveNode),
     });
     const ok = await copyText(prompt);
     if (ok) {
@@ -758,6 +957,7 @@ export function renderReviewQueue() {
       if (item.review.status === 'approved') continue;
       const node = doc.nodes.find((n) => n.id === item.review!.targetNodeId);
       if (!node) continue;
+      rememberReviewEvidence(item);
       pending.push({ stamp: item, review: item.review, node });
     }
   }
@@ -770,36 +970,41 @@ export function renderReviewQueue() {
   const revisedCount = pending.filter((p) => p.review.status === 'revised').length;
   reviewQueueBtn.hidden = false;
   reviewQueueBtn.dataset.hasRevised = String(revisedCount > 0);
-  reviewQueueBtn.textContent =
+  const labelText =
     revisedCount > 0 && openCount > 0
-      ? `待修 ${openCount} · 待复审 ${revisedCount}`
+      ? `待办 ${openCount} · 复审 ${revisedCount}`
       : revisedCount > 0
         ? `待复审 ${revisedCount}`
-        : `待修 ${openCount}`;
+        : `待办 ${openCount}`;
+  reviewQueueBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="1.8"/><path d="M5.5 6.2h5M5.5 9.2h3.5"/></svg><span>${labelText}</span>`;
+
+  if (reviewQueueFilter === 'open' && openCount === 0) reviewQueueFilter = 'all';
+  if (reviewQueueFilter === 'revised' && revisedCount === 0) reviewQueueFilter = 'all';
 
   reviewQueuePanel.replaceChildren();
   const header = document.createElement('div');
   header.className = 'review-queue-head';
   const title = document.createElement('span');
-  title.textContent = `评审清单（${pending.length}）`;
+  title.textContent = `画布任务清单 (${pending.length})`;
   header.append(title);
   if (openCount > 0) {
     const copyAllBtn = document.createElement('button');
     copyAllBtn.type = 'button';
-    copyAllBtn.className = 'pill-btn primary compact';
-    const labelSpan = document.createElement('span');
-    labelSpan.textContent = `复制全部待修 (${openCount})`;
-    copyAllBtn.append(labelSpan);
+    copyAllBtn.className = 'review-queue-copy-btn';
+    copyAllBtn.textContent = `复制全部 (${openCount})`;
+    copyAllBtn.title = '一键复制全部待办指令给 AI（兜底路径）';
     copyAllBtn.addEventListener('click', async () => {
       const openEntries = pending
         .filter((p) => p.review.status === 'open')
         .map((p) => ({
           ...p,
           annotations: collectNearbyReviewAnnotations(doc!, p.node),
+          ...readReviewEvidence(p.stamp, p.node),
         }));
       const text = buildBatchReviewPrompt({
         canvasId: doc!.id,
         canvasTitle: doc!.title,
+        canvasRevision: doc!.revision,
         projectKey: projectKey || undefined,
         entries: openEntries,
       });
@@ -809,36 +1014,185 @@ export function renderReviewQueue() {
   }
   reviewQueuePanel.append(header);
 
+  const filterBar = document.createElement('div');
+  filterBar.className = 'review-queue-tabs';
+  const filters: Array<{ id: 'all' | 'open' | 'revised'; label: string }> = [
+    { id: 'all', label: `全部 ${pending.length}` },
+    ...(openCount > 0 ? [{ id: 'open' as const, label: `待处理 ${openCount}` }] : []),
+    ...(revisedCount > 0 ? [{ id: 'revised' as const, label: `待复审 ${revisedCount}` }] : []),
+  ];
+  for (const f of filters) {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.className = 'review-queue-tab';
+    tab.textContent = f.label;
+    tab.setAttribute('aria-pressed', String(reviewQueueFilter === f.id));
+    tab.addEventListener('click', () => {
+      reviewQueueFilter = f.id;
+      renderReviewQueue();
+    });
+    filterBar.append(tab);
+  }
+  reviewQueuePanel.append(filterBar);
+
+  const visibleItems = pending.filter((p) =>
+    reviewQueueFilter === 'all' ? true : p.review.status === reviewQueueFilter
+  );
+
   const list = document.createElement('div');
   list.className = 'review-queue-list';
-  for (const { stamp, review, node } of pending) {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'review-queue-item';
+  for (const { stamp, review, node } of visibleItems) {
+    const row = document.createElement('div');
+    row.className = 'review-queue-row';
+
+    const mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'review-queue-item';
     const dot = document.createElement('span');
     dot.className = 'review-dot';
     dot.dataset.status = review.status;
     const textWrap = document.createElement('div');
     textWrap.className = 'review-queue-text';
+
+    const topLine = document.createElement('div');
+    topLine.className = 'review-queue-top';
     const nameEl = document.createElement('strong');
-    nameEl.textContent = `${node.title} · ${review.status === 'revised' ? '待复审' : `R${review.round}`}`;
+    nameEl.textContent = node.title;
+    const kindBadge = document.createElement('span');
+    kindBadge.className = 'review-queue-badge';
+    if (review.timelineTarget) {
+      const tt = review.timelineTarget;
+      kindBadge.dataset.kind = 'timeline';
+      kindBadge.textContent = tt.rangeMs
+        ? `动效 ${Math.round(tt.rangeMs[0])}–${Math.round(tt.rangeMs[1])}ms`
+        : typeof tt.atMs === 'number'
+          ? `动效 ${Math.round(tt.atMs)}ms`
+          : '动效轨道';
+    } else {
+      kindBadge.dataset.kind = review.status === 'revised' ? 'revised' : 'visual';
+      kindBadge.textContent = review.status === 'revised' ? '待复审' : `R${review.round}`;
+    }
+    topLine.append(nameEl, kindBadge);
+
     const subEl = document.createElement('span');
+    subEl.className = 'review-queue-desc';
     subEl.textContent =
       review.status === 'revised'
-        ? review.resolutionSummary || 'AI 已修改，点击复核'
+        ? review.resolutionSummary || 'AI 已修改，点击核对效果'
         : review.comment || review.tags?.join(' / ') || stamp.label;
-    textWrap.append(nameEl, subEl);
-    row.append(dot, textWrap);
-    row.addEventListener('click', () => {
+    textWrap.append(topLine, subEl);
+    mainBtn.append(dot, textWrap);
+    mainBtn.addEventListener('click', () => {
       setReviewQueueOpen(false);
-      setSingleSelection(stamp.id);
-      focusNodeAt(node);
-      syncSelectionDom();
-      openReviewPopover(stamp.id, review.status === 'open');
+      if (review.timelineTarget) {
+        setSingleSelection(node.id);
+        focusNodeAt(node);
+        toggleWorkbenchDock(true);
+        syncSelectionDom();
+        const tt: TimelineReviewTarget = review.timelineTarget;
+        if (tt.animationId && activeAnimations.get(node.id) !== tt.animationId) {
+          switchArtboardAnimation(node.id, tt.animationId, { autoPlay: false });
+        }
+        const segStart = tt.segmentId
+          ? node.spec?.timeline?.segments?.find((s) => s.id === tt.segmentId)?.startMs
+          : undefined;
+        const seekTarget = tt.atMs ?? tt.rangeMs?.[0] ?? segStart;
+        if (seekTarget !== undefined) {
+          timelinePlayers.get(node.id)?.seek(seekTarget);
+        }
+      } else {
+        setSingleSelection(stamp.id);
+        focusNodeAt(node);
+        syncSelectionDom();
+        openReviewPopover(stamp.id, review.status === 'open');
+      }
     });
+
+    const ops = document.createElement('div');
+    ops.className = 'review-queue-ops';
+
+    const stampId = stamp.id;
+    const nodeTitle = node.title;
+    const doneBtn = document.createElement('button');
+    doneBtn.type = 'button';
+    doneBtn.className = 'review-queue-op ok';
+    doneBtn.innerHTML =
+      '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4 6.5 11.6 12.8 4.8"/></svg>';
+    doneBtn.title = '标记完成（立即从待办列表隐藏）';
+    doneBtn.setAttribute('aria-label', '标记完成');
+    doneBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const liveStamp = state.doc?.items?.find(
+        (entry): entry is SvgStampItem => entry.id === stampId && entry.type === 'stamp'
+      );
+      if (!liveStamp?.review) return;
+      if (liveStamp.locked) {
+        showToast('该待办图章已锁定，请先解锁', 'error');
+        return;
+      }
+      const snapshot = structuredClone(liveStamp);
+      pushUndoSnapshot();
+      liveStamp.review.status = 'approved';
+      liveStamp.review.updatedAt = new Date().toISOString();
+      liveStamp.stampId = 'approve';
+      liveStamp.label = '通过';
+      liveStamp.color = '#4ea87a';
+      markLayoutEdited();
+      renderAll();
+      syncSelectionDom();
+      void queueSave().then((ok) => {
+        if (ok) {
+          showToast(`已完成「${nodeTitle}」待办并归档`);
+        } else {
+          const rollbackTarget = state.doc?.items?.find(
+            (entry): entry is SvgStampItem => entry.id === stampId && entry.type === 'stamp'
+          );
+          if (rollbackTarget) Object.assign(rollbackTarget, snapshot);
+          renderAll();
+          syncSelectionDom();
+          showToast('归档保存失败，已恢复原待办状态', 'error');
+        }
+      });
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'review-queue-op del';
+    delBtn.innerHTML =
+      '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8"/></svg>';
+    delBtn.title = '删除此待办';
+    delBtn.setAttribute('aria-label', '删除此待办');
+    delBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (!state.doc?.items) return;
+      const idx = state.doc.items.findIndex((entry) => entry.id === stampId);
+      if (idx < 0) return;
+      if (state.doc.items[idx].locked) {
+        showToast('该待办图章已锁定，请先解锁', 'error');
+        return;
+      }
+      pushUndoSnapshot();
+      state.doc.items.splice(idx, 1);
+      if (activeReviewStampId === stampId) closeReviewPopover();
+      markLayoutEdited();
+      renderAll();
+      syncSelectionDom();
+      void queueSave().then((ok) => {
+        if (ok) showToast('已删除该画布待办');
+        else showToast('删除保存失败，请刷新重试', 'error');
+      });
+    });
+
+    ops.append(doneBtn, delBtn);
+    row.append(mainBtn, ops);
     list.append(row);
   }
   reviewQueuePanel.append(list);
+
+  const foot = document.createElement('div');
+  foot.className = 'review-queue-foot';
+  foot.textContent = '回对话说「处理画布待办」自动按条处理 · 点 ✓ 归档隐藏';
+  reviewQueuePanel.append(foot);
 }
 
 /** Shortcut helper: drop a review stamp onto an artboard's top-right corner and open the popover. */
@@ -885,6 +1239,65 @@ export async function quickStampArtboard(nodeId: string, stampId = 'revise') {
   if (created.review?.status === 'open') {
     openReviewPopover(created.id, true);
   }
+}
+
+export async function createTimelineReviewTodo(input: {
+  nodeId: string;
+  comment: string;
+  timelineTarget: TimelineReviewTarget;
+  tags?: string[];
+}): Promise<SvgStampItem | null> {
+  await ensureCanvas();
+  if (!state.doc) return null;
+  const node = state.doc.nodes.find((n) => n.id === input.nodeId);
+  if (!node) return null;
+  const preset = STAMP_PRESETS.find((s) => s.id === 'revise') || STAMP_PRESETS[1];
+  const existingCount = (state.doc.items || []).filter(
+    (entry) =>
+      entry.type === 'stamp' &&
+      entry.review?.targetNodeId === node.id &&
+      entry.review.timelineTarget
+  ).length;
+  const wx = node.x + Math.max(24, node.width - preset.w * 0.65);
+  const wy = node.y + Math.min(node.height - 24, 36 + existingCount * 28);
+  pushUndoSnapshot();
+  const items = ensureItems();
+  const created: SvgStampItem = {
+    id: makeItemId('stamp'),
+    type: 'stamp',
+    x: Math.round(wx - preset.w / 2),
+    y: Math.round(wy - preset.h / 2),
+    width: preset.w,
+    height: preset.h,
+    stampId: preset.id,
+    label: '动效待修',
+    color: '#8b5cf6',
+    rotation: 0,
+    review: {
+      targetNodeId: node.id,
+      status: 'open',
+      mode: 'in-place',
+      round: 1,
+      comment: input.comment.trim() || '请按时间轴选定轨道与时间点微调动效（禁止重画底稿）',
+      tags: input.tags?.length ? input.tags : ['动效节奏'],
+      timelineTarget: input.timelineTarget,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+  items.push(created);
+  renderAll();
+  syncSelectionDom();
+  const saved = await queueSave();
+  if (!saved) {
+    if (state.doc?.items) {
+      const idx = state.doc.items.findIndex((entry) => entry.id === created.id);
+      if (idx >= 0) state.doc.items.splice(idx, 1);
+    }
+    renderAll();
+    syncSelectionDom();
+    return null;
+  }
+  return created;
 }
 
 export function toggleReviewQueue() {

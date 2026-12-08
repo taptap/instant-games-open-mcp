@@ -4,15 +4,16 @@ import type {
   SvgQaIssue,
   SvgStampItem,
   SvgStampReview,
+  SvgTimelineReviewTarget,
 } from '../model.js';
-import type { SvgTimelineTrack } from '../tracksContract.js';
+import { resolveActiveAnimationTimeline, type SvgTimelineTrack } from '../tracksContract.js';
 
 export const UNIVERSAL_SVG_INTEGRITY_RULES: readonly string[] = [
-  '被遮挡件完整绘制：任何会被移动、旋转、打开或分离的部件（四肢、鞋、武器、发射物、箱内物、展开面板），被遮挡区也必须画出完整闭合轮廓与填充，禁止只画静态露出的半截。',
-  '按前后景显式分层：SVG 按文档顺序从后到前绘制，将远端/背景 → 主体 → 前景独立分组，避免一动就前后穿插错层。',
-  '关节与旋转端留足重叠余量：围绕 data-pivot 旋转或平移的相邻部件，连接处做圆头或重叠包边，运动到极限角度不露白缝、不脱节。',
-  '极限状态与交互态双帧核对：交付前核对静止态 + 极限运动/展开/交互态（可用 render --time-ms / --set），确认无裁切、无错层、按钮与图标不互相压盖。',
-  '安全边界与布局防碰撞：主体及运动极限留在 viewBox 安全区内不被截断；UI 元素保持独立分组与清晰间距。',
+  '补全会露出的遮挡部件',
+  '保持前后层级',
+  '关节留重叠余量',
+  '核对静止与极限帧',
+  '避免越界和碰撞',
 ];
 
 export interface TimelinePreviewContext {
@@ -20,28 +21,37 @@ export interface TimelinePreviewContext {
   segmentId?: string;
   segmentLabel?: string;
   basePreviewMode?: boolean;
+  speed?: number;
 }
 
 export interface ReviewPromptInput {
   canvasId?: string;
   canvasTitle?: string;
+  canvasRevision?: number;
   projectKey?: string;
   node: SvgArtboardNode;
   stamp: SvgStampItem;
   review: SvgStampReview;
   annotations?: SvgPendingReviewAnnotation[];
   preview?: TimelinePreviewContext;
+  hitLayerId?: string;
+  hitLayerChain?: string[];
+  controlValues?: Record<string, unknown>;
 }
 
 export interface BatchReviewPromptInput {
   canvasId?: string;
   canvasTitle?: string;
+  canvasRevision?: number;
   projectKey?: string;
   entries: Array<{
     node: SvgArtboardNode;
     stamp: SvgStampItem;
     review: SvgStampReview;
     annotations?: SvgPendingReviewAnnotation[];
+    preview?: TimelinePreviewContext;
+    hitLayerChain?: string[];
+    controlValues?: Record<string, unknown>;
   }>;
 }
 
@@ -437,114 +447,264 @@ function formatAnnotationLine(ann: SvgPendingReviewAnnotation, index: number): s
   return `- ${parts.join(' · ')}`;
 }
 
+function stripReviewTitleSuffix(title: string): string {
+  return title.trimEnd().replace(/(?: · v\d+ · 返修| · 返修)+$/, '');
+}
+
+export function reviewBranchTitle(title: string, round: number): string {
+  return `${stripReviewTitleSuffix(title)} · v${round + 1} · 返修`;
+}
+
+export function originalPreviewId(element: Element, nodeId: string): string {
+  const original = element.getAttribute('data-orig-id');
+  if (original !== null) return original;
+  const id = element.getAttribute('id') ?? '';
+  // Mirrors the prefix installed by sanitizeAndScopeSvg for the inline preview endpoint.
+  const prefix = `ab_${nodeId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}_`;
+  return id.startsWith(prefix) ? id.slice(prefix.length) : id;
+}
+
+function formatPoint(point?: readonly [number, number]): string | undefined {
+  return (
+    point && `(${Number((point[0] * 100).toFixed(1))}%, ${Number((point[1] * 100).toFixed(1))}%)`
+  );
+}
+
+function formatPinPreview(preview?: TimelinePreviewContext): string {
+  return [
+    preview?.basePreviewMode ? '静态底稿' : '',
+    preview?.segmentLabel && preview.segmentId && preview.segmentLabel !== preview.segmentId
+      ? `${preview.segmentLabel} (${preview.segmentId})`
+      : preview?.segmentLabel || preview?.segmentId,
+    typeof preview?.timeMs === 'number' && Number.isFinite(preview.timeMs)
+      ? `${Math.round(preview.timeMs)}ms`
+      : '',
+    typeof preview?.speed === 'number' && Number.isFinite(preview.speed) ? `${preview.speed}×` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function toolScope(canvasId?: string, projectKey?: string): string {
+  const scope = `canvas_id: ${JSON.stringify(canvasId || '<画布ID>')}`;
+  return projectKey ? `${scope}, target_dir: "<对应项目根目录>"` : scope;
+}
+
+function describePromptScope(projectKey?: string, canvasTitle?: string): string {
+  const scope = projectKey
+    ? `项目画布 ${projectKey}（传对应项目根目录 target_dir）`
+    : '独立画布（省略 target_dir）';
+  return canvasTitle ? `${canvasTitle} · ${scope}` : scope;
+}
+
+function stringifyPromptJson(value: unknown): string {
+  const parents: object[] = [];
+  return JSON.stringify(value, function (_key, entry: unknown) {
+    if (typeof entry === 'bigint') return entry.toString();
+    if (!entry || typeof entry !== 'object') return entry;
+    while (parents.length && parents.at(-1) !== this) parents.pop();
+    if (parents.includes(entry)) return '[循环引用]';
+    parents.push(entry);
+    return entry;
+  }) ?? 'null';
+}
+
+export function safeJsonStringify(value: unknown, maxLength = 4000): string {
+  try {
+    const json = stringifyPromptJson(value);
+    const suffix = '… [已截断]';
+    return json.length > maxLength
+      ? json.slice(0, Math.max(0, maxLength - suffix.length)) + suffix
+      : json;
+  } catch {
+    return '"[无法序列化]"';
+  }
+}
+
+const MAX_FEEDBACK_JSON_BYTES = 32 * 1024;
+
+function serializeFeedbackJson(value: Record<string, unknown>): string {
+  let json: string;
+  try {
+    json = stringifyPromptJson(value);
+  } catch {
+    throw new Error('无法将预览或参数转换为 JSON');
+  }
+  if (new TextEncoder().encode(json).byteLength > MAX_FEEDBACK_JSON_BYTES) {
+    throw new RangeError('预览或参数 JSON 超过 32 KiB，请减少数据后重试');
+  }
+  return json;
+}
+
+interface TimelineReviewClipContext {
+  animationId?: string;
+  animationLabel?: string;
+}
+
+export type TimelineReviewTarget = SvgTimelineReviewTarget & TimelineReviewClipContext;
+
+export function getTimelineReviewClipContext(
+  node: SvgArtboardNode,
+  animationId?: string
+): TimelineReviewClipContext {
+  const { isMultiClip, activeClip } = resolveActiveAnimationTimeline(node.spec, animationId);
+  return isMultiClip && activeClip
+    ? { animationId: activeClip.id, animationLabel: activeClip.label }
+    : {};
+}
+
+function timelineTracksPath(animationId?: string): string {
+  return animationId
+    ? `spec.timeline.animations[id=${JSON.stringify(animationId)}].tracks`
+    : 'spec.timeline.tracks';
+}
+
 export function buildReviewPrompt(input: ReviewPromptInput): string {
+  const { canvasId, canvasTitle, canvasRevision, projectKey, node, stamp, review } = input;
+  const scope = toolScope(canvasId, projectKey);
+  const target = `${scope}, node_id: ${JSON.stringify(node.id)}`;
+  const reviewArg = `review_id: ${JSON.stringify(stamp.id)}`;
+  const revision = Number.isFinite(canvasRevision) ? ` · revision: ${canvasRevision}` : '';
+  const hitId = input.hitLayerId ?? review.hitLayerId;
+  const hit =
+    hitId && (review.hitLayerLabel ? `${review.hitLayerLabel}（\`${hitId}\`）` : `\`${hitId}\``);
+  const location = [formatPoint(review.relPoint), hit, input.hitLayerChain?.join(' → ')].filter(
+    Boolean
+  );
+  const preview = formatPinPreview(input.preview);
+  const tt: TimelineReviewTarget | undefined = review.timelineTarget;
+  const clipLabel =
+    tt?.animationLabel ??
+    node.spec?.timeline?.animations?.find((clip) => clip.id === tt?.animationId)?.label;
+  const tracksPath = timelineTracksPath(tt?.animationId);
+  const timeline =
+    tt &&
+    [
+      tt.animationId ? `动画 ${clipLabel || tt.animationId}（animationId: ${tt.animationId}）` : '',
+      tt.segmentId,
+      tt.trackIds?.map((id) => `\`${id}\``).join(' / '),
+      tt.rangeMs ? `${tt.rangeMs.join('–')}ms` : typeof tt.atMs === 'number' ? `${tt.atMs}ms` : '',
+      tt.intent,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  const revisionArg = Number.isFinite(canvasRevision)
+    ? `, expected_revision: ${canvasRevision}`
+    : '';
+  const isBranch = review.mode === 'branch';
+  const mode = isBranch ? '新开对照分支（branch）' : '原地微创（in-place）';
+  let action: string;
+  if (isBranch) {
+    const title = JSON.stringify(reviewBranchTitle(node.title, review.round));
+    action = `\`maker_svg_canvas { action: "push", ${scope}, generation: "reserve", ${reviewArg}, title: ${title}, link_from: { from_id: ${JSON.stringify(node.id)}, label: "v${review.round + 1} · 返修" } }\` → 按回执 nextAction 在占位板交稿。`;
+  } else if (tt) {
+    action = `\`maker_svg_canvas { action: "push", ${target}, ${reviewArg}${revisionArg}, spec: <仅调整目标轨道的完整 spec> }\`（CLI \`svg update --spec\`），Spec-only，仅改 \`${tracksPath}\`，原板热同步。禁止新建画板。`;
+  } else {
+    const replace = node.baseFrozenHash
+      ? '冻结底稿路径 A 用微创操作，不要调用整板 `repair: "begin"`。路径 B 须经用户确认方可走整板返修。'
+      : `只有需要整份 SVG 替换时才用 \`{ action: "push", ${target}${revisionArg}, repair: "begin", base_content_hash: "${node.contentHash}", ${reviewArg} }\`，按 nextAction 在同板完成。`;
+    action = `优先 \`patch_layer\` 改命中层、\`set_pivots\` 调枢轴、\`svg update --spec\`（MCP \`push\`）改动效或控件，原板热同步。${replace} 禁止新建画板。`;
+  }
+  return [
+    `请修「${stripReviewTitleSuffix(node.title)}」 · ${mode}`,
+    `目标 ${target}, ${reviewArg}${revision} · ${describePromptScope(projectKey, canvasTitle)}`,
+    `需求 ${review.comment?.trim() || stamp.label}${review.tags?.length ? ` · ${review.tags.join(' / ')}` : ''}`,
+    location.length ? `落点 ${location.join(' · ')}` : '',
+    preview ? `预览 ${preview}` : '',
+    timeline ? `时间轴 ${timeline}` : '',
+    input.controlValues && Object.keys(input.controlValues).length > 0
+      ? `控件 ${safeJsonStringify(input.controlValues)}`
+      : '',
+    ...(input.annotations ?? []).map(formatAnnotationLine),
+    `命令 先 \`inspect\` 核对目标${tt ? '几何与轨道' : '源码与哈希'} → ${action}`,
+    `验收 ${UNIVERSAL_SVG_INTEGRITY_RULES.join('、')}，通过由人工标记。`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export interface StagePinPromptInput {
+  canvasId?: string;
+  canvasTitle?: string;
+  projectKey?: string;
+  stageId: string;
+  pluginId?: string;
+  xPct?: number;
+  yPct?: number;
+  targetId?: string;
+  ancestorChain?: string[];
+  animState?: Record<string, unknown>;
+  params?: Record<string, unknown>;
+  note?: string;
+}
+
+export function buildStagePinPrompt(input: StagePinPromptInput): string {
   const {
     canvasId,
     canvasTitle,
     projectKey,
-    node,
-    stamp,
-    review,
-    annotations = [],
-    preview,
+    stageId,
+    pluginId,
+    xPct,
+    yPct,
+    targetId,
+    ancestorChain,
+    animState,
+    params,
+    note,
   } = input;
-  const previewLine = formatPreviewContextLine(preview);
-  const targetDirArg = projectKey ? `, target_dir: "<当前项目根目录（项目画布必填）>"` : '';
-  const cliScope = projectKey ? '--target-dir "<项目根目录>"' : '--standalone';
-  const scopeNote = projectKey
-    ? `项目画布（project: \`${projectKey}\`，调用 \`maker_svg_canvas\` 时传 \`target_dir\`）`
-    : '独立画布（调用 `maker_svg_canvas` 时省略 `target_dir`）';
-  const isBranch = review.mode === 'branch';
-  const nextVersionLabel = `v${review.round + 1} · 返修`;
-  const summaryText = (
-    review.comment?.trim() ||
-    review.tags?.join('、') ||
-    stamp.label ||
-    '评审返修'
-  ).slice(0, 60);
-
-  const lines: string[] = [
-    `请根据以下画布评审意见，先审查画板「${node.title}」的源码与实际视觉表现，再按指定方式完成第 ${review.round} 轮返修。`,
-    '',
-    '## 一、用户评审意见（请先对照核查问题是否属实及根因）',
-    `- **判定标签**：${stamp.label}（\`review_id\`: \`${stamp.id}\`，第 ${review.round} 轮）`,
-    ...(review.tags?.length ? [`- **问题分类**：${review.tags.join(' / ')}`] : []),
-    `- **用户原话**：${review.comment?.trim() || '（未填补充文字，请结合贴纸落点与画板批注定位问题）'}`,
-    ...(review.hitLayerId
-      ? [
-          `- **标点命中图层**：${review.hitLayerLabel ? `${review.hitLayerLabel}（\`${review.hitLayerId}\`）` : `\`${review.hitLayerId}\``}`,
-        ]
-      : []),
-    ...(review.relPoint
-      ? [
-          `- **标点相对位置**：X=${Math.round(review.relPoint[0] * 100)}%，Y=${Math.round(review.relPoint[1] * 100)}%`,
-        ]
-      : []),
-    ...(annotations.length
-      ? ['', '**画板关联批注（红框 / 箭头 / 便签）**：', ...annotations.map(formatAnnotationLine)]
-      : []),
-    '',
-    '## 二、目标画布与画板定位',
-    `- **作用域**：${scopeNote}`,
-    `- **画布**：${canvasTitle || '当前画布'}（\`canvas_id\`: \`${canvasId || '<画布ID>'}\`）`,
-    `- **原画板**：${node.title}（\`node_id\`: \`${node.id}\`，\`contentHash\`: \`${node.contentHash}\`）`,
-    ...(previewLine ? [previewLine] : []),
-    `- **返修方式**：${isBranch ? '**衍生新画板对比（必须与原画板建立来源连线）**' : '**原地返修原画板（保留原画板 ID 与旧图直至完稿）**'}`,
-    '',
-    '## 三、必须遵循的工作流步骤',
-    `1. **读取源码与评审上下文**：先调用 \`maker_svg_canvas\` \`{ action: "inspect", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", include_svg: true${targetDirArg} }\`（或 CLI \`taptap-maker svg inspect ${cliScope} --canvas-id ${canvasId || '<画布ID>'} --node-id ${node.id} --json\`），确认问题根因后再动工。`,
-  ];
-
-  const hasFrozenBase = Boolean(node.baseFrozenHash);
-  if (isBranch) {
-    lines.push(
-      `2. **先在画布占位并自动连线**：调用 \`maker_svg_canvas\` \`{ action: "push", canvas_id: "${canvasId || '<画布ID>'}", generation: "reserve", review_id: "${stamp.id}", title: "${node.title} · ${nextVersionLabel}", link_from: { from_id: "${node.id}", label: "${nextVersionLabel}" }${targetDirArg} }\`（CLI：\`taptap-maker svg push ${cliScope} --canvas-id ${canvasId || '<画布ID>'} --placeholder --review-id ${stamp.id} --link-from ${node.id} --title "${node.title} · ${nextVersionLabel}" --json\`）。`,
-      `3. **按回执填回成稿**：制作并校验完 SVG 后，直接照用上一步回执的 \`nextAction\` 填入同一占位画板；提交后系统会自动把原评审标流转为「已修改 · 待复审」（请勿尝试改为通过）。`
-    );
-  } else if (hasFrozenBase) {
-    lines.push(
-      `2. **冻结底稿分流执行（按改动范围二选一，严禁冲突混用）**：`,
-      `   - **路径 A（默认首选 · 动效/枢轴/局部图层微创）**：底稿已冻结（\`baseFrozenHash: "${node.baseFrozenHash}"\`，受 \`409 BASE_FROZEN\` 保护）。**不要调用整板 \`repair: "begin"\` 重写 SVG**；改轨道/节奏直接调用 \`push\` 且仅传 \`spec\`（不传 \`svg\`），微调单层造型调用 \`patch_layer\`，调关节轴心调用 \`set_pivots\`，调层级调用 \`reparent_layer\`。`,
-      `   - **路径 B（仅在用户明确要求整板重画底稿时）**：优先新建关联对照分支画板保留冻结底稿；若确实需原地覆盖原画板，再调用 \`{ action: "push", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", repair: "begin", base_content_hash: "${node.contentHash}", review_id: "${stamp.id}", summary: "${summaryText}"${targetDirArg} }\` 并在完稿 \`finish\` 阶段经用户确认后显式传 \`allow_frozen_base_overwrite: true\`。`,
-      `3. **完成校验并保持评审状态**：按实际所走路径提交后，核对画板与评审意见已闭环（请勿私自把评审标改为通过）。`
-    );
-  } else {
-    lines.push(
-      `2. **先在原板启动返修**：调用 \`maker_svg_canvas\` \`{ action: "push", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", repair: "begin", base_content_hash: "${node.contentHash}", review_id: "${stamp.id}", summary: "${summaryText}"${targetDirArg} }\`（CLI：\`taptap-maker svg update ${cliScope} --canvas-id ${canvasId || '<画布ID>'} --node-id ${node.id} --repair begin --base-content-hash ${node.contentHash} --review-id ${stamp.id} --summary "${summaryText}" --json\`）。`,
-      `3. **按回执同板完成**：制作并校验完 SVG 后，直接照用上一步回执的 \`nextAction\`（携带 \`task_id\`）完成提交；系统会自动把原评审标流转为「已修改 · 待复审」（请勿尝试改为通过）。`
-    );
-  }
-
-  const trackCount = node.spec?.timeline?.tracks?.length ?? 0;
-  const v2GuardLines: string[] = [
-    '',
-    '## 三点五、V2 皮骨分离与防重写规则（严禁无故整份重写 SVG）',
-    ...(hasFrozenBase
-      ? [
-          `- **底稿已冻结（\`baseFrozenHash\`: \`${node.baseFrozenHash}\`）**：服务端开启了 \`409 BASE_FROZEN\` 保护。仅调动效/节奏时只传 \`spec\` 更新 \`timeline.tracks\`（不要传 \`svg\`）；局部修图用 \`patch_layer\` / \`set_pivots\` / \`reparent_layer\`；严禁未经用户明确确认盲传 \`allow_frozen_base_overwrite\`。`,
-        ]
-      : [
-          '- **优先微创与轨道迭代**：修改动效请优先通过 `inspect(include_geometry=true)` + `set_pivots` + `spec.timeline.tracks`（5 类 11 属性）完成；小范围视觉修复优先用 `patch_layer`，仅大改风格/拓扑时才新开对照分支画板。',
-        ]),
-    ...(trackCount > 0
-      ? [
-          `- **当前画板含 ${trackCount} 条声明式轨道**：如需导出给 UrhoX 游戏运行请走 \`export_urhox_sprite\`，Web 独立预览走 \`bake(profile="web-css")\`。`,
-        ]
-      : []),
-  ];
-
-  lines.push(
-    `4. **双帧自检与验收回报**：提交后按 \`verifyAction\` 渲染静止态与极限动效/展开态核对，确认无穿帮后再向我回报：选哪张画板、改了哪几处、点右侧「验收」哪个控件查看效果。`,
-    ...v2GuardLines,
-    '',
-    '## 四、通用 SVG 质量底线（提交前逐条自查）',
-    ...UNIVERSAL_SVG_INTEGRITY_RULES.map((rule, idx) => `${idx + 1}. ${rule}`)
-  );
-
-  return lines.join('\n');
+  const point =
+    typeof xPct === 'number' && typeof yPct === 'number' ? formatPoint([xPct, yPct]) : '';
+  const location = [point, targetId, ancestorChain?.join(' → ')].filter(Boolean);
+  return [
+    '请在当前验收舞台原地微调。',
+    `目标 canvas_id: ${canvasId || '<画布ID>'} · stage_id: ${stageId}${pluginId ? ` · plugin_id: ${pluginId}` : ''} · ${describePromptScope(projectKey, canvasTitle)}`,
+    location.length ? `落点 ${location.join(' · ')}` : '',
+    animState ? `预览 ${serializeFeedbackJson(animState)}` : '',
+    params ? `参数 ${serializeFeedbackJson(params)}` : '',
+    `需求 ${note?.trim() || '请检查落点对应的部件或动效。'}`,
+    '先核对命中元素归属，局部修改现有画板或同一插件，再在当前舞台热同步复核。',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
-export interface KeyframeRepairPromptInput {
+export interface LiveKnobsCommitPromptInput {
+  canvasId?: string;
+  canvasTitle?: string;
+  projectKey?: string;
+  nodeId?: string;
+  stageId?: string;
+  pluginId?: string;
+  controls?: Record<string, unknown>;
+  params?: Record<string, unknown>;
+  note?: string;
+}
+
+export function buildLiveKnobsCommitPrompt(input: LiveKnobsCommitPromptInput): string {
+  const { canvasId, canvasTitle, projectKey, nodeId, stageId, pluginId, controls, params, note } =
+    input;
+  const target = [
+    `canvas_id: ${canvasId || '<画布ID>'}`,
+    nodeId && `node_id: ${nodeId}`,
+    stageId && `stage_id: ${stageId}`,
+    pluginId && `plugin_id: ${pluginId}`,
+  ].filter(Boolean);
+  return [
+    `请将我确认的实时参数固化为当前${stageId ? '舞台' : '画板'}的默认值。`,
+    `目标 ${target.join(' · ')} · ${describePromptScope(projectKey, canvasTitle)}`,
+    controls ? `controls ${serializeFeedbackJson(controls)}` : '',
+    params ? `params ${serializeFeedbackJson(params)}` : '',
+    note?.trim() ? `需求 ${note.trim()}` : '',
+    stageId
+      ? '只更新当前插件对应参数的默认配置，热同步后重新打开舞台核对。'
+      : '只更新当前画板 spec.controls 对应 defaultValue（svg update --spec），重新打开画板核对。',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export interface KeyframeRepairPromptInput extends TimelineReviewClipContext {
   canvasId?: string;
   canvasTitle?: string;
   projectKey?: string;
@@ -556,7 +716,18 @@ export interface KeyframeRepairPromptInput {
 }
 
 export function buildKeyframeRepairPrompt(input: KeyframeRepairPromptInput): string {
-  const { canvasId, canvasTitle, projectKey, node, track, keyIndex, atMs, segmentLabel } = input;
+  const {
+    canvasId,
+    canvasTitle,
+    projectKey,
+    node,
+    track,
+    keyIndex,
+    atMs,
+    segmentLabel,
+    animationId,
+    animationLabel,
+  } = input;
   const targetDirArg = projectKey ? `, target_dir: "<当前项目根目录（项目画布必填）>"` : '';
   const targetRef = track.property === 'affineClip' ? track.controlId : track.targetId;
   const keyObj = track.keys[keyIndex];
@@ -568,13 +739,16 @@ export function buildKeyframeRepairPrompt(input: KeyframeRepairPromptInput): str
     `- **画布**：${canvasTitle || '当前画布'}（\`canvas_id\`: \`${canvasId || '<画布ID>'}\`）`,
     `- **画板**：${node.title}（\`node_id\`: \`${node.id}\`，\`contentHash\`: \`${node.contentHash}\`）`,
     `- **底稿冻结状态**：${hasFrozen ? `已冻结（\`baseFrozenHash\`: \`${node.baseFrozenHash}\`，服务端受 \`409 BASE_FROZEN\` 保护）` : '未冻结'}`,
+    ...(animationId
+      ? [`- **目标动画**：${animationLabel || animationId}（animationId: \`${animationId}\`）`]
+      : []),
     ...(segmentLabel ? [`- **所在片段**：${segmentLabel}`] : []),
     `- **目标轨道**：\`trackId: "${track.id}"\` · \`target: "${targetRef}"\` · \`property: "${track.property}"\``,
     `- **当前关键帧 #${keyIndex}**：\`atMs: ${Math.round(atMs)}\` · \`value: ${JSON.stringify(keyObj?.value)}\`${keyObj && 'ease' in keyObj && keyObj.ease ? ` · \`ease: ${JSON.stringify(keyObj.ease)}\`` : ''}`,
     '',
     '## 二、必须遵循的 V2 精修路径（严禁重画整份 SVG）',
     `1. 先读几何与当前轨道：\`maker_svg_canvas\` \`{ action: "inspect", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", include_geometry: true${targetDirArg} }\`。`,
-    `2. **只更新轨道 \`spec.timeline.tracks\`**：调 \`push\` 时仅传入更新后的 \`spec\`（**不要传 \`svg\`**），避免覆盖已冻结底稿；如需调枢轴请调用 \`set_pivots\`，如需微调该图层造型请用 \`patch_layer\`。`,
+    `2. **只更新轨道 \`${timelineTracksPath(animationId)}\`**：调 \`push\` 时仅传入更新后的 \`spec\`（**不要传 \`svg\`**），避免覆盖已冻结底稿；如需调枢轴请调用 \`set_pivots\`，如需微调该图层造型请用 \`patch_layer\`。`,
     `3. **双帧核验**：调用 \`maker_svg_canvas\` \`{ action: "render", canvas_id: "${canvasId || '<画布ID>'}", node_id: "${node.id}", out_path: "<本地验收 PNG 路径>", time_ms: 0${targetDirArg} }\` 与 \`time_ms: ${Math.round(atMs)}\` 分别截图核对姿态衔接、裁切与穿帮；如准备交付 UrhoX 游戏运行，请走 \`export_urhox_sprite\`。`,
     '',
     '## 三、我想改成的效果（请补充）',
@@ -584,43 +758,9 @@ export function buildKeyframeRepairPrompt(input: KeyframeRepairPromptInput): str
 }
 
 export function buildBatchReviewPrompt(input: BatchReviewPromptInput): string {
-  const { canvasId, canvasTitle, projectKey, entries } = input;
-  const targetDirArg = projectKey ? `, target_dir: "<当前项目根目录（项目画布必填）>"` : '';
-  const cliScope = projectKey ? '--target-dir "<项目根目录>"' : '--standalone';
-  const lines: string[] = [
-    `请依次处理画布「${canvasTitle || '当前画布'}」（\`canvas_id\`: \`${canvasId || '<画布ID>'}\`）中的 ${entries.length} 条待返修评审，每条都先审后改，并携带对应 \`review_id\` 提交以便自动流转为「待复审」。`,
-    '',
-    '## 待处理评审清单',
-  ];
-
-  entries.forEach(({ node, stamp, review, annotations = [] }, idx) => {
-    const modeText =
-      review.mode === 'branch'
-        ? `衍生新板对比（必须传 \`review_id: "${stamp.id}"\` 与 \`link_from: { from_id: "${node.id}", label: "v${review.round + 1} · 返修" }\`）`
-        : `原地返修（必须先 \`repair: "begin"\` 传 \`review_id: "${stamp.id}"\` 与 \`base_content_hash: "${node.contentHash}"\`）`;
-    lines.push(
-      `### ${idx + 1}. 画板「${node.title}」（\`node_id\`: \`${node.id}\` · \`review_id\`: \`${stamp.id}\` · 第 ${review.round} 轮）`,
-      ...(review.tags?.length ? [`- **分类**：${review.tags.join(' / ')}`] : []),
-      `- **意见**：${review.comment?.trim() || stamp.label}`,
-      ...(review.hitLayerId
-        ? [
-            `- **命中图层**：${review.hitLayerLabel || review.hitLayerId}（\`${review.hitLayerId}\`）`,
-          ]
-        : []),
-      `- **返修方式**：${modeText}`,
-      ...annotations.map(formatAnnotationLine),
-      ''
-    );
-  });
-
-  lines.push(
-    '## 统一执行与自检要求',
-    `- 先调用 \`maker_svg_canvas\` \`{ action: "inspect", canvas_id: "${canvasId || '<画布ID>'}"${targetDirArg} }\`（或 CLI \`taptap-maker svg inspect ${cliScope} --canvas-id ${canvasId || '<画布ID>'} --json\`）读取完整 \`pendingReviews\` 与每条的 \`nextAction\`，逐条按回执执行。`,
-    '- 严禁跳过占位或返修直接写正文；每条完稿后渲染静止态与极限态复核，最后统一汇总每张画板的修改与右侧「验收」查看方法。',
-    '',
-    '## 通用 SVG 质量底线',
-    ...UNIVERSAL_SVG_INTEGRITY_RULES.map((rule, idx) => `${idx + 1}. ${rule}`)
-  );
-
-  return lines.join('\n');
+  const { entries, ...scope } = input;
+  return [
+    `请依次处理以下 ${entries.length} 条待返修评审。`,
+    ...entries.map((entry) => buildReviewPrompt({ ...scope, ...entry })),
+  ].join('\n\n');
 }

@@ -9,6 +9,7 @@ import {
   type SvgPendingReviewSummary,
   type SvgReviewMode,
   type SvgStampReview,
+  type SvgTimelineReviewTarget,
   type SvgWorldRect,
 } from './model.js';
 
@@ -25,6 +26,48 @@ export function reviewText(value: unknown, limit: number): string | undefined {
 
 export function reviewRevision(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function normalizeTimelineReviewTarget(
+  value: unknown,
+  legacyAnimationId?: unknown
+): SvgTimelineReviewTarget | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const {
+    trackIds,
+    atMs,
+    rangeMs,
+    segmentId,
+    intent,
+    animationLabel,
+    animationId = legacyAnimationId,
+  } = value as Record<string, unknown>;
+  if (!Array.isArray(trackIds)) return undefined;
+  const ids = new Set<string>();
+  for (const entry of trackIds) {
+    const id = typeof entry === 'string' ? entry.trim() : '';
+    if (/^[a-zA-Z0-9_-]{1,64}$/.test(id)) ids.add(id);
+    if (ids.size === 32) break;
+  }
+  if (!ids.size) return undefined;
+  const isTime = (time: unknown): time is number =>
+    typeof time === 'number' && Number.isFinite(time) && time >= 0;
+  const segment = reviewText(segmentId, 64);
+  const note = reviewText(intent, 240);
+  const clipLabel = reviewText(animationLabel, 80);
+  return {
+    trackIds: [...ids],
+    ...(typeof animationId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(animationId)
+      ? { animationId }
+      : {}),
+    ...(clipLabel ? { animationLabel: clipLabel } : {}),
+    ...(isTime(atMs) ? { atMs } : {}),
+    ...(Array.isArray(rangeMs) && rangeMs.length === 2 && isTime(rangeMs[0]) && isTime(rangeMs[1])
+      ? { rangeMs: [Math.min(rangeMs[0], rangeMs[1]), Math.max(rangeMs[0], rangeMs[1])] }
+      : {}),
+    ...(segment ? { segmentId: segment } : {}),
+    ...(note ? { intent: note } : {}),
+  };
 }
 
 export function normalizeStampReview(value: unknown): SvgStampReview | undefined {
@@ -63,6 +106,7 @@ export function normalizeStampReview(value: unknown): SvgStampReview | undefined
   const comment = reviewText(raw.comment, 800);
   const hitLayerId = reviewText(raw.hitLayerId, 256);
   const hitLayerLabel = reviewText(raw.hitLayerLabel, 120);
+  const timelineTarget = normalizeTimelineReviewTarget(raw.timelineTarget, raw.animationId);
   const resolvedByNodeId = uuid(raw.resolvedByNodeId);
   const resolutionSummary = reviewText(raw.resolutionSummary, 120);
   const revisedAtRevision = reviewRevision(raw.revisedAtRevision);
@@ -80,6 +124,7 @@ export function normalizeStampReview(value: unknown): SvgStampReview | undefined
     ...(relPoint ? { relPoint } : {}),
     ...(hitLayerId ? { hitLayerId } : {}),
     ...(hitLayerLabel ? { hitLayerLabel } : {}),
+    ...(timelineTarget ? { timelineTarget } : {}),
     ...(resolvedByNodeId ? { resolvedByNodeId } : {}),
     ...(resolutionSummary ? { resolutionSummary } : {}),
     ...(revisedAtRevision ? { revisedAtRevision } : {}),
@@ -117,13 +162,7 @@ export function reconcileStampReview(previous: SvgCanvasItem, incoming: SvgCanva
   }
 }
 
-export function requireOpenReview(
-  document: SvgCanvasDocument,
-  id: string,
-  mode: SvgReviewMode,
-  targetNodeId?: string,
-  round?: number
-) {
+function reviewBinding(document: SvgCanvasDocument, id: string) {
   if (!REVIEW_ITEM_ID.test(id))
     throw new SvgStoreError('评审贴标识无效。', 400, 'INVALID_REVIEW_ID');
   const stamp = document.items?.find((item) => item.id === id);
@@ -137,20 +176,50 @@ export function requireOpenReview(
       reviewId: id,
     });
   }
+  return { stamp, review, target };
+}
+
+function reviewConflict(id: string): SvgStoreError {
+  return new SvgStoreError('评审状态、轮次或画板已变化，请重新读取评审。', 409, 'REVIEW_CONFLICT', {
+    reviewId: id,
+  });
+}
+
+export function requireOpenReview(
+  document: SvgCanvasDocument,
+  id: string,
+  mode: SvgReviewMode,
+  targetNodeId?: string,
+  round?: number
+) {
+  const binding = reviewBinding(document, id);
+  const { review, target } = binding;
   if (
     review.status !== 'open' ||
     review.mode !== mode ||
     (round !== undefined && round !== review.round) ||
     (targetNodeId !== undefined && targetNodeId !== target.id)
   ) {
+    throw reviewConflict(id);
+  }
+  return binding;
+}
+
+export function requireSpecReview(document: SvgCanvasDocument, id: string, targetNodeId: string) {
+  const binding = reviewBinding(document, id);
+  const { review, target } = binding;
+  if (review.status === 'approved' || target.id !== targetNodeId) {
+    throw reviewConflict(id);
+  }
+  if (!review.timelineTarget?.trackIds.length) {
     throw new SvgStoreError(
-      '评审状态、轮次或画板已变化，请重新读取评审。',
-      409,
-      'REVIEW_CONFLICT',
+      '仅带有效时间轴选区的待办支持通过 Spec 提交。',
+      400,
+      'TIMELINE_REVIEW_TARGET_REQUIRED',
       { reviewId: id }
     );
   }
-  return { stamp, review, target };
+  return { ...binding, timelineTarget: review.timelineTarget };
 }
 
 export function branchReviewLabel(round: number): string {
@@ -278,4 +347,31 @@ export function pendingReviewSummaries<T>(
       review.annotations = annotations.get(review.targetNodeId) ?? [];
   }
   return { pendingReviewCount: pendingReviews.length, pendingReviews };
+}
+
+/**
+ * True when an artboard has an approved review stamp, no remaining open/revised
+ * review stamps, and the approval is not older than the artboard's latest work activity.
+ */
+export function isArtboardReviewApproved(
+  node: Pick<SvgArtboardNode, 'id' | 'lastActivity'>,
+  items?: readonly SvgCanvasItem[]
+): boolean {
+  if (!items?.length) return false;
+  let hasApproved = false;
+  let latestApprovedAt = '';
+  for (const item of items) {
+    if (item.type !== 'stamp' || item.review?.targetNodeId !== node.id) continue;
+    if (item.review.status === 'open' || item.review.status === 'revised') return false;
+    if (item.review.status === 'approved') {
+      hasApproved = true;
+      if (item.review.updatedAt && item.review.updatedAt > latestApprovedAt) {
+        latestApprovedAt = item.review.updatedAt;
+      }
+    }
+  }
+  if (!hasApproved) return false;
+  const activityAt = node.lastActivity?.at;
+  if (activityAt && latestApprovedAt && latestApprovedAt < activityAt) return false;
+  return true;
 }

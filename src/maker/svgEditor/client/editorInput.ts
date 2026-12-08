@@ -33,7 +33,13 @@ import {
 } from './importExport.js';
 import { enterAssemblyEditMode, exitAssemblyEditMode, openComposePanel } from './assembly.js';
 import { openSpecDocModal } from './dialogs.js';
-import { copySelected, duplicateSelected, pasteCanvasClipboard } from './clipboardActions.js';
+import {
+  copySelected,
+  clipboardContainsWholeCanvas,
+  duplicateSelected,
+  hasCanvasClipboard,
+  pasteCanvasClipboard,
+} from './clipboardActions.js';
 import { spawnCanvasItemAt } from './canvasItems.js';
 import { setInspectorOpen } from './inspector.js';
 import { startInlineArtboardRename } from './artboardView.js';
@@ -87,10 +93,16 @@ export function closeContextMenu() {
 
 export function bindEditorInput() {
   canvas.addEventListener('contextmenu', (event) => {
+    if (canvas.hasAttribute('data-stage-active')) return;
     const target = event.target as HTMLElement | null;
     if (!target) return;
     if (target.closest('input, textarea, select, [contenteditable="true"]')) return;
-    if (target.closest('.chrome')) return;
+    if (
+      target.closest(
+        '.chrome, .canvas-header, .studio-header-bar, .inspector-dock, .studio-inspector-dock, #inspector-panel, .studio-inspector-panel, .studio-workbench-dock, #workbench-dock, .studio-status-bar'
+      )
+    )
+      return;
     event.preventDefault();
     hideTooltip();
     closeContextMenu();
@@ -149,17 +161,16 @@ export function bindEditorInput() {
     const doc = state.doc;
     const hitNode = doc?.nodes.find((node) => node.id === hitId);
     const systemCopy = hitId ? systemCopyAction(hitId) : undefined;
+    if (hitId && selectedIds.size) {
+      addItem('复制画布对象', '⌘C', () => copySelected());
+    }
     if (systemCopy) {
-      addItem(
-        systemCopy.label,
-        selectedIds.size === 1 ? '⌘C' : undefined,
-        () => void systemCopy.run()
-      );
+      addItem(systemCopy.label, undefined, () => void systemCopy.run());
     }
     if (doc && hitNode) {
       addItem('复制透明 PNG', undefined, () => void copySelectedArtboardPng(doc.id, hitNode));
     }
-    if (systemCopy) addSep();
+    if (hitId && selectedIds.size) addSep();
 
     if (!hitId) {
       addItem('新建 iframe 验收台', 'G', () => void createSandboxStageAt(wx, wy));
@@ -168,8 +179,13 @@ export function bindEditorInput() {
       addItem('导入项目 / 本地资产', undefined, () => openImportPanel());
       addItem('基座指南', undefined, () => void openSpecDocModal('canvas-handbook'));
       addSep();
-      if (state.canvasClipboard && state.doc) {
-        addItem('粘贴画布对象', '⌘V', () => void pasteCanvasClipboard());
+      const wholeCanvas = clipboardContainsWholeCanvas();
+      if (wholeCanvas || (state.doc && hasCanvasClipboard())) {
+        addItem(
+          wholeCanvas ? '粘贴为新画布' : '粘贴上次复制的画布对象',
+          undefined,
+          () => void pasteCanvasClipboard()
+        );
       }
       addItem('在此添加文本', 'T', () => void spawnCanvasItemAt('text', wx, wy));
       addItem('在此添加便签', 'S', () => void spawnCanvasItemAt('note', wx, wy));
@@ -186,7 +202,6 @@ export function bindEditorInput() {
         addItem('取消打组', '⌘⇧G', () => ungroupSelected());
       }
       addItem(allLocked ? '解锁选中对象' : '锁定选中对象', '⇧L', () => toggleLockSelected());
-      addItem('复制选中画布对象', '⌘C', () => copySelected());
       addItem('创建副本', '⌘D', () => duplicateSelected());
       addSep();
       addItem('置于顶层', ']', () => reorderSelectedZ('front'));
@@ -248,7 +263,6 @@ export function bindEditorInput() {
           addSep();
         }
         addItem(item.locked ? '解锁对象' : '锁定对象', '⇧L', () => toggleLockSelected());
-        if (!systemCopy) addItem('复制', '⌘C', () => copySelected());
         addItem('创建副本', '⌘D', () => duplicateSelected());
         if (item.groupId) {
           addItem('取消打组', '⌘⇧G', () => ungroupSelected());

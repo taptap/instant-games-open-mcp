@@ -1,4 +1,7 @@
-import type { SvgArtboardNode, SvgCanvasDocument, SvgSandboxItem } from '../model.js';
+import { normalizeSvgTags, SVG_ASSET_KINDS, type SvgArtboardNode, type SvgCanvasDocument, type SvgSandboxItem } from '../model.js';
+import { matchesBoardVersion, parseBoardVersion, parseBoardWriteback } from '../boardWriteback.js';
+import type { SvgPluginAudit } from '../pluginAudit.js';
+import type { SvgBoardVersion, SvgBoardWriteback, SvgPluginWritebackVersion } from '../pluginProtocol.js';
 import {
   cleanPluginDiagnostic,
   SVG_PLUGIN_DIAGNOSTIC,
@@ -12,11 +15,13 @@ import {
   setIframePerformanceSample,
   type EndPerformanceSpan,
 } from './performanceMetrics.js';
-import { MAKER_SVG_PLUGIN_PROTOCOL, type SvgCanvasPluginManifest } from '../pluginProtocol.js';
-import { normalizeBoundNodeId, normalizeCustomStageUrl, type SvgSandboxSpec } from '../sandbox.js';
+import { MAKER_SVG_HOST_CAPABILITIES, MAKER_SVG_PLUGIN_PROTOCOL, type SvgCanvasPluginManifest } from '../pluginProtocol.js';
+import { changedPluginBoard, describePluginBoard, fingerprintPluginBoard, summarizeBoardReviews, type PluginBoardFingerprint } from '../pluginContext.js';
+import { normalizeBoundNodeId, normalizeCustomStageUrl, resolveStageBoundNodeIds, type SvgSandboxSpec } from '../sandbox.js';
 import { downloadCanvasDiagnostics } from './diagnosticExport.js';
 import { createCardFeedback, type CardFeedback, type CardFeedbackState } from './cardFeedback.js';
 import { decodeCardImage } from './imageCard.js';
+import { fitStagePreview, STAGE_PREVIEW_VIEWPORT } from '../stagePreview.js';
 
 export function isStageNodeAllowed(boundNodeIds: string[] | undefined, nodeId: string): boolean {
   if (boundNodeIds === undefined) return true;
@@ -60,10 +65,13 @@ export function appendLaunchTokenToUrl(rawUrl: string, launchToken: string): str
 
 interface HostOptions {
   renderCoverOnly?: boolean;
+  captureCover?: boolean;
   canvas: HTMLElement;
   apiBase: string;
   getDocument: () => SvgCanvasDocument | null;
   rawSvgUrl: (canvasId: string, node: SvgArtboardNode) => string;
+  confirmWriteback?: (title: string, summary: string) => Promise<boolean>;
+  writeback?: (target: { canvasId: string; stageId: string; nodeId: string; version: SvgPluginWritebackVersion; change: SvgBoardWriteback; stillActive: () => boolean; onDispatch: () => void }) => Promise<number>;
   listPlugins: (canvasId: string) => Promise<SvgCanvasPluginManifest[]>;
   removeUnusedPlugin?: (canvasId: string, plugin: SvgCanvasPluginManifest) => Promise<boolean>;
   onStageActivity?: (active: boolean) => void;
@@ -83,13 +91,21 @@ interface HostedFrame {
   mode: 'cover' | 'modal';
   iframe: HTMLIFrameElement;
   cover?: HTMLElement;
+  coverResize?: ResizeObserver;
   loaded: boolean;
   initialized: boolean;
   authorized: boolean;
   revoked: boolean;
   bridgeAllowed: boolean;
+  pluginId?: string;
+  bundleVersion?: string;
+  hotReloadState?: Record<string, unknown>;
+  reload?: { timer: number; finish: (state?: Record<string, unknown>) => void };
   launchToken: string;
   port?: MessagePort;
+  interruptWriteback?: () => void;
+  boardReads?: Map<string, SvgBoardVersion>;
+  boardFingerprints?: Map<string, PluginBoardFingerprint>;
   token: symbol;
   readyTimeout?: number;
   diagnosticWindow?: { started: number; count: number };
@@ -120,16 +136,19 @@ export function resolveIframeSource(
   canvasId: string,
   stage: SvgSandboxItem,
   mode: HostedFrame['mode'],
-  base: string
+  base: string,
+  bundleVersion?: string
 ) {
   const { spec } = stage;
   if (spec.sceneType === 'plugin-iframe' && spec.pluginId) {
+    const version = bundleVersion ? '&v=' + encodeURIComponent(bundleVersion) : '';
+    const versionPath = bundleVersion ? '.versions/' + encodeURIComponent(bundleVersion) + '/' : '';
     const entry = (spec.pluginEntry || 'index.html')
       .replace(/^\/+/, '')
       .split('/')
       .map(encodeURIComponent);
     return new URL(
-      `${apiBase}/canvases/${encodeURIComponent(canvasId)}/plugins/${encodeURIComponent(spec.pluginId)}/${entry.join('/')}?stageId=${encodeURIComponent(stage.id)}&mode=${mode}`,
+      `${apiBase}/canvases/${encodeURIComponent(canvasId)}/plugins/${encodeURIComponent(spec.pluginId)}/${versionPath}${entry.join('/')}?stageId=${encodeURIComponent(stage.id)}&mode=${mode}${version}`,
       base
     ).href;
   }
@@ -196,6 +215,9 @@ export function createPluginHost(options: HostOptions) {
   const windowEl = canvas.querySelector<HTMLElement>('#stage-modal')!;
   const heading = canvas.querySelector<HTMLElement>('#stage-modal-title')!;
   const viewport = canvas.querySelector<HTMLElement>('#stage-modal-web')!;
+  const diagnostics = canvas.querySelector<HTMLDivElement>('#stage-source-diagnostics');
+  const diagnosticPanel = diagnostics?.closest?.('details');
+  let latestAudit: { key: string; text: string } | undefined;
   const config = canvas.querySelector<HTMLElement>('#stage-modal-inspector')!;
   const logPanel = canvas.querySelector<HTMLElement>('#stage-modal-logs')!;
   const logOutput = canvas.querySelector<HTMLElement>('#stage-log-output')!;
@@ -213,6 +235,48 @@ export function createPluginHost(options: HostOptions) {
   let revision: number | undefined;
   let logScope = '';
   const logLines: StageLogLine[] = [];
+  const MAX_SVG_FETCH_CACHE = 64;
+  const svgFetchCache = new Map<string, string>();
+  const svgFetchInFlight = new Map<string, Promise<string>>();
+
+  function fetchStageBoardSvg(
+    cacheKey: string,
+    url: string,
+    render: boolean,
+    expectedHash: string
+  ): Promise<string> {
+    const cached = svgFetchCache.get(cacheKey);
+    if (cached !== undefined) {
+      svgFetchCache.delete(cacheKey);
+      svgFetchCache.set(cacheKey, cached);
+      return Promise.resolve(cached);
+    }
+    const pending = svgFetchInFlight.get(cacheKey);
+    if (pending) return pending;
+    const req = fetch(url)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const inline = render
+          ? ((await response.json()) as { contentHash: string; svg: string })
+          : undefined;
+        const etag = response.headers?.get('etag');
+        const servedHash = inline?.contentHash ?? etag?.replace(/^"(.*)"$/, '$1');
+        if (servedHash !== expectedHash) throw new Error('Board changed');
+        const svg = inline ? inline.svg : await response.text();
+        svgFetchCache.delete(cacheKey);
+        if (svgFetchCache.size >= MAX_SVG_FETCH_CACHE) {
+          const oldest = svgFetchCache.keys().next().value;
+          if (oldest !== undefined) svgFetchCache.delete(oldest);
+        }
+        svgFetchCache.set(cacheKey, svg);
+        return svg;
+      })
+      .finally(() => {
+        svgFetchInFlight.delete(cacheKey);
+      });
+    svgFetchInFlight.set(cacheKey, req);
+    return req;
+  }
 
   function makeLogLine({ time, level, message }: StageLogLine) {
     const line = document.createElement('pre');
@@ -270,7 +334,19 @@ export function createPluginHost(options: HostOptions) {
   }
 
   function urlFor(stage: SvgSandboxItem, mode: HostedFrame['mode']) {
-    return resolveIframeSource(apiBase, getDocument()!.id, stage, mode, location.href);
+    return resolveIframeSource(
+      apiBase,
+      getDocument()!.id,
+      stage,
+      mode,
+      location.href,
+      versionFor(stage)
+    );
+  }
+
+  function versionFor(stage: SvgSandboxItem) {
+    const version = stage.spec.pluginId && getDocument()?.pluginVersions?.[stage.spec.pluginId];
+    return typeof version === 'string' ? version : undefined;
   }
 
   function refreshCoverFeedback(box: HTMLElement) {
@@ -343,9 +419,23 @@ export function createPluginHost(options: HostOptions) {
     const url = stage && urlFor(stage, 'cover');
     if (!stage || !url) return;
     closeModal(false);
-    const frame = makeFrame(stage, url, 'cover', box);
+    mountInline(stage, url, box);
+  }
+
+  function mountInline(
+    stage: SvgSandboxItem,
+    url: string,
+    box: HTMLElement,
+    hotReloadState?: Record<string, unknown>
+  ) {
+    const frame = makeFrame(stage, url, 'cover', box, hotReloadState);
     inlineFrame = frame;
     box.append(frame.iframe);
+    if (typeof ResizeObserver !== 'undefined') {
+      frame.coverResize = new ResizeObserver(() => fitFrame(frame, stage.spec));
+      frame.coverResize.observe(box);
+    }
+    fitFrame(frame, stage.spec);
     box.dataset.stagePlaying = 'true';
     showFrameFeedback(frame, { label: '载入验收台', tone: 'active' });
   }
@@ -366,6 +456,7 @@ export function createPluginHost(options: HostOptions) {
         box.querySelector('.stage-cover-image')?.remove();
         box.prepend(picture);
         box.dataset.hasStageCover = 'true';
+        if (inlineFrame?.cover === box) syncInline();
       }
       refreshCoverFeedback(box);
     });
@@ -380,6 +471,10 @@ export function createPluginHost(options: HostOptions) {
 
   function disposeFrame(frame: HostedFrame | undefined, showNavigationNotice = false) {
     if (!frame) return;
+    frame.interruptWriteback?.();
+    if (frame.reload) window.clearTimeout(frame.reload.timer);
+    frame.reload = undefined;
+    frame.coverResize?.disconnect();
     stopFramePerformance(frame);
     frame.finishPageLoad?.('cancelled');
     frame.finishHandshake?.('cancelled');
@@ -416,12 +511,39 @@ export function createPluginHost(options: HostOptions) {
     });
   }
 
+  function prepareReload(
+    frame: HostedFrame,
+    stage: SvgSandboxItem,
+    mount: (state?: Record<string, unknown>) => void
+  ) {
+    const nextVersion = versionFor(stage);
+    if (frame.reload) return true;
+    if (
+      !frame.authorized ||
+      frame.revoked ||
+      !frame.port ||
+      !frame.iframe.isConnected ||
+      frame.canvasId !== getDocument()?.id ||
+      frame.stageId !== stage.id ||
+      stage.spec.sceneType !== 'plugin-iframe' ||
+      frame.pluginId !== stage.spec.pluginId ||
+      !nextVersion ||
+      nextVersion === frame.bundleVersion
+    )
+      return false;
+    const finish = (snapshot?: Record<string, unknown>) => {
+      if (!frame.reload) return;
+      window.clearTimeout(frame.reload.timer);
+      frame.reload = undefined;
+      mount(snapshot);
+    };
+    frame.reload = { timer: window.setTimeout(finish, 180), finish };
+    post(frame, { type: 'maker:prepare-reload', nextBundleVersion: nextVersion });
+    return true;
+  }
+
   function lifecycle(frame: HostedFrame) {
-    const stage = findStage(frame.stageId);
-    const active =
-      !document.hidden &&
-      (frame === inlineFrame ||
-        (!backdrop.hidden && (options.renderCoverOnly || stage?.spec.autoPlay !== false)));
+    const active = !document.hidden && (frame === inlineFrame || !backdrop.hidden);
     post(frame, { type: 'maker:lifecycle', active, mode: frame.mode });
     syncFramePerformance(frame);
   }
@@ -459,30 +581,57 @@ export function createPluginHost(options: HostOptions) {
     const doc = getDocument();
     const stage = findStage(frame.stageId);
     if (!doc || doc.id !== frame.canvasId || !stage) return;
-    const bound = stage.spec.boundNodeIds;
-    const artboards = doc.nodes
-      .filter((node) => isStageNodeAllowed(bound, node.id))
-      .map((node) => ({
-        id: node.id,
-        title: node.title,
-        role: node.capabilities?.kind || 'generic',
-        width: node.width,
-        height: node.height,
-        svgUrl: rawSvgUrl(doc.id, node),
-        controls: node.spec?.controls || [],
-      }));
+    const bound = resolveStageBoundNodeIds(doc, stage.spec);
+    const reviews = summarizeBoardReviews(doc.items);
+    const fingerprints = new Map<string, PluginBoardFingerprint>();
+    const artboards = doc.nodes.filter((node) => bound.has(normalizeBoundNodeId(node.id))).map((node) => {
+      const board = describePluginBoard(node, rawSvgUrl(doc.id, node), reviews.get(node.id));
+      const fingerprint = fingerprintPluginBoard(node, board);
+      fingerprints.set(node.id, fingerprint);
+      if (type === 'maker:canvas-updated') {
+        const changed = changedPluginBoard(frame.boardFingerprints?.get(node.id), fingerprint);
+        if (changed.length) post(frame, {
+          type: 'maker:node-updated', nodeId: node.id, mutationRevision: board.mutationRevision,
+          contentHash: board.contentHash, changed, artboard: board,
+        });
+      }
+      return board;
+    });
+    frame.boardFingerprints = fingerprints;
     post(frame, {
       type,
       canvasId: doc.id,
       artboards,
+      hostCapabilities: MAKER_SVG_HOST_CAPABILITIES,
       spec: stage.spec,
       mode: frame.mode,
+      bundleVersion: frame.bundleVersion,
+      ...(type === 'maker:init' && frame.hotReloadState
+        ? { hotReloadState: frame.hotReloadState }
+        : {}),
       theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
     });
+    if (type === 'maker:init') frame.hotReloadState = undefined;
+    if (frame === modalFrame && diagnosticPanel?.open) renderSourceDiagnostics();
   }
 
   function fitFrame(frame: HostedFrame, spec: SvgSandboxSpec) {
-    const zoom = spec.stageZoom ?? 1;
+    const box = frame.cover;
+    if (box) {
+      const image = box.querySelector<HTMLImageElement>('.stage-cover-image');
+      const viewport =
+        image?.naturalWidth && image.naturalHeight
+          ? { width: image.naturalWidth, height: image.naturalHeight }
+          : STAGE_PREVIEW_VIEWPORT;
+      const fit = fitStagePreview({ width: box.clientWidth, height: box.clientHeight }, viewport);
+      frame.iframe.style.width = viewport.width + 'px';
+      frame.iframe.style.height = viewport.height + 'px';
+      frame.iframe.style.left = fit.left + 'px';
+      frame.iframe.style.top = fit.top + 'px';
+      frame.iframe.style.transform = 'scale(' + fit.scale + ')';
+      return;
+    }
+    const zoom = options.captureCover ? 1 : (spec.stageZoom ?? 1);
     frame.iframe.style.width = `${100 / zoom}%`;
     frame.iframe.style.height = `${100 / zoom}%`;
     frame.iframe.style.transform = `scale(${zoom})`;
@@ -492,7 +641,8 @@ export function createPluginHost(options: HostOptions) {
     stage: SvgSandboxItem,
     url: string,
     mode: HostedFrame['mode'] = 'modal',
-    cover?: HTMLElement
+    cover?: HTMLElement,
+    hotReloadState?: Record<string, unknown>
   ): HostedFrame {
     const iframe = document.createElement('iframe');
     // Only host-served installed plugin packages (non-redirecting static console routes) are eligible
@@ -512,6 +662,9 @@ export function createPluginHost(options: HostOptions) {
       authorized: false,
       revoked: false,
       bridgeAllowed,
+      pluginId: bridgeAllowed ? stage.spec.pluginId : undefined,
+      bundleVersion: bridgeAllowed ? versionFor(stage) : undefined,
+      hotReloadState,
       launchToken,
       token: Symbol('stage-frame'),
     };
@@ -522,6 +675,32 @@ export function createPluginHost(options: HostOptions) {
     iframe.setAttribute('sandbox', 'allow-scripts');
     iframe.referrerPolicy = 'no-referrer';
     iframe.style.visibility = 'hidden';
+    const recoverVersion = () => {
+      if (frame.revoked || (frame !== modalFrame && frame !== inlineFrame)) return;
+      log('warn', '插件版本已变化，正在同步验收台。', frame);
+      if (frame === modalFrame) syncWindow();
+      else syncInline();
+      if (!frame.revoked) {
+        window.dispatchEvent(
+          new CustomEvent('maker-stage-plugin-version-mismatch', {
+            detail: { canvasId: frame.canvasId },
+          })
+        );
+      }
+    };
+    const checkVersion = async () => {
+      const response = await fetch(frame.url, {
+        method: 'HEAD',
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(2500),
+      });
+      const served = response.headers?.get('X-Maker-Plugin-Version');
+      const mismatch =
+        response.status === 409 || Boolean(response.ok && served !== frame.bundleVersion);
+      if (mismatch) recoverVersion();
+      return { response, mismatch };
+    };
     iframe.addEventListener('load', () => {
       if (frame.initialized) {
         // Any secondary navigation inside the sandboxed iframe invalidates the document session immediately.
@@ -534,6 +713,7 @@ export function createPluginHost(options: HostOptions) {
       log('info', 'iframe 触发加载事件。', frame);
       if (bridgeAllowed && !frame.authorized) {
         showFrameFeedback(frame, { label: '等待验收台连接', tone: 'active' });
+        if (frame.bundleVersion) void checkVersion().catch(() => {});
       } else {
         cancelReadyTimeout(frame);
         frame.iframe.style.visibility = '';
@@ -560,11 +740,15 @@ export function createPluginHost(options: HostOptions) {
         const diagnose = async () => {
           let label = '验收台连接超时';
           try {
-            const response = await fetch(frame.url, {
-              redirect: 'error',
-              cache: 'no-store',
-              signal: AbortSignal.timeout(2500),
-            });
+            const checked = frame.bundleVersion ? await checkVersion() : undefined;
+            if (checked?.mismatch) return;
+            const response =
+              checked?.response ??
+              (await fetch(frame.url, {
+                redirect: 'error',
+                cache: 'no-store',
+                signal: AbortSignal.timeout(2500),
+              }));
             void response.body?.cancel().catch(() => {});
             if (!response.ok) {
               log('error', `插件入口请求失败（HTTP ${response.status}）。`, frame);
@@ -600,14 +784,23 @@ export function createPluginHost(options: HostOptions) {
 
   function renderCover(box: HTMLElement, stage: SvgSandboxItem) {
     const card = box.parentElement!;
-    let title = card.querySelector<HTMLElement>('.stage-card-title');
-    if (!title) {
-      title = document.createElement('span');
-      title.className = 'stage-card-title';
-      card.append(title);
+    if (!box.dataset.stageDblBound) {
+      box.dataset.stageDblBound = 'true';
       box.addEventListener('dblclick', () => openModal(stage.id));
     }
-    title.textContent = stage.spec.title || '项目验收台';
+    const hasUnifiedHead = Boolean(card.querySelector(':scope > .item-card-head'));
+    const existingTitle = card.querySelector<HTMLElement>(':scope > .stage-card-title');
+    if (hasUnifiedHead) {
+      existingTitle?.remove();
+    } else {
+      let title = existingTitle;
+      if (!title) {
+        title = document.createElement('span');
+        title.className = 'stage-card-title';
+        card.append(title);
+      }
+      title.textContent = stage.spec.title || '项目验收台';
+    }
     box.className = 'item-box item-iframe-stage';
     box.style.opacity = '1';
     box.style.transform = '';
@@ -615,9 +808,7 @@ export function createPluginHost(options: HostOptions) {
     const canvasId = getDocument()!.id;
     const pluginId = stage.spec.sceneType === 'plugin-iframe' ? stage.spec.pluginId : undefined;
     const inlineUrl = urlFor(stage, 'cover');
-    if (inlineFrame?.stageId === stage.id && inlineFrame.url !== inlineUrl)
-      disposeFrame(inlineFrame);
-    if (inlineFrame?.stageId === stage.id) fitFrame(inlineFrame, stage.spec);
+    if (inlineFrame?.cover === box) syncInline();
     let visual = coverVisuals.get(box);
     if (!visual) {
       const corner = document.createElement('div');
@@ -728,7 +919,33 @@ export function createPluginHost(options: HostOptions) {
     }
   }
 
-  function syncWindow() {
+  function syncInline(hotReloadState?: Record<string, unknown>, completedFrame?: HostedFrame) {
+    const frame = inlineFrame;
+    if (!frame || (completedFrame && completedFrame !== frame)) return;
+    const stage = findStage(frame.stageId);
+    const url = stage && urlFor(stage, 'cover');
+    const box = frame.cover;
+    if (!stage || !url || !box?.isConnected || frame.canvasId !== getDocument()?.id) {
+      disposeFrame(frame);
+      return;
+    }
+    if (frame.url === url) {
+      fitFrame(frame, stage.spec);
+      return;
+    }
+    if (!completedFrame && prepareReload(frame, stage, (snapshot) => syncInline(snapshot, frame)))
+      return;
+    disposeFrame(frame);
+    mountInline(
+      stage,
+      url,
+      box,
+      frame.pluginId === stage.spec.pluginId ? hotReloadState : undefined
+    );
+  }
+
+  function syncWindow(hotReloadState?: Record<string, unknown>, completedFrame?: HostedFrame) {
+    if (completedFrame && completedFrame !== modalFrame) return;
     if (!modalId) return;
     const stage = findStage(modalId);
     if (!stage) return closeModal(false);
@@ -737,12 +954,29 @@ export function createPluginHost(options: HostOptions) {
     const url = urlFor(stage, 'modal');
     if (url && modalFailureUrl === url) return;
     modalFailureUrl = undefined;
-    if (modalFrame?.url === url && modalFrame) {
-      fitFrame(modalFrame, stage.spec);
+    const prior = modalFrame;
+    if (prior?.url === url && prior) {
+      fitFrame(prior, stage.spec);
       return;
     }
-    if (modalFrame) disposeFrame(modalFrame);
-    modalFrame = url ? makeFrame(stage, url) : undefined;
+    if (
+      prior &&
+      url &&
+      !completedFrame &&
+      prepareReload(prior, stage, (snapshot) => syncWindow(snapshot, prior))
+    )
+      return;
+    disposeFrame(prior);
+    if (options.renderCoverOnly) delete viewport.dataset.stageCoverReady;
+    modalFrame = url
+      ? makeFrame(
+          stage,
+          url,
+          'modal',
+          undefined,
+          prior?.pluginId === stage.spec.pluginId ? hotReloadState : undefined
+        )
+      : undefined;
     if (modalFrame) {
       const frame = modalFrame;
       log(
@@ -768,13 +1002,69 @@ export function createPluginHost(options: HostOptions) {
     }
   }
 
+  function renderSourceDiagnostics() {
+    const doc = getDocument();
+    const stage = findStage(modalId);
+    if (!diagnostics || !stage || !doc) return;
+    diagnostics.replaceChildren();
+    const line = (text: string) => {
+      const p = document.createElement('p');
+      p.textContent = text;
+      diagnostics.append(p);
+      return p;
+    };
+    line(modalFrame?.authorized ? '✓ 宿主能力 · ' + MAKER_SVG_HOST_CAPABILITIES.join(' · ') : '等待宿主能力握手');
+    const reviews = summarizeBoardReviews(doc.items);
+    const bound = resolveStageBoundNodeIds(doc, stage.spec);
+    if (!bound.size) line('当前没有绑定画板。');
+    for (const board of doc.nodes.filter(({ id }) => bound.has(normalizeBoundNodeId(id)))) {
+      const timeline = board.spec?.timeline;
+      const clips = timeline?.animations ?? [];
+      const tracks = (timeline?.tracks?.length ?? 0) + clips.reduce((sum, clip) => sum + (clip.tracks?.length ?? 0), 0);
+      const review = reviews.get(board.id);
+      line(board.title + ' · SVG ' + (board.byteSize && !board.generationPending ? '✓ ' + (board.byteSize / 1024).toFixed(1) + ' KiB' : '✗') +
+        ' · Spec ' + (board.spec ? '✓' : '✗') + ' · Timeline ' + (timeline ? '✓' : '✗') +
+        ' · 轨道 ' + tracks + ' · 片段 ' + (clips.length || timeline?.segments?.length || 0) +
+        ' · r' + (board.mutationRevision ?? 0) + ' · 审校 ' + (review?.latestStatus ?? '无') +
+        (review ? '（待修 ' + review.openCount + ' / 已修 ' + review.revisedCount + ' / 通过 ' + review.approvedCount + '）' : ''));
+      const issues = [
+        timeline && !tracks ? '缺少声明式轨道' : '',
+        tracks && !board.layers?.some((layer) => layer.pivot) ? '缺少图层枢轴' : '',
+        ...(board.qa?.issues ?? []).filter(({ code }) => /PIVOT|HEAVY|ANTIPATTERN|KEYFRAMES|DEGENERATE/.test(code)).map(({ message }) => message),
+      ].filter(Boolean);
+      if (issues.length) line(issues.join(' · '));
+    }
+    const id = stage.spec.pluginId;
+    if (!id || stage.spec.sceneType !== 'plugin-iframe') return;
+    const key = JSON.stringify([doc.id, id, doc.pluginVersions?.[id]]);
+    const entry = line(latestAudit?.key === key ? latestAudit.text : '正在读取插件审计…');
+    if (latestAudit?.key === key) return;
+    const audit = { key, text: entry.textContent ?? '' };
+    latestAudit = audit;
+    void fetch(apiBase + '/canvases/' + encodeURIComponent(doc.id) + '/plugin-audit/' + encodeURIComponent(id))
+      .then(async (response) => {
+        if (!response.ok) throw new Error(String(response.status));
+        const { audit: result } = await response.json() as { audit: SvgPluginAudit };
+        audit.text = '插件审计 · ' + (result.totalBytes / 1024).toFixed(1) + ' KiB · ' +
+          (result.warnings.map(({ path, message }) => (path ? path + ' · ' : '') + message).join(' ') || '无告警');
+      }).catch(() => { audit.text = '插件审计读取失败。折叠后重新展开可重试。'; })
+      .finally(() => { if (latestAudit === audit && diagnosticPanel?.open) renderSourceDiagnostics(); });
+  }
+  diagnosticPanel?.addEventListener('toggle', () => {
+    if (diagnosticPanel.open) {
+      if (latestAudit?.text.includes('读取失败')) latestAudit = undefined;
+      renderSourceDiagnostics();
+    }
+  });
+
   function broadcast() {
     syncWindow();
-    if (inlineFrame?.authorized && !inlineFrame.revoked) {
+    syncInline();
+    if (inlineFrame?.authorized && !inlineFrame.revoked && !inlineFrame.reload) {
       sendContext(inlineFrame, 'maker:canvas-updated');
       lifecycle(inlineFrame);
     }
-    if (modalFrame?.authorized && !modalFrame.revoked) {
+    if (modalFrame?.authorized && !modalFrame.revoked && !modalFrame.reload) {
       sendContext(modalFrame, 'maker:canvas-updated');
       lifecycle(modalFrame);
     }
@@ -873,7 +1163,8 @@ export function createPluginHost(options: HostOptions) {
       label: string,
       value: T,
       choices: Array<[T, string]>,
-      change: (value: T) => void
+      change: (value: T) => void,
+      parent: HTMLElement = section
     ) => {
       const input = document.createElement('select');
       input.setAttribute('aria-label', label);
@@ -885,7 +1176,7 @@ export function createPluginHost(options: HostOptions) {
       const caption = document.createElement('span');
       caption.textContent = label;
       field.append(caption, input);
-      section.append(field);
+      parent.append(field);
       syncSelect(input);
       return input;
     };
@@ -1000,7 +1291,7 @@ export function createPluginHost(options: HostOptions) {
       (background) => update({ background })
     );
     for (const [key, label, min, max] of [
-      ['stageZoom', '画面缩放', 0.5, 4],
+      ['stageZoom', '大窗画面缩放', 0.5, 4],
       ['playbackSpeed', '播放速度', 0.25, 2],
     ] as const) {
       const range = document.createElement('input');
@@ -1026,14 +1317,51 @@ export function createPluginHost(options: HostOptions) {
     const summary = document.createElement('summary');
     summary.textContent = '绑定画板';
     bindings.append(summary);
+    const rule = spec.bindingRule;
+    const dynamic = rule?.mode === 'dynamic';
+    const resolved = resolveStageBoundNodeIds(doc, spec);
+    select('绑定方式', dynamic ? 'dynamic' : 'manual', [['manual', '手动'], ['dynamic', '按分类或标签']],
+      (mode) => update({ bindingRule: { ...rule, mode } }, true), bindings);
+    if (dynamic) {
+      const fields = [
+        ['assetKinds', '分类（逗号分隔）', rule.assetKinds ?? []],
+        ['tags', '标签（逗号分隔）', rule.tags ?? []],
+      ] as const;
+      for (const [key, label, value] of fields) {
+        const field = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = value.join(', ');
+        input.placeholder = key === 'assetKinds' ? SVG_ASSET_KINDS.join(', ') : '';
+        input.addEventListener('change', () => {
+          const current = findStage(stage.id)?.spec.bindingRule;
+          const parts = input.value.split(',').map((part) => part.trim());
+          update({ bindingRule: { ...current, mode: 'dynamic',
+            ...(key === 'tags' ? { tags: normalizeSvgTags(parts) } : { assetKinds: SVG_ASSET_KINDS.filter((kind) => parts.includes(kind)) }),
+          } }, true);
+        });
+        field.append(label, input);
+        bindings.append(field);
+      }
+    }
     for (const node of doc.nodes) {
       const field = document.createElement('label');
       const check = document.createElement('input');
       check.type = 'checkbox';
-      check.checked = isStageNodeAllowed(spec.boundNodeIds, node.id);
+      check.checked = resolved.has(normalizeBoundNodeId(node.id));
       check.addEventListener('change', () => {
         const current = findStage(stage.id);
         if (!current) return;
+        const currentRule = current.spec.bindingRule;
+        if (currentRule?.mode === 'dynamic') {
+          const include = new Set(currentRule.includeNodeIds);
+          const exclude = new Set(currentRule.excludeNodeIds);
+          include.delete(node.id);
+          exclude.delete(node.id);
+          (check.checked ? include : exclude).add(node.id);
+          update({ bindingRule: { ...currentRule, includeNodeIds: [...include], excludeNodeIds: [...exclude] } });
+          return;
+        }
         const bound = new Set(current.spec.boundNodeIds ?? doc.nodes.map((board) => board.id));
         if (check.checked) bound.add(node.id);
         else bound.delete(node.id);
@@ -1173,14 +1501,160 @@ export function createPluginHost(options: HostOptions) {
       disposeFrame(frame, true);
       return;
     }
+    const record = (value: unknown): value is Record<string, unknown> =>
+      Boolean(value && typeof value === 'object' && !Array.isArray(value));
+    if (data.type === 'maker:state-snapshot') {
+      if (record(data.state)) frame.reload?.finish(data.state);
+      return;
+    }
+    if (frame.reload && data.type !== 'maker:request-svg') return;
+    if (data.type === 'maker:commit-board-anchors' || data.type === 'maker:patch-board-meta') {
+      if (typeof data.requestId !== 'string' || data.requestId.length > 120 || typeof data.nodeId !== 'string' || data.nodeId.length > 64) return;
+      const { requestId, nodeId } = data;
+      let replied = false;
+      const reply = (result: object) => {
+        if (replied) return;
+        replied = true;
+        post(frame, { type: 'maker:writeback-result', requestId, nodeId, ...result });
+      };
+      const requestConfirmation = options.confirmWriteback;
+      const writeback = options.writeback;
+      const target = normalizeBoundNodeId(nodeId);
+      const pluginId = frame.pluginId;
+      const bundleVersion = frame.bundleVersion;
+      const expectedPort = frame.port;
+      const activeTarget = () => {
+        const currentDoc = getDocument();
+        const currentStage = findStage(frame.stageId);
+        if (frame !== modalFrame || modalId !== frame.stageId || backdrop.hidden || document.hidden ||
+          frame.revoked || !frame.authorized || frame.port !== expectedPort || !frame.iframe.isConnected ||
+          frame.reload || options.renderCoverOnly || currentDoc?.id !== frame.canvasId ||
+          currentStage?.spec.sceneType !== 'plugin-iframe' || currentStage.spec.pluginId !== pluginId ||
+          versionFor(currentStage) !== bundleVersion || !resolveStageBoundNodeIds(currentDoc, currentStage.spec).has(target)) return;
+        return currentDoc.nodes.find((board) => board.id === target);
+      };
+      const node = activeTarget();
+      if (!requestConfirmation || !writeback || !pluginId || !node || frame.interruptWriteback) {
+        reply({ ok: false, error: '当前舞台无法回写此画板。' });
+        return;
+      }
+      const conflict = '验收台或画板已变更，请重新读取并确认。';
+      let dispatched = false;
+      frame.interruptWriteback = () => { if (!dispatched) reply({ ok: false, error: conflict }); };
+      void (async () => {
+        try {
+          const requested = parseBoardVersion(data);
+          const read = frame.boardReads?.get(target);
+          if (!read || read.expectedMutationRevision !== requested.expectedMutationRevision ||
+            !matchesBoardVersion(node, requested) || !matchesBoardVersion(node, read)) throw new Error(conflict);
+          const version: SvgPluginWritebackVersion = {
+            ...read, expectedPluginId: pluginId, expectedBundleVersion: bundleVersion,
+          };
+          const stillActive = () => {
+            const current = activeTarget();
+            return Boolean(!replied && current && matchesBoardVersion(current, version));
+          };
+          const change = parseBoardWriteback(data);
+          const summary = change.type === 'maker:commit-board-anchors'
+            ? change.anchors.map(({ layerId, name, point }) => layerId + ' / ' + (name ?? 'pivot') + ' → ' + point.join(', ')).join('\n')
+            : Object.entries(change.patch).filter(([, value]) => value !== undefined).map(([key, value]) =>
+                ({ tags: '标签', assetKind: '分类', controlDefaults: '控件默认值' })[key] + ' → ' + JSON.stringify(value)).join('\n');
+          if (!(await requestConfirmation(node.title, summary + (change.note ? '\n\n' + change.note : '')))) {
+            reply({ ok: false, cancelled: true });
+            return;
+          }
+          if (!stillActive()) throw new Error(conflict);
+          const mutationRevision = await writeback({ canvasId: doc.id, stageId: stage.id, nodeId: target, version, change, stillActive, onDispatch: () => { dispatched = true; } });
+          reply({ ok: true, mutationRevision });
+        } catch (error) {
+          reply({ ok: false, error: error instanceof Error ? error.message : '画板回写失败。' });
+        } finally {
+          frame.interruptWriteback = undefined;
+        }
+      })();
+      return;
+    }
+    if (data.type === 'maker:pin-feedback' || data.type === 'maker:knobs-commit') {
+      if (stage.spec.pluginId !== frame.pluginId) return;
+      const isPin = data.type === 'maker:pin-feedback';
+      const maxBytes = 32 * 1024;
+      let payload: Record<string, unknown>;
+      try {
+        const fields = isPin
+          ? ['xPct', 'yPct', 'targetId', 'ancestorChain', 'animState', 'params', 'note']
+          : ['params', 'note'];
+        const selected = Object.fromEntries(
+          fields.filter((field) => field in data).map((field) => [field, data[field]])
+        );
+        let minimumBytes = 0;
+        const serialized = JSON.stringify(selected, function (this: unknown, key, value: unknown) {
+          minimumBytes +=
+            (Array.isArray(this) ? 0 : key.length) + (typeof value === 'string' ? value.length : 1);
+          if (minimumBytes > maxBytes) throw new Error('size');
+          if (
+            value === null ||
+            typeof value === 'string' ||
+            typeof value === 'boolean' ||
+            (typeof value === 'number' && Number.isFinite(value)) ||
+            Array.isArray(value) ||
+            (record(value) &&
+              (Object.getPrototypeOf(value) === Object.prototype ||
+                Object.getPrototypeOf(value) === null))
+          )
+            return value;
+          throw new Error('json');
+        });
+        if (new TextEncoder().encode(serialized).length > maxBytes) throw new Error('size');
+        payload = JSON.parse(serialized) as Record<string, unknown>;
+      } catch {
+        const label = '插件反馈未接收。请发送不超过 32 KiB 的 JSON 数据。';
+        log('warn', label, frame);
+        options.toast(label, 'error');
+        return;
+      }
+      const detail = {
+        canvasId: doc.id,
+        stageId: stage.id,
+        pluginId: frame.pluginId,
+        title: stage.spec.title,
+      };
+      const note = typeof payload.note === 'string' ? payload.note : undefined;
+      if (isPin) {
+        const coordinate = (value: unknown) =>
+          typeof value === 'number' && value >= 0 && value <= 1 ? value : undefined;
+        window.dispatchEvent(
+          new CustomEvent('maker-stage-pin-feedback', {
+            detail: {
+              ...detail,
+              xPct: coordinate(payload.xPct),
+              yPct: coordinate(payload.yPct),
+              targetId: typeof payload.targetId === 'string' ? payload.targetId : undefined,
+              ancestorChain: Array.isArray(payload.ancestorChain)
+                ? payload.ancestorChain.filter((id) => typeof id === 'string')
+                : undefined,
+              animState: record(payload.animState) ? payload.animState : undefined,
+              params: record(payload.params) ? payload.params : undefined,
+              note,
+            },
+          })
+        );
+      } else if (record(payload.params)) {
+        window.dispatchEvent(
+          new CustomEvent('maker-stage-knobs-commit', {
+            detail: { ...detail, params: payload.params, note },
+          })
+        );
+      }
+      return;
+    }
     if (data.type === 'maker:request-svg' && typeof data.nodeId === 'string') {
       const { requestId, nodeId } = data;
       const normalizedNodeId = normalizeBoundNodeId(nodeId);
-      const bound = stage.spec.boundNodeIds;
+      const bound = resolveStageBoundNodeIds(doc, stage.spec);
       const node = doc.nodes.find(
         (item) =>
           normalizeBoundNodeId(item.id) === normalizedNodeId &&
-          isStageNodeAllowed(bound, normalizedNodeId)
+          bound.has(normalizedNodeId)
       );
       const expectedToken = frame.token;
       const expectedPort = frame.port;
@@ -1197,10 +1671,12 @@ export function createPluginHost(options: HostOptions) {
           frame.mode === 'modal'
             ? beginCanvasPerformance('iframe 读取 SVG', node.title)
             : undefined;
-        void fetch(rawSvgUrl(doc.id, node))
-          .then(async (response) => {
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const svg = await response.text();
+        const render = data.format === 'runtime';
+        const source = rawSvgUrl(doc.id, node);
+        const fetchUrl = render ? source.replace(/\/svg\?/, '/inline?') : source;
+        const cacheKey = `${doc.id}:${node.id}:${node.contentHash}:${fetchUrl}:${render ? 'runtime' : 'raw'}`;
+        void fetchStageBoardSvg(cacheKey, fetchUrl, render, node.contentHash)
+          .then((svg) => {
             const isFrameActive =
               (modalFrame === frame || inlineFrame === frame) &&
               !frame.revoked &&
@@ -1210,18 +1686,31 @@ export function createPluginHost(options: HostOptions) {
               frame.iframe.isConnected;
             const latestDoc = getDocument();
             const latestStage = findStage(frame.stageId);
+            const latestNode = latestDoc?.nodes.find((entry) => entry.id === node.id);
             if (
               !isFrameActive ||
               !latestDoc ||
               latestDoc.id !== expectedCanvasId ||
               !latestStage ||
-              !isStageNodeAllowed(latestStage.spec.boundNodeIds, normalizedNodeId)
+              !latestNode ||
+              !resolveStageBoundNodeIds(latestDoc, latestStage.spec).has(normalizedNodeId)
             ) {
               finish?.('cancelled');
               send({ ok: false, error: '画板绑定权限已变更' });
               return;
             }
-            send({ ok: true, svg });
+            if (rawSvgUrl(latestDoc.id, latestNode) !== rawSvgUrl(expectedCanvasId, node)) {
+              finish?.('cancelled');
+              send({ ok: false, error: '画板 SVG 已更新，请重新读取' });
+              return;
+            }
+            const board = describePluginBoard(latestNode, rawSvgUrl(latestDoc.id, latestNode), summarizeBoardReviews(latestDoc.items).get(latestNode.id));
+            (frame.boardReads ??= new Map()).set(normalizedNodeId, {
+              expectedMutationRevision: board.mutationRevision,
+              expectedContentHash: board.contentHash,
+            });
+            send({ ok: true, svg, spec: latestNode.spec ?? null, mutationRevision: board.mutationRevision,
+              contentHash: board.contentHash, reviewState: board.reviewState });
             finish?.();
           })
           .catch((error: unknown) => {

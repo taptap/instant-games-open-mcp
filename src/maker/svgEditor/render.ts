@@ -19,6 +19,7 @@ import {
 } from './trackSampler.js';
 import type { TrackSampleResult } from './tracksContract.js';
 import { declaredMotionDuration, nativeMotionDuration } from './animationDuration.js';
+import { expandStagePreviewViewport, STAGE_PREVIEW_VIEWPORT } from './stagePreview.js';
 
 type ControlValue = string | number | boolean;
 type Background = 'transparent' | 'dark' | 'light' | 'checker';
@@ -1070,7 +1071,57 @@ export function renderArtboardCover(node: SvgArtboardNode, source: string): Prom
 let stageCoverQueue = Promise.resolve();
 let queuedStageCovers = 0;
 
-export function renderStageCover(url: string, width: number, height: number): Promise<Buffer> {
+async function measureStageDocument(cdp: Cdp, call: TargetCall) {
+  const { root } = await call<{ root: { nodeId: number } }>('DOM.getDocument');
+  const { nodeId } = await call<{ nodeId: number }>('DOM.querySelector', {
+    nodeId: root.nodeId,
+    selector: '#stage-modal-web[data-stage-cover-ready] > iframe',
+  });
+  if (!nodeId) return undefined;
+  const { node } = await call<{ node: { frameId?: string } }>('DOM.describeNode', { nodeId });
+  const frameId = node.frameId;
+  if (!frameId) return undefined;
+  const world = { frameId, worldName: 'maker-stage-cover' };
+  let sessionId: string | undefined;
+  try {
+    let frameCall = call;
+    let context = await call<{ executionContextId: number }>(
+      'Page.createIsolatedWorld',
+      world
+    ).catch(() => undefined);
+    if (!context) {
+      // Sandboxed plugins can be hosted in a separate Chromium renderer process.
+      const { targetInfos } = await cdp.call<{
+        targetInfos: Array<{ targetId: string; type: string }>;
+      }>('Target.getTargets');
+      if (!targetInfos.some((target) => target.targetId === frameId && target.type === 'iframe')) {
+        return undefined;
+      }
+      ({ sessionId } = await cdp.call<{ sessionId: string }>('Target.attachToTarget', {
+        targetId: frameId,
+        flatten: true,
+      }));
+      frameCall = (method, params = {}) => cdp.call(method, params, sessionId);
+      context = await frameCall<{ executionContextId: number }>('Page.createIsolatedWorld', world);
+    }
+    const { result } = await frameCall<{ result: { value?: { width: number; height: number } } }>(
+      'Runtime.evaluate',
+      {
+        contextId: context.executionContextId,
+        expression: `(() => {
+          const root = document.scrollingElement || document.documentElement;
+          return { width: root.scrollWidth, height: root.scrollHeight };
+        })()`,
+        returnByValue: true,
+      }
+    );
+    return result.value;
+  } finally {
+    if (sessionId) await cdp.call('Target.detachFromTarget', { sessionId }).catch(() => {});
+  }
+}
+
+export function renderStageCover(url: string): Promise<Buffer> {
   if (queuedStageCovers >= 12) {
     return Promise.reject(new SvgStoreError('验收台封面渲染队列已满。', 503, 'RENDER_BUSY'));
   }
@@ -1079,12 +1130,14 @@ export function renderStageCover(url: string, width: number, height: number): Pr
     .then(() =>
       withCaptureBrowser((cdp) =>
         withCaptureTarget(cdp, async (call) => {
-          await call('Emulation.setDeviceMetricsOverride', {
-            width,
-            height,
-            deviceScaleFactor: 1,
-            mobile: false,
-          });
+          const setViewport = (size: { width: number; height: number }) =>
+            call('Emulation.setDeviceMetricsOverride', {
+              ...size,
+              deviceScaleFactor: 1,
+              mobile: false,
+            });
+          let viewport = expandStagePreviewViewport(STAGE_PREVIEW_VIEWPORT);
+          await setViewport(viewport);
           await call('Page.bringToFront');
           await call('Page.navigate', { url });
           const deadline = Date.now() + 5500;
@@ -1101,6 +1154,16 @@ export function renderStageCover(url: string, width: number, height: number): Pr
           if (!ready)
             throw new SvgStoreError('验收台封面等待插件初始化超时。', 503, 'RENDER_FAILED');
           await delay(900);
+          // First resolve width-dependent reflow, then allow one more adjustment of the page extent.
+          // Nested scroll panels are part of the plugin UI and retain their own scrolling.
+          for (let pass = 0; pass < 2; pass += 1) {
+            const size = await measureStageDocument(cdp, call).catch(() => undefined);
+            const next = expandStagePreviewViewport(viewport, size);
+            if (next.width === viewport.width && next.height === viewport.height) break;
+            viewport = next;
+            await setViewport(viewport);
+            await delay(150);
+          }
           const { data } = await call<{ data: string }>('Page.captureScreenshot', {
             format: 'png',
             fromSurface: true,

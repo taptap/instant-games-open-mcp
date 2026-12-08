@@ -5,14 +5,25 @@ import { getMakerHome } from '../storage.js';
 import { svgEditorContext } from '../console/cli.js';
 import type { SvgAssetSpec } from './controls.js';
 import { SvgCanvasFiles } from './files.js';
+import { SVG_IMAGE_OPERATIONS, SVG_IMAGE_PROVIDERS } from './imageContract.js';
+import { pendingImageJobs, summarizeActiveAgents } from './imageMedia.js';
+import { downloadRemoteVideo } from './videoMedia.js';
+import type { SvgVideoMode, SvgVideoProviderKind } from './videoContract.js';
+import { getDesignSystemManifest } from '../designSystem/index.js';
 import type { ReparentLayerRequest, SetPivotEdit } from './tracksContract.js';
 import { TIMELINE_TRACKS_CAPABILITY, TRACK_LIMITS } from './tracksContract.js';
 import { branchReviewLabel, pendingReviewSummaries, reviewText } from './reviews.js';
 import {
   buildArtboardWorkflowHint,
+  SVG_BOARD_CONTRACT_PRESETS,
+  SVG_BOARD_SOURCE_RULES,
   svgCompletionGuidance,
   svgQualityChecklist,
 } from './workflowGuidance.js';
+import {
+  MAKER_SVG_HOST_CAPABILITIES,
+  MAKER_SVG_PLUGIN_PROTOCOL,
+} from './pluginProtocol.js';
 import {
   SVG_EDGE_SIDES,
   SVG_ASSET_KINDS,
@@ -38,6 +49,7 @@ export type MakerSvgCanvasAction =
   | 'reparent_layer'
   | 'push'
   | 'render'
+  | 'snapshot_diff'
   | 'bake'
   | 'export_urhox_sprite'
   | 'link'
@@ -51,13 +63,16 @@ export const MAKER_SVG_CANVAS_TOOL = {
     'Inspect, edit, link, lock, and render local Maker SVG Editor canvases without spawning shell CLI commands. ' +
     'Use this tool for SVG Editor / SG Editor requests to draw, fix this artboard, or make a comparison version. Start with action="context" to verify the currently open canvas and live selection for the confirmed project or standalone scope. selection is the saved selection only. ' +
     'Always pass the confirmed canvas_id on writes and the existing node_id for repair. Pass target_dir for a bound Maker project or omit it only for standalone storage. If context has no unique matching view, use a verified explicit canvas URL or ask when targets conflict. ' +
+    'For external image work use reserve_image, then push_image with the returned item_id and attempt_id plus file_path or data_base64. These actions mutate only local canvas files and never submit a paid task. Discover pendingImageJobs in context or inspect. Confirm paid work with the external provider separately. fail_image records a failed slot; cancel_image only stops local waiting. ' +
+    'For external video work (e.g. Mivo or another MCP video tool) use reserve_video, then push_video with item_id, attempt_id and file_path, HTTPS source_url, or data_base64 (MP4/WebM/MOV, <=120 MiB). Discover pendingVideoJobs in context or inspect; fail_video records failure and cancel_video stops local waiting without canceling paid remote tasks. ' +
     'Before creating a new SVG, push with generation="reserve", title and the confirmed canvas_id. Follow nextAction to fill the reserved node, or cancelAction if generation is cancelled or fails. Direct new SVG content requires a reservation (PLACEHOLDER_REQUIRED). Use source="import" only for an existing SVG, or pass its project assets/ path. Reserving a board starts no generation job. ' +
     'Before replacing SVG content on an existing board, inspect it and push with repair="begin" and base_content_hash. An optional summary describes the repair on the board. Follow nextAction to complete on the same node, or failAction/cancelAction to keep the current art. Direct replacement returns REPAIR_BEGIN_REQUIRED. Title, lock and spec-only edits do not require a repair. Create a linked reservation using link_from only for explicit branching or comparison. ' +
-    'Context and inspect report pendingReviews. Follow an open review’s nextAction with review_id. A branch reservation connects to the original automatically. Completion marks the review revised for human approval. Pass asset_kind on generation reserve for a qualityChecklist; follow verifyAction after completion. ' +
+    'Context and inspect report pendingReviews. For a timelineTarget, inspect geometry and submit only the updated Spec with review_id on the same node. If timelineTarget.animationId is present, edit the selected tracks on that clip. Other reviews follow their nextAction. A branch reservation connects to the original automatically. Completion marks the review revised for human approval. Pass asset_kind on generation reserve for a qualityChecklist; follow verifyAction after completion. ' +
     'Inspect one artboard with include_geometry for compact rest-pose anchors. Use set_pivots for atomically editing local/root pivots and reparent_layer for guarded parent changes. Preview parent changes with dry_run. Supply expected_revision and base_content_hash to reject stale edits. ' +
     'Follow workflowHint. After art approval, set freeze_base=true. Animate an existing board with a spec-only push, and use patch_layer for local art edits. Replacing frozen SVG bytes returns BASE_FROZEN. Use a linked branch for substantial redraws, or enable allow_frozen_base_overwrite only with explicit user confirmation. ' +
     'Side effects & safety: push, patch_layer, link, unlink, lock, and delete modify local canvas files (pass optional expected_revision to enforce optimistic concurrency); locked artboards are rejected unless force=true or action="lock" with locked=false; action="render" writes a PNG file at out_path, refuses symlinks, and refuses overwriting existing files unless overwrite=true. ' +
     'Bake an existing artboard to a self-contained web-css SVG or evaluate the conservative urhox-svg profile. export_urhox_sprite writes a UI.Sprite atlas into a confirmed project asset_dir and uses the official .meta generator by default. Existing outputs require explicit overwrite. ' +
+    'Use snapshot_diff on a confirmed canvas and artboard to render up to eight timestamps as a local PNG contact sheet, optionally with a second artboard and the same normalized crop. Supply push_as_image_card only when requested to append an image card. If the output already exists, choose a new PNG path. ' +
     'Failure recovery: on REVISION_CONFLICT, re-read via action="inspect" and retry with the latest revision; on ARTBOARD_LOCKED, confirm with the user before unlocking or using force=true.',
   inputSchema: {
     type: 'object',
@@ -76,7 +91,16 @@ export const MAKER_SVG_CANVAS_TOOL = {
           'set_pivots',
           'reparent_layer',
           'push',
+          'reserve_image',
+          'push_image',
+          'fail_image',
+          'cancel_image',
+          'reserve_video',
+          'push_video',
+          'fail_video',
+          'cancel_video',
           'render',
+          'snapshot_diff',
           'bake',
           'export_urhox_sprite',
           'link',
@@ -98,7 +122,41 @@ export const MAKER_SVG_CANVAS_TOOL = {
       node_id: {
         type: 'string',
         description:
-          'Artboard UUID. Required for patch_layer, lock, delete, render, and updating an existing artboard via push.',
+          'Artboard UUID. Required for patch_layer, lock, delete, render, snapshot_diff, and updating an existing artboard via push.',
+      },
+      compare_node_id: {
+        type: 'string',
+        description:
+          'Optional second artboard UUID in the same canvas, rendered on the second row of snapshot_diff.',
+      },
+      times_ms: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 8,
+        items: { type: 'number', minimum: 0, maximum: 3600000 },
+        description: 'snapshot_diff animation times in column order, default [0].',
+      },
+      crop: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['x', 'y', 'width', 'height'],
+        properties: {
+          x: { type: 'number', minimum: 0, maximum: 1 },
+          y: { type: 'number', minimum: 0, maximum: 1 },
+          width: { type: 'number', exclusiveMinimum: 0, maximum: 1 },
+          height: { type: 'number', exclusiveMinimum: 0, maximum: 1 },
+        },
+        description: 'Normalized crop rectangle inside each full artboard for snapshot_diff.',
+      },
+      output_path: {
+        type: 'string',
+        description:
+          'Optional new PNG path under the confirmed project or system temp directory for snapshot_diff. Defaults to a unique temporary path.',
+      },
+      push_as_image_card: {
+        type: 'boolean',
+        description:
+          'Append the generated snapshot_diff sheet as an image card to the confirmed canvas and return the item.',
       },
       expected_revision: {
         type: 'integer',
@@ -235,12 +293,12 @@ export const MAKER_SVG_CANVAS_TOOL = {
       summary: {
         type: 'string',
         description:
-          'Visible description for repair begin or patch_layer (80 characters), or review completion (120 characters).',
+          'Visible description for repair begin or patch_layer (80 characters), or review completion including a Spec-only push (120 characters).',
       },
       review_id: {
         type: 'string',
         description:
-          'The review stamp item ID from pendingReviews. Bind on branch reserve or repair begin; the same review is marked revised when work completes.',
+          'The review stamp item ID from pendingReviews. For a timelineTarget, push Spec only to the existing node to mark the review revised. Also used for branch and repair workflows.',
       },
       asset_kind: {
         type: 'string',
@@ -260,8 +318,102 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       file_path: {
         type: 'string',
-        description: 'Absolute path to a local .svg file to push into the canvas.',
+        description: 'Absolute path to a local SVG for push or a raster image for push_image.',
       },
+      item_id: {
+        type: 'string',
+        description: 'Existing image slot ID for completion, failure or local cancellation.',
+      },
+      data_base64: {
+        type: 'string',
+        description: 'Raster image bytes encoded as Base64 for push_image. Use with mime_type.',
+      },
+      mime_type: {
+        type: 'string',
+        enum: [
+          'image/png',
+          'image/jpeg',
+          'image/webp',
+          'image/gif',
+          'video/mp4',
+          'video/webm',
+          'video/quicktime',
+        ],
+        description: 'Media type of data_base64.',
+      },
+      source_url: {
+        type: 'string',
+        description: 'HTTPS video URL to download safely into the canvas for push_video (e.g. from Mivo).',
+      },
+      mode: {
+        type: 'string',
+        enum: ['text_to_video', 'first_frame', 'first_last_frame', 'multi_modal_reference'],
+        description: 'Video generation input mode for reserve_video.',
+      },
+      duration_sec: {
+        type: 'number',
+        description: 'Video duration in seconds for reserve_video or push_video.',
+      },
+      resolution: {
+        type: 'string',
+        description: 'Video resolution such as 480p or 720p.',
+      },
+      external_source: {
+        type: 'string',
+        description: 'Optional external MCP/provider tag (for example "mivo") recorded on video cards.',
+      },
+      name: { type: 'string', description: 'Image card name.' },
+      prompt: { type: 'string', description: 'Image task brief.' },
+      negative_prompt: { type: 'string', description: 'Optional negative image prompt.' },
+      provider: {
+        type: 'string',
+        enum: [...SVG_IMAGE_PROVIDERS],
+        description: 'Image task source. Metadata only; MCP does not invoke a provider.',
+      },
+      model: { type: 'string', description: 'Image model identifier for task metadata.' },
+      aspect_ratio: { type: 'string', description: 'Image proportions, for example 16:9.' },
+      operation: {
+        type: 'string',
+        enum: [...SVG_IMAGE_OPERATIONS],
+        description: 'Image task operation.',
+      },
+      source_item_id: {
+        type: 'string',
+        description: 'Source artboard or item in the same canvas.',
+      },
+      reference_item_ids: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Ordered ready image card IDs to snapshot when reserving an image slot.',
+      },
+      link_refs: {
+        type: 'boolean',
+        description: 'Create ordered reference edges from the snapshotted image cards.',
+      },
+      quality: { type: 'string', description: 'Image quality recorded with the reservation.' },
+      target_size: {
+        type: 'string',
+        description: 'Target image size recorded with the reservation.',
+      },
+      agent_id: { type: 'string', description: 'Collaborator label for the generating card.' },
+      mask_bbox: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['x', 'y', 'width', 'height'],
+        properties: {
+          x: { type: 'number' },
+          y: { type: 'number' },
+          width: { type: 'number' },
+          height: { type: 'number' },
+        },
+        description: 'Optional source-image pixel bounds for the edit.',
+      },
+      attempt_id: {
+        type: 'string',
+        description:
+          'Attempt identity from the image reserve receipt. Supply it when completing or failing an existing slot.',
+      },
+      error: { type: 'string', description: 'Short, sanitized failure summary for an image slot.' },
       spec: {
         type: 'object',
         description:
@@ -269,7 +421,10 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       x: { type: 'number', description: 'Optional world X coordinate (for push create).' },
       y: { type: 'number', description: 'Optional world Y coordinate (for push create).' },
-      width: { type: 'number', description: 'Optional width in px (for push or render).' },
+      width: {
+        type: 'number',
+        description: 'Optional width in px (for push or render). For snapshot_diff, width per cell, 1–2048, default 320.',
+      },
       height: { type: 'number', description: 'Optional height in px (for push or render).' },
       group_id: { type: 'string', description: 'Optional canvas group ID (for push create).' },
       link_from: {
@@ -320,11 +475,11 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       from_id: {
         type: 'string',
-        description: 'Source node/item ID (for link / unlink).',
+        description: 'Source artboard, canvas item (including frame), or group ID (link / unlink).',
       },
       to_id: {
         type: 'string',
-        description: 'Target node/item ID (for link / unlink).',
+        description: 'Target artboard, canvas item (including frame), or group ID (link / unlink).',
       },
       edge_id: {
         type: 'string',
@@ -423,7 +578,8 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       transparent: {
         type: 'boolean',
-        description: 'Render with transparent background (for action="render").',
+        description:
+          'Render with a transparent background, or request transparency when reserving an image slot.',
       },
       background: {
         type: 'string',
@@ -445,7 +601,114 @@ export interface MakerSvgCanvasToolResult {
   details?: object;
 }
 
+const imagePlacementKeys = [
+  'action',
+  'target_dir',
+  'canvas_id',
+  'expected_revision',
+  'title',
+  'name',
+  'x',
+  'y',
+  'width',
+  'height',
+  'link_from',
+  'prompt',
+  'negative_prompt',
+  'provider',
+  'model',
+  'aspect_ratio',
+  'operation',
+  'source_item_id',
+  'agent_id',
+  'mask_bbox',
+];
 const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
+  reserve_image: new Set(imagePlacementKeys),
+  push_image: new Set([
+    ...imagePlacementKeys,
+    'item_id',
+    'file_path',
+    'data_base64',
+    'mime_type',
+    'attempt_id',
+  ]),
+  fail_image: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'expected_revision',
+    'item_id',
+    'attempt_id',
+    'error',
+  ]),
+  cancel_image: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'expected_revision',
+    'item_id',
+    'attempt_id',
+  ]),
+  reserve_video: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'expected_revision',
+    'name',
+    'x',
+    'y',
+    'width',
+    'height',
+    'prompt',
+    'provider',
+    'mode',
+    'model',
+    'duration_sec',
+    'aspect_ratio',
+    'resolution',
+    'reference_item_ids',
+    'external_source',
+  ]),
+  push_video: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'expected_revision',
+    'item_id',
+    'attempt_id',
+    'file_path',
+    'data_base64',
+    'source_url',
+    'mime_type',
+    'name',
+    'x',
+    'y',
+    'width',
+    'height',
+    'duration_sec',
+    'prompt',
+    'provider',
+    'external_source',
+    'reference_item_ids',
+  ]),
+  fail_video: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'expected_revision',
+    'item_id',
+    'attempt_id',
+    'error',
+  ]),
+  cancel_video: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'expected_revision',
+    'item_id',
+    'attempt_id',
+  ]),
   capabilities: new Set(['action', 'target_dir']),
   list: new Set(['action', 'target_dir']),
   context: new Set(['action', 'target_dir']),
@@ -514,6 +777,7 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'node_id',
     'title',
     'generation',
+    'agent_id',
     'review_id',
     'asset_kind',
     'repair',
@@ -574,6 +838,18 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'width',
     'height',
     'background',
+  ]),
+  snapshot_diff: new Set([
+    'action',
+    'target_dir',
+    'canvas_id',
+    'node_id',
+    'compare_node_id',
+    'times_ms',
+    'crop',
+    'width',
+    'output_path',
+    'push_as_image_card',
   ]),
   link: new Set([
     'action',
@@ -690,6 +966,59 @@ function optionalEdgeSide(args: Record<string, unknown>, key: string): SvgEdgeSi
   return value as SvgEdgeSide;
 }
 
+function readLinkFrom(value: unknown) {
+  if (value === undefined) return;
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new SvgStoreError('link_from 必须是对象。', 400, 'INVALID_ARGS');
+  const link = value as Record<string, unknown>;
+  for (const key of Object.keys(link)) {
+    if (!['from_id', 'from_side', 'to_side', 'label'].includes(key))
+      throw new SvgStoreError('link_from 包含不支持字段：' + key, 400, 'INVALID_ARGS');
+  }
+  return {
+    fromId: requireString(link, 'from_id'),
+    fromSide: optionalEdgeSide(link, 'from_side'),
+    toSide: optionalEdgeSide(link, 'to_side'),
+    label: optionalString(link, 'label'),
+  };
+}
+
+function pendingVideoJobs(doc: SvgCanvasDocument) {
+  return (doc.items ?? [])
+    .filter((item) => item.type === 'video' && item.status === 'generating')
+    .map((item) => {
+      if (item.type !== 'video') return null;
+      const gen = item.generation;
+      return {
+        itemId: item.id,
+        name: item.name,
+        provider: gen?.provider ?? 'mcp',
+        mode: gen?.mode,
+        model: gen?.model,
+        durationSec: gen?.durationSec ?? item.durationSec,
+        ratio: gen?.ratio,
+        resolution: gen?.resolution,
+        prompt: gen?.prompt,
+        attemptId: gen?.attemptId,
+        taskId: gen?.taskId,
+        externalSource: gen?.externalSource,
+        refs: gen?.refs,
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+}
+
+function imageCollaboration(doc: SvgCanvasDocument) {
+  return {
+    activeAgents: summarizeActiveAgents(doc),
+    pendingImageJobs: pendingImageJobs(doc),
+    pendingVideoJobs: pendingVideoJobs(doc),
+    ...(doc.pluginVersions && Object.keys(doc.pluginVersions).length
+      ? { pluginVersions: doc.pluginVersions }
+      : {}),
+  };
+}
+
 function createStore(rawArgs: Record<string, unknown>): SvgCanvasFiles {
   if (rawArgs.target_dir !== undefined) {
     const targetDir = requireString(rawArgs, 'target_dir');
@@ -768,7 +1097,13 @@ function filterDocument(
     nodes = nodes.filter((node) => allowedNodes.has(node.id));
     items = items.filter((item) => allowedItems.has(item.id));
   }
-  const visibleIds = new Set([...nodes.map((n) => n.id), ...items.map((i) => i.id)]);
+  const visible = [...nodes, ...items];
+  const visibleIds = new Set(visible.map(({ id }) => id));
+  const filtered = frameRect || options.viewport || options.selectedOnly;
+  const memberGroups = new Set(visible.map(({ groupId }) => groupId));
+  for (const group of doc.groups ?? []) {
+    if (!filtered || memberGroups.has(group.id)) visibleIds.add(group.id);
+  }
   const edges = (doc.edges ?? []).filter(
     (edge) => visibleIds.has(edge.fromId) && visibleIds.has(edge.toId)
   );
@@ -801,6 +1136,17 @@ export async function handleMakerSvgCanvasTool(
         doc,
         (review, node) => {
           const args = { action: 'push', canvas_id: doc.id, review_id: review.reviewId };
+          if (review.timelineTarget) {
+            return toolAction(
+              {
+                ...args,
+                node_id: node.id,
+                expected_revision: doc.revision,
+                summary: '<简述轨道调整>',
+              },
+              '先调用 inspect(include_geometry=true)，保留当前 Spec 的其余字段，只编辑 spec.timeline.tracks 后提交完整 Spec。填写 summary，省略 svg_content 和 file_path。'
+            );
+          }
           return review.mode === 'branch'
             ? toolAction({
                 ...args,
@@ -825,6 +1171,7 @@ export async function handleMakerSvgCanvasTool(
         success: true,
         action,
         ...meta,
+        designSystem: getDesignSystemManifest(),
         actions: [
           'capabilities',
           'list',
@@ -835,7 +1182,16 @@ export async function handleMakerSvgCanvasTool(
           'set_pivots',
           'reparent_layer',
           'push',
+          'reserve_image',
+          'push_image',
+          'fail_image',
+          'cancel_image',
+          'reserve_video',
+          'push_video',
+          'fail_video',
+          'cancel_video',
           'render',
+          'snapshot_diff',
           'bake',
           'export_urhox_sprite',
           'link',
@@ -861,6 +1217,7 @@ export async function handleMakerSvgCanvasTool(
             override: 'allow_frozen_base_overwrite',
           },
           workflowHint: true,
+          imageSlots: { providers: ['maker', 'custom', 'mcp', 'local'], localOnly: true },
           atomicLinkFromOnPush: true,
           generationPlaceholder: ['reserve', 'complete', 'cancel'],
           liveCanvasContext: true,
@@ -870,13 +1227,76 @@ export async function handleMakerSvgCanvasTool(
           existingSvgImport: 'source="import" or an existing project assets/ SVG path',
           workflowReceipts: ['nextAction', 'failAction', 'cancelAction'],
           repairSummaryMaxLength: 80,
-          reviews: { modes: ['in-place', 'branch'], automaticStatus: 'revised' },
+          reviews: {
+            modes: ['in-place', 'branch'],
+            automaticStatus: 'revised',
+            timelineTarget: true,
+          },
           assetKinds: SVG_ASSET_KINDS,
+          artboardTags: true,
           qualityReceipts: ['qualityChecklist', 'qualityHints', 'verifyAction'],
+          healthDiagnostics: [
+            'SVG_HEAVY_BYTES',
+            'SVG_HEAVY_DOM',
+            'SVG_DUPLICATED_FRAME_ANTIPATTERN',
+            'SVG_EXCESSIVE_KEYFRAMES',
+            'TIMELINE_DEGENERATE_BEZIER',
+          ],
           regionInspect: ['frame_id', 'viewport', 'selected_only'],
           multiHopAssemblyPropagation: true,
           stageBindingIsolation: true,
           renderExclusiveCreateByDefault: true,
+        },
+        boardContracts: {
+          presets: SVG_BOARD_CONTRACT_PRESETS,
+          sourceRules: SVG_BOARD_SOURCE_RULES,
+        },
+        iframe: {
+          protocol: MAKER_SVG_PLUGIN_PROTOCOL,
+          hostCapabilities: MAKER_SVG_HOST_CAPABILITIES,
+          pluginInitCommand: 'taptap-maker svg plugin init --dir <dir>',
+          runtime: {
+            url: '/api/maker/svg/runtime/svg-board-runtime.js',
+            globalName: 'MakerSvgBoardRuntime',
+            requestFormat: 'runtime',
+            visibleContainerRequired: true,
+            methods: [
+              'mountBoard',
+              'play',
+              'pause',
+              'seek',
+              'advance',
+              'selectAnimation',
+              'selectSegment',
+              'setControls',
+              'dispose',
+            ],
+            lifecycleNote:
+              'maker:lifecycle.active reflects foreground visibility; spec.autoPlay only sets initial play state.',
+          },
+          writeback: {
+            anchors: [
+              'requestId',
+              'nodeId',
+              'expectedMutationRevision',
+              'expectedContentHash?',
+              'anchors',
+              'note?',
+            ],
+            meta: [
+              'requestId',
+              'nodeId',
+              'expectedMutationRevision',
+              'expectedContentHash?',
+              'patch',
+              'note?',
+            ],
+            metaPatch: ['tags', 'assetKind', 'controlDefaults'],
+            result: ['requestId', 'nodeId', 'ok', 'cancelled', 'mutationRevision', 'error'],
+            baselineRule:
+              'expectedMutationRevision (and optional expectedContentHash) must come from a successful maker:svg-response read in the active modal; re-read on conflict.',
+          },
+          bindingRule: ['mode', 'assetKinds', 'tags', 'includeNodeIds', 'excludeNodeIds'],
         },
         specContract: {
           defaultReview:
@@ -901,20 +1321,25 @@ export async function handleMakerSvgCanvasTool(
     }
     if (action === 'context') {
       const context: Record<string, unknown> = await svgEditorContext(store.projectRoot);
+      const active =
+        context.status === 'active' && typeof context.canvasId === 'string'
+          ? await store.get(context.canvasId, { refreshSvgMeta: false })
+          : undefined;
       return {
         success: true,
         action,
         ...meta,
         ...context,
-        ...(context.status === 'active' && typeof context.canvasId === 'string'
+        ...(active
           ? {
               ...scope,
-              canvas_id: context.canvasId,
-              recommendedScope: { ...scope, canvas_id: context.canvasId },
+              canvas_id: active.id,
+              recommendedScope: { ...scope, canvas_id: active.id },
               selectedNodeIds: Array.isArray(context.selectedNodeIds)
                 ? context.selectedNodeIds
                 : [],
-              ...reviews(await store.get(context.canvasId, { refreshSvgMeta: false })),
+              ...reviews(active),
+              ...imageCollaboration(active),
             }
           : {}),
       };
@@ -958,6 +1383,7 @@ export async function handleMakerSvgCanvasTool(
           revision: doc.revision,
           node,
           workflowHint: workflowHint(node, doc.id),
+          ...imageCollaboration(doc),
           ...reviews(doc, { targetIds: new Set([node.id]), includeAnnotations: true }),
           ...(includeSvg && svg !== undefined ? { svg } : {}),
           ...(includeGeometry && svg !== undefined
@@ -1016,6 +1442,7 @@ export async function handleMakerSvgCanvasTool(
         success: true,
         action,
         ...meta,
+        ...imageCollaboration(doc),
         ...reviews(doc, {
           targetIds: new Set(filtered.nodes.map(({ id }) => id)),
           includeAnnotations: true,
@@ -1035,6 +1462,175 @@ export async function handleMakerSvgCanvasTool(
     }
 
     const expectedRevision = optionalExpectedRevision(rawArgs);
+    if (action === 'reserve_image' || action === 'push_image') {
+      const options = {
+        expectedRevision,
+        title: optionalString(rawArgs, 'title'),
+        name: optionalString(rawArgs, 'name'),
+        x: optionalNumber(rawArgs, 'x'),
+        y: optionalNumber(rawArgs, 'y'),
+        width: optionalNumber(rawArgs, 'width'),
+        height: optionalNumber(rawArgs, 'height'),
+        linkFrom: readLinkFrom(rawArgs.link_from),
+        prompt: optionalString(rawArgs, 'prompt'),
+        negativePrompt: optionalString(rawArgs, 'negative_prompt'),
+        provider: optionalString(rawArgs, 'provider') ?? 'mcp',
+        model: optionalString(rawArgs, 'model'),
+        aspectRatio: optionalString(rawArgs, 'aspect_ratio'),
+        operation: optionalString(rawArgs, 'operation'),
+        sourceItemId: optionalString(rawArgs, 'source_item_id'),
+        agentId: optionalString(rawArgs, 'agent_id'),
+        maskBbox: rawArgs.mask_bbox,
+        referenceItemIds: rawArgs.reference_item_ids as string[] | undefined,
+        linkRefs: optionalBoolean(rawArgs, 'link_refs'),
+        quality: optionalString(rawArgs, 'quality'),
+        targetSize: optionalString(rawArgs, 'target_size'),
+        transparent: optionalBoolean(rawArgs, 'transparent'),
+      };
+      const result =
+        action === 'reserve_image'
+          ? await store.reserveImage(canvasId, options)
+          : await store.pushImage(canvasId, {
+              ...options,
+              provider: optionalString(rawArgs, 'provider'),
+              itemId: optionalString(rawArgs, 'item_id'),
+              attemptId: optionalString(rawArgs, 'attempt_id'),
+              filePath: optionalString(rawArgs, 'file_path'),
+              mimeType: optionalString(rawArgs, 'mime_type'),
+              dataBase64: optionalRawString(rawArgs, 'data_base64'),
+            });
+      const { document, ...receipt } = result;
+      return {
+        success: true,
+        action,
+        ...meta,
+        canvasId: document.id,
+        revision: document.revision,
+        ...receipt,
+        ...(action === 'reserve_image'
+          ? {
+              nextAction: toolAction(
+                {
+                  action: 'push_image',
+                  canvas_id: document.id,
+                  item_id: receipt.item.id,
+                  attempt_id: receipt.item.generation?.attemptId,
+                  expected_revision: document.revision,
+                },
+                'Provide file_path or data_base64 and mime_type after the external task completes.'
+              ),
+              cancelAction: toolAction({
+                action: 'cancel_image',
+                canvas_id: document.id,
+                item_id: receipt.item.id,
+                attempt_id: receipt.item.generation?.attemptId,
+              }),
+            }
+          : {}),
+      };
+    }
+    if (action === 'fail_image' || action === 'cancel_image') {
+      const itemId = requireString(rawArgs, 'item_id');
+      const guards = { expectedRevision, attemptId: optionalString(rawArgs, 'attempt_id') };
+      const { document, ...receipt } =
+        action === 'fail_image'
+          ? await store.failImage(canvasId, itemId, requireString(rawArgs, 'error'), guards)
+          : await store.cancelImage(canvasId, itemId, guards);
+      return {
+        success: true,
+        action,
+        ...meta,
+        canvasId: document.id,
+        revision: document.revision,
+        ...receipt,
+      };
+    }
+    if (action === 'reserve_video' || action === 'push_video') {
+      if (action === 'reserve_video') {
+        const result = await store.reserveVideo(canvasId, {
+          expectedRevision,
+          name: optionalString(rawArgs, 'name'),
+          x: optionalNumber(rawArgs, 'x'),
+          y: optionalNumber(rawArgs, 'y'),
+          width: optionalNumber(rawArgs, 'width'),
+          height: optionalNumber(rawArgs, 'height'),
+          prompt: optionalString(rawArgs, 'prompt'),
+          provider: (optionalString(rawArgs, 'provider') as SvgVideoProviderKind | undefined) ?? 'mcp',
+          mode: optionalString(rawArgs, 'mode') as SvgVideoMode | undefined,
+          model: optionalString(rawArgs, 'model'),
+          durationSec: optionalNumber(rawArgs, 'duration_sec'),
+          ratio: optionalString(rawArgs, 'aspect_ratio'),
+          resolution: optionalString(rawArgs, 'resolution'),
+          referenceItemIds: rawArgs.reference_item_ids as string[] | undefined,
+          externalSource: optionalString(rawArgs, 'external_source') ?? 'mcp',
+        });
+        const { document, ...receipt } = result;
+        return {
+          success: true,
+          action,
+          ...meta,
+          canvasId: document.id,
+          revision: document.revision,
+          ...receipt,
+          nextAction: toolAction(
+            {
+              action: 'push_video',
+              canvas_id: document.id,
+              item_id: receipt.item.id,
+              attempt_id: receipt.item.generation?.attemptId,
+              expected_revision: document.revision,
+            },
+            'Provide file_path, source_url (HTTPS), or data_base64 after the external video task completes.'
+          ),
+        };
+      }
+      const sourceUrl = optionalString(rawArgs, 'source_url');
+      const downloaded = sourceUrl ? await downloadRemoteVideo(sourceUrl) : undefined;
+      const result = await store.pushVideo(canvasId, {
+        expectedRevision,
+        itemId: optionalString(rawArgs, 'item_id'),
+        attemptId: optionalString(rawArgs, 'attempt_id'),
+        bytes: downloaded?.bytes,
+        filePath: optionalString(rawArgs, 'file_path'),
+        dataBase64: optionalRawString(rawArgs, 'data_base64'),
+        mimeType: downloaded?.mimeType ?? optionalString(rawArgs, 'mime_type'),
+        name: optionalString(rawArgs, 'name'),
+        x: optionalNumber(rawArgs, 'x'),
+        y: optionalNumber(rawArgs, 'y'),
+        width: optionalNumber(rawArgs, 'width'),
+        height: optionalNumber(rawArgs, 'height'),
+        durationSec: optionalNumber(rawArgs, 'duration_sec'),
+        prompt: optionalString(rawArgs, 'prompt'),
+        provider: (optionalString(rawArgs, 'provider') as SvgVideoProviderKind | undefined) ?? 'mcp',
+        externalSource: optionalString(rawArgs, 'external_source') ?? 'mcp',
+        referenceItemIds: rawArgs.reference_item_ids as string[] | undefined,
+      });
+      const { document, ...receipt } = result;
+      return {
+        success: true,
+        action,
+        ...meta,
+        canvasId: document.id,
+        revision: document.revision,
+        ...receipt,
+      };
+    }
+    if (action === 'fail_video' || action === 'cancel_video') {
+      const itemId = requireString(rawArgs, 'item_id');
+      const guards = { expectedRevision, attemptId: optionalString(rawArgs, 'attempt_id') };
+      const { document, ...receipt } =
+        action === 'fail_video'
+          ? await store.failVideo(canvasId, itemId, requireString(rawArgs, 'error'), guards)
+          : await store.cancelVideo(canvasId, itemId, guards);
+      return {
+        success: true,
+        action,
+        ...meta,
+        canvasId: document.id,
+        revision: document.revision,
+        ...receipt,
+      };
+    }
     if (action === 'bake') {
       const nodeId = requireString(rawArgs, 'node_id');
       const result = await store.bakeArtboard(canvasId, nodeId, {
@@ -1161,6 +1757,13 @@ export async function handleMakerSvgCanvasTool(
       const source = optionalString(rawArgs, 'source');
       const taskId = optionalString(rawArgs, 'task_id');
       const hasSvg = inlineContent !== undefined || filePath !== undefined;
+      const specReview =
+        nodeId !== undefined &&
+        reviewId !== undefined &&
+        rawArgs.spec !== undefined &&
+        !hasSvg &&
+        generation === undefined &&
+        repair === undefined;
       const assetPath = !nodeId && filePath ? store.projectSvgAssetPath(filePath) : undefined;
       const receipt = (fields: Record<string, unknown>, requires?: string) =>
         toolAction({ action: 'push', canvas_id: canvasId.toLowerCase(), ...fields }, requires);
@@ -1170,12 +1773,14 @@ export async function handleMakerSvgCanvasTool(
         (summary !== undefined &&
           repair !== 'begin' &&
           repair !== 'complete' &&
-          generation !== 'complete') ||
+          generation !== 'complete' &&
+          !specReview) ||
         (reviewId !== undefined &&
           repair !== 'begin' &&
           repair !== 'complete' &&
           generation !== 'reserve' &&
-          generation !== 'complete') ||
+          generation !== 'complete' &&
+          !specReview) ||
         (rawArgs.asset_kind !== undefined && (!assetKind || generation !== 'reserve'))
       )
         throw new SvgStoreError('返修必须指定有效阶段和原画板 node_id。', 400, 'INVALID_ARGS');
@@ -1291,7 +1896,7 @@ export async function handleMakerSvgCanvasTool(
           }),
           expectedRevision,
           generation: generation === 'reserve' ? undefined : generation,
-          ...(generation === 'complete' ? { reviewId, summary } : {}),
+          ...(generation === 'complete' || specReview ? { reviewId, summary } : {}),
           ...(repair
             ? {
                 repair: {
@@ -1311,6 +1916,7 @@ export async function handleMakerSvgCanvasTool(
           canvasId: result.document.id,
           revision: result.document.revision,
           node: result.node,
+          mergedFromRevision: result.mergedFromRevision,
           workflowHint: workflowHint(result.node, result.document.id),
           ...(repair === 'complete' || generation === 'complete'
             ? svgCompletionGuidance(result.node, (timeMs) =>
@@ -1351,30 +1957,7 @@ export async function handleMakerSvgCanvasTool(
         };
       }
 
-      let linkFrom:
-        | { fromId: string; fromSide?: SvgEdgeSide; toSide?: SvgEdgeSide; label?: string }
-        | undefined;
-      if (rawArgs.link_from !== undefined) {
-        if (
-          !rawArgs.link_from ||
-          typeof rawArgs.link_from !== 'object' ||
-          Array.isArray(rawArgs.link_from)
-        ) {
-          throw new SvgStoreError('link_from 必须是对象。', 400, 'INVALID_ARGS');
-        }
-        const lf = rawArgs.link_from as Record<string, unknown>;
-        for (const k of Object.keys(lf)) {
-          if (!['from_id', 'from_side', 'to_side', 'label'].includes(k)) {
-            throw new SvgStoreError(`link_from 包含不支持字段：${k}`, 400, 'INVALID_ARGS');
-          }
-        }
-        linkFrom = {
-          fromId: requireString(lf, 'from_id'),
-          fromSide: optionalEdgeSide(lf, 'from_side'),
-          toSide: optionalEdgeSide(lf, 'to_side'),
-          label: optionalString(lf, 'label'),
-        };
-      }
+      const linkFrom = readLinkFrom(rawArgs.link_from);
 
       const options = {
         title,
@@ -1383,6 +1966,7 @@ export async function handleMakerSvgCanvasTool(
         width: optionalNumber(rawArgs, 'width'),
         height: optionalNumber(rawArgs, 'height'),
         groupId: optionalString(rawArgs, 'group_id'),
+        agentId: optionalString(rawArgs, 'agent_id'),
         ...(rawArgs.spec !== undefined ? { spec: rawArgs.spec } : {}),
         ...(linkFrom ? { linkFrom } : {}),
         expectedRevision,
@@ -1409,6 +1993,9 @@ export async function handleMakerSvgCanvasTool(
         canvasId: result.document.id,
         revision: result.document.revision,
         node: result.node,
+        ...('mergedFromRevision' in result
+          ? { mergedFromRevision: result.mergedFromRevision }
+          : {}),
         workflowHint: workflowHint(result.node, result.document.id),
         ...(result.edge ? { edge: result.edge } : {}),
         ...(generation === 'reserve'
@@ -1499,6 +2086,18 @@ export async function handleMakerSvgCanvasTool(
         nodeId: nodeId.toLowerCase(),
         revision: doc.revision,
       };
+    }
+
+    if (action === 'snapshot_diff') {
+      const result = await store.snapshotDiff(canvasId, requireString(rawArgs, 'node_id'), {
+        compareNodeId: optionalString(rawArgs, 'compare_node_id'),
+        timesMs: rawArgs.times_ms,
+        crop: rawArgs.crop,
+        width: optionalNumber(rawArgs, 'width'),
+        outputPath: optionalString(rawArgs, 'output_path'),
+        pushAsImageCard: optionalBoolean(rawArgs, 'push_as_image_card'),
+      });
+      return { success: true, action, ...meta, ...result };
     }
 
     if (action === 'render') {

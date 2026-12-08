@@ -25,6 +25,7 @@ import {
   runtimes,
   selectedIds,
   setSingleSelection,
+  stageCoverId,
   state,
   syncPrimarySelectedId,
   timelinePlayers,
@@ -49,8 +50,16 @@ export interface MergeServerCanvasOptions {
   addedNodeIds?: readonly string[];
   addedEdgeIds?: readonly string[];
   draftAssemblyNodeIds?: ReadonlySet<string>;
-  conflictsOut?: CanvasMergeConflict[];
+  conflictsOut?: MergeConflict[];
 }
+
+type FieldMergeConflict = Omit<CanvasMergeConflict, 'kind'> & {
+  kind: 'concurrent-field-edit';
+  field: string;
+};
+type MergeConflict = CanvasMergeConflict | FieldMergeConflict;
+const mergeConflicts: Map<string, MergeConflict[]> = dirtyCanvasConflicts;
+const PLUGIN_BINDING_FIELDS = ['sceneType', 'pluginId', 'pluginEntry', 'pluginState'] as const;
 
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -78,28 +87,81 @@ function deepEqual(a: unknown, b: unknown): boolean {
 function mergePlainObjectFields<T extends object>(
   baseObj: T | undefined,
   localObj: T,
-  remoteObj: T
+  remoteObj: T,
+  mergeField?: (key: string, base: unknown, local: unknown, remote: unknown) => unknown
 ): T {
-  if (!baseObj) return localObj;
+  if (!baseObj && !mergeField) return localObj;
   if (deepEqual(localObj, baseObj)) return structuredClone(remoteObj);
   if (deepEqual(remoteObj, baseObj)) return structuredClone(localObj);
-  const baseRec = baseObj as Record<string, unknown>;
+  const baseRec = (baseObj ?? {}) as Record<string, unknown>;
   const localRec = localObj as Record<string, unknown>;
   const remoteRec = remoteObj as Record<string, unknown>;
-  const merged: Record<string, unknown> = {};
+  const entries: Array<[string, unknown]> = [];
   const keys = new Set([
     ...Object.keys(baseRec),
     ...Object.keys(localRec),
     ...Object.keys(remoteRec),
   ]);
   for (const key of keys) {
-    const bVal = baseRec[key];
-    const lVal = localRec[key];
-    const rVal = remoteRec[key];
-    const val = deepEqual(lVal, bVal) ? rVal : lVal;
-    if (val !== undefined) merged[key] = structuredClone(val);
+    const bVal = Object.getOwnPropertyDescriptor(baseRec, key)?.value;
+    const lVal = Object.getOwnPropertyDescriptor(localRec, key)?.value;
+    const rVal = Object.getOwnPropertyDescriptor(remoteRec, key)?.value;
+    const val = mergeField
+      ? mergeField(key, bVal, lVal, rVal)
+      : deepEqual(lVal, bVal)
+        ? rVal
+        : lVal;
+    if (val !== undefined) entries.push([key, structuredClone(val)]);
   }
-  return merged as T;
+  return Object.fromEntries(entries) as T;
+}
+
+function mergeDraftField<T>(
+  base: T,
+  local: T,
+  remote: T,
+  field: string,
+  report: (field: string) => void,
+  recursive: boolean
+): T {
+  if (deepEqual(base, local)) return remote;
+  if (deepEqual(base, remote) || deepEqual(local, remote)) return local;
+  const record = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (recursive && record(local) && record(remote) && (record(base) || base === undefined)) {
+    return mergePlainObjectFields(record(base) ? base : undefined, local, remote, (key, b, l, r) =>
+      mergeDraftField(b, l, r, field + '.' + key, report, true)
+    ) as T;
+  }
+  report(field);
+  return local;
+}
+
+function mergeDraftAssembly(
+  base: SvgArtboardNode | undefined,
+  local: SvgArtboardNode,
+  remote: SvgArtboardNode,
+  conflicts: MergeConflict[]
+) {
+  if (!base) return structuredClone(local.assembly);
+  return structuredClone(
+    mergeDraftField(
+      base.assembly,
+      local.assembly,
+      remote.assembly,
+      'assembly',
+      (field) => {
+        conflicts.push({
+          entityType: 'node',
+          id: local.id,
+          kind: 'concurrent-field-edit',
+          localIntent: 'edit',
+          field,
+        });
+      },
+      true
+    )
+  );
 }
 
 const NODE_LAYOUT_KEYS = ['title', 'x', 'y', 'width', 'height', 'locked', 'groupId'] as const;
@@ -115,7 +177,8 @@ function mergeArtboardNodeThreeWay(
   baseNode: SvgArtboardNode | undefined,
   localNode: SvgArtboardNode,
   remoteNode: SvgArtboardNode,
-  keepLocalAssembly: boolean
+  keepLocalAssembly: boolean,
+  conflicts: MergeConflict[]
 ): SvgArtboardNode {
   const merged: SvgArtboardNode = {
     ...remoteNode,
@@ -138,7 +201,7 @@ function mergeArtboardNodeThreeWay(
         ? Boolean(remoteNode.locked)
         : Boolean(localNode.locked),
     ...(keepLocalAssembly
-      ? { assembly: structuredClone(localNode.assembly) }
+      ? { assembly: mergeDraftAssembly(baseNode, localNode, remoteNode, conflicts) }
       : remoteNode.assembly !== undefined
         ? { assembly: structuredClone(remoteNode.assembly) }
         : { assembly: undefined }),
@@ -162,7 +225,7 @@ function mergeCollectionById<T extends { id: string }>(
     isLocallyUnchanged: (baseItem: T, localItem: T) => boolean;
     isRemotelyUnchanged: (baseItem: T, remoteItem: T) => boolean;
     explicitRemoteAddedIds?: readonly string[];
-    conflictsOut?: CanvasMergeConflict[];
+    conflictsOut?: MergeConflict[];
   }
 ): T[] {
   const baseById = new Map((baseList ?? []).map((item) => [item.id, item]));
@@ -226,16 +289,22 @@ function mergeCollectionById<T extends { id: string }>(
   return out;
 }
 
-function recordMergeConflicts(canvasId: string, incoming: readonly CanvasMergeConflict[]) {
+function recordMergeConflicts(canvasId: string, incoming: readonly MergeConflict[]) {
   if (incoming.length === 0) return;
-  const existing = dirtyCanvasConflicts.get(canvasId) ?? [];
+  const existing = mergeConflicts.get(canvasId) ?? [];
   const merged = [...existing];
   for (const item of incoming) {
-    const idx = merged.findIndex((c) => c.entityType === item.entityType && c.id === item.id);
+    const idx = merged.findIndex(
+      (c) =>
+        c.entityType === item.entityType &&
+        c.id === item.id &&
+        c.kind === item.kind &&
+        (c.kind !== 'concurrent-field-edit' || (item.kind === c.kind && c.field === item.field))
+    );
     if (idx >= 0) merged[idx] = item;
     else merged.push(item);
   }
-  dirtyCanvasConflicts.set(canvasId, merged);
+  mergeConflicts.set(canvasId, merged);
 }
 
 export function syncAssemblyBaselinesFromDoc(doc: SvgCanvasDocument | null | undefined) {
@@ -269,22 +338,35 @@ export function mergeServerCanvasDoc(
   options: MergeServerCanvasOptions = {}
 ): SvgCanvasDocument {
   const draftAsm = options.draftAssemblyNodeIds;
+  const baseDoc = options.baseDoc;
+  const conflictsOut = options.conflictsOut ?? [];
+  const reportImplicitConflicts = () => {
+    if (!options.conflictsOut && state.doc === localDoc)
+      recordMergeConflicts(localDoc.id, conflictsOut);
+  };
   if (!preserveLocalLayout && (!draftAsm || draftAsm.size === 0)) {
     return serverDoc;
   }
   if (!preserveLocalLayout && draftAsm && draftAsm.size > 0) {
     const localAsmById = new Map(
-      localDoc.nodes.filter((n) => draftAsm.has(n.id) && n.assembly).map((n) => [n.id, n.assembly!])
+      localDoc.nodes.filter((node) => draftAsm.has(node.id)).map((node) => [node.id, node])
     );
+    const baseById = new Map(baseDoc?.nodes.map((node) => [node.id, node]));
+    const nodes = serverDoc.nodes.map((remote) => {
+      const local = localAsmById.get(remote.id);
+      return local
+        ? {
+            ...remote,
+            assembly: mergeDraftAssembly(baseById.get(remote.id), local, remote, conflictsOut),
+          }
+        : remote;
+    });
+    reportImplicitConflicts();
     return {
       ...serverDoc,
-      nodes: serverDoc.nodes.map((srv) =>
-        localAsmById.has(srv.id) ? { ...srv, assembly: localAsmById.get(srv.id)! } : srv
-      ),
+      nodes,
     };
   }
-  const baseDoc = options.baseDoc;
-  const conflictsOut = options.conflictsOut;
   const mergedNodes = mergeCollectionById<SvgArtboardNode>(
     baseDoc?.nodes,
     localDoc.nodes,
@@ -296,7 +378,8 @@ export function mergeServerCanvasDoc(
           baseNode,
           localNode,
           remoteNode,
-          Boolean(draftAsm?.has(localNode.id) && localNode.assembly)
+          Boolean(draftAsm?.has(localNode.id)),
+          conflictsOut
         ),
       isLocallyUnchanged: (baseNode, localNode) =>
         nodeLayoutFieldsEqual(baseNode, localNode) &&
@@ -313,8 +396,56 @@ export function mergeServerCanvasDoc(
     serverDoc.items ?? [],
     {
       entityType: 'item',
-      mergePair: (baseItem, localItem, remoteItem) =>
-        mergePlainObjectFields(baseItem, localItem, remoteItem),
+      mergePair: (baseItem, localItem, remoteItem) => {
+        if (
+          baseItem?.type !== 'sandbox' ||
+          localItem.type !== 'sandbox' ||
+          remoteItem.type !== 'sandbox'
+        ) {
+          return mergePlainObjectFields(baseItem, localItem, remoteItem);
+        }
+        const base = baseItem.spec;
+        const local = localItem.spec;
+        const remote = remoteItem.spec;
+        const identity = (spec: typeof base) =>
+          spec.sceneType === 'plugin-iframe' ? spec.pluginId : undefined;
+        const changedBinding = (spec: typeof base) =>
+          spec.sceneType !== base.sceneType || identity(spec) !== identity(base);
+        const report = (field: string) => {
+          conflictsOut.push({
+            entityType: 'item',
+            id: localItem.id,
+            kind: 'concurrent-field-edit',
+            localIntent: 'edit',
+            field,
+          });
+        };
+        let binding: typeof base | undefined;
+        if (local.sceneType !== remote.sceneType || identity(local) !== identity(remote)) {
+          binding = changedBinding(local) ? local : remote;
+          const other = binding === local ? remote : local;
+          if (PLUGIN_BINDING_FIELDS.some((key) => !deepEqual(base[key], other[key]))) {
+            report('spec.pluginBinding');
+            binding = remote;
+          }
+        }
+        return {
+          ...mergePlainObjectFields(baseItem, localItem, remoteItem),
+          spec: mergePlainObjectFields(base, local, remote, (key, before, ours, theirs) => {
+            const field = PLUGIN_BINDING_FIELDS.find((name) => name === key);
+            if (binding && field) return binding[field];
+            const baseline = field && changedBinding(local) ? undefined : before;
+            return mergeDraftField(
+              baseline,
+              ours,
+              theirs,
+              'spec.' + key,
+              report,
+              key === 'pluginState'
+            );
+          }),
+        };
+      },
       isLocallyUnchanged: (baseItem, localItem) => deepEqual(baseItem, localItem),
       isRemotelyUnchanged: (baseItem, remoteItem) => deepEqual(baseItem, remoteItem),
       conflictsOut,
@@ -389,11 +520,13 @@ export function mergeServerCanvasDoc(
     }
   }
 
+  reportImplicitConflicts();
   return {
     ...localDoc,
     title: mergedTitle,
     revision: serverDoc.revision,
     updatedAt: serverDoc.updatedAt,
+    pluginVersions: serverDoc.pluginVersions,
     nodes: mergedNodes,
     guides: mergedGuides,
     ...(mergedItems.length > 0 || localDoc.items !== undefined || serverDoc.items !== undefined
@@ -416,6 +549,7 @@ export function mergeServerCanvasResponse(
   options: MergeServerCanvasOptions = {}
 ): boolean {
   if (!state.doc || state.doc.id !== serverDoc.id) return false;
+  if (serverDoc.revision < state.doc.revision) return false;
   const preserveLocalLayout = state.layoutDirty || Boolean(state.interaction);
   const draftAssemblyNodeIds = options.draftAssemblyNodeIds ?? assemblyDraftNodes;
   // Always sync confirmed server baselines BEFORE merging local drafts back on top!
@@ -446,7 +580,8 @@ export function syncSummaryFromDoc(current: SvgCanvasDocument) {
 export function runSerializedMutation<T>(
   canvasId: string,
   statusLabel: string,
-  operation: () => Promise<T>
+  operation: () => Promise<T>,
+  assembly?: { mayCommit?: () => boolean }
 ): Promise<T | undefined> {
   state.savingCount += 1;
   setStatus(statusLabel, 'saving');
@@ -454,17 +589,13 @@ export function runSerializedMutation<T>(
   const next = state.saveQueue
     .then(async () => {
       if (state.doc?.id !== canvasId) return;
+      // Assembly drafts are also saved by their own debounce outside the layout PUT.
+      if (assembly && !(assembly.mayCommit?.() ?? !showPendingMergeConflicts(canvasId))) return;
       outcome = await operation();
     })
     .finally(() => {
       state.savingCount = Math.max(0, state.savingCount - 1);
-      if (
-        state.savingCount === 0 &&
-        !state.layoutDirty &&
-        !state.hasDirtyLocalEdits &&
-        assemblyDraftNodes.size === 0 &&
-        state.pendingRemoteRevision
-      ) {
+      if (state.savingCount === 0 && state.pendingRemoteRevision) {
         void refreshCanvasRevision();
       }
     });
@@ -473,16 +604,41 @@ export function runSerializedMutation<T>(
 }
 
 export function queueSave(): Promise<boolean> {
+  return queueSaveWithConflicts();
+}
+
+function showPendingMergeConflicts(canvasId: string, approved: readonly MergeConflict[] = []) {
+  const conflicts = mergeConflicts?.get(canvasId) ?? [];
+  if (conflicts.every((conflict) => approved.includes(conflict))) return false;
+  const fields = conflicts
+    .slice(0, 3)
+    .map((conflict) => (conflict.kind === 'concurrent-field-edit' ? conflict.field : conflict.id));
+  setStatus('保存暂停 · ' + conflicts.length + ' 项冲突（' + fields.join('、') + '）', 'error', {
+    label: '确认保存合并稿',
+    run: () => {
+      if (state.doc?.id === canvasId) void queueSaveWithConflicts(conflicts);
+    },
+  });
+  return true;
+}
+
+function queueSaveWithConflicts(
+  approved: readonly MergeConflict[] = [],
+  retryPluginCopy = true
+): Promise<boolean> {
   if (!state.doc) return Promise.resolve(false);
   const canvasId = state.doc.id;
   state.layoutDirty = true;
   state.hasDirtyLocalEdits = true;
+  if (showPendingMergeConflicts(canvasId, approved)) return Promise.resolve(false);
   state.savingCount += 1;
   setStatus('保存中…', 'saving');
   let savedOk = false;
+  let retry = false;
   const step = state.saveQueue
     .then(async () => {
-      if (!state.doc || state.doc.id !== canvasId) return;
+      if (!state.doc || state.doc.id !== canvasId || showPendingMergeConflicts(canvasId, approved))
+        return;
       const snapshot = state.doc;
       const genAtSend = state.layoutEditGen;
       const nodesForPut = snapshot.nodes.map((node) => {
@@ -525,10 +681,13 @@ export function queueSave(): Promise<boolean> {
       const noNewerLocalEdits = state.layoutEditGen === genAtSend && !state.interaction;
       if (noNewerLocalEdits) {
         const merged = mergeServerCanvasDoc(state.doc, result.canvas, false, {
+          baseDoc: sentDoc,
+          conflictsOut: [],
           draftAssemblyNodeIds: assemblyDraftNodes,
         });
         state.doc.revision = merged.revision;
         state.doc.updatedAt = merged.updatedAt;
+        state.doc.pluginVersions = merged.pluginVersions;
         state.doc.title = merged.title;
         state.doc.nodes = merged.nodes;
         state.doc.items = merged.items;
@@ -546,10 +705,9 @@ export function queueSave(): Promise<boolean> {
           dirtyCanvasDrafts.set(result.canvas.id, structuredClone(state.doc));
           dirtyCanvasAssemblyDraftNodes.set(result.canvas.id, new Set(assemblyDraftNodes));
         }
-        dirtyCanvasConflicts.delete(result.canvas.id);
         dirtyCanvasBaselines.set(result.canvas.id, structuredClone(result.canvas));
       } else {
-        const inFlightConflicts: CanvasMergeConflict[] = [];
+        const inFlightConflicts: MergeConflict[] = [];
         state.doc = mergeServerCanvasDoc(state.doc, result.canvas, true, {
           baseDoc: sentDoc,
           draftAssemblyNodeIds: assemblyDraftNodes,
@@ -562,10 +720,11 @@ export function queueSave(): Promise<boolean> {
       syncSummaryFromDoc(state.doc);
       renderCanvasMenu();
       pluginHost.broadcast();
-      setStatus(
-        state.layoutDirty ? '存在待保存本地改动…' : '已保存到 ' + state.editorInfo.storageHint,
-        state.layoutDirty ? 'saving' : 'saved'
-      );
+      if (!showPendingMergeConflicts(canvasId, approved))
+        setStatus(
+          state.layoutDirty ? '存在待保存本地改动…' : '已保存到 ' + state.editorInfo.storageHint,
+          state.layoutDirty ? 'saving' : 'saved'
+        );
     })
     .catch(async (error: Error & { status?: number; code?: string }) => {
       savedOk = false;
@@ -580,9 +739,28 @@ export function queueSave(): Promise<boolean> {
           if (state.doc?.id === canvasId && latest.revision > state.doc.revision) {
             captureRemoteArtboardFeedback(state.doc, latest);
             syncAssemblyBaselinesFromDoc(latest);
-            const conflictList: CanvasMergeConflict[] = [];
+            const conflictList: MergeConflict[] = [];
+            const base = dirtyCanvasBaselines.get(canvasId);
+            const priorVersions = base?.pluginVersions ?? {};
+            const nextVersions = latest.pluginVersions ?? {};
+            retry = Boolean(
+              retryPluginCopy &&
+                base &&
+                Object.keys(nextVersions).length > Object.keys(priorVersions).length &&
+                Object.entries(priorVersions).every(([id, hash]) => nextVersions[id] === hash) &&
+                deepEqual(
+                  {
+                    ...latest,
+                    revision: base.revision,
+                    updatedAt: base.updatedAt,
+                    camera: base.camera,
+                    pluginVersions: base.pluginVersions,
+                  },
+                  base
+                )
+            );
             state.doc = mergeServerCanvasDoc(state.doc, latest, true, {
-              baseDoc: dirtyCanvasBaselines.get(canvasId),
+              baseDoc: base,
               addedNodeIds: latest.nodes.map((node) => node.id),
               addedEdgeIds: (latest.edges ?? []).map((edge) => edge.id),
               draftAssemblyNodeIds: assemblyDraftNodes,
@@ -595,24 +773,16 @@ export function queueSave(): Promise<boolean> {
               dirtyCanvasAssemblyDraftNodes.set(canvasId, new Set(assemblyDraftNodes));
             }
             renderAll();
-            setStatus(
-              conflictList.length > 0
-                ? `远端版本已更新 · 发现 ${conflictList.length} 项删除/编辑冲突，请核对后保存`
-                : '远端版本已更新 · 已合并本地草稿，可继续保存',
-              'error',
-              {
-                label: '保存合并稿',
-                run: () => {
-                  if (state.doc?.id === canvasId) void queueSave();
-                },
-              }
-            );
-            showToast(
-              conflictList.length > 0
-                ? `画布有远端更新并产生 ${conflictList.length} 项删除/编辑冲突，已记录冲突意图，请核对后保存。`
-                : '画布有远端更新，已基于最新版本保留你的本地修改，请再次保存。',
-              'error'
-            );
+            pluginHost.broadcast();
+            if (showPendingMergeConflicts(canvasId)) return;
+            if (retry) return;
+            setStatus('远端版本已更新 · 已合并本地草稿，可继续保存', 'error', {
+              label: '保存合并稿',
+              run: () => {
+                if (state.doc?.id === canvasId) void queueSave();
+              },
+            });
+            showToast('画布有远端更新，已基于最新版本保留你的本地修改，请再次保存。', 'error');
             return;
           }
         } catch {
@@ -635,27 +805,32 @@ export function queueSave(): Promise<boolean> {
     })
     .finally(() => {
       state.savingCount = Math.max(0, state.savingCount - 1);
-      if (
-        state.savingCount === 0 &&
-        !state.layoutDirty &&
-        !state.hasDirtyLocalEdits &&
-        assemblyDraftNodes.size === 0 &&
-        state.pendingRemoteRevision
-      ) {
+      if (state.savingCount === 0 && state.pendingRemoteRevision) {
         void refreshCanvasRevision();
       }
     });
   state.saveQueue = step.then(() => undefined);
   return step.then(async () => {
-    if (
-      savedOk &&
-      state.doc?.id === canvasId &&
-      assemblyDraftNodes.size > 0 &&
-      state.commitPendingAssemblyDrafts
-    ) {
-      return state.commitPendingAssemblyDrafts();
+    if (retry && state.doc?.id === canvasId) return queueSaveWithConflicts(approved, false);
+    if (!savedOk || state.doc?.id !== canvasId) return savedOk;
+    if (assemblyDraftNodes.size > 0) {
+      const commitDrafts: ((mayCommit?: () => boolean) => Promise<boolean>) | null =
+        state.commitPendingAssemblyDrafts;
+      const mayCommit = approved.length
+        ? () => !showPendingMergeConflicts(canvasId, approved)
+        : undefined;
+      if (!commitDrafts || !(await commitDrafts(mayCommit))) {
+        showPendingMergeConflicts(canvasId);
+        return false;
+      }
     }
-    return savedOk;
+    if (approved.length) {
+      const remaining =
+        mergeConflicts.get(canvasId)?.filter((entry) => !approved.includes(entry)) ?? [];
+      if (remaining.length) mergeConflicts.set(canvasId, remaining);
+      else mergeConflicts.delete(canvasId);
+    }
+    return true;
   });
 }
 
@@ -715,6 +890,7 @@ export async function ensureCanvas(): Promise<SvgCanvasDocument> {
 }
 
 export async function loadCanvas(canvasId: string, fit = false) {
+  window.dispatchEvent(new CustomEvent('maker-canvas-switch'));
   let targetTitle = state.summaries?.find((summary) => summary.id === canvasId)?.title;
   const finish = beginCanvasPerformance('打开画布', targetTitle);
   const navGen = ++state.canvasNavGen;
@@ -803,7 +979,7 @@ export function activateCanvas(next: SvgCanvasDocument, fit: boolean) {
   const stashedAssemblyDraftIds = dirtyCanvasAssemblyDraftNodes.get(next.id);
   const restoredFromDraft = Boolean(stashedDraft);
   let rebasedFromConflict = false;
-  const rebaseConflicts: CanvasMergeConflict[] = [];
+  const rebaseConflicts: MergeConflict[] = [];
   if (stashedDraft) {
     if (stashedAssemblyDraftIds) {
       for (const asmId of stashedAssemblyDraftIds) assemblyDraftNodes.add(asmId);
@@ -849,19 +1025,20 @@ export function activateCanvas(next: SvgCanvasDocument, fit: boolean) {
   renderAll();
   syncSelectionDom();
   if (fit && camera.left === 0 && camera.top === 0 && camera.scale === 1) fitAllNodes(false);
-  const pendingConflicts = dirtyCanvasConflicts.get(next.id) ?? [];
-  setStatus(
-    rebasedFromConflict
-      ? pendingConflicts.length > 0
-        ? `已合并本地草稿 · 存在 ${pendingConflicts.length} 项删除/编辑冲突，请核对后保存`
-        : '已基于远端最新版本合并本地草稿，可继续保存'
-      : restoredFromDraft
+  const pendingConflicts = mergeConflicts?.get(next.id) ?? [];
+  if (!showPendingMergeConflicts(next.id))
+    setStatus(
+      rebasedFromConflict
         ? pendingConflicts.length > 0
-          ? `已恢复草稿 · 存在 ${pendingConflicts.length} 项删除/编辑冲突`
-          : '已恢复未保存的本地草稿'
-        : '已保存到 ' + state.editorInfo.storageHint,
-    restoredFromDraft ? 'error' : 'saved'
-  );
+          ? `已合并本地草稿 · 存在 ${pendingConflicts.length} 项删除/编辑冲突，请核对后保存`
+          : '已基于远端最新版本合并本地草稿，可继续保存'
+        : restoredFromDraft
+          ? pendingConflicts.length > 0
+            ? `已恢复草稿 · 存在 ${pendingConflicts.length} 项删除/编辑冲突`
+            : '已恢复未保存的本地草稿'
+          : '已保存到 ' + state.editorInfo.storageHint,
+      restoredFromDraft ? 'error' : 'saved'
+    );
   if (rebasedFromConflict) {
     showToast(
       pendingConflicts.length > 0
@@ -1063,15 +1240,17 @@ function syncAction(canvasId: string) {
 }
 
 function canApplyExternalRevision() {
+  const active = globalThis.document?.activeElement;
+  const current = state.doc;
+  const hasBaseline = current && dirtyCanvasBaselines.get(current.id)?.revision === current.revision;
   return (
     !state.savingCount &&
-    !state.layoutDirty &&
-    !state.hasDirtyLocalEdits &&
-    assemblyDraftNodes.size === 0 &&
     !state.interaction &&
-    !state.wheelFrozen &&
-    !globalThis.document?.activeElement?.matches(
-      '.item-note-editor, .item-text-editor, .item-frame-input, .artboard-title-input, .part-name-input'
+    // An assembly draft needs its server baseline to preserve concurrent edits.
+    (assemblyDraftNodes.size === 0 || hasBaseline) &&
+    (!state.hasDirtyLocalEdits || state.layoutDirty || state.wheelFrozen || hasBaseline) &&
+    !active?.closest(
+      'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type=button],[type=checkbox],[type=color],[type=file],[type=radio],[type=range],[type=reset],[type=submit])'
     )
   );
 }
@@ -1112,23 +1291,40 @@ export async function refreshCanvasRevision() {
         next.revision <= current.revision
       )
         return;
-      const previousIds = new Set(current.nodes.map((node) => node.id));
-      captureRemoteArtboardFeedback(current, next);
-      state.doc = next;
+      const preserveDraft =
+        state.layoutDirty ||
+        state.hasDirtyLocalEdits ||
+        state.wheelFrozen ||
+        assemblyDraftNodes.size > 0;
+      const conflicts: MergeConflict[] = [];
+      const merged = mergeServerCanvasDoc(current, next, preserveDraft, {
+        baseDoc: dirtyCanvasBaselines.get(id),
+        draftAssemblyNodeIds: assemblyDraftNodes,
+        conflictsOut: conflicts,
+      });
+      state.doc = merged;
       dirtyCanvasBaselines.set(next.id, structuredClone(next));
       syncAssemblyBaselinesFromDoc(next);
-      // External revision changes invalidate stale full-document undo snapshots.
-      undoStack.length = 0;
-      redoStack.length = 0;
-      syncUndoButtons();
-      syncSummaryFromDoc(next);
-      const allIds = new Set([...next.nodes, ...(next.items ?? [])].map((item) => item.id));
-      for (const id of selectedIds) if (!allIds.has(id)) selectedIds.delete(id);
-      const newNode = next.nodes.filter((node) => !previousIds.has(node.id)).pop();
-      if (newNode && !selectedIds.size) setSingleSelection(newNode.id);
-      else syncPrimarySelectedId();
-      renderAll();
-      syncSelectionDom();
+      if (conflicts.length) {
+        recordMergeConflicts(id, conflicts);
+        showPendingMergeConflicts(id);
+      }
+      syncSummaryFromDoc(merged);
+      if (!stageCoverId) {
+        captureRemoteArtboardFeedback(current, merged);
+        // External revision changes invalidate stale full-document undo snapshots.
+        undoStack.length = 0;
+        redoStack.length = 0;
+        syncUndoButtons();
+        const allIds = new Set([...merged.nodes, ...(merged.items ?? [])].map((item) => item.id));
+        for (const selected of selectedIds) if (!allIds.has(selected)) selectedIds.delete(selected);
+        const previousIds = new Set(current.nodes.map((node) => node.id));
+        const newNode = merged.nodes.filter((node) => !previousIds.has(node.id)).pop();
+        if (newNode && !selectedIds.size) setSingleSelection(newNode.id);
+        else syncPrimarySelectedId();
+        renderAll();
+        syncSelectionDom();
+      }
       pluginHost.broadcast();
       setStatus('已实时同步', 'saved', undefined, 'sync');
     }
@@ -1162,6 +1358,13 @@ export async function pollExternalUpdatesIfNeeded() {
   await pollExternalUpdates();
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('maker-stage-plugin-version-mismatch', (event) => {
+    const { canvasId } = (event as CustomEvent<{ canvasId: string }>).detail;
+    if (state.doc?.id === canvasId) void pollExternalUpdates(true);
+  });
+}
+
 export async function pollExternalUpdates(manual = false) {
   if (state.polling || document.hidden) return;
   const navGen = state.canvasNavGen;
@@ -1188,6 +1391,8 @@ export async function pollExternalUpdates(manual = false) {
     const latest = state.summaries.find((item) => item.id === state.doc?.id);
     if (latest) {
       state.pendingRemoteRevision = Math.max(state.pendingRemoteRevision, latest.revision);
+      // A successful revision poll gives a previously failed document fetch another chance.
+      failedSyncRevision = 0;
       await refreshCanvasRevision();
       if (manual && canvasId && state.doc?.id === canvasId && state.pendingRemoteRevision === 0) {
         setStatus('已同步到最新版本', 'saved', undefined, 'sync');
