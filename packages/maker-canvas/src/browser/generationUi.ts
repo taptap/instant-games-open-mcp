@@ -1604,7 +1604,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
           : !node.assetPath || regeneratesInPlace(node)
             ? node.id
             : undefined;
-    const sourceNodes = (
+    let sourceNodes = (
       explicitInputs
         ? referenceSources(node)
         : refreshUpstream
@@ -1637,17 +1637,25 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       [node.id, targetId, ...sourceNodes.map((source) => source.id)]
         .map((id) => {
           const item = doc.nodes.find((candidate) => candidate.id === id);
-          return item ? canvasComposerKey(doc, item, [savedPrompt(item)]) : null;
+          if (!item) return null;
+          // The preview decoder can populate a thumbnail while the material is loading.
+          const imageInfo = item.imageInfo
+            ? { ...item.imageInfo, thumbhash: undefined }
+            : undefined;
+          return canvasComposerKey(doc, { ...item, imageInfo }, [savedPrompt(item)]);
         })
         .join('|');
     let expectedInputs = inputKey(documentState);
     function checkInputs() {
       const current = options.getDocument();
-      if (current === documentState) return;
       if (current?.id !== documentState.id) throw new Error('画布已切换，未提交生成。');
       if (inputKey(current) !== expectedInputs)
         throw new Error('图片卡或参考素材已变化，请核对后再发送；本次未提交。');
+      if (current === documentState) return;
       documentState = current;
+      sourceNodes = sourceNodes.map((source) =>
+        current.nodes.find((item: CanvasNode) => item.id === source.id)
+      );
       const live = current.nodes.find((item: CanvasNode) => item.id === node.id);
       if (live) node = live;
     }
@@ -1656,8 +1664,20 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     if (targetId) inFlight.add(targetId);
     options.render();
     try {
-      if (await refreshCanvasMedia(documentState, options.store, sourceNodes, true))
+      const versionsChanged = await refreshCanvasMedia(
+        documentState,
+        options.store,
+        sourceNodes,
+        true,
+        () => {
+          checkInputs();
+          return documentState;
+        }
+      );
+      if (versionsChanged) {
+        expectedInputs = inputKey(documentState);
         options.markDirty();
+      }
       checkInputs();
       let available: CanvasImageModels | undefined;
       if (!node.uiAtlasPrelayout) {
