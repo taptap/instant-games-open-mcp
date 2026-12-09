@@ -4360,7 +4360,13 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    const targetKey = function (target) { return target ? JSON.stringify([target.assetPath, target.templatePending]) : ""; };',
       // A reused template target filled by another writer meanwhile keeps their image.
       '    const otherTarget = targetId && targetId !== sourceId ? targetId : undefined; const targetBefore = otherTarget ? targetKey(find(documentState, otherTarget)) : "";',
-      '    return function () { const current = documentState; const item = find(current, sourceId); if (!item || item.assetPath !== sourcePath) throw new Error("来源图片已变化，未创建抠图结果。"); if (otherTarget && targetKey(find(current, otherTarget)) !== targetBefore) throw new Error("目标图片卡已被更新，未覆盖抠图结果。"); return item; };',
+      // Same-path overwrites sync a new content version; stage changes mark the card pending.
+      '    const sourceKey = function (item) { return JSON.stringify([item.assetPath, item.assetVersion && item.assetVersion.path === item.assetPath ? item.assetVersion.version : "", item.templatePending]); };',
+      '    let sourceBefore = sourceKey(node);',
+      '    const live = function () { const current = documentState; const item = find(current, sourceId); if (!item || item.assetPath !== sourcePath || sourceKey(item) !== sourceBefore) throw new Error("来源图片已变化，未创建抠图结果。"); if (item.mergeIcons && (item.templatePending || mergeIconNeedsGeneration(item))) throw new Error("阶段设置或参考已变更，未覆盖图集。"); if (otherTarget && targetKey(find(current, otherTarget)) !== targetBefore) throw new Error("目标图片卡已被更新，未覆盖抠图结果。"); return item; };',
+      // Called after refreshCanvasMedia, which may record the version of the bytes about to be read.
+      '    live.pin = function () { const current = documentState; const item = find(current, sourceId); if (item) sourceBefore = sourceKey(item); return live(); };',
+      '    return live;',
       '  }',
       '  async function quickCutout(node) {',
       '    if ((imageEditing && imageEditing.isBusy) || pendingAssetImports || canvasCutoutBusy.size || !documentState) return;',
@@ -4374,7 +4380,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       // Shares the import counter so every existing busy/blocked check also waits for the cutout.
       '    pendingAssetImports++; canvasCutoutBusy.add(sourceId); publishDirty(); setError(""); render();',
       '    try {',
-      '      if (await refreshCanvasMedia(documentState, store, [live()], true)) markDirty();',
+      '      if (await refreshCanvasMedia(documentState, store, [live()], true)) markDirty(); live.pin();',
       '      const blob = await host.readSource(sourcePath, AbortSignal.timeout(60000), "图片读取失败");',
       '      const detected = await backgroundRemoval.identify(blob);',
       '      if (!detected) throw new Error("未识别到纯色背景，可用「调整抠图」手动取色");',
@@ -4415,7 +4421,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    const release = function () { canvasCutoutBusy.delete(sourceId); finishAssetImport(); render(); };',
       '    let blob;',
       '    hold(); setError("");',
-      '    try { if (await refreshCanvasMedia(documentState, store, [live()], true)) markDirty(); blob =await host.readSource(sourcePath, AbortSignal.timeout(60000), "图片读取失败"); live(); }',
+      '    try { if (await refreshCanvasMedia(documentState, store, [live()], true)) markDirty(); live.pin(); blob = await host.readSource(sourcePath, AbortSignal.timeout(60000), "图片读取失败"); live(); }',
       '    catch (caught) { setError("抠图失败：" + ((caught && caught.message) || "处理出错")); return; }',
       '    finally { release(); }',
       '    try {',

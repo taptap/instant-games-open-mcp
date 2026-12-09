@@ -2142,6 +2142,68 @@ try {
     await page.close();
   });
 
+  await check('Web 抠图：读取期间来源被同路径覆盖或标记待处理时，不提交旧图结果', async () => {
+    for (const [label, change] of [
+      ['同路径新内容版本', { assetVersion: 'remote-version' }],
+      ['阶段待处理', { templatePending: true }],
+    ]) {
+      const { page, errors, settle, current, card, blank, editor } = await webPage({
+        features: { ...webFeatures, cutout: true },
+      });
+      const assetPath = await page.evaluate(() => window.__canvasAddPainted('subject', 80, 60));
+      await page.evaluate(
+        (assetPath) =>
+          window.__canvasEditor.importProjectAsset({ assetPath, kind: 'image', title: '版本源' }),
+        assetPath
+      );
+      const sourceId = (await current()).nodes.find((item) => item.assetPath === assetPath).id;
+      await editor('update-nodes', { nodes: [{ id: sourceId, x: 300, y: 240 }] });
+      await settle();
+      const before = (await current()).nodes.length;
+      await blank();
+      await card(sourceId).click({ position: { x: 100, y: 120 } });
+      await page.evaluate(() => {
+        window.__canvasReadHold = new Promise((resolve) => (window.__canvasReadRelease = resolve));
+      });
+      await page
+        .locator('#selection-menu')
+        .getByRole('button', { name: '抠图', exact: true })
+        .click();
+      await card(sourceId).locator('.card-state-loading').waitFor();
+      assert.equal(
+        await page.evaluate(
+          ({ sourceId, change }) => {
+            const editor = window.__canvasEditor;
+            const incoming = structuredClone(editor.current());
+            const remote = incoming.nodes.find((node) => node.id === sourceId);
+            if (change.assetVersion)
+              remote.assetVersion = { path: remote.assetPath, version: change.assetVersion };
+            if (change.templatePending) remote.templatePending = true;
+            return editor.applyExternalDocument(incoming, { saved: true });
+          },
+          { sourceId, change }
+        ),
+        true,
+        label
+      );
+      await page.evaluate(() => {
+        window.__canvasReadHold = undefined;
+        window.__canvasReadRelease();
+      });
+      await page.waitForFunction(() =>
+        /抠图失败/.test(document.getElementById('error').textContent)
+      );
+      assert.equal(
+        await page.locator('#error').textContent(),
+        '抠图失败：来源图片已变化，未创建抠图结果。',
+        label
+      );
+      assert.equal((await current()).nodes.length, before, label + '：不创建卡片');
+      assert.deepEqual(errors, [], label);
+      await page.close();
+    }
+  });
+
   await check('Web 抠图：复用的下游空卡在抠图期间被其他端填图时，不覆盖对方结果', async () => {
     const { page, errors, settle, current, nodeOf, card, blank, editor } = await webPage({
       features: { ...webFeatures, cutout: true },
