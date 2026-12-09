@@ -1777,15 +1777,18 @@ export function createPluginHost(options: HostOptions) {
       (mode) => update({ bindingRule: { ...rule, mode } }, true), bindings);
     if (dynamic) {
       const fields = [
-        ['assetKinds', '分类（逗号分隔）', rule.assetKinds ?? []],
-        ['tags', '标签（逗号分隔）', rule.tags ?? []],
+        ['assetKinds', '分类', rule.assetKinds ?? []],
+        ['tags', '标签', rule.tags ?? []],
       ] as const;
       for (const [key, label, value] of fields) {
         const field = document.createElement('label');
+        field.className = 'stage-field stage-binding-field';
+        const caption = document.createElement('span');
+        caption.textContent = label;
         const input = document.createElement('input');
         input.type = 'text';
         input.value = value.join(', ');
-        input.placeholder = key === 'assetKinds' ? SVG_ASSET_KINDS.join(', ') : '';
+        input.placeholder = key === 'assetKinds' ? '逗号分隔，如 prop, icon' : '逗号分隔';
         input.addEventListener('change', () => {
           const current = findStage(stage.id)?.spec.bindingRule;
           const parts = input.value.split(',').map((part) => part.trim());
@@ -1793,7 +1796,7 @@ export function createPluginHost(options: HostOptions) {
             ...(key === 'tags' ? { tags: normalizeSvgTags(parts) } : { assetKinds: SVG_ASSET_KINDS.filter((kind) => parts.includes(kind)) }),
           } }, true);
         });
-        field.append(label, input);
+        field.append(caption, input);
         bindings.append(field);
       }
     }

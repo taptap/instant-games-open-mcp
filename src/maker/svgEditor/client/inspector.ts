@@ -19,7 +19,14 @@ import {
   makeSvgIcon,
   world,
 } from './editorDom.js';
-import { SVG_ASSET_KINDS, normalizeSvgTags, type SvgArtboardNode, type SvgCanvasDocument } from '../model.js';
+import {
+  SVG_ASSET_KINDS,
+  normalizeSvgTags,
+  type SvgArtboardNode,
+  type SvgAssetKind,
+  type SvgCanvasDocument,
+} from '../model.js';
+import { mountCustomSelect } from './customSelect.js';
 import { setAnchorGizmoEnabled, anchorGizmoEnabled, syncAnchorGizmo } from './poseGizmo.js';
 import type { SvgControlSpec, SvgViewPreset } from '../controls.js';
 import { animateCameraTo, focusNodeAt } from './camera.js';
@@ -79,6 +86,34 @@ import { removeCanvasEdge } from './wires.js';
 import { fitWorldRectInCanvas } from './navigation.js';
 import { renderParticleInspectorSection } from './particleInspector.js';
 import { openDeliverPanel } from './importExport.js';
+
+const SVG_ASSET_KIND_LABELS: Record<SvgAssetKind, string> = {
+  general: '通用',
+  'interactive-object': '交互物件',
+  character: '角色',
+  prop: '道具',
+  ui: '界面',
+  scene: '场景',
+  vfx: '特效',
+  icon: '图标',
+};
+
+const openMetadataNodeIds = new Set<string>();
+
+function createChevronRightIcon(): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('class', 'qa-board-meta-chevron');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'M6 4.2 10 8 6 11.8');
+  svg.append(path);
+  return svg;
+}
 
 let releaseTimeline: (() => void) | undefined;
 let lastInspectorRenderKey = '';
@@ -360,16 +395,51 @@ function renderQaTab(node: SvgArtboardNode) {
     : `${dimText} · ${node.layers?.length ?? 0} 层 · 纯矢量`;
   summary.append(sumLeft);
   identityCard.append(summary, badge);
-  const metadata = document.createElement('div');
+  const metadata = document.createElement('details');
   metadata.className = 'qa-board-metadata';
+  metadata.open = openMetadataNodeIds.has(node.id);
+  metadata.addEventListener('toggle', () => {
+    if (metadata.open) openMetadataNodeIds.add(node.id);
+    else openMetadataNodeIds.delete(node.id);
+  });
+
+  const currentKind: SvgAssetKind = node.assetKind ?? 'general';
+  const tagCount = node.tags?.length ?? 0;
+  const anchorActive = anchorGizmoEnabled(node.id);
+
+  const metaSummary = document.createElement('summary');
+  metaSummary.className = 'qa-board-meta-summary';
+  const metaTitle = document.createElement('span');
+  metaTitle.className = 'qa-board-meta-title';
+  metaTitle.append(createChevronRightIcon(), '画板属性');
+  const metaPill = document.createElement('span');
+  metaPill.className = 'qa-board-meta-pill';
+  const syncMetaPill = (isAnchorOn: boolean) => {
+    const parts = [SVG_ASSET_KIND_LABELS[currentKind] ?? currentKind];
+    if (tagCount > 0) parts.push(`${tagCount} 标签`);
+    if (isAnchorOn) parts.push('锚点');
+    metaPill.textContent = parts.join(' · ');
+  };
+  syncMetaPill(anchorActive);
+  metaSummary.append(metaTitle, metaPill);
+
+  const metaBody = document.createElement('div');
+  metaBody.className = 'qa-board-meta-body';
+
   const kind = document.createElement('select');
-  for (const value of SVG_ASSET_KINDS) kind.add(new Option(value, value));
-  kind.value = node.assetKind ?? 'general';
+  for (const value of SVG_ASSET_KINDS) {
+    kind.add(new Option(SVG_ASSET_KIND_LABELS[value] ?? value, value));
+  }
+  kind.value = currentKind;
   kind.setAttribute('aria-label', '画板分类');
+
   const tags = document.createElement('input');
+  tags.type = 'text';
+  tags.className = 'qa-meta-input';
   tags.value = node.tags?.join(', ') ?? '';
   tags.placeholder = '逗号分隔';
   tags.setAttribute('aria-label', '画板标签');
+
   const updateMetadata = async (patch: object) => {
     const canvasId = state.doc?.id;
     if (!canvasId) return;
@@ -388,25 +458,45 @@ function renderQaTab(node: SvgArtboardNode) {
   };
   kind.disabled = tags.disabled = Boolean(node.locked || node.generationPending || node.repairTask);
   kind.addEventListener('change', () => void updateMetadata({ assetKind: kind.value }));
-  tags.addEventListener('change', () => void updateMetadata({ tags: normalizeSvgTags(tags.value.split(',')) }));
-  const labelField = (label: string, field: HTMLElement) => {
-    const element = document.createElement('label');
-    element.append(label, field);
-    return element;
-  };
+  tags.addEventListener('change', () =>
+    void updateMetadata({ tags: normalizeSvgTags(tags.value.split(',')) })
+  );
+
+  const kindRow = document.createElement('div');
+  kindRow.className = 'qa-meta-row';
+  const kindCaption = document.createElement('span');
+  kindCaption.textContent = '分类';
+  kindRow.append(kindCaption, kind);
+
+  const tagsRow = document.createElement('label');
+  tagsRow.className = 'qa-meta-row';
+  const tagsCaption = document.createElement('span');
+  tagsCaption.textContent = '标签';
+  tagsRow.append(tagsCaption, tags);
+
   const anchors = document.createElement('button');
-  anchors.className = 'pill-btn';
+  anchors.className = 'qa-meta-toggle';
   anchors.type = 'button';
-  anchors.textContent = '枢轴与锚点';
-  anchors.setAttribute('aria-pressed', String(anchorGizmoEnabled(node.id)));
+  anchors.setAttribute('aria-pressed', String(anchorActive));
+  const anchorLabel = document.createElement('span');
+  anchorLabel.textContent = '枢轴与锚点';
+  const anchorState = document.createElement('span');
+  anchorState.className = 'qa-meta-toggle-state';
+  anchorState.textContent = anchorActive ? '已开启' : '关闭';
+  anchors.append(anchorLabel, anchorState);
   anchors.addEventListener('click', () => {
     const active = !anchorGizmoEnabled(node.id);
     setAnchorGizmoEnabled(node.id, active);
     anchors.setAttribute('aria-pressed', String(active));
+    anchorState.textContent = active ? '已开启' : '关闭';
+    syncMetaPill(active);
     syncAnchorGizmo(node);
   });
-  metadata.append(labelField('分类', kind), labelField('标签', tags), anchors);
+
+  metaBody.append(kindRow, tagsRow, anchors);
+  metadata.append(metaSummary, metaBody);
   identityCard.append(metadata);
+  mountCustomSelect(kind, { block: true });
 
   if (player?.available || hasTracks || hasFrozen) {
     const modeStrip = document.createElement('div');
