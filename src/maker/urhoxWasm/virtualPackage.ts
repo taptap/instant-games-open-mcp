@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as zlib from 'node:zlib';
 import type { SvgAssetSpec } from '../svgEditor/controls.js';
 import { exportUrhoXParticlePackage } from '../svgEditor/urhoxParticleExport.js';
+import { buildMakerWasmBridgeLua, MAKER_WASM_BRIDGE_FS_PATH } from './bridgeLua.js';
 import {
   contentTypeForPath,
   getBaselineEngineResEntries,
@@ -73,6 +74,7 @@ export interface CreateProjectEntryWasmSessionInput {
   includePaths?: string[];
   params?: Record<string, string | number | boolean>;
   extraFiles?: Array<{ fsPath: string; content: string }>;
+  excludedBoardSpecs?: ReadonlySet<string>;
 }
 
 export type CreateWasmSessionInput =
@@ -180,7 +182,7 @@ function safeRelativePath(raw: string): string {
   const clean = raw.replace(/\\/g, '/');
   if (
     clean.length > 1024 ||
-    /[<>:"|?*\x00-\x1f\x7f]/.test(clean) ||
+    /[<>:"|?*\p{Cc}]/u.test(clean) ||
     clean
       .split('/')
       .some(
@@ -262,12 +264,15 @@ function collectProjectFiles(
   }
 }
 
-function readExtraFiles(input: unknown): Map<string, Buffer> {
-  const extras = new Map<string, Buffer>();
+export function readWasmExtraFiles(
+  input: unknown,
+  extras = new Map<string, string>()
+): Map<string, string> {
   if (input === undefined) return extras;
-  if (!Array.isArray(input) || input.length > MAX_EXTRA_FILES)
+  if (!Array.isArray(input) || input.length + extras.size > MAX_EXTRA_FILES)
     throw new Error('extraFiles 最多包含 32 个文件。');
   let bytes = 0;
+  for (const content of extras.values()) bytes += Buffer.byteLength(content);
   for (const item of input) {
     if (!item || typeof item.fsPath !== 'string' || typeof item.content !== 'string') {
       throw new Error('extraFiles 需要 fsPath 和文本 content。');
@@ -278,7 +283,7 @@ function readExtraFiles(input: unknown): Map<string, Buffer> {
     }
     bytes += Buffer.byteLength(item.content);
     if (bytes > MAX_EXTRA_BYTES) throw new Error('extraFiles 的文本总量不能超过 10 MiB。');
-    extras.set(fsPath, Buffer.from(item.content));
+    extras.set(fsPath, item.content);
   }
   return extras;
 }
@@ -342,7 +347,7 @@ export class UrhoXWasmSessionManager {
     let tempDir: string | undefined;
     let entryLuaPath = 'MakerParticleStage.lua';
     let effects: Array<{ id: string; label: string; path: string }> = [];
-    let title = input.title || 'UrhoX WASM 预览';
+    const title = input.title || 'UrhoX WASM 预览';
     let cameraMode: '2d' | '3d' = '2d';
     let orbitMotion = false;
     let virtualBytes = 0;
@@ -448,7 +453,7 @@ export class UrhoXWasmSessionManager {
         throw new Error(`找不到入口脚本：scripts/${cleanEntry}`);
       }
       entryLuaPath = cleanEntry;
-      const extras = readExtraFiles(input.extraFiles);
+      const extras = readWasmExtraFiles(input.extraFiles);
       const includePaths = input.includeDirs ?? input.includePaths ?? ['scripts', 'assets'];
       const collected: Array<{ fsPath: string; filePath: string }> = [];
       collectProjectFiles(root, includePaths, collected);
@@ -456,19 +461,31 @@ export class UrhoXWasmSessionManager {
       if (entryIndex < 0) collected.unshift({ fsPath: cleanEntry, filePath: entryResource.file });
       else collected[entryIndex].filePath = entryResource.file;
       for (const item of collected) {
+        if (input.excludedBoardSpecs?.has(item.fsPath)) continue;
         const draft = extras.get(item.fsPath);
         extras.delete(item.fsPath);
         if (item.fsPath === cleanEntry && input.params && Object.keys(input.params).length > 0) {
-          const orig = draft?.toString('utf8') ?? fs.readFileSync(item.filePath, 'utf8');
+          const orig = draft ?? fs.readFileSync(item.filePath, 'utf8');
           const injected = Buffer.from(buildLuaParamsPrelude(input.params) + orig, 'utf8');
           addBufferFile(item.fsPath, injected, tryReadMetaUuid(item.filePath));
-        } else if (draft) {
-          addBufferFile(item.fsPath, draft, tryReadMetaUuid(item.filePath));
+        } else if (draft !== undefined) {
+          addBufferFile(item.fsPath, Buffer.from(draft), tryReadMetaUuid(item.filePath));
         } else {
           addDiskFile(item.fsPath, item.filePath);
         }
       }
-      for (const [fsPath, buffer] of extras) addBufferFile(fsPath, buffer);
+      for (const [fsPath, content] of extras) addBufferFile(fsPath, Buffer.from(content));
+      if (!fileEntries.some((file) => file.fs_path === MAKER_WASM_BRIDGE_FS_PATH)) {
+        addBufferFile(MAKER_WASM_BRIDGE_FS_PATH, Buffer.from(buildMakerWasmBridgeLua(), 'utf8'));
+      }
+      const filePaths = new Set(fileEntries.map((file) => file.fs_path));
+      for (const fsPath of filePaths) {
+        for (let slash = fsPath.indexOf('/'); slash >= 0; slash = fsPath.indexOf('/', slash + 1)) {
+          if (filePaths.has(fsPath.slice(0, slash))) {
+            throw new Error(`虚拟资源的文件与目录路径冲突：${fsPath}`);
+          }
+        }
+      }
     }
 
     const origin = input.origin.replace(/\/+$/, '');

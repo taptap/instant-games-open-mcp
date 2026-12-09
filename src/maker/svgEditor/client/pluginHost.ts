@@ -20,9 +20,13 @@ import {
   MAKER_PLUGIN_SYNC_MAX_FILES,
   MAKER_SVG_HOST_CAPABILITIES,
   MAKER_SVG_PLUGIN_PROTOCOL,
+  MAKER_WASM_MOUNT_BOARDS_MAX,
   MAKER_WASM_PLAYER_PROTOCOL,
   type SvgCanvasPluginManifest,
   type SvgPluginSyncFile,
+  type SvgWasmEffectEntry,
+  type SvgWasmMountBoard,
+  type SvgWasmMountedBoardReceipt,
   type SvgWasmSlotRect,
 } from '../pluginProtocol.js';
 import { changedPluginBoard, describePluginBoard, fingerprintPluginBoard, summarizeBoardReviews, type PluginBoardFingerprint } from '../pluginContext.js';
@@ -126,13 +130,25 @@ interface HostedFrame {
   finishHandshake?: EndPerformanceSpan;
 }
 
+interface WasmCommand {
+  commandId?: string;
+  payload: unknown;
+}
+
 interface HostedWasmSlot {
   requestId: string;
   rect: SvgWasmSlotRect;
   visible: boolean;
-  ready: boolean;
-  pending?: { payload: unknown };
+  cutout?: SvgWasmSlotRect;
+  captureWheel?: boolean;
+  readyDocument?: Document;
+  pending?: WasmCommand;
   sessionId?: string;
+  entry?: string;
+  effects?: SvgWasmEffectEntry[];
+  bridgeModule?: string;
+  mountedBoards?: SvgWasmMountedBoardReceipt[];
+  params?: Record<string, string | number | boolean>;
   iframe?: HTMLIFrameElement;
   cleanup?: () => void;
 }
@@ -142,6 +158,74 @@ function readWasmRect(value: unknown): SvgWasmSlotRect | undefined {
   const { left, top, width, height } = value as SvgWasmSlotRect;
   if (![left, top, width, height].every(Number.isFinite) || width < 0 || height < 0) return;
   return { left, top, width, height };
+}
+
+function readWasmParams(value: unknown): Record<string, string | number | boolean> | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof item !== 'string' && typeof item !== 'boolean' && (typeof item !== 'number' || !Number.isFinite(item))) {
+      return undefined;
+    }
+    out[key] = item;
+  }
+  return out;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function validateWasmMountBoards(
+  value: unknown,
+  allowedNodeIds: Set<string>
+): { boards?: SvgWasmMountBoard[]; error?: string } {
+  if (value === undefined) return {};
+  if (!Array.isArray(value)) return { error: 'mountBoards 必须是数组。' };
+  if (value.length > MAKER_WASM_MOUNT_BOARDS_MAX) {
+    return { error: `mountBoards 最多挂载 ${MAKER_WASM_MOUNT_BOARDS_MAX} 张画板。` };
+  }
+  const seenPrefixes = new Set<string>();
+  const boards: SvgWasmMountBoard[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { error: 'mountBoards 条目格式无效。' };
+    }
+    const rawNodeId = (item as Record<string, unknown>).nodeId;
+    const rawPrefix = (item as Record<string, unknown>).fsPathPrefix;
+    if (typeof rawNodeId !== 'string' || !rawNodeId.trim() || rawNodeId.length > 64) {
+      return { error: 'mountBoards 缺少有效的 nodeId。' };
+    }
+    const nodeId = normalizeBoundNodeId(rawNodeId);
+    if (!allowedNodeIds.has(nodeId)) {
+      return { error: `画板 ${nodeId} 未绑定到当前验收台，无法挂载到 WASM 会话。` };
+    }
+    if (typeof rawPrefix !== 'string' || !rawPrefix.trim() || rawPrefix.length > 240) {
+      return { error: 'mountBoards 缺少有效的 fsPathPrefix。' };
+    }
+    const fsPathPrefix = rawPrefix.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (
+      !fsPathPrefix ||
+      fsPathPrefix.includes('..') ||
+      /^[A-Za-z]:/.test(fsPathPrefix) ||
+      hasControlChar(fsPathPrefix) ||
+      /\.(?:svg|json)$/i.test(fsPathPrefix) ||
+      fsPathPrefix.split('/').some((seg) => !seg || seg.startsWith('.'))
+    ) {
+      return { error: `无效的画板挂载路径前缀：${rawPrefix}` };
+    }
+    if (seenPrefixes.has(fsPathPrefix)) {
+      return { error: `重复的画板挂载路径前缀：${fsPathPrefix}` };
+    }
+    seenPrefixes.add(fsPathPrefix);
+    boards.push({ nodeId, fsPathPrefix });
+  }
+  return { boards };
 }
 
 interface StageCoverVisual {
@@ -590,26 +674,58 @@ export function createPluginHost(options: HostOptions) {
     if (!hasLayout) return;
     const scaleX = frameBox.width / frame.iframe.clientWidth / sx;
     const scaleY = frameBox.height / frame.iframe.clientHeight / sy;
+    const { rect, cutout } = slot;
+    const width = rect.width * scaleX;
+    const height = rect.height * scaleY;
+    let clipPath = '';
+    if (cutout) {
+      const x1 = Math.max(0, (cutout.left - rect.left) * scaleX);
+      const y1 = Math.max(0, (cutout.top - rect.top) * scaleY);
+      const x2 = Math.min(width, (cutout.left + cutout.width - rect.left) * scaleX);
+      const y2 = Math.min(height, (cutout.top + cutout.height - rect.top) * scaleY);
+      if (x1 < x2 && y1 < y2) {
+        clipPath = `path(evenodd, "M 0 0 H ${width} V ${height} H 0 Z M ${x1} ${y1} H ${x2} V ${y2} H ${x1} Z")`;
+      }
+    }
     Object.assign(iframe.style, {
       left: (frameBox.left - viewportBox.left) / sx - viewport.clientLeft + slot.rect.left * scaleX + 'px',
       top: (frameBox.top - viewportBox.top) / sy - viewport.clientTop + slot.rect.top * scaleY + 'px',
-      width: slot.rect.width * scaleX + 'px',
-      height: slot.rect.height * scaleY + 'px',
+      width: width + 'px',
+      height: height + 'px',
+      clipPath,
     });
   }
 
-  function sendWasmCommand(slot: HostedWasmSlot, payload: unknown) {
-    if (!slot.ready) {
-      slot.pending = { payload };
+  function acknowledgeWasmCommand(
+    frame: HostedFrame, commandId: string | undefined, error?: string, queued = false,
+  ) {
+    if (!commandId) return;
+    post(frame, {
+      type: 'maker:wasm-command-ack',
+      commandId,
+      sessionId: frame.wasmSlot?.sessionId,
+      ok: !error,
+      delivered: !error && !queued,
+      ...(queued ? { queued } : {}),
+      ...(error ? { error } : {}),
+    });
+  }
+
+  function sendWasmCommand(frame: HostedFrame, slot: HostedWasmSlot, command: WasmCommand) {
+    const iframe = slot.iframe;
+    if (!slot.readyDocument || iframe?.contentDocument !== slot.readyDocument || !iframe.contentWindow) {
+      acknowledgeWasmCommand(frame, slot.pending?.commandId, 'WASM 待投递命令已被更新的命令替换。');
+      slot.pending = command;
+      acknowledgeWasmCommand(frame, command.commandId, undefined, true);
       return;
     }
-    slot.iframe?.contentWindow?.postMessage({
-      protocol: MAKER_WASM_PLAYER_PROTOCOL, type: 'maker-wasm-command', payload,
+    iframe.contentWindow.postMessage({
+      protocol: MAKER_WASM_PLAYER_PROTOCOL, type: 'maker-wasm-command', sessionId: slot.sessionId, ...command,
     }, window.location.origin);
   }
 
   async function mountWasmSlot(frame: HostedFrame, data: Record<string, unknown>) {
-    const { requestId, mode, entry, includeDirs, effectDirs, svg, spec, title, params, minimalChrome, extraFiles } = data;
+    const { requestId, mode, entry, includeDirs, effectDirs, nodeId, svg, spec, title, params, minimalChrome, extraFiles, mountBoards } = data;
     if (typeof requestId !== 'string' || !requestId || requestId.length > 120) return;
     const errorStatus = (error: string) => post(frame, { type: 'maker:wasm-status', requestId, status: 'error', error });
     const rect = readWasmRect(data.rect);
@@ -621,17 +737,67 @@ export function createPluginHost(options: HostOptions) {
       errorStatus('此 WASM 预览需要绑定项目。');
       return;
     }
+    const cleanParams = readWasmParams(params);
+    if (params !== undefined && !cleanParams) {
+      errorStatus('params 只接受字符串、有限数值和布尔值。');
+      return;
+    }
+    const doc = getDocument();
+    const stage = findStage(frame.stageId);
+    const allowedNodeIds = doc && stage ? resolveStageBoundNodeIds(doc, stage.spec) : new Set<string>();
+    let validatedNodeId: string | undefined;
+    if (nodeId !== undefined) {
+      if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > 64) {
+        errorStatus('无效的 nodeId 参数。');
+        return;
+      }
+      const normalized = normalizeBoundNodeId(nodeId);
+      if (!allowedNodeIds.has(normalized)) {
+        errorStatus(`画板 ${normalized} 未绑定到当前验收台，无法挂载到 WASM 会话。`);
+        return;
+      }
+      validatedNodeId = normalized;
+    }
+    const parsedBoards = validateWasmMountBoards(mountBoards, allowedNodeIds);
+    if (parsedBoards.error) {
+      errorStatus(parsedBoards.error);
+      return;
+    }
     disposeWasmSlot(frame);
-    const slot: HostedWasmSlot = { requestId, rect, visible: data.visible !== false, ready: false };
+    const slot: HostedWasmSlot = { requestId, rect, visible: data.visible !== false, params: cleanParams };
     frame.wasmSlot = slot;
     const current = () => frame.wasmSlot === slot && isCurrentModal(frame);
+    const needsCanvasId = Boolean(validatedNodeId || (parsedBoards.boards && parsedBoards.boards.length > 0));
     try {
       const response = await fetch(sessionsPath, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, entry, includeDirs, effectDirs, svg, spec, title, params,
-          minimalChrome, extraFiles, projectKey }),
+        body: JSON.stringify({
+          mode,
+          entry,
+          includeDirs,
+          effectDirs,
+          ...(validatedNodeId ? { nodeId: validatedNodeId } : {}),
+          svg,
+          spec,
+          title,
+          params: cleanParams,
+          minimalChrome,
+          extraFiles,
+          ...(parsedBoards.boards ? { mountBoards: parsedBoards.boards } : {}),
+          ...(needsCanvasId ? { canvasId: frame.canvasId } : {}),
+          projectKey,
+        }),
       });
-      const result = await response.json() as { ok?: boolean; error?: string; sessionId?: string; embedPlayerUrl?: string };
+      const result = await response.json() as {
+        ok?: boolean;
+        error?: string;
+        sessionId?: string;
+        embedPlayerUrl?: string;
+        entry?: string;
+        effects?: SvgWasmEffectEntry[];
+        bridgeModule?: string;
+        mountedBoards?: SvgWasmMountedBoardReceipt[];
+      };
       if (!response.ok || !result.ok || !result.sessionId || !/^[a-f0-9]{16}$/.test(result.sessionId)) {
         throw new Error(result.error || '无法创建 WASM 预览会话。');
       }
@@ -641,6 +807,10 @@ export function createPluginHost(options: HostOptions) {
         return;
       }
       slot.sessionId = result.sessionId;
+      slot.entry = typeof result.entry === 'string' ? result.entry : undefined;
+      slot.effects = Array.isArray(result.effects) ? result.effects : undefined;
+      slot.bridgeModule = typeof result.bridgeModule === 'string' ? result.bridgeModule : undefined;
+      slot.mountedBoards = Array.isArray(result.mountedBoards) ? result.mountedBoards : undefined;
       if (!result.embedPlayerUrl) throw new Error('缺少 WASM 播放器地址。');
       const player = new URL(result.embedPlayerUrl, window.location.origin);
       if (player.origin !== window.location.origin || player.pathname !== '/urhox-wasm/player' ||
@@ -650,20 +820,68 @@ export function createPluginHost(options: HostOptions) {
       iframe.title = 'UrhoX WASM 预览';
       iframe.allow = 'cross-origin-isolated';
       iframe.style.cssText = 'position:absolute;border:0;z-index:5;display:block;visibility:hidden;opacity:0;pointer-events:none';
+      let inputDocument: Document | undefined;
+      const wheel = (event: WheelEvent) => {
+        if (!slot.visible || !slot.captureWheel || slot.cutout || !event.deltaY) return;
+        event.preventDefault();
+        post(frame, {
+          type: 'maker:wasm-event', sessionId: slot.sessionId,
+          event: { type: 'viewport-wheel', direction: event.deltaY < 0 ? 'in' : 'out' },
+        });
+      };
+      const dismissPopup = (event: Event) => {
+        if (!slot.visible || !slot.cutout) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        post(frame, {
+          type: 'maker:wasm-event', sessionId: slot.sessionId,
+          event: { type: 'viewport-dismiss-popup' },
+        });
+      };
+      const setInputDocument = (next?: Document) => {
+        if (inputDocument === next) return;
+        inputDocument?.removeEventListener('wheel', wheel, true);
+        inputDocument?.removeEventListener('mousedown', dismissPopup, true);
+        inputDocument = next;
+        next?.addEventListener('wheel', wheel, { capture: true, passive: false });
+        next?.addEventListener('mousedown', dismissPopup, true);
+      };
       const receive = (ev: MessageEvent) => {
         const msg = ev.data as Record<string, unknown> | null;
         if (!current() || ev.source !== iframe.contentWindow || ev.origin !== player.origin ||
             msg?.protocol !== MAKER_WASM_PLAYER_PROTOCOL || msg.sessionId !== slot.sessionId) return;
-        if (msg.type === 'maker-wasm-ready') {
-          slot.ready = true;
+        if (msg.type === 'maker-wasm-loading') {
+          slot.readyDocument = undefined;
+          setInputDocument();
+        } else if (msg.type === 'maker-wasm-ready') {
+          slot.readyDocument = iframe.contentDocument ?? undefined;
+          setInputDocument(slot.readyDocument);
           if (slot.pending) {
-            sendWasmCommand(slot, slot.pending.payload);
+            const pending = slot.pending;
             slot.pending = undefined;
+            sendWasmCommand(frame, slot, pending);
           }
-          post(frame, { type: 'maker:wasm-status', requestId, status: 'ready', sessionId: slot.sessionId, playerUrl: player.href });
+          post(frame, {
+            type: 'maker:wasm-status',
+            requestId,
+            status: 'ready',
+            sessionId: slot.sessionId,
+            playerUrl: player.href,
+            ...(slot.entry ? { entry: slot.entry } : {}),
+            ...(slot.effects ? { effects: slot.effects } : {}),
+            ...(slot.bridgeModule ? { bridgeModule: slot.bridgeModule } : {}),
+            ...(slot.mountedBoards ? { mountedBoards: slot.mountedBoards } : {}),
+            ...(slot.params ? { params: slot.params } : {}),
+          });
+        } else if (msg.type === 'maker-wasm-command-ack' && typeof msg.commandId === 'string') {
+          acknowledgeWasmCommand(frame, msg.commandId, typeof msg.error === 'string' ? msg.error : undefined);
         } else if (msg.type === 'maker-wasm-event') {
           post(frame, { type: 'maker:wasm-event', sessionId: slot.sessionId, event: msg.event });
         } else if (msg.type === 'maker-wasm-error') {
+          slot.readyDocument = undefined;
+          setInputDocument();
+          acknowledgeWasmCommand(frame, slot.pending?.commandId, 'WASM 预览加载异常。');
+          slot.pending = undefined;
           errorStatus(typeof msg.error === 'string' ? msg.error : 'WASM 预览加载异常。');
         }
       };
@@ -674,6 +892,7 @@ export function createPluginHost(options: HostOptions) {
       slot.cleanup = () => {
         resize.disconnect();
         window.removeEventListener('message', receive);
+        setInputDocument();
       };
       slot.iframe = iframe;
       iframe.src = player.href;
@@ -697,7 +916,7 @@ export function createPluginHost(options: HostOptions) {
     const files = data.files as SvgPluginSyncFile[] | undefined;
     if (!Array.isArray(files) || !files.length || files.length > MAKER_PLUGIN_SYNC_MAX_FILES ||
         files.some((file) => !file || typeof file.path !== 'string' || file.path.length > 1024 ||
-          /[\x00-\x1f\x7f]/.test(file.path) || typeof file.content !== 'string' ||
+          hasControlChar(file.path) || typeof file.content !== 'string' ||
           file.content.length > MAKER_PLUGIN_SYNC_MAX_BYTES)) {
       reply({ ok: false, error: '无效的项目写回文件列表。' });
       return;
@@ -831,6 +1050,8 @@ export function createPluginHost(options: HostOptions) {
       hostCapabilities: MAKER_SVG_HOST_CAPABILITIES,
       capabilities: {
         urhoxWasmSlot: frame.mode === 'modal',
+        urhoxWasmMountBoards: frame.mode === 'modal' && Boolean(projectKey),
+        urhoxWasmViewportInput: frame.mode === 'modal',
         projectSync: frame.mode === 'modal' && Boolean(projectKey),
         projectBound: Boolean(projectKey),
       },
@@ -1755,16 +1976,26 @@ export function createPluginHost(options: HostOptions) {
         const requestId = frame.wasmSlot?.requestId;
         disposeWasmSlot(frame);
         post(frame, { type: 'maker:wasm-status', requestId, status: 'unmounted' });
-      } else if (frame.wasmSlot) {
-        if (data.type === 'maker:wasm-rect') {
+      } else if (data.type === 'maker:wasm-rect') {
+        if (frame.wasmSlot) {
           const rect = readWasmRect(data.rect);
-          if (rect && typeof data.visible === 'boolean') {
+          if (rect) {
             frame.wasmSlot.rect = rect;
-            frame.wasmSlot.visible = data.visible;
+            if (typeof data.visible === 'boolean') frame.wasmSlot.visible = data.visible;
+            if (data.cutout !== undefined) frame.wasmSlot.cutout = readWasmRect(data.cutout);
+            if (typeof data.captureWheel === 'boolean') frame.wasmSlot.captureWheel = data.captureWheel;
             positionWasmSlot(frame);
           }
+        }
+      } else if (data.type === 'maker:wasm-command') {
+        const commandId =
+          typeof data.commandId === 'string' && data.commandId && data.commandId.length <= 120
+            ? data.commandId
+            : undefined;
+        if (!frame.wasmSlot) {
+          acknowledgeWasmCommand(frame, commandId, '当前未挂载 WASM 视口。');
         } else if (Object.prototype.hasOwnProperty.call(data, 'payload')) {
-          sendWasmCommand(frame.wasmSlot, data.payload);
+          sendWasmCommand(frame, frame.wasmSlot, { commandId, payload: data.payload });
         }
       }
       return;

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import path from 'node:path';
 import { getCanvasModelPreviewHtml } from '../canvas/modelPreviewPage.js';
 import { getUiMotionHtml, getUiMotionReference } from './uiMotion/page.js';
 import { serveUiMotionSample } from './uiMotion/sample.js';
@@ -42,6 +43,9 @@ import { consoleThemeScript, consoleThemeStyles } from '../webTheme.js';
 import { CanvasAutomationBridge } from '../canvas/automationBridge.js';
 import { getCanvasPageHtml } from '../canvas/page.js';
 import { getSvgEditorPageHtml } from '../svgEditor/page.js';
+import { SvgCanvasFiles } from '../svgEditor/files.js';
+import { SvgStoreError } from '../svgEditor/model.js';
+import { getMakerHome } from '../storage.js';
 import {
   mergeCanvasBackgroundPreferences,
   parseCanvasBackgroundPatch,
@@ -150,6 +154,13 @@ export async function startConsoleServer(options: {
   const canvasAutomation = new CanvasAutomationBridge();
   const uiRender = new UiRenderBridge();
   const urhoxWasmSessions = new UrhoXWasmSessionManager();
+  const resolveProjectRoot = (key: string): string | undefined => {
+    try {
+      return options.registry.resolve(key).path;
+    } catch {
+      return undefined;
+    }
+  };
   const remoteProxyManager = options.remoteProxyManager || createMakerRemoteProxyManager();
   let preferences = readConsolePreferences(options.preferencesFile);
   function savePreferences(next: ConsolePreferences) {
@@ -309,11 +320,33 @@ export async function startConsoleServer(options: {
         const pending = handleUrhoXWasmRoute(request, response, url.pathname, url, {
           origin,
           sessions: urhoxWasmSessions,
-          resolveProjectRoot: (key) => {
+          resolveProjectRoot,
+          readCanvasArtboard: async ({ projectKey, canvasId, nodeId }) => {
+            const projectRoot =
+              projectKey === undefined ? undefined : resolveProjectRoot(projectKey);
+            if (projectKey !== undefined && !projectRoot) return undefined;
+            const store = projectRoot
+              ? new SvgCanvasFiles({ mode: 'project', projectRoot })
+              : new SvgCanvasFiles({
+                  mode: 'standalone',
+                  baseDir: path.join(getMakerHome(), 'svg-canvases'),
+                });
             try {
-              return options.registry.resolve(key).path;
-            } catch {
-              return undefined;
+              const { node, content } = await store.readNodeSvgSnapshot(canvasId, nodeId);
+              return {
+                title: node.title,
+                svg: content.toString('utf8'),
+                spec: node.spec,
+                contentHash: node.contentHash,
+              };
+            } catch (error) {
+              if (
+                error instanceof SvgStoreError &&
+                (error.code === 'NOT_FOUND' || error.code === 'INVALID_ID')
+              ) {
+                return undefined;
+              }
+              throw error;
             }
           },
         });

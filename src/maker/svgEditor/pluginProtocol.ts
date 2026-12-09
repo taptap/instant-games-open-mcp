@@ -5,14 +5,25 @@ export const MAKER_SVG_PLUGIN_PROTOCOL = 'maker-svg-canvas-v1';
 export const MAKER_WASM_PLAYER_PROTOCOL = 'maker-wasm-player-v1';
 export const MAKER_PLUGIN_SYNC_MAX_FILES = 16;
 export const MAKER_PLUGIN_SYNC_MAX_BYTES = 4 * 1024 * 1024;
+export const MAKER_WASM_MOUNT_BOARDS_MAX = 16;
 
 export interface SvgWasmSlotRect { left: number; top: number; width: number; height: number }
+export interface SvgWasmMountBoard { nodeId: string; fsPathPrefix: string }
+export interface SvgWasmMountedBoardReceipt {
+  nodeId: string;
+  fsPathPrefix: string;
+  title: string;
+  contentHash?: string;
+  files: string[];
+  bytes: number;
+}
+export interface SvgWasmEffectEntry { id: string; label: string; path: string }
 export interface SvgPluginSyncFile { path: string; content: string }
 export interface SvgPluginSyncReceipt { path: string; bytes: number }
 export const MAKER_SVG_HOST_CAPABILITIES = [
   'board-spec-v1', 'board-review-state', 'incremental-node-updates',
   'board-runtime-v1', 'controlled-board-writeback', 'dynamic-stage-binding',
-  'cascade-particle-v2',
+  'cascade-particle-v2', 'urhox-wasm-mount-boards', 'urhox-wasm-bridge-v1',
 ] as const;
 
 export const MAX_SVG_CANVAS_PLUGIN_BYTES = 2 * 1024 * 1024;
@@ -80,7 +91,13 @@ type CanvasContext = {
   canvasId: string;
   artboards: SvgPluginArtboard[];
   hostCapabilities: readonly string[];
-  capabilities: { urhoxWasmSlot: boolean; projectSync: boolean; projectBound: boolean };
+  capabilities: {
+    urhoxWasmSlot: boolean;
+    urhoxWasmMountBoards: boolean;
+    urhoxWasmViewportInput?: boolean;
+    projectSync: boolean;
+    projectBound: boolean;
+  };
   spec: SvgSandboxSpec;
   mode?: 'cover' | 'modal';
   theme?: 'light' | 'dark';
@@ -99,7 +116,28 @@ export type HostToPluginMessage =
   | PluginMessage<'maker:lifecycle', { active: boolean; mode?: 'cover' | 'modal' }>
   | PluginMessage<'maker:wasm-status', {
       requestId?: string;
-    } & ({ status: 'ready'; sessionId: string; playerUrl: string } | { status: 'error'; error: string } | { status: 'unmounted' })>
+    } & (
+      | {
+          status: 'ready';
+          sessionId: string;
+          playerUrl: string;
+          entry?: string;
+          effects?: SvgWasmEffectEntry[];
+          bridgeModule?: string;
+          mountedBoards?: SvgWasmMountedBoardReceipt[];
+          params?: Record<string, string | number | boolean>;
+        }
+      | { status: 'error'; error: string }
+      | { status: 'unmounted' }
+    )>
+  | PluginMessage<'maker:wasm-command-ack', {
+      commandId: string;
+      sessionId?: string;
+      ok: boolean;
+      delivered: boolean;
+      queued?: boolean;
+      error?: string;
+    }>
   | PluginMessage<'maker:wasm-event', { sessionId: string; event: unknown }>
   | PluginMessage<'maker:project-sync-result', { requestId: string; ok: boolean; written?: SvgPluginSyncReceipt[]; error?: string }>
   | PluginMessage<
@@ -118,17 +156,24 @@ export type PluginToHostMessage =
       entry?: string;
       includeDirs?: string[];
       effectDirs?: string[];
+      nodeId?: string;
       svg?: string;
       spec?: SvgArtboardNode['spec'];
       title?: string;
       params?: Record<string, string | number | boolean>;
       minimalChrome?: boolean;
       extraFiles?: Array<{ fsPath: string; content: string }>;
+      mountBoards?: SvgWasmMountBoard[];
       rect: SvgWasmSlotRect;
       visible?: boolean;
     }>
-  | PluginMessage<'maker:wasm-rect', { rect: SvgWasmSlotRect; visible: boolean }>
-  | PluginMessage<'maker:wasm-command', { payload: unknown }>
+  | PluginMessage<'maker:wasm-rect', {
+      rect: SvgWasmSlotRect;
+      visible?: boolean;
+      cutout?: SvgWasmSlotRect | null;
+      captureWheel?: boolean;
+    }>
+  | PluginMessage<'maker:wasm-command', { commandId?: string; payload: unknown }>
   | PluginMessage<'maker:wasm-unmount'>
   | PluginMessage<'maker:project-sync', { requestId: string; files: SvgPluginSyncFile[] }>
   | PluginMessage<'maker:commit-board-anchors', { requestId: string; nodeId: string } & SvgBoardVersion & Omit<Extract<SvgBoardWriteback, { type: 'maker:commit-board-anchors' }>, 'type'>>

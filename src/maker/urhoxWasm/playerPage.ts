@@ -254,6 +254,11 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
     }
   }
 
+  function acknowledgeCommand(commandId, error) {
+    if (!commandId) return;
+    postBridge('maker-wasm-command-ack', { commandId: commandId, error: error });
+  }
+
   function writeBridgeFile(fs, filePath, content) {
     try { if (typeof fs.truncate === 'function') fs.truncate(filePath, 0); } catch (_) {}
     try { if (typeof fs.unlink === 'function') fs.unlink(filePath); } catch (_) {}
@@ -266,13 +271,17 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
     var fs = window.Module && window.Module.FS;
     if (!fs || typeof fs.writeFile !== 'function') return;
     if (bridgePending !== undefined) {
+      var pending = bridgePending;
+      bridgePending = undefined;
       try {
-        writeBridgeFile(fs, '/maker_bridge_in.json', bridgePending);
-        try { writeBridgeFile(fs, '/Data/maker_bridge_in.json', bridgePending); } catch (_) {}
-        try { writeBridgeFile(fs, '/Res/maker_bridge_in.json', bridgePending); } catch (_) {}
-        try { writeBridgeFile(fs, '/tmp/maker_bridge_in.json', bridgePending); } catch (_) {}
-        bridgePending = undefined;
-      } catch (_) { return; }
+        writeBridgeFile(fs, '/maker_bridge_in.json', pending.content);
+        try { writeBridgeFile(fs, '/Data/maker_bridge_in.json', pending.content); } catch (_) {}
+        try { writeBridgeFile(fs, '/Res/maker_bridge_in.json', pending.content); } catch (_) {}
+        try { writeBridgeFile(fs, '/tmp/maker_bridge_in.json', pending.content); } catch (_) {}
+        acknowledgeCommand(pending.commandId);
+      } catch (_) {
+        acknowledgeCommand(pending.commandId, 'WASM 命令写入 MEMFS 失败。');
+      }
     }
     if (!bridgeReady && (!loadingScreen || loadingScreen.hidden || loadingScreen.classList.contains('hidden'))) {
       bridgeReady = true;
@@ -281,6 +290,7 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
   }
 
   if (sessionId && window.parent !== window) {
+    postBridge('maker-wasm-loading');
     var bridgeTimer = setInterval(function () {
       flushBridge();
       if (bridgeReady) clearInterval(bridgeTimer);
@@ -288,6 +298,7 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
     var loadingObserver = loadingScreen && new MutationObserver(flushBridge);
     if (loadingObserver) loadingObserver.observe(loadingScreen, { attributes: true, attributeFilter: ['class', 'hidden'] });
     window.addEventListener('pagehide', function () {
+      postBridge('maker-wasm-loading');
       clearInterval(bridgeTimer);
       if (loadingObserver) loadingObserver.disconnect();
     }, { once: true });
@@ -295,9 +306,22 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
       var data = ev.data;
       if (ev.origin !== location.origin || ev.source !== window.parent ||
           !data || data.protocol !== bridgeProtocol || data.type !== 'maker-wasm-command' ||
+          data.sessionId && data.sessionId !== sessionId ||
           !Object.prototype.hasOwnProperty.call(data, 'payload')) return;
-      try { bridgePending = JSON.stringify({ seq: ++bridgeSeq, payload: data.payload }); }
-      catch (_) { return; }
+      var commandId = typeof data.commandId === 'string' && data.commandId.length <= 120 ? data.commandId : undefined;
+      var content;
+      try {
+        var payload = JSON.stringify(data.payload);
+        if (payload === undefined) throw new Error();
+        content = '{"seq":' + (++bridgeSeq) + ',"payload":' + payload + '}';
+      } catch (_) {
+        acknowledgeCommand(commandId, 'WASM 命令必须可序列化为 JSON。');
+        return;
+      }
+      if (bridgePending) {
+        acknowledgeCommand(bridgePending.commandId, 'WASM 待投递命令已被更新的命令替换。');
+      }
+      bridgePending = { content: content, commandId: commandId };
       flushBridge();
     });
 
@@ -371,7 +395,11 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
   }
   window.addEventListener('error', function (ev) {
     if (ev && ev.message) showBanner(ev.message);
-    else if (ev.target && ev.target.tagName === 'SCRIPT') showBanner('UrhoX WASM 脚本加载失败。');
+    else if (ev.target && ev.target.tagName === 'SCRIPT') {
+      // The official loader injects this optional debugger, which the player CSP blocks.
+      if (ev.target.src === ${JSON.stringify(officialBase + 'web/libs/eruda.min.js')}) return;
+      showBanner('UrhoX WASM 脚本加载失败。');
+    }
   }, true);
   window.addEventListener('unhandledrejection', function (ev) {
     if (ev && ev.reason) showBanner(ev.reason.message || String(ev.reason));

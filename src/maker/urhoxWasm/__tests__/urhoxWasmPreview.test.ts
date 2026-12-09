@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import vm from 'node:vm';
+import { randomUUID } from 'node:crypto';
 import { ConsoleProjects } from '../../console/projects.js';
 import { startConsoleServer } from '../../console/server.js';
 import { SvgCanvasFiles } from '../../svgEditor/files.js';
@@ -95,6 +96,34 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
     const unrelated = 'https://region.log.aliyuncs.com.example.invalid/logs';
     await window.fetch(unrelated);
     expect(nativeFetch).toHaveBeenLastCalledWith(unrelated, undefined);
+  });
+
+  test('ignores the official Eruda script load error and still reports engine script failures', () => {
+    const html = renderUrhoXWasmPlayerHtml({ title: 'Preview' });
+    const banner = { textContent: '', style: { display: 'none' } };
+    const listeners = new Map<string, (event: unknown) => void>();
+    const window = {
+      parent: undefined as unknown,
+      fetch: jest.fn(),
+      addEventListener: (type: string, listener: (event: unknown) => void) =>
+        listeners.set(type, listener),
+    };
+    window.parent = window;
+    const origin = 'http://127.0.0.1:9000';
+    vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], {
+      window,
+      location: new URL(origin + URHOX_WASM_PLAYER_PATH),
+      URL,
+      URLSearchParams,
+      document: { getElementById: (id: string) => id === 'wasm-error-banner' ? banner : null },
+      XMLHttpRequest: class {},
+    });
+
+    const onError = listeners.get('error')!;
+    onError({ target: { tagName: 'SCRIPT', src: 'https://tapcode-sce.spark.xd.com/src/web/libs/eruda.min.js' } });
+    expect(banner.style.display).toBe('none');
+    onError({ target: { tagName: 'SCRIPT', src: origin + '/api/urhox-wasm/cdn/web/src/index.min.js' } });
+    expect(banner).toEqual({ textContent: 'UrhoX WASM 脚本加载失败。', style: { display: 'block' } });
   });
 
   test('builds a dynamic virtual manifest from project effects and serves all UrhoX boot endpoints', async () => {
@@ -224,6 +253,18 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
       expect(entryResponse.status).toBe(200);
       const entry = (await entryResponse.json()) as typeof created & { entry: string };
       expect(entry.entry).toBe('ui/main.lua');
+      expect(entry).toHaveProperty('bridgeModule', 'maker/wasm-bridge');
+      expect(entry).not.toHaveProperty('mountedBoards');
+      const missingReader = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
+        ...request,
+        canvasId: 'canvas',
+        mountBoards: [{ nodeId: 'node', fsPathPrefix: 'Drafts/panel' }],
+      });
+      expect(missingReader.status).toBe(400);
+      expect(await missingReader.json()).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('mountBoards'),
+      });
       expect(new URL(entry.embedPlayerUrl).searchParams.get('chrome')).toBe('0');
       expect(new URL(entry.playerUrl).searchParams.has('chrome')).toBe(false);
       const session = sessions.get(entry.sessionId)!;
@@ -298,7 +339,7 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
         JSON.parse(sessions.get(subsetEntry.sessionId)!.manifestJson)
           .files.map((file: { fs_path: string }) => file.fs_path)
           .sort()
-      ).toEqual(['Config/view.json', 'Config/view.svg', 'ui/main.lua']);
+      ).toEqual(['Config/view.json', 'Config/view.svg', 'maker/wasm-bridge.lua', 'ui/main.lua']);
       expect(
         (
           await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
@@ -355,13 +396,14 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
         clearInterval: jest.fn(),
       });
       expect(hud.hidden).toBe(true);
-      const command = (payload: unknown) => ({
+      const command = (payload: unknown, commandId?: string) => ({
         protocol: 'maker-wasm-player-v1',
         type: 'maker-wasm-command',
         payload,
+        commandId,
       });
-      listeners.get('message')!({ origin, source: parent, data: command('first') });
-      listeners.get('message')!({ origin, source: parent, data: command('latest') });
+      listeners.get('message')!({ origin, source: parent, data: command('first', 'old') });
+      listeners.get('message')!({ origin, source: parent, data: command('latest', 'new') });
       window.Module.FS = { writeFile };
       loading.hidden = true;
       tick();
@@ -372,7 +414,12 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
         ['/Res/maker_bridge_in.json', '{"seq":2,"payload":"latest"}\n'],
         ['/tmp/maker_bridge_in.json', '{"seq":2,"payload":"latest"}\n'],
       ]);
-      expect(messages).toHaveBeenCalledTimes(1);
+      expect(messages.mock.calls.map(([message]) => message)).toEqual([
+        expect.objectContaining({ type: 'maker-wasm-loading' }),
+        expect.objectContaining({ type: 'maker-wasm-command-ack', commandId: 'old', error: expect.any(String) }),
+        expect.objectContaining({ type: 'maker-wasm-command-ack', commandId: 'new', error: undefined }),
+        expect.objectContaining({ type: 'maker-wasm-ready' }),
+      ]);
       expect(messages).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'maker-wasm-ready', sessionId: entry.sessionId }),
         origin
@@ -383,6 +430,16 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
         '/Data/maker_bridge_in.json',
         '{"seq":3,"payload":"ready"}\n'
       );
+      writeFile.mockImplementationOnce(() => { throw new Error('test write failure'); });
+      listeners.get('message')!({ origin, source: parent, data: command('oops', 'write-error') });
+      expect(messages).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'maker-wasm-command-ack', commandId: 'write-error', error: expect.stringContaining('MEMFS'),
+        }),
+        origin
+      );
+      listeners.get('pagehide')!({});
+      expect(messages).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'maker-wasm-loading' }), origin);
       consoleApi.log('line\n__MAKER_WASM_EVENT__:{"state":"ready"}\n__MAKER_WASM_EVENT__:invalid');
       expect(messages).toHaveBeenLastCalledWith(
         expect.objectContaining({ type: 'maker-wasm-event', event: { state: 'ready' } }),
@@ -474,4 +531,298 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+describe('UrhoX WASM sessions from live canvas artboards', () => {
+  let root: string;
+  let projectRoot: string;
+  let projectKey: string;
+  let otherProjectKey: string;
+  let previousHome: string | undefined;
+  let consoleServer: Awaited<ReturnType<typeof startConsoleServer>> | undefined;
+  let canvasId: string;
+  let nodeId: string;
+  let svgOnlyNodeId: string;
+  let standaloneBoard: { canvasId: string; nodeId: string };
+  let contentHash: string;
+  let storedSpec: string;
+  const initialSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect id="sample" width="10" height="10"/></svg>';
+  const liveSvg = initialSvg
+    .replace('width="10"', 'width="15"')
+    .replace('</svg>', '<title>更新</title></svg>');
+  const spec = {
+    schema: 1,
+    particle: {
+      schema: 'urhox-cascade-v2',
+      textures: [{ material: 'sample.material', source: { kind: 'layer', layerId: 'sample' } }],
+      effects: [
+        {
+          id: 'sample',
+          label: '测试效果',
+          xml: '<ParticleSystem version="2"><Emitter emitterName="Sample"><Required material="sample.material"/></Emitter></ParticleSystem>',
+        },
+      ],
+    },
+  };
+  const fsPathPrefix = 'Drafts/panel';
+
+  beforeAll(async () => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-wasm-canvas-')));
+    previousHome = process.env.TAPTAP_MAKER_HOME;
+    process.env.TAPTAP_MAKER_HOME = path.join(root, 'home');
+    const registry = new ConsoleProjects(path.join(root, 'registry.json'));
+    const registerProject = (name: string) => {
+      const directory = path.join(root, name);
+      fs.mkdirSync(path.join(directory, '.maker-mcp'), { recursive: true });
+      fs.writeFileSync(
+        path.join(directory, '.maker-mcp/config.json'),
+        JSON.stringify({ project_id: name })
+      );
+      return registry.add(directory);
+    };
+    const project = registerProject('project');
+    projectRoot = project.path;
+    projectKey = project.key;
+    otherProjectKey = registerProject('other').key;
+    fs.mkdirSync(path.join(projectRoot, 'scripts'));
+    fs.writeFileSync(path.join(projectRoot, 'scripts/main.lua'), 'return 1');
+    fs.mkdirSync(path.join(projectRoot, 'assets/Drafts'), { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, 'assets/Drafts/panel.svg'), initialSvg);
+    fs.writeFileSync(path.join(projectRoot, 'assets/Drafts/panel.spec.json'), '{}');
+
+    const projectStore = new SvgCanvasFiles({ mode: 'project', projectRoot });
+    canvasId = (await projectStore.create('Preview')).id;
+    const { node } = await projectStore.importSvgContent(canvasId, {
+      title: '面板',
+      content: initialSvg,
+      spec,
+    });
+    nodeId = node.id;
+    svgOnlyNodeId = (await projectStore.importSvgContent(canvasId, { content: liveSvg })).node.id;
+
+    const standaloneStore = new SvgCanvasFiles({
+      mode: 'standalone',
+      baseDir: path.join(process.env.TAPTAP_MAKER_HOME, 'svg-canvases'),
+    });
+    const standaloneId = (await standaloneStore.create('Standalone')).id;
+    const standalone = await standaloneStore.importSvgContent(standaloneId, {
+      content: initialSvg,
+      spec,
+    });
+    standaloneBoard = { canvasId: standaloneId, nodeId: standalone.node.id };
+
+    consoleServer = await startConsoleServer({
+      registry,
+      html: '',
+      version: 'test',
+      execute: async () => ({ ok: true }),
+    });
+    const updated = await projectStore.updateArtboardSvg(canvasId, nodeId, { content: liveSvg });
+    contentHash = updated.node.contentHash;
+    storedSpec = JSON.stringify(updated.node.spec);
+  });
+
+  afterAll(async () => {
+    await consoleServer?.close();
+    if (previousHome === undefined) delete process.env.TAPTAP_MAKER_HOME;
+    else process.env.TAPTAP_MAKER_HOME = previousHome;
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const createSession = (body: object) =>
+    jsonPost(consoleServer!.origin, URHOX_WASM_SESSIONS_PREFIX, body);
+  const projectEntry = () => ({
+    mode: 'project-entry',
+    projectKey,
+    entry: 'scripts/main.lua',
+    canvasId,
+    mountBoards: [{ nodeId, fsPathPrefix }],
+  });
+
+  test('mounts the latest bound SVG and spec over disk assets and reports the mounted bytes', async () => {
+    const svgPath = fsPathPrefix + '.svg';
+    const specPath = fsPathPrefix + '.spec.json';
+    const extraFile = { fsPath: 'Drafts/extra.txt', content: 'draft' };
+    const response = await createSession({
+      ...projectEntry(),
+      mountBoards: [{ nodeId, fsPathPrefix: '/Drafts\\panel/' }],
+      extraFiles: [extraFile],
+    });
+    expect(response.status).toBe(200);
+    const created = (await response.json()) as { gameUrl: string };
+    expect(created).toMatchObject({
+      ok: true,
+      entry: 'main.lua',
+      bridgeModule: 'maker/wasm-bridge',
+      mountedBoards: [
+        {
+          nodeId,
+          fsPathPrefix,
+          title: '面板',
+          contentHash,
+          files: [svgPath, specPath],
+          bytes: Buffer.byteLength(liveSvg) + Buffer.byteLength(storedSpec),
+        },
+      ],
+    });
+    const latest = (await (await fetch(created.gameUrl + 'latest.json')).json()) as {
+      version: string;
+      client: string;
+    };
+    const manifestResponse = await fetch(
+      created.gameUrl + latest.version + '/manifest-' + latest.client + '.json'
+    );
+    expect(manifestResponse.status).toBe(200);
+    const { files } = (await manifestResponse.json()) as {
+      files: Array<{ uuid: string; ext: string; hash: string; fs_path: string; size: number }>;
+    };
+    for (const [fsPath, content] of [
+      [svgPath, liveSvg],
+      [specPath, storedSpec],
+      [extraFile.fsPath, extraFile.content],
+    ]) {
+      const entries = files.filter(({ fs_path }) => fs_path === fsPath);
+      expect(entries).toHaveLength(1);
+      const [{ uuid, hash, ext, size }] = entries;
+      expect(size).toBe(Buffer.byteLength(content));
+      const asset = await fetch(created.gameUrl + 'assets/' + uuid + '-' + hash + ext);
+      expect(asset.status).toBe(200);
+      expect(await asset.text()).toBe(content);
+    }
+    expect(fs.readFileSync(path.join(projectRoot, 'assets', svgPath), 'utf8')).toBe(initialSvg);
+    expect(fs.readFileSync(path.join(projectRoot, 'assets', specPath), 'utf8')).toBe('{}');
+  });
+
+  test('rejects missing boards and prevents lookup across project and standalone stores', async () => {
+    const missingNodeId = randomUUID();
+    for (const [overrides, expectedNodeId] of [
+      [{ mountBoards: [{ nodeId: missingNodeId, fsPathPrefix }] }, missingNodeId],
+      [{ projectKey: otherProjectKey }, nodeId],
+      [
+        {
+          canvasId: standaloneBoard.canvasId,
+          mountBoards: [{ nodeId: standaloneBoard.nodeId, fsPathPrefix }],
+        },
+        standaloneBoard.nodeId,
+      ],
+    ] as const) {
+      const response = await createSession({ ...projectEntry(), ...overrides });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(expectedNodeId),
+      });
+    }
+    for (const projectKey of [undefined, 'unknown']) {
+      const response = await createSession({ mode: 'svg-board', projectKey, canvasId, nodeId });
+      expect(response.status).toBe(404);
+    }
+  });
+
+  test('omits the disk companion when the live board has no spec', async () => {
+    const response = await createSession({
+      ...projectEntry(),
+      mountBoards: [{ nodeId: svgOnlyNodeId, fsPathPrefix }],
+    });
+    expect(response.status).toBe(200);
+    const session = (await response.json()) as { gameUrl: string };
+    expect(session).toMatchObject({ mountedBoards: [{ files: [fsPathPrefix + '.svg'] }] });
+    const latest = (await (await fetch(session.gameUrl + 'latest.json')).json()) as {
+      version: string;
+      client: string;
+    };
+    const { files } = (await (
+      await fetch(session.gameUrl + latest.version + '/manifest-' + latest.client + '.json')
+    ).json()) as { files: Array<{ fs_path: string }> };
+    expect(files.map((file) => file.fs_path)).not.toContain(fsPathPrefix + '.spec.json');
+    expect(fs.readFileSync(path.join(projectRoot, 'assets', fsPathPrefix + '.spec.json'), 'utf8')).toBe('{}');
+  });
+
+  test.each([
+    '../panel',
+    'Drafts/panel.svg',
+    'Drafts/panel.JSON',
+    'C:\\panel',
+    'Drafts/.hidden/panel',
+    'Drafts//panel',
+    'Drafts/panel\n',
+    'a'.repeat(241),
+  ])('rejects an invalid mount prefix %j', async (prefix) => {
+    const response = await createSession({
+      ...projectEntry(),
+      mountBoards: [{ nodeId, fsPathPrefix: prefix }],
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('fsPathPrefix'),
+    });
+  });
+
+  test('rejects invalid mount requests and applies the combined extraFiles budget', async () => {
+    const request = projectEntry();
+    const extraFiles = Array.from({ length: 31 }, (_, index) => ({
+      fsPath: 'Drafts/' + index + '.txt',
+      content: '',
+    }));
+    const failures = [
+      [{ canvasId: undefined }, 'canvasId'],
+      [{ mountBoards: {} }, 'mountBoards'],
+      [{ mountBoards: [{ nodeId: ' '.repeat(2), fsPathPrefix }] }, 'nodeId'],
+      [{ mountBoards: [{ nodeId: 'a'.repeat(65), fsPathPrefix }] }, 'nodeId'],
+      [
+        { mountBoards: [...request.mountBoards, { nodeId, fsPathPrefix: '/Drafts\\panel/' }] },
+        '重复',
+      ],
+      [
+        {
+          mountBoards: Array.from({ length: 17 }, (_, index) => ({
+            nodeId,
+            fsPathPrefix: 'Drafts/' + index,
+          })),
+        },
+        '16',
+      ],
+      [
+        { extraFiles: [{ fsPath: 'Drafts\\panel.spec.json', content: '{}' }] },
+        '与 extraFiles 冲突',
+      ],
+      [{ extraFiles }, '32'],
+      [
+        { mountBoards: [...request.mountBoards, { nodeId, fsPathPrefix: 'Drafts/panel.svg/child' }] },
+        '文件与目录路径冲突',
+      ],
+      [
+        { extraFiles: [{ fsPath: 'Drafts/panel.svg/child.svg', content: liveSvg }] },
+        '文件与目录路径冲突',
+      ],
+      [
+        { extraFiles: [{ fsPath: 'Drafts/full.txt', content: 'a'.repeat(10 * 1024 * 1024) }] },
+        '10 MiB',
+      ],
+    ] as const;
+    for (const [overrides, message] of failures) {
+      const response = await createSession({ ...request, ...overrides });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(message),
+      });
+    }
+  });
+
+  test('creates svg-board sessions from project and standalone canvas IDs', async () => {
+    for (const board of [{ projectKey, canvasId, nodeId }, standaloneBoard]) {
+      const response = await createSession({ mode: 'svg-board', ...board });
+      const session: unknown = await response.json();
+      expect(session).toMatchObject({
+        ok: true,
+        effects: [{ id: 'sample', label: '测试效果', path: 'Effects/Preview/sample.effect' }],
+      });
+      expect(response.status).toBe(200);
+      expect(session).not.toHaveProperty('bridgeModule');
+      expect(session).not.toHaveProperty('mountedBoards');
+    }
+  }, 15_000);
 });

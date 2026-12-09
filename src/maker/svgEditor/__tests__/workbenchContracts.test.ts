@@ -18,6 +18,8 @@ import { createTrackRuntimeAdapter } from '../boardRuntime.js';
 import { createTrackRuntimeAdapter as nativeTrackAdapter } from '../client/trackRuntime.js';
 import { normalizeSandboxSpec, resolveStageBoundNodeIds } from '../sandbox.js';
 import { getSvgBoardRuntimeScript } from '../page.js';
+import { MAKER_SVG_HOST_CAPABILITIES, MAKER_WASM_MOUNT_BOARDS_MAX } from '../pluginProtocol.js';
+import { validateWasmMountBoards } from '../client/pluginHost.js';
 import type { SvgArtboardNode, SvgCanvasItem } from '../model.js';
 
 let root: string;
@@ -457,4 +459,63 @@ test('the generated plugin mounts visibly and manually plays when autoPlay is of
   frames.shift()!(26);
   expect(instance.play).toHaveBeenCalledTimes(1);
   expect(handlers.snapshot()).toMatchObject({ playing: true, time: 16 });
+});
+
+test('validateWasmMountBoards enforces bound node authorization, prefix hygiene and caps', () => {
+  expect(MAKER_SVG_HOST_CAPABILITIES).toContain('urhox-wasm-mount-boards');
+  expect(MAKER_SVG_HOST_CAPABILITIES).toContain('urhox-wasm-bridge-v1');
+
+  const allowed = new Set(['board-a', 'board-b']);
+  expect(validateWasmMountBoards(undefined, allowed)).toEqual({});
+  expect(
+    validateWasmMountBoards(
+      [
+        { nodeId: 'board-a', fsPathPrefix: '/drafts\\hero_a/' },
+        { nodeId: 'board-b', fsPathPrefix: 'drafts/item_b' },
+      ],
+      allowed
+    )
+  ).toEqual({
+    boards: [
+      { nodeId: 'board-a', fsPathPrefix: 'drafts/hero_a' },
+      { nodeId: 'board-b', fsPathPrefix: 'drafts/item_b' },
+    ],
+  });
+
+  // Unbound board is rejected
+  expect(
+    validateWasmMountBoards([{ nodeId: 'board-other', fsPathPrefix: 'drafts/other' }], allowed).error
+  ).toContain('未绑定');
+
+  // Traversal, extension, hidden segment, control char and duplicates are rejected
+  expect(
+    validateWasmMountBoards([{ nodeId: 'board-a', fsPathPrefix: '../escape' }], allowed).error
+  ).toBeDefined();
+  expect(
+    validateWasmMountBoards([{ nodeId: 'board-a', fsPathPrefix: 'drafts/file.svg' }], allowed).error
+  ).toBeDefined();
+  expect(
+    validateWasmMountBoards([{ nodeId: 'board-a', fsPathPrefix: '.hidden/file' }], allowed).error
+  ).toBeDefined();
+  expect(
+    validateWasmMountBoards([{ nodeId: 'board-a', fsPathPrefix: 'drafts/a\nb' }], allowed).error
+  ).toBeDefined();
+  expect(
+    validateWasmMountBoards(
+      [
+        { nodeId: 'board-a', fsPathPrefix: 'drafts/same' },
+        { nodeId: 'board-b', fsPathPrefix: 'drafts/same' },
+      ],
+      allowed
+    ).error
+  ).toContain('重复');
+
+  // Max boards cap enforced
+  const overCap = Array.from({ length: MAKER_WASM_MOUNT_BOARDS_MAX + 1 }, (_, i) => ({
+    nodeId: 'board-a',
+    fsPathPrefix: `drafts/b${i}`,
+  }));
+  expect(validateWasmMountBoards(overCap, allowed).error).toContain(
+    String(MAKER_WASM_MOUNT_BOARDS_MAX)
+  );
 });

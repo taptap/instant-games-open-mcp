@@ -1,8 +1,18 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SvgAssetSpec } from '../svgEditor/controls.js';
+import {
+  MAKER_WASM_MOUNT_BOARDS_MAX,
+  type SvgWasmMountBoard,
+  type SvgWasmMountedBoardReceipt,
+} from '../svgEditor/pluginProtocol.js';
+import { MAKER_WASM_BRIDGE_MODULE } from './bridgeLua.js';
 import { LOCAL_WASM_CDN_ROUTE_PREFIX, serveWasmCdnProxy } from './cdnProxy.js';
 import { renderUrhoXWasmPlayerHtml } from './playerPage.js';
-import { UrhoXWasmSessionManager, type CreateWasmSessionInput } from './virtualPackage.js';
+import {
+  readWasmExtraFiles,
+  type CreateWasmSessionInput,
+  type UrhoXWasmSessionManager,
+} from './virtualPackage.js';
 
 export const URHOX_WASM_PLAYER_PATH = '/urhox-wasm/player';
 export const URHOX_WASM_SESSIONS_PREFIX = '/api/urhox-wasm/sessions';
@@ -15,7 +25,7 @@ export interface UrhoXWasmRouteContext {
     projectKey?: string;
     canvasId: string;
     nodeId: string;
-  }) => Promise<{ title: string; svg: string; spec?: SvgAssetSpec } | undefined>;
+  }) => Promise<{ title: string; svg: string; spec?: SvgAssetSpec; contentHash?: string } | undefined>;
 }
 
 const MAX_SESSION_BODY_BYTES = 12 * 1024 * 1024;
@@ -30,6 +40,43 @@ function pathList(input: unknown): string[] | undefined {
     throw new Error('资源范围必须是相对路径数组。');
   }
   return input;
+}
+
+function mountBoardList(input: unknown): SvgWasmMountBoard[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input)) throw new Error('mountBoards 必须是数组。');
+  if (input.length > MAKER_WASM_MOUNT_BOARDS_MAX) {
+    throw new Error(`mountBoards 最多挂载 ${MAKER_WASM_MOUNT_BOARDS_MAX} 张画板。`);
+  }
+
+  const prefixes = new Set<string>();
+  return input.map((item: unknown) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('mountBoards 条目格式无效。');
+    }
+    const { nodeId, fsPathPrefix: rawPrefix } = item as Record<string, unknown>;
+    if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > 64) {
+      throw new Error('mountBoards 缺少有效的 nodeId。');
+    }
+    if (typeof rawPrefix !== 'string' || rawPrefix.length > 240 || /\p{Cc}/u.test(rawPrefix)) {
+      throw new Error('mountBoards 缺少有效的 fsPathPrefix。');
+    }
+    const fsPathPrefix = rawPrefix.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (
+      !fsPathPrefix ||
+      fsPathPrefix.includes('..') ||
+      /^[A-Za-z]:/.test(fsPathPrefix) ||
+      /\.(?:svg|json)$/i.test(fsPathPrefix) ||
+      fsPathPrefix.split('/').some((segment) => !segment || segment.startsWith('.'))
+    ) {
+      throw new Error('mountBoards 的 fsPathPrefix 必须是有效的相对路径前缀。');
+    }
+    if (prefixes.has(fsPathPrefix)) {
+      throw new Error(`重复的画板挂载路径前缀：${fsPathPrefix}`);
+    }
+    prefixes.add(fsPathPrefix);
+    return { nodeId: nodeId.trim(), fsPathPrefix };
+  });
 }
 
 function sendJson(
@@ -126,14 +173,18 @@ export async function handleUrhoXWasmRoute(
       const mode = String(body.mode ?? 'svg-board');
       const origin = context.origin.replace(/\/+$/, '');
       let input: CreateWasmSessionInput;
+      const mountedBoards: SvgWasmMountedBoardReceipt[] = [];
 
       if (mode === 'svg-board') {
         let svg = typeof body.svg === 'string' ? body.svg : '';
         let spec = body.spec as SvgAssetSpec | undefined;
         let title = typeof body.title === 'string' ? body.title : 'SVG 粒子预览';
         if (!svg && typeof body.canvasId === 'string' && typeof body.nodeId === 'string') {
+          if (body.projectKey !== undefined && typeof body.projectKey !== 'string') {
+            throw new Error('projectKey 必须是字符串。');
+          }
           const loaded = await context.readCanvasArtboard?.({
-            projectKey: typeof body.projectKey === 'string' ? body.projectKey : undefined,
+            projectKey: body.projectKey,
             canvasId: body.canvasId,
             nodeId: body.nodeId,
           });
@@ -209,6 +260,47 @@ export async function handleUrhoXWasmRoute(
             ))
         )
           throw new Error('params 只接受字符串、有限数值和布尔值。');
+        const boards = mountBoardList(body.mountBoards);
+        const extras = readWasmExtraFiles(body.extraFiles);
+        const excludedBoardSpecs = new Set<string>();
+        if (boards.length > 0) {
+          const { canvasId } = body;
+          const { readCanvasArtboard } = context;
+          if (typeof canvasId !== 'string' || !canvasId.trim()) {
+            throw new Error('挂载画板时必须提供非空 canvasId。');
+          }
+          if (!readCanvasArtboard) throw new Error('当前控制台不支持读取画板（mountBoards）。');
+          for (const { nodeId, fsPathPrefix } of boards) {
+            const svgPath = `${fsPathPrefix}.svg`;
+            const specPath = `${fsPathPrefix}.spec.json`;
+            for (const fsPath of [svgPath, specPath]) {
+              if (extras.has(fsPath)) throw new Error(`画板挂载文件与 extraFiles 冲突：${fsPath}`);
+            }
+            const loaded = await readCanvasArtboard({ projectKey, canvasId, nodeId });
+            if (!loaded) {
+              sendJson(response, 404, { ok: false, error: `找不到指定的画板：${nodeId}` });
+              return true;
+            }
+            const files = [{ fsPath: svgPath, content: loaded.svg }];
+            if (loaded.spec !== undefined) {
+              files.push({
+                fsPath: specPath,
+                content: JSON.stringify(loaded.spec),
+              });
+            } else {
+              excludedBoardSpecs.add(specPath);
+            }
+            readWasmExtraFiles(files, extras);
+            mountedBoards.push({
+              nodeId,
+              fsPathPrefix,
+              title: loaded.title,
+              contentHash: loaded.contentHash,
+              files: files.map(({ fsPath }) => fsPath),
+              bytes: files.reduce((sum, { content }) => sum + Buffer.byteLength(content), 0),
+            });
+          }
+        }
         input = {
           mode: 'project-entry',
           origin,
@@ -218,10 +310,8 @@ export async function handleUrhoXWasmRoute(
           includeDirs,
           includePaths,
           params,
-          extraFiles: body.extraFiles as Extract<
-            CreateWasmSessionInput,
-            { mode: 'project-entry' }
-          >['extraFiles'],
+          extraFiles: Array.from(extras, ([fsPath, content]) => ({ fsPath, content })),
+          excludedBoardSpecs,
         };
       } else {
         sendJson(response, 400, { ok: false, error: `不支持的预览模式：${mode}` });
@@ -239,6 +329,8 @@ export async function handleUrhoXWasmRoute(
         embedPlayerUrl: `${origin}${URHOX_WASM_PLAYER_PATH}?${baseQuery}&embed=1${body.minimalChrome === true ? '&chrome=0' : ''}`,
         effects: session.effects,
         entry: session.entry,
+        bridgeModule: input.mode === 'project-entry' ? MAKER_WASM_BRIDGE_MODULE : undefined,
+        mountedBoards: mountedBoards.length > 0 ? mountedBoards : undefined,
       });
     } catch (error) {
       sendJson(response, 400, {
