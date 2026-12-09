@@ -24,9 +24,7 @@ function findElementByIdOrOrig(root: SVGSVGElement, id: string): Element | null 
   if (direct) return direct;
   const all = Array.from(root.querySelectorAll('[id], [data-orig-id]'));
   return (
-    all.find(
-      (el) => el.getAttribute('data-orig-id') === id || el.getAttribute('id') === id
-    ) ?? null
+    all.find((el) => el.getAttribute('data-orig-id') === id || el.getAttribute('id') === id) ?? null
   );
 }
 
@@ -117,11 +115,12 @@ export function buildParticleTextureSvg(
     const content = cloneIndependentLayer(root, binding.source.layerId);
     if (!content) return null;
     const padding = binding.source.padding ?? 2;
-    const [x, y, bw, bh] = measureContentBounds(content, defs, padding);
+    const [x, y, bw, bh] = binding.source.viewBox ?? measureContentBounds(content, defs, padding);
     const outW = binding.source.width ?? Math.max(16, Math.min(1024, Math.round(bw)));
     const outH = binding.source.height ?? Math.max(16, Math.min(1024, Math.round(bh)));
     return (
-      `<svg xmlns="${SVG_NS}" width="${outW}" height="${outH}" viewBox="${x} ${y} ${bw} ${bh}">` +
+      `<svg xmlns="${SVG_NS}" width="${outW}" height="${outH}" viewBox="${x} ${y} ${bw} ${bh}"` +
+      (binding.source.viewBox ? ' preserveAspectRatio="none">' : '>') +
       `${defs}${content}</svg>`
     );
   }

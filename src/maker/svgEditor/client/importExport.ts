@@ -662,7 +662,7 @@ function syncDeliverPanelUi(
   defaultSlug: string,
   nextMode: 'svg' | 'urhox-sprite' | 'urhox-particle' = deliverMode
 ) {
-  deliverMode = nextMode;
+  deliverMode = nextMode === 'urhox-particle' && !node.spec?.particle ? 'svg' : nextMode;
   const isSprite = deliverMode === 'urhox-sprite';
   const isParticle = deliverMode === 'urhox-particle';
   const particleBtn = ensureDeliverParticleButton();
@@ -671,6 +671,7 @@ function syncDeliverPanelUi(
   deliverModeSpriteBtn?.setAttribute('aria-checked', String(isSprite));
   deliverModeSpriteBtn?.setAttribute('aria-pressed', String(isSprite));
   if (particleBtn) {
+    particleBtn.hidden = !node.spec?.particle;
     particleBtn.setAttribute('aria-checked', String(isParticle));
     particleBtn.setAttribute('aria-pressed', String(isParticle));
   }

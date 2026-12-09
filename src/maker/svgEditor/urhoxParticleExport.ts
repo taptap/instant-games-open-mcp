@@ -9,7 +9,6 @@ import { SvgStoreError } from './model.js';
 import {
   findParticleTextureBinding,
   PARTICLE_LIMITS,
-  resolveEffectiveParticleSpec,
   validateSvgParticleSpec,
   type SvgParticleTextureSource,
   type UrhoXParticleExportOptions,
@@ -185,11 +184,22 @@ function textureSource(svg: string) {
     }
   }
   const openRoot = openLayer(root, root, textureRootAttributes);
-  const frame = (width: number, height: number, bounds: number[], content: string) => ({
+  const croppedRoot = openLayer(
+    root,
+    root,
+    new Set([...textureRootAttributes, 'preserveAspectRatio'])
+  );
+  const frame = (
+    width: number,
+    height: number,
+    bounds: number[],
+    content: string,
+    cropped = false
+  ) => ({
     width,
     height,
     svg:
-      openRoot +
+      (cropped ? croppedRoot + ' preserveAspectRatio="none"' : openRoot) +
       ' width="' +
       width +
       '" height="' +
@@ -229,19 +239,29 @@ function textureSource(svg: string) {
   return (source: SvgParticleTextureSource) => {
     if (source.kind === 'layer') {
       const content = extract(source.layerId);
-      const bounds =
-        inspectSvgGeometryAnchors(svg, { layerIds: [source.layerId] })[0]?.bboxRoot ?? boardBounds;
-      const padding = source.padding ?? 2;
-      const x = Math.floor(bounds.x) - padding;
-      const y = Math.floor(bounds.y) - padding;
-      const width = Math.max(1, Math.ceil(bounds.x + bounds.width) + padding - x);
-      const height = Math.max(1, Math.ceil(bounds.y + bounds.height) + padding - y);
+      let box = source.viewBox;
+      if (!box) {
+        const bounds =
+          inspectSvgGeometryAnchors(svg, { layerIds: [source.layerId] })[0]?.bboxRoot ??
+          boardBounds;
+        const padding = source.padding ?? 2;
+        const x = Math.floor(bounds.x) - padding;
+        const y = Math.floor(bounds.y) - padding;
+        box = [
+          x,
+          y,
+          Math.max(1, Math.ceil(bounds.x + bounds.width) + padding - x),
+          Math.max(1, Math.ceil(bounds.y + bounds.height) + padding - y),
+        ];
+      }
+      const [, , width, height] = box;
       const scale = Math.min(1, PARTICLE_LIMITS.maxTextureDimension / Math.max(width, height));
       return frame(
         source.width ?? Math.max(1, Math.round(width * scale)),
         source.height ?? Math.max(1, Math.round(height * scale)),
-        [x, y, width, height],
-        content
+        box,
+        content,
+        Boolean(source.viewBox)
       );
     }
     const [cols, rows] = source.grid;
@@ -363,8 +383,10 @@ export async function exportUrhoXParticlePackage(
   spec: SvgAssetSpec | undefined,
   options: UrhoXParticleExportOptions & { projectRoot: string; skipProjectLock?: boolean }
 ): Promise<UrhoXParticleExportResult> {
-  const effective = resolveEffectiveParticleSpec(spec?.particle, svg);
-  if (!effective) throw new SvgStoreError('画板没有可交付的粒子配置。', 400, 'NO_PARTICLE_SPEC');
+  const effective = spec?.particle;
+  if (!effective) {
+    throw new SvgStoreError('画板没有显式的 spec.particle 配置。', 400, 'NO_PARTICLE_SPEC');
+  }
   if (!path.isAbsolute(options.projectRoot) || !stat(options.projectRoot)?.isDirectory()) unsafe();
   const root = fs.realpathSync(options.projectRoot);
   const parts = assetParts(options.targetDir);

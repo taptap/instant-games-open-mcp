@@ -17,11 +17,7 @@ import { positionSelectionBar, renderGroupOutlines } from './canvasSelection.js'
 import { syncAnimationSelection } from './controlsRuntime.js';
 import { scheduleSelectionSave, subscribeToCanvas } from './canvasPersistence.js';
 import { renderCanvasMenu } from './canvasMenu.js';
-import {
-  reconcileArtboardLod,
-  renderArtboards,
-  syncAllArtboardParticleOverlays,
-} from './artboardView.js';
+import { reconcileArtboardLod, renderArtboards } from './artboardView.js';
 import { renderCanvasItems } from './canvasItems.js';
 import { updateView } from './camera.js';
 import { renderWires } from './wires.js';
@@ -111,7 +107,6 @@ export function syncSelectionDom() {
   }
   syncWorkbenchShell();
   reconcileArtboardLod();
-  syncAllArtboardParticleOverlays();
   renderGroupOutlines();
   renderWires();
   positionSelectionBar();

@@ -81,7 +81,6 @@ import { renderParticleInspectorSection } from './particleInspector.js';
 import { openDeliverPanel } from './importExport.js';
 
 let releaseTimeline: (() => void) | undefined;
-let releaseParticleStats: (() => void) | undefined;
 let lastInspectorRenderKey = '';
 
 export function openInlineNameEditor(
@@ -1494,8 +1493,6 @@ export function renderInspector() {
 
   releaseTimeline?.();
   releaseTimeline = undefined;
-  releaseParticleStats?.();
-  releaseParticleStats = undefined;
   inspectorBody.replaceChildren();
   if (state.activeTab === 'boards') {
     renderBoardsTab();
@@ -1523,13 +1520,11 @@ export function renderInspector() {
       } else {
         renderQaTab(node);
         if (!node.generationPending) {
-          releaseParticleStats = renderParticleInspectorSection(inspectorBody, node, {
-            onOpenDeliverParticle:
-              state.editorInfo.mode === 'project'
-                ? () => openDeliverPanel('urhox-particle')
-                : undefined,
-            onRefreshInspector: () => renderInspector(),
-          });
+          renderParticleInspectorSection(
+            inspectorBody,
+            node,
+            state.editorInfo.mode === 'project' ? () => openDeliverPanel('urhox-particle') : undefined
+          );
         }
         // Append clean SVG -> Image Card conversion footer for bidirectional SVG <-> Image interop
         if (state.doc && !node.generationPending) {

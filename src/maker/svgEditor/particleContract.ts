@@ -27,6 +27,7 @@ export interface SvgParticleLayerTextureSource {
   padding?: number;
   width?: number;
   height?: number;
+  viewBox?: [number, number, number, number];
 }
 
 export interface SvgParticleSubUvTextureSource {
@@ -200,12 +201,25 @@ function validateTextureSource(raw: unknown, pathLabel: string): SvgParticleText
       obj.height === undefined
         ? undefined
         : assertInteger(obj.height, `${pathLabel}.height`, 1, PARTICLE_LIMITS.maxTextureDimension);
+    let viewBox: SvgParticleLayerTextureSource['viewBox'];
+    if (obj.viewBox !== undefined) {
+      if (!Array.isArray(obj.viewBox) || obj.viewBox.length !== 4) {
+        particleError(`${pathLabel}.viewBox`, '须为 [x, y, width, height]。');
+      }
+      viewBox = [
+        assertFiniteNumber(obj.viewBox[0], `${pathLabel}.viewBox[0]`, -1e6, 1e6),
+        assertFiniteNumber(obj.viewBox[1], `${pathLabel}.viewBox[1]`, -1e6, 1e6),
+        assertFiniteNumber(obj.viewBox[2], `${pathLabel}.viewBox[2]`, Number.MIN_VALUE, 1e6),
+        assertFiniteNumber(obj.viewBox[3], `${pathLabel}.viewBox[3]`, Number.MIN_VALUE, 1e6),
+      ];
+    }
     return {
       kind: 'layer',
       layerId,
       ...(padding !== undefined ? { padding } : {}),
       ...(width !== undefined ? { width } : {}),
       ...(height !== undefined ? { height } : {}),
+      ...(viewBox ? { viewBox } : {}),
     };
   }
   if (obj.kind === 'subuv') {
@@ -255,9 +269,11 @@ function validateTextureBinding(raw: unknown, index: number): SvgParticleTexture
   const material = assertSafeAssetRef(obj.material, `${prefix}.material`);
   const source = validateTextureSource(obj.source, `${prefix}.source`);
   const blend: SvgParticleBlendMode =
-    obj.blend === undefined ? 'alpha' : obj.blend === 'alpha' || obj.blend === 'add'
-      ? obj.blend
-      : particleError(`${prefix}.blend`, '必须是 "alpha" 或 "add"。');
+    obj.blend === undefined
+      ? 'alpha'
+      : obj.blend === 'alpha' || obj.blend === 'add'
+        ? obj.blend
+        : particleError(`${prefix}.blend`, '必须是 "alpha" 或 "add"。');
   const shader =
     obj.shader === undefined ? undefined : assertSafeAssetRef(obj.shader, `${prefix}.shader`);
   const uvScroll =
@@ -298,7 +314,9 @@ function validateMount(raw: unknown, prefix: string): SvgParticleMount {
     particleError(`${prefix}.layerId`, 'layer-anchor 模式必须提供 layerId。');
   }
   const anchorName =
-    obj.anchorName === undefined ? undefined : assertCleanId(obj.anchorName, `${prefix}.anchorName`);
+    obj.anchorName === undefined
+      ? undefined
+      : assertCleanId(obj.anchorName, `${prefix}.anchorName`);
   const layerOrder: SvgParticleLayerOrder | undefined =
     obj.layerOrder === undefined
       ? undefined
@@ -459,7 +477,9 @@ export function findParticleTextureBinding(
 }
 
 /** Collect SVG layer IDs marked as particle texture sources that should stay hidden in preview. */
-export function collectHiddenParticleSourceLayerIds(spec: SvgParticleSpec | undefined): Set<string> {
+export function collectHiddenParticleSourceLayerIds(
+  spec: SvgParticleSpec | undefined
+): Set<string> {
   const hidden = new Set<string>();
   if (!spec) return hidden;
   for (const tex of spec.textures) {

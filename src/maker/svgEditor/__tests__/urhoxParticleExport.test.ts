@@ -288,7 +288,12 @@ describe('particle delivery', () => {
     await expect(delivery({ shaderDir: 'assets/linked/shaders' })).rejects.toMatchObject({
       code: 'UNSAFE_PATH',
     });
-    await expect(exportUrhoXParticlePackage(svg, undefined, options)).rejects.toMatchObject({
+    const legacySvg = svg.replace(
+      '</svg>',
+      '<g id="urhox_atlas_sources" data-urhox-schema="cascade-v2">' +
+        '<metadata data-urhox-effect="sample"><![CDATA[' + xml + ']]></metadata></g></svg>'
+    );
+    await expect(exportUrhoXParticlePackage(legacySvg, undefined, options)).rejects.toMatchObject({
       code: 'NO_PARTICLE_SPEC',
     });
     await expect(delivery({ effectIds: ['missing'] })).rejects.toMatchObject({

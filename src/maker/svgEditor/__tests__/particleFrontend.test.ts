@@ -6,10 +6,7 @@ import {
   SVG_PARTICLE_SCHEMA,
   validateSvgParticleSpec,
 } from '../particleContract.js';
-import {
-  CascadeParticleSimulator,
-  compileCascadeEffectXml,
-} from '../particleSim.js';
+import { CascadeParticleSimulator, compileCascadeEffectXml } from '../particleSim.js';
 import { createParticleRenderer, type ParticleMaterialVisual } from '../particleRenderer.js';
 import { validateSvgAssetSpec } from '../controls.js';
 
@@ -109,7 +106,9 @@ describe('SVG Canvas 2D Particle Contract & Frontend Runtime', () => {
 
     expect(spec.particle?.schema).toBe(SVG_PARTICLE_SCHEMA);
     expect(spec.particle?.ppm).toBe(120);
-    expect(findParticleTextureBinding(spec.particle!.textures, 'Ribbon.material')?.blend).toBe('add');
+    expect(findParticleTextureBinding(spec.particle!.textures, 'Ribbon.material')?.blend).toBe(
+      'add'
+    );
     const hidden = collectHiddenParticleSourceLayerIds(spec.particle);
     expect(Array.from(hidden).sort()).toEqual(['f0', 'f1', 'f2', 'f3', 'tex_ribbon']);
   });
@@ -135,7 +134,13 @@ describe('SVG Canvas 2D Particle Contract & Frontend Runtime', () => {
         textures: [
           {
             material: 'Sub.material',
-            source: { kind: 'subuv', frameLayerIds: ['f0', 'f1'], grid: [2, 2], cell: 64, pivot: [0, 0] },
+            source: {
+              kind: 'subuv',
+              frameLayerIds: ['f0', 'f1'],
+              grid: [2, 2],
+              cell: 64,
+              pivot: [0, 0],
+            },
             blend: 'alpha',
           },
         ],
@@ -155,22 +160,52 @@ describe('SVG Canvas 2D Particle Contract & Frontend Runtime', () => {
     const extracted = extractLegacyCascadeParticleSpec(legacySvg);
     expect(extracted).toBeDefined();
     expect(extracted?.textures).toHaveLength(1);
-    expect(extracted?.textures[0].source).toEqual({ kind: 'layer', layerId: 'droplet_src', padding: 2 });
+    expect(extracted?.textures[0].source).toEqual({
+      kind: 'layer',
+      layerId: 'droplet_src',
+      padding: 2,
+    });
     expect(extracted?.effects[0].id).toBe('flight');
+  });
+
+  test('validates explicit layer texture crops and output dimensions', () => {
+    const source = { kind: 'layer', layerId: 'trail', viewBox: [124, 102, 68, 36], width: 256, height: 64 };
+    const rawSpec = {
+      schema: SVG_PARTICLE_SCHEMA,
+      textures: [{ material: 'Effects/Demo/Ribbon.material', source }],
+      effects: [{ id: 'sample', label: 'Sample', xml: SAMPLE_SPRITE_AND_RIBBON_XML }],
+    };
+    expect(validateSvgParticleSpec(rawSpec).textures[0].source).toEqual(source);
+    expect(() => validateSvgParticleSpec({
+      ...rawSpec,
+      textures: [{ ...rawSpec.textures[0], source: { ...source, viewBox: [124, 102, 0, 36] } }],
+    })).toThrow(/viewBox/);
   });
 
   test('simulates Sprite, Ribbon, SubUV LinearBlend, and deterministic seek/reset', () => {
     const compiled = compileCascadeEffectXml(SAMPLE_SPRITE_AND_RIBBON_XML);
     expect(compiled.emitters).toHaveLength(2);
 
-    const simA = new CascadeParticleSimulator(compiled, { ppm: 100, pose: { x: 100, y: 120, angle: 0 }, seed: 42 });
-    const simB = new CascadeParticleSimulator(compiled, { ppm: 100, pose: { x: 100, y: 120, angle: 0 }, seed: 42 });
+    const simA = new CascadeParticleSimulator(compiled, {
+      ppm: 100,
+      pose: { x: 100, y: 120, angle: 0 },
+      seed: 42,
+    });
+    const simB = new CascadeParticleSimulator(compiled, {
+      ppm: 100,
+      pose: { x: 100, y: 120, angle: 0 },
+      seed: 42,
+    });
 
     simA.seek(0.25, (t) => ({ x: 100 + t * 120, y: 120, angle: 0 }));
     simB.seek(0.25, (t) => ({ x: 100 + t * 120, y: 120, angle: 0 }));
 
     const materials = new Map<string, ParticleMaterialVisual>();
-    const fakeImg = { complete: true, naturalWidth: 64, naturalHeight: 64 } as unknown as HTMLImageElement;
+    const fakeImg = {
+      complete: true,
+      naturalWidth: 64,
+      naturalHeight: 64,
+    } as unknown as HTMLImageElement;
     materials.set(normalizeParticleMaterialKey('Effects/Demo/Ribbon.material'), {
       image: fakeImg,
       blend: 'add',
@@ -230,7 +265,11 @@ describe('SVG Canvas 2D Particle Contract & Frontend Runtime', () => {
     const renderer = createParticleRenderer(fakeCanvas);
     expect(renderer.backend).toBe('canvas2d');
 
-    const fakeImg = { complete: true, naturalWidth: 64, naturalHeight: 64 } as unknown as HTMLImageElement;
+    const fakeImg = {
+      complete: true,
+      naturalWidth: 64,
+      naturalHeight: 64,
+    } as unknown as HTMLImageElement;
     const materials = new Map<string, ParticleMaterialVisual>([
       ['spark.material', { image: fakeImg, blend: 'add', version: 1 }],
     ]);
@@ -284,7 +323,11 @@ describe('SVG Canvas 2D Particle Contract & Frontend Runtime', () => {
 </ParticleSystem>`;
     const sim = new CascadeParticleSimulator(xmlWithZeroSubUv, { ppm: 100, seed: 7 });
     sim.seek(0.65);
-    const fakeImg = { complete: true, naturalWidth: 64, naturalHeight: 64 } as unknown as HTMLImageElement;
+    const fakeImg = {
+      complete: true,
+      naturalWidth: 64,
+      naturalHeight: 64,
+    } as unknown as HTMLImageElement;
     const materials = new Map<string, ParticleMaterialVisual>([
       ['spark.material', { image: fakeImg, blend: 'alpha', version: 1 }],
     ]);
