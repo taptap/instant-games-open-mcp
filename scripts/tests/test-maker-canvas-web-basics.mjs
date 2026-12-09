@@ -2070,6 +2070,16 @@ try {
     });
     await menu.getByRole('button', { name: '抠图', exact: true }).click();
     await card(sourceId).locator('.card-state-loading').waitFor();
+    // A realtime echo or another writer replaces the document while the cutout runs.
+    assert.equal(
+      await page.evaluate((id) => {
+        const editor = window.__canvasEditor;
+        const incoming = structuredClone(editor.current());
+        incoming.nodes.find((node) => node.id === id).x += 10;
+        return editor.applyExternalDocument(incoming, { saved: true });
+      }, sourceId),
+      true
+    );
     await page.evaluate(() => {
       window.__canvasReadHold = undefined;
       window.__canvasReadRelease();
