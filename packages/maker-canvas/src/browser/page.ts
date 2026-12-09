@@ -4354,9 +4354,13 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       // var: render() reads it for the busy overlay and may run before this line is reached.
       '  var canvasCutoutBusy = new Set();',
       // Realtime echoes replace documentState with a copy; follow the source card, not the document object.
-      '  function canvasCutoutSource(node) {',
+      '  function canvasCutoutSource(node, targetId) {',
       '    const canvasId = documentState.id; const sourceId = node.id; const sourcePath = node.assetPath;',
-      '    return function () { const current = documentState; const item = current && current.id === canvasId ? current.nodes.find(function (entry) { return entry.id === sourceId; }) : undefined; if (!item || item.assetPath !== sourcePath) throw new Error("来源图片已变化，未创建抠图结果。"); return item; };',
+      '    const find = function (current, id) { return current && current.id === canvasId ? current.nodes.find(function (entry) { return entry.id === id; }) : undefined; };',
+      '    const targetKey = function (target) { return target ? JSON.stringify([target.assetPath, target.templatePending]) : ""; };',
+      // A reused template target filled by another writer meanwhile keeps their image.
+      '    const otherTarget = targetId && targetId !== sourceId ? targetId : undefined; const targetBefore = otherTarget ? targetKey(find(documentState, otherTarget)) : "";',
+      '    return function () { const current = documentState; const item = find(current, sourceId); if (!item || item.assetPath !== sourcePath) throw new Error("来源图片已变化，未创建抠图结果。"); if (otherTarget && targetKey(find(current, otherTarget)) !== targetBefore) throw new Error("目标图片卡已被更新，未覆盖抠图结果。"); return item; };',
       '  }',
       '  async function quickCutout(node) {',
       '    if ((imageEditing && imageEditing.isBusy) || pendingAssetImports || canvasCutoutBusy.size || !documentState) return;',
@@ -4366,7 +4370,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    const decision = templateWorkflow.resolveTarget(node.id, "image", node.mergeIcons ? node.id : undefined, node.mergeIcons ? undefined : "derive");',
       '    if (decision && decision.kind === "blocked") { setError(decision.message); return; }',
       '    const targetId = node.mergeIcons ? node.id : decision && decision.kind === "reuse" ? decision.nodeId : undefined;',
-      '    const sourceId = node.id; const sourcePath = node.assetPath; const live = canvasCutoutSource(node);',
+      '    const sourceId = node.id; const sourcePath = node.assetPath; const live = canvasCutoutSource(node, targetId);',
       // Shares the import counter so every existing busy/blocked check also waits for the cutout.
       '    pendingAssetImports++; canvasCutoutBusy.add(sourceId); publishDirty(); setError(""); render();',
       '    try {',
@@ -4406,7 +4410,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    const decision = templateWorkflow.resolveTarget(node.id, "image", node.mergeIcons ? node.id : undefined, node.mergeIcons ? undefined : "derive");',
       '    if (decision && decision.kind === "blocked") { setError(decision.message); return; }',
       '    const targetId = node.mergeIcons ? node.id : decision && decision.kind === "reuse" ? decision.nodeId : undefined;',
-      '    const sourceId = node.id; const sourcePath = node.assetPath; const live = canvasCutoutSource(node);',
+      '    const sourceId = node.id; const sourcePath = node.assetPath; const live = canvasCutoutSource(node, targetId);',
       '    const hold = function () { pendingAssetImports++; canvasCutoutBusy.add(sourceId); publishDirty(); render(); };',
       '    const release = function () { canvasCutoutBusy.delete(sourceId); finishAssetImport(); render(); };',
       '    let blob;',

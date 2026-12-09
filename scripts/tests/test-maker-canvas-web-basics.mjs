@@ -2142,6 +2142,98 @@ try {
     await page.close();
   });
 
+  await check('Web 抠图：复用的下游空卡在抠图期间被其他端填图时，不覆盖对方结果', async () => {
+    const { page, errors, settle, current, nodeOf, card, blank, editor } = await webPage({
+      features: { ...webFeatures, cutout: true },
+    });
+    const [sourcePath, remotePath] = await page.evaluate(async () => [
+      await window.__canvasAddPainted('subject', 80, 60),
+      await window.__canvasAddPainted('subject', 80, 60),
+    ]);
+    await page.evaluate(
+      (assetPath) =>
+        window.__canvasEditor.importProjectAsset({ assetPath, kind: 'image', title: '复用源' }),
+      sourcePath
+    );
+    const sourceId = (await current()).nodes.find((item) => item.assetPath === sourcePath).id;
+    await editor('update-nodes', { nodes: [{ id: sourceId, x: 300, y: 240 }] });
+    await settle();
+    const targetId = 'cutout-target';
+    assert.equal(
+      await page.evaluate(
+        ({ sourceId, targetId }) => {
+          const editor = window.__canvasEditor;
+          const incoming = structuredClone(editor.current());
+          // Template sections make an empty downstream card the reused cutout target.
+          incoming.nodes.unshift({
+            id: 'cutout-section',
+            type: 'section',
+            title: '模板',
+            templateId: 'cutout-test',
+            x: 200,
+            y: 160,
+            width: 800,
+            height: 420,
+          });
+          incoming.nodes.find((node) => node.id === sourceId).sectionId = 'cutout-section';
+          incoming.nodes.push({
+            id: targetId,
+            type: 'image',
+            title: '下游',
+            x: 640,
+            y: 240,
+            width: 220,
+            height: 220,
+            sectionId: 'cutout-section',
+          });
+          incoming.edges.push({
+            id: 'cutout-edge',
+            from: sourceId,
+            to: targetId,
+            kind: 'image-variant',
+          });
+          return editor.applyExternalDocument(incoming, { saved: true });
+        },
+        { sourceId, targetId }
+      ),
+      true
+    );
+    await blank();
+    await card(sourceId).click({ position: { x: 100, y: 120 } });
+    await page.evaluate(() => {
+      window.__canvasReadHold = new Promise((resolve) => (window.__canvasReadRelease = resolve));
+    });
+    await page
+      .locator('#selection-menu')
+      .getByRole('button', { name: '抠图', exact: true })
+      .click();
+    await card(sourceId).locator('.card-state-loading').waitFor();
+    assert.equal(
+      await page.evaluate(
+        ({ targetId, remotePath }) => {
+          const editor = window.__canvasEditor;
+          const incoming = structuredClone(editor.current());
+          incoming.nodes.find((node) => node.id === targetId).assetPath = remotePath;
+          return editor.applyExternalDocument(incoming, { saved: true });
+        },
+        { targetId, remotePath }
+      ),
+      true
+    );
+    await page.evaluate(() => {
+      window.__canvasReadHold = undefined;
+      window.__canvasReadRelease();
+    });
+    await page.waitForFunction(() => /抠图失败/.test(document.getElementById('error').textContent));
+    assert.equal(
+      await page.locator('#error').textContent(),
+      '抠图失败：目标图片卡已被更新，未覆盖抠图结果。'
+    );
+    assert.equal((await nodeOf(targetId)).assetPath, remotePath, '保留另一端填入的图片');
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
   await check(
     '导入类结果卡动作完成即有图片 src：本地编辑/上传/右键上传/fill-slot/replace-image',
     async () => {
