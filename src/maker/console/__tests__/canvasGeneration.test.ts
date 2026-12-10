@@ -7,14 +7,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { CanvasNode } from '../../canvas/model.js';
 
-const discoverImageModels = imageModelDiscovery.canvasImageModels;
-
-jest.mock('../../server/mcp.js', () => ({
-  ...jest.requireActual('../../server/mcp.js'),
-  callRemoteProxyTool: jest.fn(),
-}));
-
-import { callRemoteProxyTool } from '../../server/mcp.js';
+import * as makerMcp from '../../server/mcp.js';
 import { MakerCanvasFiles } from '../../canvas/files.js';
 import { createId } from '../../canvas/model.js';
 import { CanvasGenerationService } from '../canvasGeneration.js';
@@ -22,7 +15,7 @@ import { updateModelSettings } from '../visionSettings.js';
 import { RemoteProxyToolResultError, RemoteProxyToolCallError } from '../../server/proxyAssets.js';
 import * as uiAssetBindings from '../../canvas/uiAssetBindings.js';
 
-const callRemoteProxyToolMock = jest.mocked(callRemoteProxyTool);
+const discoverImageModels = imageModelDiscovery.canvasImageModels;
 
 function project(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-canvas-generation-'));
@@ -51,6 +44,7 @@ function successfulImageResult(): any {
 describe('CanvasGenerationService', () => {
   let root: string;
   let originalMakerHome: string | undefined;
+  let callRemoteProxyToolMock: jest.SpiedFunction<typeof makerMcp.callRemoteProxyTool>;
 
   beforeEach(() => {
     root = project();
@@ -70,7 +64,10 @@ describe('CanvasGenerationService', () => {
 
     originalMakerHome = process.env.TAPTAP_MAKER_HOME;
     process.env.TAPTAP_MAKER_HOME = path.join(root, 'maker-home');
-    callRemoteProxyToolMock.mockReset();
+    // Spy on the shared export after module loading, including the SVG tool's circular imports.
+    callRemoteProxyToolMock = jest.spyOn(makerMcp, 'callRemoteProxyTool').mockImplementation(() => {
+      throw new Error('Unexpected remote proxy call in CanvasGenerationService test');
+    });
     fs.writeFileSync(path.join(root, 'placeholder'), '');
   });
 

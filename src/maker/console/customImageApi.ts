@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { MakerCanvasFiles } from '../canvas/files.js';
 import type { ApiProfile } from './visionSettings.js';
 
 export async function readImageResponse(response: Response, limit: number): Promise<Buffer> {
@@ -43,21 +42,28 @@ export class ImageApiResponseError extends Error {
     );
   }
 }
+
+export class ImageApiArtifactError extends Error {}
+
 export async function generateCustomImage(
   profile: ApiProfile,
   input: {
     prompt: string;
     references: string[];
-    files: MakerCanvasFiles;
+    files: { readMedia(relative: string): { file: string; type: string; bytes?: Buffer } };
     targetSize: string;
     transparent?: boolean;
+    quality?: string;
+    mask?: { bytes: Buffer; type: string };
+    exactTargetSize?: boolean;
   },
   fetcher: typeof fetch = fetch
 ): Promise<{ bytes?: Buffer; url?: string }> {
   const headers: Record<string, string> = { Authorization: 'Bearer ' + profile.apiKey };
-  const size = ['1024x1024', '1536x1024', '1024x1536'].includes(input.targetSize)
-    ? input.targetSize
-    : 'auto';
+  const size =
+    input.exactTargetSize || ['1024x1024', '1536x1024', '1024x1536'].includes(input.targetSize)
+      ? input.targetSize
+      : 'auto';
   let body: string | FormData;
   if (input.references.length) {
     const form = new FormData();
@@ -66,10 +72,18 @@ export async function generateCustomImage(
     form.set('n', '1');
     form.set('size', size);
     if (input.transparent) form.set('background', 'transparent');
+    if (input.quality) form.set('quality', input.quality);
+    if (input.mask) {
+      form.set(
+        'mask',
+        new Blob([new Uint8Array(input.mask.bytes)], { type: input.mask.type }),
+        'mask.png'
+      );
+    }
     let total = 0;
     for (const relative of input.references) {
       const media = input.files.readMedia(relative);
-      const bytes = fs.readFileSync(media.file);
+      const bytes = media.bytes ?? fs.readFileSync(media.file);
       total += bytes.length;
       if (total > 50 * 1024 * 1024)
         throw new Error('参考图片合计超过 50 MiB，尚未提交，请减少参考图片。');
@@ -88,6 +102,7 @@ export async function generateCustomImage(
       n: 1,
       size,
       ...(input.transparent ? { background: 'transparent' } : {}),
+      ...(input.quality ? { quality: input.quality } : {}),
     });
   }
   let response: Response;
@@ -125,7 +140,7 @@ export async function generateCustomImage(
   if (typeof data?.b64_json === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(data.b64_json)) {
     const bytes = Buffer.from(data.b64_json, 'base64');
     if (!bytes.length || bytes.length > 20 * 1024 * 1024)
-      throw new Error('生成图片为空或超过 20 MiB，请在服务商处取得原结果。');
+      throw new ImageApiArtifactError('生成图片为空或超过 20 MiB，请在服务商处取得原结果。');
     return { bytes };
   }
   if (typeof data?.url === 'string') {
@@ -134,7 +149,7 @@ export async function generateCustomImage(
       if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
       return { url: url.href };
     } catch {
-      throw new Error('图片接口返回了不安全的下载地址，请在服务商处取得原结果。');
+      throw new ImageApiArtifactError('图片接口返回了不安全的下载地址，请在服务商处取得原结果。');
     }
   }
   throw new Error('图片接口未返回图片数据或下载地址，请检查模型能力并核实原请求。');

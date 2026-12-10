@@ -11,6 +11,7 @@ export const WORKBENCH_PAGES = [
   'overview',
   'canvas',
   'ui-editor',
+  'svg-editor',
   'build',
   'git',
   'documents',

@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -18,7 +19,13 @@ def main():
         current = root
         for part in relative.parts:
             current = current / part
-            if current.is_symlink():
+            try:
+                entry = current.lstat()
+            except FileNotFoundError:
+                break
+            is_junction = (sys.platform == 'win32' and
+                           entry.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
+            if stat.S_ISLNK(entry.st_mode) or is_junction:
                 raise ValueError('不允许符号链接: ' + str(relative))
         if p.exists() and not (p.is_file() or p.is_dir()):
             raise ValueError('不允许特殊文件: ' + str(relative))

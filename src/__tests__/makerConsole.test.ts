@@ -96,6 +96,40 @@ describe('Maker console project isolation', () => {
     }
   });
 
+  test('isolates the workbench and keeps its same-origin iframe pages embeddable', async () => {
+    const html = '<main>Workbench</main>';
+    const server = await startConsoleServer({
+      registry,
+      execute: async () => ({ ok: true }),
+      html,
+      version: 'test',
+    });
+    try {
+      for (const route of ['/', '/?page=svg-editor']) {
+        const shell = await fetch(server.origin + route);
+        expect(shell.status).toBe(200);
+        expect(shell.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+        expect(shell.headers.get('cross-origin-embedder-policy')).toBe('credentialless');
+        expect(await shell.text()).toBe(html);
+      }
+      for (const route of [
+        '/svg-editor/',
+        '/canvas',
+        '/canvas-model-preview',
+        '/ui-motion',
+        '/ui-editor/',
+      ]) {
+        const frame = await fetch(server.origin + route);
+        expect(frame.status).toBe(200);
+        expect(frame.headers.get('cross-origin-embedder-policy')).toBe('credentialless');
+        expect(frame.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
+        await frame.arrayBuffer();
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   test.each(['object', 'string', 'error'])(
     'does not expose raw exceptions or stack traces over HTTP (%s)',
     async (kind) => {

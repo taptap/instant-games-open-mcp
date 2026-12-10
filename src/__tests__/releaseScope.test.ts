@@ -88,6 +88,45 @@ describe('release-scope classifier', () => {
     }
   });
 
+  it('allows Maker documentation, PR checks and classifier maintenance with Maker changes', () => {
+    const result = releaseScope.shouldSkipLegacyRelease({
+      files: [
+        'src/maker/svgEditor/tutorialCanvasBundle.json',
+        '.github/workflows/pr.yml',
+        '.github/workflows/publish-maker.yml',
+        'AGENTS.md',
+        'README.md',
+        'docs/README.md',
+        'docs/MAKER_CONSOLE.md',
+        'docs/MAKER_ENVIRONMENT_VARIABLES.md',
+        'docs/MAKER_SVG_CANVAS_PLUGIN_SDK.md',
+        'docs/MAKER_SVG_EDITOR.md',
+        'docs/MAKER_UI_DESIGN_SYSTEM.md',
+        'docs/MAKER_URHOX_WASM_PREVIEW.md',
+        'scripts/release-scope.cjs',
+        'src/__tests__/releaseScope.test.ts',
+      ],
+    });
+
+    expect(result.onlyMakerChanged).toBe(true);
+    expect(result.nonMakerFiles).toEqual([]);
+    expect(result.skipLegacyRelease).toBe(true);
+  });
+
+  it.each([
+    'legacy/open-api-mcp/server.ts',
+    'src/shared/log.ts',
+    'bin/instant-games-open-mcp',
+    'package.json',
+    'package-lock.json',
+    '.github/workflows/release.yml',
+  ])('keeps %s in the main package scope alongside Maker changes', (file) => {
+    const result = releaseScope.classifyFiles(['src/maker/index.ts', 'README.md', file]);
+
+    expect(result.onlyMakerChanged).toBe(false);
+    expect(result.nonMakerFiles).toEqual([file]);
+  });
+
   it('skips legacy release for Maker-only paths even if squash message lost the marker', () => {
     const result = releaseScope.shouldSkipLegacyRelease({
       files: ['src/maker/index.ts', 'skills/taptap-maker-local/SKILL.md'],

@@ -380,7 +380,7 @@ export const tools = [
           type: 'string',
           enum: [...WORKBENCH_PAGES],
           description:
-            'Optional fixed workbench view to open or navigate to: overview, canvas, ui-editor, build, git, documents, settings, other, or projects.',
+            'Optional fixed workbench view to open or navigate to: overview, canvas, ui-editor, svg-editor, build, git, documents, settings, other, or projects.',
         },
         template_category: {
           type: 'string',

@@ -3,10 +3,11 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { claimRecoveryMutex as claimSharedRecoveryMutex } from '../system/recoveryMutex.js';
-import { getMakerHome } from '../storage.js';
+import { getDefaultMakerHome, getMakerHome } from '../storage.js';
 import {
   getMakerProjectRegistryPath,
   getLegacyMakerProjectRegistryPath,
+  makerProjectKey,
 } from '../projectRegistry.js';
 import { writePrivateJson } from '../system/privateJson.js';
 import { processPresence } from '../system/processPresence.js';
@@ -47,8 +48,29 @@ type Session = {
 function home(): string {
   return path.join(getMakerHome(), 'console');
 }
-function sessionPath(): string {
-  return path.join(home(), 'session.json');
+function sessionPath(makerHome = getMakerHome()): string {
+  return path.join(makerHome, 'console', 'session.json');
+}
+
+export function consoleSessionStatusOptions() {
+  const formalHome = getDefaultMakerHome();
+  const canonical = (dir: string) => {
+    try {
+      return fs.realpathSync.native(dir);
+    } catch {
+      return path.resolve(dir);
+    }
+  };
+  return {
+    isIsolatedHome: path.relative(canonical(formalHome), canonical(getMakerHome())) !== '',
+    readPrimarySession: () => {
+      try {
+        return readSession(true, sessionPath(formalHome));
+      } catch {
+        return undefined;
+      }
+    },
+  };
 }
 export function createConsoleLauncherIdentity(
   version: string,
@@ -106,10 +128,10 @@ function launcherIdentity(): string {
     mtimeMs: fs.statSync(entry).mtimeMs,
   });
 }
-function readSession(allowInvalid = false): Session | undefined {
+function readSession(allowInvalid = false, file = sessionPath()): Session | undefined {
   let contents: string;
   try {
-    contents = fs.readFileSync(sessionPath(), 'utf8');
+    contents = fs.readFileSync(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
@@ -140,7 +162,7 @@ function readSession(allowInvalid = false): Session | undefined {
   if (!allowInvalid) {
     throw new ConsoleError(
       'Invalid local console session at ' +
-        sessionPath() +
+        file +
         '. Run console open to recover it after checking the console owner.'
     );
   }
@@ -237,8 +259,23 @@ export async function runConsoleSupervisor(): Promise<void> {
     const instanceId = randomUUID();
     const userHost = process.argv[2] === 'console' && process.argv[3] === 'serve';
     const previewOwner = new PreviewOwner();
+    const lastPortPath = path.join(home(), 'last-port');
+    const readSavedPort = (): number | undefined => {
+      try {
+        const n = Number(fs.readFileSync(lastPortPath, 'utf8').trim());
+        return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const rawPreferredPort = Number(process.env.TAPTAP_MAKER_CONSOLE_PORT);
+    const preferredPort =
+      Number.isInteger(rawPreferredPort) && rawPreferredPort >= 1024 && rawPreferredPort <= 65535
+        ? rawPreferredPort
+        : readSavedPort();
     const server = await startConsoleServer({
       registry,
+      preferredPort,
       hasActivePreview: () => previewOwner.active,
       closePreviews: () => previewOwner.close(),
       runtimeRelease: fetchRuntimeRelease().catch(() => undefined),
@@ -251,6 +288,7 @@ export async function runConsoleSupervisor(): Promise<void> {
       workbenchSettingsFile: path.join(home(), 'workbench-settings.json'),
       openGuardFile: path.join(home(), 'open-guard.json'),
       instanceId,
+      ...consoleSessionStatusOptions(),
       execute: createConsoleExecutor({
         entry: process.argv[1],
         previewOwner,
@@ -274,6 +312,14 @@ export async function runConsoleSupervisor(): Promise<void> {
     };
     try {
       writePrivateJson(sessionPath(), record);
+      const boundPort = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(server.origin)?.[1];
+      if (boundPort) {
+        try {
+          fs.writeFileSync(lastPortPath, boundPort, 'utf8');
+        } catch {
+          /* best-effort port reuse hint */
+        }
+      }
     } catch (error) {
       await server.close();
       throw error;
@@ -578,6 +624,39 @@ export async function canvasConsoleConnection(projectPath: string) {
         body
       ),
   };
+}
+
+function svgCanvasUrl(origin: string, canvasId: string, projectKey?: string) {
+  const url = new URL('/svg-editor/', origin);
+  if (projectKey) url.searchParams.set('project', projectKey);
+  url.searchParams.set('canvasId', canvasId);
+  return url.toString();
+}
+
+export async function svgEditorContext(projectPath?: string) {
+  const session = await activeSession({ timeoutMs: 2500 });
+  if (!session || session.draining) return { status: 'offline' as const };
+  const projectKey = projectPath ? makerProjectKey(fs.realpathSync.native(projectPath)) : undefined;
+  const base = projectKey ? '/api/projects/' + projectKey + '/svg-editor' : '/api/svg-editor';
+  const context = await request(session, base + '/active-views', undefined, 2500);
+  return {
+    ...context,
+    origin: session.origin,
+    ...(projectKey ? { projectKey } : {}),
+    ...(context.status === 'active' && typeof context.canvasId === 'string'
+      ? { url: svgCanvasUrl(session.origin, context.canvasId, projectKey) }
+      : {}),
+  };
+}
+
+export async function openSvgEditorConsole(canvasId: string, projectPath?: string, noOpen = false) {
+  const session = await ensureSession();
+  const project = projectPath
+    ? await request(session, '/api/projects', { path: projectPath })
+    : undefined;
+  const url = svgCanvasUrl(session.origin, canvasId, project?.key);
+  if (!noOpen) openBrowser(url);
+  return { url, ...(project ? { projectKey: project.key as string } : {}) };
 }
 
 export async function uiEditorConsoleConnection(projectPath: string) {

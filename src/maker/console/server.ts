@@ -1,4 +1,5 @@
 import http from 'node:http';
+import path from 'node:path';
 import { getCanvasModelPreviewHtml } from '../canvas/modelPreviewPage.js';
 import { getUiMotionHtml, getUiMotionReference } from './uiMotion/page.js';
 import { serveUiMotionSample } from './uiMotion/sample.js';
@@ -41,6 +42,21 @@ import { UiRenderBridge } from '../uiEditor/renderBridge.js';
 import { consoleThemeScript, consoleThemeStyles } from '../webTheme.js';
 import { CanvasAutomationBridge } from '../canvas/automationBridge.js';
 import { getCanvasPageHtml } from '../canvas/page.js';
+import { getSvgEditorPageHtml } from '../svgEditor/page.js';
+import { SvgCanvasFiles } from '../svgEditor/files.js';
+import { SvgStoreError } from '../svgEditor/model.js';
+import { getMakerHome } from '../storage.js';
+import {
+  mergeCanvasBackgroundPreferences,
+  parseCanvasBackgroundPatch,
+  type CanvasBackgroundPreferences,
+} from '../svgEditor/canvasBackgroundPreferences.js';
+import {
+  handleProjectSvgEditorRoute,
+  handleStandaloneSvgEditorRoute,
+  serveSvgBoardRuntime,
+  serveSvgParticleRuntime,
+} from '../svgEditor/routes.js';
 import { writePrivateJson } from '../system/privateJson.js';
 import { logLifecycleEvent } from '../lifecycle.js';
 import {
@@ -59,21 +75,61 @@ import {
   isWorkbenchPage,
 } from './workbenchState.js';
 
-function readSelectedProjectKey(filename?: string): string | null {
-  if (!filename) return null;
+interface ConsolePreferences {
+  selectedProjectKey: string | null;
+  svgCanvasBackground: CanvasBackgroundPreferences | null;
+}
+
+function readConsolePreferences(filename?: string): ConsolePreferences {
+  const defaults = { selectedProjectKey: null, svgCanvasBackground: null };
+  if (!filename) return defaults;
   try {
     const stat = fs.lstatSync(filename);
-    if (!stat.isFile() || stat.size > 16 * 1024) return null;
+    if (!stat.isFile() || stat.size > 16 * 1024) return defaults;
     const value = JSON.parse(fs.readFileSync(filename, 'utf8')) as {
       schema?: unknown;
       selectedProjectKey?: unknown;
+      svgCanvasBackground?: unknown;
     };
-    return value.schema === 1 && typeof value.selectedProjectKey === 'string'
-      ? value.selectedProjectKey
-      : null;
+    if (value.schema !== 1) return defaults;
+    const background = parseCanvasBackgroundPatch(value.svgCanvasBackground);
+    return {
+      selectedProjectKey:
+        typeof value.selectedProjectKey === 'string' ? value.selectedProjectKey : null,
+      svgCanvasBackground: background ? mergeCanvasBackgroundPreferences(null, background) : null,
+    };
   } catch {
-    return null;
+    return defaults;
   }
+}
+
+import { SVG_BOARD_RUNTIME_PATH } from '../svgEditor/boardRuntime.js';
+import { SVG_PARTICLE_RUNTIME_PATH } from '../svgEditor/particleContract.js';
+import { handleUrhoXWasmRoute } from '../urhoxWasm/routes.js';
+import { UrhoXWasmSessionManager } from '../urhoxWasm/virtualPackage.js';
+
+export function consoleSessionIdentity(
+  origin: string,
+  instanceId: string | undefined,
+  pid: number,
+  primary?: { origin: string; instanceId: string; pid: number },
+  isIsolatedHome = false
+) {
+  return {
+    origin,
+    port: Number(new URL(origin).port),
+    pid,
+    instanceId: instanceId ?? null,
+    isIsolatedHome,
+    isPrimarySession: Boolean(
+      !isIsolatedHome &&
+        primary &&
+        primary.origin === origin &&
+        primary.instanceId === instanceId &&
+        primary.pid === pid
+    ),
+    primaryOrigin: primary?.origin ?? null,
+  };
 }
 
 export async function startConsoleServer(options: {
@@ -88,6 +144,8 @@ export async function startConsoleServer(options: {
   workbenchSettingsFile?: string;
   openGuardFile?: string;
   instanceId?: string;
+  isIsolatedHome?: boolean;
+  readPrimarySession?: () => { origin: string; instanceId: string; pid: number } | undefined;
   idleMs?: number;
   hasActivePreview?: () => boolean;
   now?: () => number;
@@ -97,6 +155,7 @@ export async function startConsoleServer(options: {
   runtimeRelease?: Promise<RuntimeRelease | undefined>;
   plugins?: readonly ConsolePlugin[];
   remoteProxyManager?: MakerRemoteProxyManager;
+  preferredPort?: number;
 }) {
   const now = options.now || Date.now;
   const idleMs = options.idleMs ?? 30 * 60 * 1000;
@@ -115,8 +174,27 @@ export async function startConsoleServer(options: {
     openGuardFile: options.openGuardFile,
   });
   const uiRender = new UiRenderBridge();
+  const urhoxWasmSessions = new UrhoXWasmSessionManager();
+  const resolveProjectRoot = (key: string): string | undefined => {
+    try {
+      return options.registry.resolve(key).path;
+    } catch {
+      return undefined;
+    }
+  };
   const remoteProxyManager = options.remoteProxyManager || createMakerRemoteProxyManager();
-  let selectedProjectKey = readSelectedProjectKey(options.preferencesFile);
+  let preferences = readConsolePreferences(options.preferencesFile);
+  function savePreferences(next: ConsolePreferences) {
+    const { svgCanvasBackground, ...preferencesToSave } = next;
+    if (options.preferencesFile) {
+      writePrivateJson(options.preferencesFile, {
+        schema: 1,
+        ...preferencesToSave,
+        ...(svgCanvasBackground != null ? { svgCanvasBackground } : {}),
+      });
+    }
+    preferences = next;
+  }
   let luaLspCache: { at: number; value: Record<string, unknown> } | undefined;
   let luaLspPending: Promise<void> | undefined;
   const luaLspStatus = (): Record<string, unknown> => {
@@ -234,14 +312,80 @@ export async function startConsoleServer(options: {
         !(request.method === 'POST' && request.url === '/api/shutdown')
       )
         throw new ConsoleError('Console is shutting down. No new operations are accepted.', 503);
+      const url = new URL(request.url || '/', origin);
+      const isSvgRuntimeRead =
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        (url.pathname === SVG_BOARD_RUNTIME_PATH || url.pathname === SVG_PARTICLE_RUNTIME_PATH);
+      const isSandboxedPluginAssetRead =
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        request.headers.origin === 'null' &&
+        /^\/api\/(?:projects\/[^/]+\/)?svg-editor\/canvases\/[^/]+\/plugins\/[^/]+(?:\/.*)?$/.test(
+          url.pathname
+        );
       if (
         request.headers.host !== new URL(origin).host ||
-        (request.headers.origin && request.headers.origin !== origin) ||
-        request.headers['sec-fetch-site'] === 'cross-site'
+        (request.headers.origin &&
+          request.headers.origin !== origin &&
+          !isSandboxedPluginAssetRead &&
+          !(isSvgRuntimeRead && request.headers.origin === 'null')) ||
+        (request.headers['sec-fetch-site'] === 'cross-site' && !isSvgRuntimeRead)
       ) {
         throw new ConsoleError('Foreign host or origin rejected.', 403);
       }
-      const url = new URL(request.url || '/', origin);
+      if (isSvgRuntimeRead) {
+        const serve =
+          url.pathname === SVG_PARTICLE_RUNTIME_PATH
+            ? serveSvgParticleRuntime
+            : serveSvgBoardRuntime;
+        serve(response, request.method ?? 'GET');
+        return;
+      }
+      if (url.pathname === '/urhox-wasm/player' || url.pathname.startsWith('/api/urhox-wasm/')) {
+        const mutatesSession = request.method === 'POST' || request.method === 'DELETE';
+        if (mutatesSession && request.headers.origin !== origin) {
+          throw new ConsoleError('Same-origin writes are required.', 403);
+        }
+        const pending = handleUrhoXWasmRoute(request, response, url.pathname, url, {
+          origin,
+          sessions: urhoxWasmSessions,
+          resolveProjectRoot,
+          readCanvasArtboards: async ({ projectKey, canvasId, nodeIds, maxSvgBytes }) => {
+            const projectRoot =
+              projectKey === undefined ? undefined : resolveProjectRoot(projectKey);
+            if (projectKey !== undefined && !projectRoot) return new Map();
+            const store = projectRoot
+              ? new SvgCanvasFiles({ mode: 'project', projectRoot })
+              : new SvgCanvasFiles({
+                  mode: 'standalone',
+                  baseDir: path.join(getMakerHome(), 'svg-canvases'),
+                });
+            try {
+              const { nodes } = await store.readNodeSvgSnapshots(canvasId, nodeIds, maxSvgBytes);
+              return new Map(
+                Array.from(nodes, ([id, { node, content }]) => [
+                  id,
+                  {
+                    title: node.title,
+                    svg: content.toString('utf8'),
+                    spec: node.spec,
+                    contentHash: node.contentHash,
+                  },
+                ])
+              );
+            } catch (error) {
+              if (
+                error instanceof SvgStoreError &&
+                (error.code === 'NOT_FOUND' || error.code === 'INVALID_ID')
+              ) {
+                return new Map();
+              }
+              throw error;
+            }
+          },
+        });
+        const handled = await (mutatesSession ? trackCanvasOperation(pending) : pending);
+        if (handled) return;
+      }
       if (request.method === 'GET' && url.pathname === '/ui-motion/runtime-reference') {
         json(200, bundledRuntimeReference());
         return;
@@ -251,10 +395,12 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/ui-motion/vector-sample') {
+        response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
         serveUiMotionSample(response);
         return;
       }
       if (request.method === 'GET' && url.pathname === '/ui-motion/motion-lab') {
+        response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
         serveUiMotionSample(response, 'lab');
         return;
       }
@@ -265,6 +411,7 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname.startsWith('/ui-motion/original/')) {
+        response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
         await serveOriginalMotion(url, response);
         return;
       }
@@ -312,6 +459,7 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname.startsWith('/ui-editor/')) {
+        response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
         await read(() => serveUiEditor(url, response), false);
         return;
       }
@@ -321,15 +469,23 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/') {
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'credentialless',
+        });
         response.end(options.html);
         return;
       }
       if (
         request.method === 'GET' &&
-        ['/canvas', '/canvas-model-preview', '/ui-motion', '/project-architecture'].includes(
-          url.pathname
-        )
+        [
+          '/canvas',
+          '/canvas-model-preview',
+          '/ui-motion',
+          '/project-architecture',
+          '/svg-editor/',
+        ].includes(url.pathname)
       ) {
         const html =
           url.pathname === '/project-architecture'
@@ -338,7 +494,9 @@ export async function startConsoleServer(options: {
               ? getUiMotionHtml()
               : url.pathname === '/canvas'
                 ? getCanvasPageHtml()
-                : getCanvasModelPreviewHtml();
+                : url.pathname === '/svg-editor/'
+                  ? getSvgEditorPageHtml(preferences.svgCanvasBackground)
+                  : getCanvasModelPreviewHtml();
         const source = html.match(/<script>([\s\S]*?)<\/script>/i)?.[1] ?? '';
         const hash = createHash('sha256').update(source).digest('base64');
         response.setHeader(
@@ -349,19 +507,47 @@ export async function startConsoleServer(options: {
             "style-src 'unsafe-inline'",
             "img-src 'self' data: blob:",
             "media-src 'self'",
-            "frame-src 'self'",
+            url.pathname === '/svg-editor/'
+              ? "frame-src 'self' http://127.0.0.1:* http://localhost:*"
+              : "frame-src 'self'",
             "connect-src 'self'",
             "base-uri 'none'",
             "form-action 'none'",
             "frame-ancestors 'self'",
           ].join('; ')
         );
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        const pageHeaders: Record<string, string> = {
+          'Content-Type': 'text/html; charset=utf-8',
+          // Embedded documents need this policy to load inside the isolated workbench.
+          'Cross-Origin-Embedder-Policy': 'credentialless',
+        };
+        // The SVG editor also hosts multithreaded WASM when opened as a top-level page.
+        if (url.pathname === '/svg-editor/') {
+          pageHeaders['Cross-Origin-Opener-Policy'] = 'same-origin';
+        }
+        response.writeHead(200, pageHeaders);
         response.end(html);
         return;
       }
-      if (request.method !== 'GET' && request.headers.origin !== origin)
+      if (
+        request.method !== 'GET' &&
+        !(request.method === 'HEAD' && isSandboxedPluginAssetRead) &&
+        request.headers.origin !== origin
+      )
         throw new ConsoleError('Same-origin writes are required.', 403);
+      if (request.method === 'GET' && url.pathname === '/api/maker/console/status') {
+        json(
+          200,
+          consoleSessionIdentity(
+            origin,
+            options.instanceId,
+            process.pid,
+            options.readPrimarySession?.(),
+            options.isIsolatedHome
+          )
+        );
+        return;
+      }
       if (request.method === 'GET' && url.pathname === '/api/health') {
         const presence = workbenchPresence.snapshot();
         json(200, {
@@ -469,6 +655,22 @@ export async function startConsoleServer(options: {
         json(200, { ok: true });
         return;
       }
+      if (url.pathname.startsWith('/api/svg-editor/')) {
+        if (
+          await handleStandaloneSvgEditorRoute({
+            request,
+            response,
+            remoteProxyManager,
+            trackOperation: trackCanvasOperation,
+            method: request.method || 'GET',
+            pathname: url.pathname,
+          })
+        ) {
+          touch();
+          return;
+        }
+        throw new ConsoleError('Not found.', 404);
+      }
       if (url.pathname === '/api/settings/models') {
         const key = url.searchParams.get('project');
         const root = key ? options.registry.resolve(key).path : undefined;
@@ -486,6 +688,7 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/console-preferences') {
+        const { selectedProjectKey } = preferences;
         const project = selectedProjectKey
           ? options.registry.list().find((item) => item.key === selectedProjectKey && item.valid)
           : undefined;
@@ -503,20 +706,42 @@ export async function startConsoleServer(options: {
           if (!project.valid)
             throw new ConsoleError('The selected project is no longer valid.', 409);
         }
-        if (options.preferencesFile) {
-          try {
-            writePrivateJson(options.preferencesFile, {
-              schema: 1,
-              selectedProjectKey: value,
-            });
-          } catch {
-            throw new ConsoleError('Could not save the console project preference.', 500);
-          }
+        try {
+          savePreferences({ ...preferences, selectedProjectKey: value });
+        } catch {
+          throw new ConsoleError('Could not save the console project preference.', 500);
         }
-        selectedProjectKey = typeof value === 'string' ? value : null;
         touch();
         json(200, { ok: true });
         return;
+      }
+      if (url.pathname === '/api/console-preferences/svg-canvas-background') {
+        if (request.method === 'GET') {
+          json(200, { background: preferences.svgCanvasBackground });
+          return;
+        }
+        if (request.method === 'PATCH') {
+          const body = await bodyForMutation();
+          const { ifUnset, ...fields } = body;
+          const patch = parseCanvasBackgroundPatch(fields);
+          if (!patch || (ifUnset !== undefined && typeof ifUnset !== 'boolean')) {
+            throw new ConsoleError('Invalid SVG canvas background preferences.');
+          }
+          if (!ifUnset || !preferences.svgCanvasBackground) {
+            try {
+              const background = mergeCanvasBackgroundPreferences(
+                preferences.svgCanvasBackground,
+                patch
+              );
+              savePreferences({ ...preferences, svgCanvasBackground: background });
+            } catch {
+              throw new ConsoleError('Could not save the SVG canvas background preferences.', 500);
+            }
+          }
+          touch();
+          json(200, { background: preferences.svgCanvasBackground });
+          return;
+        }
       }
       if (request.method === 'POST' && url.pathname === '/api/activity') {
         const body = await bodyForMutation();
@@ -667,6 +892,24 @@ export async function startConsoleServer(options: {
       const project = url.pathname.match(/^\/api\/projects\/([a-f0-9]{64})(?:\/(.*))?$/);
       if (!project) throw new ConsoleError('Not found.', 404);
       const [, key, suffix] = project;
+      if (suffix?.startsWith('svg-editor/')) {
+        if (
+          await handleProjectSvgEditorRoute({
+            request,
+            response,
+            remoteProxyManager,
+            trackOperation: trackCanvasOperation,
+            method: request.method || 'GET',
+            suffix,
+            key,
+            registry: options.registry,
+          })
+        ) {
+          touch();
+          return;
+        }
+        throw new ConsoleError('Not found.', 404);
+      }
       if (suffix?.startsWith('ui-editor/')) {
         const release =
           request.method === 'POST' && suffix === 'ui-editor/save' ? tasks.occupy(key) : undefined;
@@ -720,7 +963,7 @@ export async function startConsoleServer(options: {
         ['architecture', 'project-check'].includes(suffix ?? '')
       ) {
         if (url.search) throw new ConsoleError('项目检查仅支持当前项目，不接受自定义路径参数。');
-        const saved = await read(() => readProjectCheck(options.registry.resolve(key).path));
+        const saved = await read(async () => readProjectCheck(options.registry.resolve(key).path));
         json(
           200,
           suffix === 'architecture' ? (saved ? architectureView(saved) : null) : { result: saved }
@@ -924,13 +1167,30 @@ export async function startConsoleServer(options: {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.removeListener('error', reject);
-      resolve();
+  const listenLoopback = (port: number) =>
+    new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
     });
-  });
+  const preferredPort =
+    typeof options.preferredPort === 'number' &&
+    Number.isInteger(options.preferredPort) &&
+    options.preferredPort >= 1024 &&
+    options.preferredPort <= 65535
+      ? options.preferredPort
+      : 0;
+  try {
+    await listenLoopback(preferredPort);
+  } catch (error) {
+    if (preferredPort > 0 && (error as NodeJS.ErrnoException)?.code === 'EADDRINUSE') {
+      await listenLoopback(0);
+    } else {
+      throw error;
+    }
+  }
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Console failed to bind loopback.');
   origin = `http://127.0.0.1:${address.port}`;
@@ -979,6 +1239,7 @@ export async function startConsoleServer(options: {
             await options.closePreviews?.();
             previewsClosed = true;
           }
+          urhoxWasmSessions.disposeAll();
         })(),
       ]);
       await Promise.allSettled(readers);

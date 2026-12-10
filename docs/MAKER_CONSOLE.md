@@ -17,6 +17,7 @@
   保证同项目共享 1 个活跃标签页，绝不重复弹窗；不同项目各自独立标签页互不劫持。
 - 客户端具备内置浏览器时，优先传 `no_open=true` 获取本机 URL 并在内置浏览器打开。
 - 支持 `?page=canvas`（含可选 `category` / `template_q` 自动打开画布模板库）直达自由画布。
+- 用 `maker_open_workbench(page="svg-editor")` 或 `taptap-maker console open --page svg-editor` 打开 SVG 编辑器。画布操作从 `taptap-maker svg context SCOPE --json` 开始，命令清单见 `taptap-maker svg capabilities --json`。
 - 识别 `--no-open`、`TAPTAP_MAKER_NO_BROWSER=1`、`CI`、`SSH` 与 Linux 无桌面环境，无头时仅启服务返回 URL。
 
 侧边栏的齿轮「设置」同时提供识图方式（Server API、自定义 API）与生图方式
@@ -257,6 +258,21 @@ JSON/TOML 仅基础识别，不解析完整客户端继承、覆盖或实际生�
 累计读取 24 MiB；每份 MCP 配置最多返回 200 项。跳过、解析失败或达到上限会标明检查不完整。
 异常与未完成项单独折叠并显示总条数，最多列出 20 条，超出的条数单独提示（不区分类型），
 不将截断后的列表视为全部结果。
+
+## SVG 编辑器
+
+创作台中的「SVG 编辑器」是独立的画布与通用矢量资产验收模块，源码位于 `src/maker/svgEditor/`。
+无需绑定游戏项目即可打开，未绑定项目时画布与 SVG 草稿保存在 `${TAPTAP_MAKER_HOME}/svg-canvases/`；
+绑定项目后按当前项目隔离，画布与制作中的 SVG 草稿保存在 `.maker/svg-canvases/`（要求 `.maker` 已被 Git 忽略），
+支持从项目 `assets/` 或本地导入 `.svg`、新建空白 SVG 画板、拖动/缩放画板、内联实时渲染与规范体检（纯矢量检查、ID 作用域隔离、危险标签剥离），
+以及将选中画板交付到 `assets/svg/`（或指定的 `assets/` 子目录）或下载 `.svg`。
+
+画布右侧检查器采用**通用声明式控件引擎**（`controls.ts`），核心画布不硬编码任何具体游戏的角色、表情或服装规则：
+
+- 任意游戏资产（炮台、宝箱、UI、道具、角色等）可通过配套 `*.spec.json` 或 CLI `--spec` 声明自定义控件（`select` / `toggle` / `slider`）、视角预设（`viewPresets`）与 5 类通用绑定原语（`visibility`、`transform`、`affine-clip`、`pivot-sway`、`auto-pulse`）；
+- 支持多 SVG **组合装配**（`compose.ts`、`svg compose`）：将多个独立画板按 Z 序和变换合成为可交付纯矢量 SVG，源部件更新时自动同步重新合成；
+- 画布交互底座提供多选框选、智能对齐吸附、多选对齐/等距/网格整理、撤销重做、可折叠搜索图层树，以及**分区、文本、便签、画笔、箭头、印章**六类人机批注协作对象（随 `svg inspect` 暴露给 AI）；
+- 完整 CLI 参数、声明式 `SvgAssetSpec` 协议、组合装配格式与快捷键见 [docs/MAKER_SVG_EDITOR.md](MAKER_SVG_EDITOR.md)。
 
 ## UI 编辑器
 

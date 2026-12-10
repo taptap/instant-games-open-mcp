@@ -1604,6 +1604,10 @@ describe('maker build local-change guard', () => {
       'maker://status',
       'maker://ads-integration-guide',
     ]);
+    expect(toolNames).not.toContain('maker_svg_canvas');
+    expect(
+      tools.find((item) => item.name === 'maker_open_workbench')?.inputSchema.properties
+    ).toMatchObject({ page: { enum: expect.arrayContaining(['svg-editor']) } });
     expect(toolNames).not.toContain('maker_pull_runtime_logs');
     expect(toolNames).not.toContain('maker_exchange_pat');
     expect(toolNames).not.toContain('maker_list_apps');
@@ -3651,10 +3655,10 @@ describe('maker build local-change guard', () => {
     const secondParsed = JSON.parse(
       second.content[0]?.type === 'text' ? second.content[0].text : ''
     );
+    expect(firstParsed.local_delivery).toMatchObject({
+      model: { local_path: 'assets/model/asset-stable-1/Meshes/main.mdl' },
+    });
     expect(downloadCount).toBe(1);
-    expect(firstParsed.local_delivery.model.local_path).toBe(
-      'assets/model/asset-stable-1/Meshes/main.mdl'
-    );
     expect(secondParsed.local_delivery.model.local_path).toBe(
       'assets/model/asset-stable-1/Meshes/main.mdl'
     );
@@ -4424,7 +4428,11 @@ describe('maker build local-change guard', () => {
   });
 
   test('project initialization does not treat a dangling .project symlink as uninitialized', () => {
-    fs.symlinkSync(path.join(tempDir, 'missing-project-dir'), path.join(tempDir, '.project'));
+    fs.symlinkSync(
+      path.join(tempDir, 'missing-project-dir'),
+      path.join(tempDir, '.project'),
+      'junction'
+    );
 
     const status = inspectMakerProjectInitialization(tempDir);
     const output = formatMakerProjectInitializationStatus(status);

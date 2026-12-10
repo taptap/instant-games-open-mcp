@@ -15,6 +15,7 @@ Agent 插件（Codex / WorkBuddy / DSH）的源码所在地。旧版 TapTap 小�
 | 本地控制台         | 项目列表、构建与预览、Runtime 日志、验证记录、画布入口                  |
 | 本地创作画布       | 图片/视频/序列帧/动画/3D 模型/模板库；生成、抽帧、拆图、导出            |
 | 内置 UI 编辑器     | 单页编辑器，直接编辑 `.ui.json`，NanoVG 校验与实时预览                  |
+| SVG 编辑器         | SVG 画板、声明式控件、组合装配与 UrhoX WASM 预览                        |
 | 本地窗口预览       | 本地启动游戏窗口，跑通构建与运行，复用 Runtime 的截图与断言             |
 | 多 Agent 平台插件  | Codex / WorkBuddy / DSH 插件，含 marketplace 与 `INSTALL.md` 安装引导   |
 | Web 双端共享包     | `@taptap/maker-canvas`、`@taptap/maker-ui-editor`，同一份源码           |
@@ -109,6 +110,10 @@ docs/                开发、运维与排障文档（见 docs/README.md）
 | `npm run maker:resources:prepare`   | 示例资源无损压缩 + 入库校验                        |
 
 ## TapTap Maker 本地开发（CLI-first）
+
+在 Maker 对话中可用 SVG 编辑器占位创作、原地返修或建立带连线的对比稿。入口、选区确认与 CLI 回退见
+[Maker SVG 编辑器](docs/MAKER_SVG_EDITOR.md#2-ai-协作-cli-命令参考)，粒子和项目入口预览见
+[UrhoX WASM 预览](docs/MAKER_URHOX_WASM_PREVIEW.md)。
 
 本地 `run-lua-validate` Skill 通过 `preview validate` 调用已有 Runtime 的报告、日志、截图和断言，
 复用本地预览的项目准备与资源加载；验证结论仍由 Skill / Agent 执行，不修改引擎。参数与失败处理见

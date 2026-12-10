@@ -710,7 +710,7 @@ dialog p{white-space:pre-wrap;overflow-wrap:anywhere}
 .plugin-status{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px 24px;border-bottom:1px solid var(--border);background:var(--surface-solid)}
 .plugin-status p{margin:0;overflow-wrap:anywhere}
 .plugin-frame{display:block;width:100%;height:calc(100dvh - 110px);min-height:520px;border:0;background:var(--bg)}
-body.canvas-mode #canvas-views,body.canvas-mode #ui-editor-view{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}
+body.canvas-mode #canvas-views,body.canvas-mode #ui-editor-view,body.canvas-mode #svg-editor-view{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}
 body.canvas-mode .canvas-frame{display:block;flex:1;width:100%;height:100%;min-height:0;border:0;background:var(--bg)}
 body.canvas-mode .canvas-toolbar{display:flex;gap:8px;padding:10px 16px;background:var(--top);border-bottom:1px solid var(--border)}
 

@@ -78,6 +78,18 @@ const MAKER_EXACT_PATHS = new Set([
   'scripts/update-maker-version-policy.cjs',
 ]);
 
+// These paths can accompany Maker changes without changing the main package runtime or build.
+const MAKER_COMPANION_PATHS = new Set([
+  '.github/workflows/pr.yml',
+  'AGENTS.md',
+  'README.md',
+  'docs/README.md',
+  'scripts/release-scope.cjs',
+  'src/__tests__/releaseScope.test.ts',
+  'src/__tests__/releaseScopeCli.test.ts',
+]);
+const MAKER_DOC_PATH = /^docs\/MAKER_[A-Z0-9_]+\.md$/;
+
 const RELEASE_INFRA_EXACT_PATHS = new Set([
   '.github/workflows/codeql.yml',
   '.github/workflows/pr.yml',
@@ -127,7 +139,7 @@ function isMakerOwnedPath(filePath) {
   if (!normalized) {
     return false;
   }
-  if (MAKER_EXACT_PATHS.has(normalized)) {
+  if (MAKER_EXACT_PATHS.has(normalized) || MAKER_DOC_PATH.test(normalized)) {
     return true;
   }
   if (NON_MAKER_SRC_FILES.has(normalized)) {
@@ -152,7 +164,9 @@ function isReleaseInfrastructurePath(filePath) {
 function classifyFiles(files) {
   const normalizedFiles = files.map(normalizeGitPath).filter(Boolean);
   const makerFiles = normalizedFiles.filter(isMakerOwnedPath);
-  const nonMakerFiles = normalizedFiles.filter((file) => !isMakerOwnedPath(file));
+  const nonMakerFiles = normalizedFiles.filter(
+    (file) => !isMakerOwnedPath(file) && !MAKER_COMPANION_PATHS.has(file)
+  );
   const releaseInfrastructureFiles = normalizedFiles.filter(isReleaseInfrastructurePath);
 
   return {
@@ -161,7 +175,7 @@ function classifyFiles(files) {
     nonMakerFiles,
     releaseInfrastructureFiles,
     hasChanges: normalizedFiles.length > 0,
-    onlyMakerChanged: normalizedFiles.length > 0 && nonMakerFiles.length === 0,
+    onlyMakerChanged: makerFiles.length > 0 && nonMakerFiles.length === 0,
     hasMakerChanges: makerFiles.length > 0,
     hasNonMakerChanges: nonMakerFiles.length > 0,
     onlyReleaseInfrastructureChanged:

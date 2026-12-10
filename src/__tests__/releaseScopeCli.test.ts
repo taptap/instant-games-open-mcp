@@ -49,6 +49,25 @@ describe('release scope PR guard', () => {
     expect(result.reason).toContain('separate PRs');
   });
 
+  it('allows repository docs and PR checks alongside either package', () => {
+    const companions = ['README.md', 'AGENTS.md', 'docs/README.md', '.github/workflows/pr.yml'];
+    expect(validatePrScope({ files: companions, title: 'docs: update repository docs' }).ok).toBe(
+      true
+    );
+    expect(
+      validatePrScope({
+        files: [...companions, 'legacy/open-api-mcp/server.ts'],
+        title: 'fix: update legacy startup',
+      }).ok
+    ).toBe(true);
+    expect(
+      validatePrScope({
+        files: [...companions, 'src/maker/index.ts'],
+        title: 'fix(maker): update Maker startup',
+      }).ok
+    ).toBe(true);
+  });
+
   it('allows release infrastructure PRs to update both release ownership surfaces', () => {
     const result = validatePrScope({
       files: [

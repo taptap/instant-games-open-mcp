@@ -716,6 +716,7 @@ describe('maker MCP version status integration', () => {
         'generate_image',
       ])
     );
+    expect(names).not.toContain('maker_svg_canvas');
     expect(patTap.requestTapAuthWithPat).toHaveBeenCalledTimes(1);
     expect(patTap.requestTapAuthWithPat).toHaveBeenCalledWith(undefined, environment);
   });
