@@ -686,8 +686,8 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
       mountBoards: [{ nodeId, fsPathPrefix: '/Drafts\\panel/', particleDir: 'Effects/Panel' }],
       extraFiles: [extraFile],
     });
-    expect(response.status).toBe(200);
     const created = (await response.json()) as { gameUrl: string };
+    expect({ status: response.status, body: created }).toMatchObject({ status: 200 });
     expect(created).toMatchObject({
       ok: true,
       entry: 'main.lua',

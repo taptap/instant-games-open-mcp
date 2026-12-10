@@ -17,7 +17,9 @@ import {
   normalizeSandboxSpec,
   validateSandboxSpecStrict,
 } from '../sandbox.js';
+import { inspectSvgStructure } from '../svgInfo.js';
 import { openOrRestoreTutorialCanvas, TUTORIAL_CANVAS_TITLE } from '../tutorialCanvas.js';
+import tutorialCanvasBundle from '../tutorialCanvasBundle.json';
 
 describe('SVG review window shell', () => {
   it('normalizes UUID bindings before deduplication and preserves case-sensitive legacy keys', () => {
@@ -128,38 +130,35 @@ describe('SVG canvas plugin storage and portable bundles', () => {
     );
   });
 
-  it('imports the built-in tutorial with SVGs, readable WebP references and only the active plugins', async () => {
+  it('imports and reads the built-in tutorial with only vector artboards and the active plugins', async () => {
     expect(await store.list()).toEqual([]);
+    const rasterData = /data:image\/|dataBase64|img_\w+\.webp|<image\b/i;
+    expect(tutorialCanvasBundle.images).toEqual({});
+    expect(JSON.stringify(tutorialCanvasBundle)).not.toMatch(rasterData);
     const result = await openOrRestoreTutorialCanvas(store);
     expect(result.reused).toBe(false);
     const { canvas } = result;
     expect(canvas.title).toBe(TUTORIAL_CANVAS_TITLE);
-    expect(canvas.nodes).toHaveLength(6);
-    const packed = JSON.stringify(await store.exportCanvasBundle(canvas.id));
+    expect(await store.get(canvas.id)).toEqual(canvas);
+    expect(canvas.nodes).toHaveLength(14);
+    expect(canvas.nodes.map((node) => node.title)).toEqual(
+      expect.arrayContaining(['骨骼素体 · 体态参考', '表情验收 · 控件示意'])
+    );
+    const bundle = await store.exportCanvasBundle(canvas.id);
+    const packed = JSON.stringify(bundle);
     expect(packed).not.toMatch(/customParams|weaponAssetId|characterPreset|seed-showcase/i);
+    expect(packed).not.toMatch(rasterData);
+    expect(bundle.images).toEqual({});
+    expect(canvas.items?.some((item) => item.type === 'image')).toBe(false);
     for (const node of canvas.nodes) {
-      expect((await store.readArtboardSvg(canvas.id, node.id)).content.toString()).toContain(
-        '<svg'
-      );
-    }
-    const images = (canvas.items ?? []).filter((item) => item.type === 'image');
-    expect(new Set(images.map((item) => item.imagePath)).size).toBe(7);
-    for (const item of images) {
-      expect(item.imagePath).toMatch(/\.webp$/);
-      const { content, mimeType } = await store.readCanvasImage(canvas.id, item.imagePath);
-      expect(mimeType).toBe('image/webp');
-      expect(content.toString('ascii', 0, 4)).toBe('RIFF');
-      expect(content.readUInt32LE(4) + 8).toBe(content.length);
-      expect(content.toString('ascii', 8, 12)).toBe('WEBP');
-      const extended = content.toString('ascii', 12, 16) === 'VP8X';
-      if (!extended) {
-        expect(content.toString('ascii', 12, 16)).toBe('VP8 ');
-        expect(content.subarray(23, 26)).toEqual(Buffer.from([0x9d, 0x01, 0x2a]));
-      }
-      const dimensions = extended
-        ? [content.readUIntLE(24, 3) + 1, content.readUIntLE(27, 3) + 1]
-        : [content.readUInt16LE(26) & 0x3fff, content.readUInt16LE(28) & 0x3fff];
-      expect(dimensions).toEqual([item.naturalWidth, item.naturalHeight]);
+      const { content } = await store.readArtboardSvg(canvas.id, node.id);
+      const svg = content.toString();
+      expect(svg).toBe(bundle.svgs[node.id]);
+      expect(inspectSvgStructure(svg)).toMatchObject({
+        viewBox: node.viewBox,
+        byteSize: node.byteSize,
+        contentHash: node.contentHash,
+      });
     }
     const plugins = await store.listPlugins(canvas.id);
     expect(plugins.map((plugin) => plugin.id).sort()).toEqual([

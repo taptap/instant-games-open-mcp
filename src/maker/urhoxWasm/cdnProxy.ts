@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getMakerHome } from '../storage.js';
@@ -10,6 +11,7 @@ export const LOCAL_WASM_CDN_ROUTE_PREFIX = '/api/urhox-wasm/cdn/';
 const ALLOWED_PATH_RE = /^[A-Za-z0-9_./@-]{1,260}$/;
 const DYNAMIC_CACHE_TTL_MS = 60_000;
 const FETCH_TIMEOUT_MS = 30_000;
+const DEFAULT_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 
 export interface EngineResManifestEntry {
   uuid: string;
@@ -59,7 +61,8 @@ export function sanitizeCdnRelPath(raw: string): string | null {
     !normalized ||
     !ALLOWED_PATH_RE.test(normalized) ||
     normalized.includes('..') ||
-    normalized.includes('//')
+    normalized.includes('//') ||
+    normalized.split('/').includes('.')
   ) {
     return null;
   }
@@ -79,13 +82,138 @@ export function getWasmCdnCacheRoot(): string {
   return path.join(getMakerHome(), 'cache', 'urhox-wasm');
 }
 
-function cacheFilePath(relPath: string): string {
-  const root = getWasmCdnCacheRoot();
-  const full = path.resolve(root, ...relPath.split('/'));
-  if (!full.startsWith(root + path.sep)) {
-    throw new Error('Unsafe WASM CDN cache path.');
+const disk = fs.promises;
+
+function cacheMaxBytes(): number {
+  const value = process.env.TAPTAP_MAKER_URHOX_WASM_CACHE_MAX_BYTES;
+  const bytes = value?.trim() ? Number(value) : NaN;
+  return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : DEFAULT_CACHE_MAX_BYTES;
+}
+
+async function cacheDirectoryIsSafe(directory: string): Promise<boolean> {
+  const stat = await disk.lstat(directory).catch(() => null);
+  if (!stat?.isDirectory()) return false;
+  const real = await disk.realpath(directory).catch(() => null);
+  return real !== null && path.relative(directory, real) === '';
+}
+
+async function ensureCacheDirectory(root: string, directory: string): Promise<void> {
+  const cacheParent = path.dirname(root);
+  await disk.mkdir(path.dirname(cacheParent), { recursive: true });
+  const segments = path.relative(cacheParent, directory).split(path.sep);
+  let current = cacheParent;
+  for (const segment of ['', ...segments]) {
+    current = path.join(current, segment);
+    await disk.mkdir(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    if (!(await cacheDirectoryIsSafe(current))) throw new Error('Unsafe WASM CDN cache directory.');
   }
-  return full;
+}
+
+async function readCache(target: string, maxAgeMs: number): Promise<Buffer | null> {
+  if (!(await cacheDirectoryIsSafe(path.dirname(target)))) return null;
+  const stat = await disk.lstat(target).catch(() => null);
+  if (!stat?.isFile() || stat.size === 0 || Date.now() - stat.mtimeMs >= maxAgeMs) return null;
+  const file = await disk
+    .open(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+    .catch(() => null);
+  if (!file) return null;
+  try {
+    return await file.readFile();
+  } catch {
+    return null;
+  } finally {
+    await file.close().catch(() => {});
+  }
+}
+
+interface CacheSweep {
+  newest: string;
+  maxBytes: number;
+}
+
+const pendingCacheSweeps = new Map<string, CacheSweep>();
+
+async function evictCache(root: string, sweep: CacheSweep): Promise<void> {
+  const files: { file: string; stat: fs.Stats }[] = [];
+  const subdirectories: string[] = [];
+  let totalBytes = 0;
+
+  async function collect(directory: string): Promise<void> {
+    if (!(await cacheDirectoryIsSafe(directory))) return;
+    const entries = await disk.readdir(directory, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        subdirectories.push(file);
+        await collect(file);
+      } else if (entry.isFile() && !entry.name.toLowerCase().endsWith('.tmp')) {
+        const stat = await disk.lstat(file).catch(() => null);
+        if (stat?.isFile()) {
+          files.push({ file, stat });
+          totalBytes += stat.size;
+        }
+      }
+    }
+  }
+
+  await collect(root);
+  if (totalBytes <= sweep.maxBytes) return;
+  files.sort((left, right) => left.stat.mtimeMs - right.stat.mtimeMs);
+  for (const { file, stat } of files) {
+    if (totalBytes <= sweep.maxBytes) break;
+    if (file === sweep.newest || !(await cacheDirectoryIsSafe(path.dirname(file)))) continue;
+    const current = await disk.lstat(file).catch(() => null);
+    if (!current?.isFile() || current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs)
+      continue;
+    if (file === pendingCacheSweeps.get(root)?.newest) continue;
+    const removed = await disk.unlink(file).then(
+      () => true,
+      () => false
+    );
+    if (removed) totalBytes -= stat.size;
+  }
+
+  for (const directory of subdirectories.reverse()) {
+    if (await cacheDirectoryIsSafe(directory)) await disk.rmdir(directory).catch(() => {});
+  }
+}
+
+function scheduleCacheEviction(root: string, target: string, maxBytes: number): void {
+  const alreadyRunning = pendingCacheSweeps.has(root);
+  pendingCacheSweeps.set(root, { newest: target, maxBytes });
+  if (alreadyRunning) return;
+  void (async () => {
+    // Coalesce concurrent writes, then rescan if a write landed during this pass.
+    let sweep: CacheSweep;
+    do {
+      sweep = pendingCacheSweeps.get(root)!;
+      await evictCache(root, sweep).catch(() => {});
+    } while (pendingCacheSweeps.get(root) !== sweep);
+    pendingCacheSweeps.delete(root);
+  })();
+}
+
+async function writeCache(root: string, target: string, bytes: Buffer): Promise<void> {
+  const maxBytes = cacheMaxBytes();
+  if (bytes.length === 0 || bytes.length > maxBytes) return;
+  const directory = path.dirname(target);
+  await ensureCacheDirectory(root, directory);
+  const tmp = path.join(directory, randomUUID() + '.tmp');
+  const file = await disk.open(tmp, 'wx');
+  try {
+    try {
+      await file.writeFile(bytes);
+    } finally {
+      await file.close();
+    }
+    if (!(await cacheDirectoryIsSafe(directory))) return;
+    await disk.rename(tmp, target);
+    scheduleCacheEviction(root, target, maxBytes);
+  } finally {
+    if (await cacheDirectoryIsSafe(directory)) await disk.unlink(tmp).catch(() => {});
+  }
 }
 
 const inFlightFetches = new Map<string, Promise<Buffer>>();
@@ -98,26 +226,20 @@ export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
   const safe = sanitizeCdnRelPath(relPath);
   if (!safe) throw new Error('Invalid WASM CDN path.');
 
-  const target = cacheFilePath(safe);
+  const configuredRoot = path.resolve(getWasmCdnCacheRoot());
+  const home = path.dirname(path.dirname(configuredRoot));
+  const root = path.join(await disk.realpath(home).catch(() => home), 'cache', 'urhox-wasm');
+  const target = path.resolve(root, safe);
+  if (!target.startsWith(root + path.sep)) throw new Error('Unsafe WASM CDN cache path.');
+  const cacheable = !target.toLowerCase().endsWith('.tmp');
   const immutable = isImmutableCdnAsset(safe);
-
-  try {
-    const st = fs.statSync(target);
-    if (st.isFile() && st.size > 0) {
-      const ageMs = Date.now() - st.mtimeMs;
-      if (immutable || ageMs < DYNAMIC_CACHE_TTL_MS) {
-        return {
-          bytes: fs.readFileSync(target),
-          contentType: contentTypeForPath(safe),
-          cacheHit: true,
-        };
-      }
-    }
-  } catch {
-    // Cache miss; fetch upstream below.
+  const cached =
+    cacheable && (await readCache(target, immutable ? Infinity : DYNAMIC_CACHE_TTL_MS));
+  if (cached) {
+    return { bytes: cached, contentType: contentTypeForPath(safe), cacheHit: true };
   }
 
-  let pending = inFlightFetches.get(safe);
+  let pending = inFlightFetches.get(target);
   if (!pending) {
     const upstreamUrl = OFFICIAL_WASM_CDN_ORIGIN + OFFICIAL_WASM_CDN_PREFIX + safe;
     pending = (async () => {
@@ -132,36 +254,19 @@ export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
           throw new Error(`Upstream CDN HTTP ${res.status} for ${safe}`);
         }
         const buf = Buffer.from(await res.arrayBuffer());
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-        fs.writeFileSync(tmp, buf);
-        try {
-          fs.renameSync(tmp, target);
-        } catch {
-          try {
-            fs.copyFileSync(tmp, target);
-            fs.unlinkSync(tmp);
-          } catch {
-            // Best-effort cache write; return fetched bytes anyway.
-          }
-        }
+        if (cacheable) await writeCache(root, target, buf).catch(() => {});
         return buf;
       } catch (err) {
         // Fall back to stale disk cache if offline.
-        try {
-          if (fs.statSync(target).isFile()) {
-            return fs.readFileSync(target);
-          }
-        } catch {
-          // No stale cache available.
-        }
+        const stale = cacheable && (await readCache(target, Infinity));
+        if (stale) return stale;
         throw err;
       } finally {
         clearTimeout(timer);
-        inFlightFetches.delete(safe);
+        inFlightFetches.delete(target);
       }
     })();
-    inFlightFetches.set(safe, pending);
+    inFlightFetches.set(target, pending);
   }
 
   const bytes = await pending;
@@ -238,8 +343,7 @@ export async function serveWasmCdnProxy(
       'Content-Type': contentType,
       'Content-Length': bytes.length,
       'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-      'Cross-Origin-Resource-Policy': 'cross-origin',
-      'Access-Control-Allow-Origin': '*',
+      'Cross-Origin-Resource-Policy': 'same-origin',
       'X-Maker-Wasm-Cache': cacheHit ? 'hit' : 'miss',
       'X-Content-Type-Options': 'nosniff',
     });
@@ -247,7 +351,7 @@ export async function serveWasmCdnProxy(
   } catch (error) {
     response.writeHead(502, {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cross-Origin-Resource-Policy': 'cross-origin',
+      'Cross-Origin-Resource-Policy': 'same-origin',
     });
     response.end(
       JSON.stringify({
