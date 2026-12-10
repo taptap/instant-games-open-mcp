@@ -599,6 +599,11 @@ export function createCanvasModelUiWithHost(options: {
     const current = options.current();
     if (!current) return;
     const value = state(node.id);
+    const unconfirmed = value?.status === 'unknown';
+    const canStart =
+      !value ||
+      (value.status === 'failed' && value.retrySafe) ||
+      (value.stale && ['review', 'completed', 'failed'].includes(value.status));
     let viewsId = node.id;
     try {
       viewsId = canvasModelInput(current, node.id).views.id;
@@ -649,7 +654,7 @@ export function createCanvasModelUiWithHost(options: {
       review: '请检查全部视图',
       completed: '模型已保存到项目',
       failed: '生成失败',
-      unknown: '结果待确认 · 请查询原任务',
+      unknown: '已有生成请求 · 结果待确认',
     };
     const viewsReady =
       node.type === 'model-views' &&
@@ -657,19 +662,21 @@ export function createCanvasModelUiWithHost(options: {
       (value?.phase === 'model' || value?.status === 'review');
     label.textContent = stoppedHere
       ? '已停止等待 · 可查询原任务'
-      : value?.stale
-        ? '角色或质量已变化 · 旧结果保留'
-        : viewsReady
-          ? value?.status === 'review'
-            ? '请检查全部视图'
-            : '多视图已完成'
-          : node.type === 'model' && value?.phase === 'views'
-            ? '等待多视图确认'
-            : value
-              ? labels[value.status]
-              : node.type === 'model'
-                ? '等待多视图确认'
-                : '先完成角色图，再生成多视图';
+      : unconfirmed
+        ? labels.unknown
+        : value?.stale
+          ? '角色或质量已变化 · 旧结果保留'
+          : viewsReady
+            ? value?.status === 'review'
+              ? '请检查全部视图'
+              : '多视图已完成'
+            : node.type === 'model' && value?.phase === 'views'
+              ? '等待多视图确认'
+              : value
+                ? labels[value.status]
+                : node.type === 'model'
+                  ? '等待多视图确认'
+                  : '先完成角色图，再生成多视图';
     const toolbar = document.createElement('div');
     toolbar.className = 'model-toolbar';
     label.className = 'model-status';
@@ -704,16 +711,16 @@ export function createCanvasModelUiWithHost(options: {
           value &&
           ['pending', 'running'].includes(value.status)))
         ? 'loading'
-        : value?.stale
-          ? 'waiting'
-          : viewsReady ||
-              value?.status === 'completed' ||
-              (node.type === 'model-views' && value?.status === 'review')
-            ? 'ready'
-            : value?.status === 'failed'
-              ? 'failed'
-              : value?.status === 'unknown'
-                ? 'unknown'
+        : unconfirmed
+          ? 'unknown'
+          : value?.stale
+            ? 'waiting'
+            : viewsReady ||
+                value?.status === 'completed' ||
+                (node.type === 'model-views' && value?.status === 'review')
+              ? 'ready'
+              : value?.status === 'failed'
+                ? 'failed'
                 : 'waiting';
     if (node.type === 'model-views') {
       const select = document.createElement('select');
@@ -809,7 +816,7 @@ export function createCanvasModelUiWithHost(options: {
         placeholder.textContent = '多视图预览';
         gallery.append(placeholder);
       }
-      if (!stoppedHere && (!value || value.stale || value.retrySafe))
+      if (!stoppedHere && canStart)
         button(
           footer,
           value?.retrySafe ? '重试生成多视图' : '生成多视图',
@@ -886,21 +893,25 @@ export function createCanvasModelUiWithHost(options: {
       );
     if (value?.assetId || value?.taskId)
       button(
-        stoppedHere ? footer : actions,
-        stoppedHere ? '查询原任务' : '更新任务进度',
+        stoppedHere || unconfirmed ? footer : actions,
+        stoppedHere || unconfirmed ? '查询原任务' : '更新任务进度',
         () => execute(node.id, 'query'),
         waiting || loading
       );
-    else if (stoppedHere) button(footer, '刷新本地状态', refresh, loading);
+    else if (stoppedHere || unconfirmed) button(footer, '刷新本地状态', refresh, loading);
     button(actions, '刷新本地状态', refresh, loading);
     if (canStop(node.id)) {
       const control = button(footer, '停止等待', () => stop(node.id));
       control.dataset.modelStop = 'true';
       if (options.store.platform === 'web') control.hidden = true;
     }
-    if (value?.error) {
+    if (unconfirmed || value?.error) {
       const error = document.createElement('p');
-      error.textContent = value.error;
+      error.textContent = unconfirmed
+        ? value.assetId || value.taskId
+          ? '已有任务结果待确认，暂不能重复生成。请查询原任务。'
+          : '已有请求结果待确认，暂不能重复生成。尚未取得下游任务 ID，可刷新本地状态。'
+        : (value?.error ?? '');
       error.className = 'model-error';
       body.append(error);
     }
