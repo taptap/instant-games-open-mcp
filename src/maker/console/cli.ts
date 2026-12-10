@@ -17,6 +17,7 @@ export { openConsoleLog } from './processLauncher.js';
 import { startConsoleServer } from './server.js';
 import { ConsoleError } from './types.js';
 import { PreviewOwner } from '../preview/owner.js';
+import type { PreviewAuthMode } from '../preview/configuration.js';
 import { fetchRuntimeRelease } from '../preview/runtimeRelease.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import {
@@ -1089,7 +1090,8 @@ export async function openUiEditorConsole(projectPath: string, file: string, noO
 
 export async function startConsolePreview(
   projectPath: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  options?: { authMode?: PreviewAuthMode }
 ): Promise<Record<string, unknown>> {
   const session = await ensureSession();
   if (signal.aborted) throw new Error('CANCELLED');
@@ -1098,6 +1100,7 @@ export async function startConsolePreview(
   const task = await request(session, '/api/tasks', {
     projectKey: project.key,
     action: 'preview.start',
+    ...(options?.authMode ? { previewAuthMode: options.authMode } : {}),
   });
   const deadline = Date.now() + 360000;
   while (!signal.aborted && Date.now() < deadline) {

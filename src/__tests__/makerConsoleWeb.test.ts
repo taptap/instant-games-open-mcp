@@ -1632,7 +1632,8 @@ describe('Maker console standalone UI', () => {
 
   it('separates primary preview/build/QR actions from Lua checks and build status', () => {
     const source = script();
-    expect(source).toContain("primary.append(local,build,button('测试二维码'");
+    expect(source).toContain('split.append(local,toggle,menu)');
+    expect(source).toContain("primary.append(split,build,button('测试二维码'");
     expect(source).toContain('return [primary]');
     expect(source).toContain('checkActions.append(luaCheckOption())');
     expect(source).not.toContain("className:'primary build-button'");
@@ -2594,5 +2595,110 @@ describe('Maker console standalone UI', () => {
       'old-current',
     ]);
     expect(catalog.hiddenCount).toBe(1);
+  });
+
+  it('supports desktop player preview selection, mode switch confirmation, and blocks unsupported projects', async () => {
+    const project = {
+      key: 'alpha',
+      name: 'Alpha',
+      path: '/alpha',
+      projectid: 'p_alpha',
+      valid: true,
+    };
+    const response = (body: unknown) => ({
+      ok: true,
+      status: 200,
+      json: async () => body,
+    });
+    const uiHooks = () => ({
+      render: jest.fn(),
+      refresh: jest.fn(async () => {}),
+      confirm: jest.fn(async () => true),
+      notify: jest.fn(),
+      announce: jest.fn(),
+    });
+
+    // 1. Selecting player mode forwards previewAuthMode='player'
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: false,
+          install_state: 'ready',
+          player_preview: { supported: true, project_id: 'p_alpha' },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'start-player',
+          projectKey: 'alpha',
+          action: 'preview.start',
+          previewAuthMode: 'player',
+          status: 'succeeded',
+        }) as never
+      );
+      await api.runAction('preview.start', { previewAuthMode: 'player' });
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.start',
+        previewAuthMode: 'player',
+      });
+    }
+
+    // 2. Switching mode while running prompts preview.switch confirmation before restarting
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: true,
+          install_state: 'ready',
+          auth_mode: 'guest',
+          player_preview: { supported: true, project_id: 'p_alpha' },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'switch-player',
+          projectKey: 'alpha',
+          action: 'preview.start',
+          previewAuthMode: 'player',
+          status: 'succeeded',
+        }) as never
+      );
+      await api.runAction('preview.start', {
+        previewAuthMode: 'player',
+        allowModeSwitch: true,
+      });
+      expect(ui.confirm).toHaveBeenCalledWith('preview.switch', project.name, false, 'player');
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.start',
+        previewAuthMode: 'player',
+      });
+    }
+
+    // 3. Unsupported (e.g. multiplayer) project surfaces explicit error without calling /api/tasks
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: false,
+          install_state: 'ready',
+          player_preview: {
+            supported: false,
+            reason: '玩家登录预览目前仅支持单机客户端。',
+          },
+        }) as never
+      );
+      await api.runAction('preview.start', { previewAuthMode: 'player' });
+      expect(ui.notify).toHaveBeenCalledWith('玩家登录预览目前仅支持单机客户端。');
+      expect(fetch.mock.calls.some(([url]) => url === '/api/tasks')).toBe(false);
+    }
   });
 });

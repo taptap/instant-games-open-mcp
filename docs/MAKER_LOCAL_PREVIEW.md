@@ -38,6 +38,17 @@ Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止
 项目 `assets/Fonts`，直读项目从原目录加载，需要构建的项目通过受管理预览副本加载。
 显式 `--runtime` 指向的外部 Runtime 不会被自动修改。
 
+## 桌面玩家登录模式
+
+单机 `production` 项目（`.project/project.json` 含有效 `p_*` 引擎项目 ID）可在默认桌面免登录之外，显式启用桌面玩家登录预览：
+
+- 控制台：直接点击「本地预览」仍走原桌面免登录；点击按钮右侧下拉箭头可选择「玩家登录预览」，运行中也可切换模式（重启并丢失内存状态）或停止。
+- CLI / AI 入口：
+  - `taptap-maker preview start --player --target-dir <PROJECT> --json`（或 `--auth player`）：由控制台托管启动，支持 `status` / `refresh` / `logs` / `stop` 与模式切换。
+  - `taptap-maker preview run --player --target-dir <PROJECT> --json [--duration-ms 1000..600000]`：前台 Agent 托管，结束自动退出。
+  - `taptap-maker preview player --target-dir <PROJECT> --json`：前台便捷入口，未传 `--duration-ms` 时等待窗口关闭或 Ctrl+C。
+- 边界与限制：使用国内生产入口旧别名 `e.production.spark.xd.com` 与 `-tag=debug` 存档，沿用 Runtime 自身玩家登录缓存或 TapTap 扫码（不使用开发者 PAT 冒充玩家）；仅保留脱敏后的 `[lua]` 日志，不采集引擎底层认证响应。**多人/含服务端入口项目不支持玩家登录模式，不承诺玩家登录与直连组合**，请沿用默认联机预览。
+
 ## 使用
 
 用户明确指定本机编译入口时，所有诊断与验收都使用该入口，不自动改用插件或全局 CLI。

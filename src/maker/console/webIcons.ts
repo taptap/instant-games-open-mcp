@@ -232,4 +232,5 @@ export const consoleIcons = {
     ['path', { d: 'm19.07 4.93-1.41 1.41' }],
   ],
   moon: [['path', { d: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z' }]],
+  chevronDown: [['path', { d: 'm6 9 6 6 6-6' }]],
 };

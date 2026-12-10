@@ -1,9 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getMakerEnvironment } from '../config.js';
 
 const STANDARD_PREVIEW_CONFIGS = ['project', 'resources', 'settings'] as const;
 
 export type PreviewProjectKind = 'single_player' | 'network' | 'server' | 'new_project';
+export type PreviewAuthMode = 'guest' | 'player';
+
+// The desktop Runtime selects the public QR application by this production gateway alias.
+export const PLAYER_PREVIEW_GATEWAY = 'e.production.spark.xd.com';
+export const PLAYER_PREVIEW_TAG = 'debug';
 
 export type PreviewProjectClassification = {
   kind: PreviewProjectKind;
@@ -13,10 +19,62 @@ export type PreviewProjectClassification = {
   server_entry?: string;
 };
 
+export type PlayerPreviewSupport = {
+  supported: boolean;
+  reason?: string;
+  project_id?: string;
+  gateway: string;
+  save_tag: string;
+};
+
+export function normalizePreviewAuthMode(value: unknown): PreviewAuthMode {
+  if (value === undefined || value === '' || value === 'guest') return 'guest';
+  if (value === 'player') return 'player';
+  throw new Error('预览身份参数仅支持 guest（免登录）或 player（玩家登录）。');
+}
+
 export function hasStandardPreviewConfiguration(project: string): boolean {
   return STANDARD_PREVIEW_CONFIGS.every((name) =>
     fs.existsSync(path.join(project, '.project', name + '.json'))
   );
+}
+
+/** The player service scopes cloud data by the engine project ID. */
+export function playerPreviewProjectId(
+  project: string,
+  classification = classifyPreviewProject(project)
+): string {
+  if (getMakerEnvironment(undefined, project) !== 'production')
+    throw new Error(
+      '玩家登录预览仅支持国内生产账号的 debug 存档，请使用 production 环境下的项目。'
+    );
+  if (classification.network_required)
+    throw new Error(
+      '玩家登录预览目前仅支持单机客户端，不支持多人/服务端项目及玩家登录与直连组合；含服务端入口或联机项目请使用默认联机预览。'
+    );
+  const id = readPreviewConfiguration(project, 'project')?.project_id;
+  if (typeof id !== 'string' || !/^p_[a-zA-Z0-9_-]+$/.test(id))
+    throw new Error('玩家登录预览需要 .project/project.json 中有效的引擎项目 ID（p_ 开头）。');
+  return id;
+}
+
+export function inspectPlayerPreviewSupport(project: string): PlayerPreviewSupport {
+  try {
+    const project_id = playerPreviewProjectId(project);
+    return {
+      supported: true,
+      project_id,
+      gateway: PLAYER_PREVIEW_GATEWAY,
+      save_tag: PLAYER_PREVIEW_TAG,
+    };
+  } catch (error) {
+    return {
+      supported: false,
+      reason: error instanceof Error ? error.message : String(error),
+      gateway: PLAYER_PREVIEW_GATEWAY,
+      save_tag: PLAYER_PREVIEW_TAG,
+    };
+  }
 }
 
 function configuredServerEntry(

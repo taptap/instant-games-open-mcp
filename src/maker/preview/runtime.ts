@@ -6,7 +6,12 @@ import { projectEntry, type PreviewIdentity, type RuntimeInfo } from './protocol
 import { PreviewLogs } from './evidence.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import { preparePreviewProject, requireManifestPreviewPlatform } from './prepare.js';
-import { classifyPreviewProject } from './configuration.js';
+import {
+  classifyPreviewProject,
+  PLAYER_PREVIEW_GATEWAY,
+  PLAYER_PREVIEW_TAG,
+  playerPreviewProjectId,
+} from './configuration.js';
 import { startPreviewAssetServer, type PreviewAssetServer } from './assets.js';
 import { previewWindow, type PreviewWindow } from './windowSettings.js';
 import { PreviewLuaLog } from './luaLog.js';
@@ -72,6 +77,7 @@ export class PreviewRuntime {
   private assets?: PreviewAssetServer;
   private downloadCache?: PreviewDownloadCache;
   private mode: 'local_manifest' | 'loopback_manifest' = 'local_manifest';
+  private playerLogin = false;
   readonly errors: string[] = [];
   readonly logs: PreviewLogs;
   readonly artifacts: Record<string, unknown>[] = [];
@@ -107,11 +113,14 @@ export class PreviewRuntime {
   async start(
     entry: string,
     _storage: string,
-    window: PreviewWindow = previewWindow(this.identity.project_realpath)
+    window: PreviewWindow = previewWindow(this.identity.project_realpath),
+    playerLogin = false
   ): Promise<void> {
     requireManifestPreviewPlatform();
     const project = this.identity.project_realpath;
+    this.playerLogin = playerLogin;
     const classification = classifyPreviewProject(project);
+    const game = playerLogin ? playerPreviewProjectId(project, classification) : undefined;
     const requiresPreparation = classification.preparation_required;
     if (requiresPreparation)
       this.preparation = await preparePreviewProject(project, this.directory, this.abort.signal);
@@ -119,12 +128,14 @@ export class PreviewRuntime {
     if (this.stopping) throw new Error('CANCELLED');
     const source = requiresPreparation ? String(this.preparation!.source_directory) : project;
     if (requiresPreparation) entry = String(this.preparation!.entry);
-    const server = await preparePreviewServer(
-      source,
-      project,
-      this.abort.signal,
-      classification.network_required
-    );
+    const server = playerLogin
+      ? undefined
+      : await preparePreviewServer(
+          source,
+          project,
+          this.abort.signal,
+          classification.network_required
+        );
     if (server) {
       this.logs.append('已获取线上测试服连接信息，本地客户端将通过 WebSocket 直连。');
     }
@@ -158,7 +169,14 @@ export class PreviewRuntime {
         this.executable,
         [
           ...runtimeArgs,
-          '-skip_login',
+          ...(game
+            ? [
+                '-production',
+                '-server=' + PLAYER_PREVIEW_GATEWAY,
+                '-game=' + game,
+                '-tag=' + PLAYER_PREVIEW_TAG,
+              ]
+            : ['-skip_login']),
           ...(server ? previewNetworkArgs(server) : []),
           '-p=Res',
           '-w',
@@ -290,8 +308,11 @@ export class PreviewRuntime {
   }
 
   private appendLog(line: string): void {
+    // Engine authentication diagnostics can include QR grants, tokens and account responses.
+    if (this.playerLogin && !line.startsWith('[lua] ')) return;
     if (isIgnoredRuntimeError(line)) return;
     if (this.assets) line = line.split(this.assets.url).join('[local-preview]/');
+    if (this.playerLogin) line = String(sanitizeDiagnosticValue(line));
     this.logs.append(line);
     if (/\bERROR:|stack traceback:/.test(line)) this.recordError(line);
   }

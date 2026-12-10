@@ -7,6 +7,7 @@ function formatMakerCapabilityRoutingIndex(options: { includeFeedback: boolean }
     '- Start/resume/status: maker://status; fallback maker_status_lite.',
     '- Build/remote Web preview/submit/push: check status, use maker_build_current_directory.',
     '- Local preview: taptap-maker preview --target-dir; no commit/remote build.',
+    '  Default desktop guest; explicit --player (single-player production debug save, no multiplayer direct-connect).',
     '  Requested preview iteration only: status, refresh live game edits. Never revive stopped sessions.',
     '- 打开制造工作台/打开make mcp控制台: `maker_open_workbench` (or active distribution CLI `console open --target-dir <project> --json`); no web search. Built-in browser first (`no_open=true`).',
     '  run-lua-validate: preview validate via taptap-maker-local; network/server projects use --network.',

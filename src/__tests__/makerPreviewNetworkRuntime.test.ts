@@ -490,3 +490,74 @@ test('unconfirmed stop preserves the original project and reports persistence fa
     jest.useRealTimers();
   }
 });
+
+test('player login uses the game identity and legacy production gateway without allocating a room', async () => {
+  fs.writeFileSync(
+    path.join(root, '.project/project.json'),
+    JSON.stringify({ project_id: 'p_demo' })
+  );
+  const instance = runtime();
+  try {
+    await instance.start('main.lua', root, undefined, true);
+    const args = jest.mocked(spawn).mock.calls.at(-1)![1] as string[];
+    expect(args).toEqual(
+      expect.arrayContaining([
+        '-production',
+        '-server=e.production.spark.xd.com',
+        '-game=p_demo',
+        '-tag=debug',
+      ])
+    );
+    expect(args).not.toContain('-skip_login');
+    expect(preparePreviewServer).not.toHaveBeenCalled();
+  } finally {
+    await instance.stop();
+  }
+});
+
+test('player login rejects multiplayer/server projects and never allocates a direct room', async () => {
+  fs.writeFileSync(
+    path.join(root, '.project/project.json'),
+    JSON.stringify({ project_id: 'p_multi' })
+  );
+  fs.writeFileSync(
+    path.join(root, '.project/settings.json'),
+    JSON.stringify({ '@runtime': { multiplayer: { enabled: true } } })
+  );
+  const instance = runtime();
+  await expect(instance.start('main.lua', root, undefined, true)).rejects.toThrow(
+    /仅支持单机客户端/
+  );
+  expect(preparePreviewServer).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+test('player login drops non-lua engine auth logs and redacts sensitive fields in lua logs', async () => {
+  fs.writeFileSync(
+    path.join(root, '.project/project.json'),
+    JSON.stringify({ project_id: 'p_demo' })
+  );
+  const instance = runtime();
+  try {
+    await instance.start('main.lua', root, undefined, true);
+    const child = jest.mocked(spawn).mock.results.at(-1)!.value as {
+      stdout: PassThrough;
+      stderr: PassThrough;
+    };
+    child.stdout.write(
+      'INFO: [QRCode] access_token=secret_should_drop mac_key=raw_mac_key\n' +
+        '[lua] INFO: ACCEPTANCE_ACCOUNT_OK\n' +
+        '[lua] INFO: debug access_token=leak_me_1234567890 Bearer abcdefghijklmnopqrstuvwx\n'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const lines = instance.logs.read(0, 50).logs.map((item) => item.text);
+    expect(lines.some((line) => line.includes('secret_should_drop'))).toBe(false);
+    expect(lines.some((line) => line.includes('raw_mac_key'))).toBe(false);
+    expect(lines.some((line) => line.includes('ACCEPTANCE_ACCOUNT_OK'))).toBe(true);
+    expect(lines.some((line) => line.includes('leak_me_1234567890'))).toBe(false);
+    expect(lines.some((line) => line.includes('abcdefghijklmnopqrstuvwx'))).toBe(false);
+    expect(lines.some((line) => line.includes('<redacted>'))).toBe(true);
+  } finally {
+    await instance.stop();
+  }
+});

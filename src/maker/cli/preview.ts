@@ -17,6 +17,13 @@ import {
   withRuntimeInstallLock,
   withPreviewLock,
 } from '../preview/installation.js';
+import {
+  normalizePreviewAuthMode,
+  PLAYER_PREVIEW_GATEWAY,
+  PLAYER_PREVIEW_TAG,
+  playerPreviewProjectId,
+  type PreviewAuthMode,
+} from '../preview/configuration.js';
 import { probeRuntime } from '../preview/runtime.js';
 import { ensurePreviewRuntimeResources } from '../preview/runtimeResources.js';
 import { previewStatus, requestPreview, runPreviewSupervisor } from '../preview/session.js';
@@ -33,6 +40,7 @@ const ACTIONS = [
   'prepare',
   'start',
   'run',
+  'player',
   'status',
   'refresh',
   'stop',
@@ -41,6 +49,26 @@ const ACTIONS = [
   'validate',
   'check',
 ];
+
+function resolvePreviewAuthMode(
+  action: string,
+  options: Record<string, string | boolean>
+): PreviewAuthMode {
+  const playerFlag = options.player === true;
+  const rawAuth = options.auth;
+  if (action !== 'start' && action !== 'run' && action !== 'player') {
+    if (playerFlag || rawAuth !== undefined) {
+      throw new Error('--player / --auth 仅可用于 preview start、preview run 或 preview player。');
+    }
+    return 'guest';
+  }
+  const normalizedAuth = rawAuth === undefined ? undefined : normalizePreviewAuthMode(rawAuth);
+  if ((action === 'player' || playerFlag) && normalizedAuth === 'guest') {
+    throw new Error('不能同时指定玩家登录与 --auth guest。');
+  }
+  if (action === 'player' || playerFlag) return 'player';
+  return normalizedAuth ?? 'guest';
+}
 
 function isRetiredFailure(
   status: Record<string, unknown> | undefined,
@@ -70,7 +98,9 @@ export async function runPreviewCli(
   process.once('SIGTERM', abort);
   try {
     const result = await executePreviewOperation(action, options, controller.signal);
-    process.stdout.write(JSON.stringify(result, null, options.json ? undefined : 2) + '\n');
+    if (action === 'player' && !options.json && result.ok)
+      process.stdout.write('桌面玩家预览已结束。\n');
+    else process.stdout.write(JSON.stringify(result, null, options.json ? undefined : 2) + '\n');
     if (!result.ok || ['FAIL', 'TIMEOUT', 'CANCELLED'].includes(String(result.result)))
       process.exitCode = 1;
   } finally {
@@ -94,8 +124,9 @@ export async function executePreviewOperation(
     if (controller.signal.aborted) throw new Error('CANCELLED');
     if (!action || !ACTIONS.includes(action))
       throw new Error(
-        'Use preview install|prepare|start|run|status|refresh|stop|logs|screenshot|validate|check.'
+        'Use preview install|prepare|start|run|player|status|refresh|stop|logs|screenshot|validate|check.'
       );
+    const authMode = resolvePreviewAuthMode(action, options);
     if (options.script)
       throw new Error(
         'Preview short scripts are not supported in this version; no script was executed.'
@@ -132,17 +163,24 @@ export async function executePreviewOperation(
           };
         })
       );
-    } else if (action === 'run') {
-      result = await runAgentPreview(project, options, controller.signal);
+    } else if (action === 'run' || action === 'player') {
+      result = await runAgentPreview(
+        project,
+        options,
+        controller.signal,
+        authMode === 'player',
+        action === 'player'
+      );
     } else if (action === 'start') {
+      if (authMode === 'player') playerPreviewProjectId(project);
       if (owner || options.legacy_wmi === true)
         result = await withPreviewLock(project, () =>
-          startPreview(project, options, controller.signal, owner)
+          startPreview(project, options, controller.signal, owner, authMode === 'player')
         );
       else {
         if (options.runtime) throw new Error('Use preview run for an external --runtime.');
         const { startConsolePreview } = await import('../console/cli.js');
-        result = await startConsolePreview(project, controller.signal);
+        result = await startConsolePreview(project, controller.signal, { authMode });
       }
     } else {
       const record = readPreviewRecord(project);
@@ -263,11 +301,14 @@ function windowsLaunchHint(logFile: string): string {
 async function runAgentPreview(
   project: string,
   options: Record<string, string | boolean>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  playerLogin = false,
+  waitUntilClosed = false
 ): Promise<Record<string, unknown>> {
   const duration = options.duration_ms === undefined ? 600000 : Number(options.duration_ms);
   if (!Number.isSafeInteger(duration) || duration < 1000 || duration > 600000)
     throw new Error('--duration-ms must be 1000..600000.');
+  if (playerLogin) playerPreviewProjectId(project);
   let started: Record<string, unknown> | undefined;
   let current: Record<string, unknown> | undefined;
   let record: PreviewRecord | undefined;
@@ -277,7 +318,7 @@ async function runAgentPreview(
       const existing = await previewStatus(project);
       if (existing.process_alive !== false)
         throw new Error('An existing preview cannot be taken over by an Agent run.');
-      return startPreview(project, options, signal, owner);
+      return startPreview(project, options, signal, owner, playerLogin);
     });
     if (!started.ok) return started;
     record = readPreviewRecord(project);
@@ -290,8 +331,13 @@ async function runAgentPreview(
         'Agent preview identity changed; refusing to take ownership of another session.'
       );
     current = started;
-    process.stderr.write(JSON.stringify({ event: 'preview.started', ...started }) + '\n');
-    const deadline = Date.now() + duration;
+    process.stderr.write(
+      waitUntilClosed && !options.json
+        ? '桌面玩家预览已启动。关闭游戏窗口可结束预览。\n'
+        : JSON.stringify({ event: 'preview.started', ...started }) + '\n'
+    );
+    const deadline =
+      waitUntilClosed && options.duration_ms === undefined ? Infinity : Date.now() + duration;
     while (!signal.aborted && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(1000, deadline - Date.now())));
       current = await previewStatus(project);
@@ -315,7 +361,8 @@ async function runAgentPreview(
   return {
     ...current,
     protocol_version: 1,
-    mode: 'agent',
+    mode: playerLogin ? 'player' : 'agent',
+    auth_mode: playerLogin ? 'player' : 'guest',
     started,
     evidence: readStoredPreviewLogs(
       previewRoundDirectory({
@@ -356,9 +403,11 @@ async function startPreview(
   project: string,
   options: Record<string, string | boolean>,
   signal: AbortSignal,
-  owner?: PreviewOwner
+  owner?: PreviewOwner,
+  playerLogin = false
 ): Promise<Record<string, unknown>> {
   if (!owner && options.legacy_wmi !== true) throw new Error('A preview owner is required.');
+  const gameId = playerLogin ? playerPreviewProjectId(project) : undefined;
   await requireNoActiveValidationRuntime(project);
   const sessionId = randomUUID();
   const supervisorId = randomUUID();
@@ -382,16 +431,25 @@ async function startPreview(
       throw new Error(
         'Preview belongs to another owner. Stop that session explicitly before starting a user preview.'
       );
-    return requestPreview(previous, 'start', {}, 360000, signal);
-  }
-  if (status.process_alive === null) throw new Error(String(status.error));
-  if (previous && previous.state !== 'stopped' && !isRetiredFailure(status, previous)) {
-    try {
-      await requestPreview(previous, 'stop', {}, 10000, signal);
-    } catch {
-      throw new Error(
-        'Previous preview ownership could not be verified. Refusing to start a duplicate session.'
-      );
+    const previousPlayerLogin = previous.player_login === true || previous.auth_mode === 'player';
+    if (previousPlayerLogin === playerLogin) {
+      return requestPreview(previous, 'start', {}, 360000, signal);
+    }
+    const stopped = await requestPreview(previous, 'stop', {}, 10000, signal);
+    if (stopped.state !== 'stopped' || stopped.process_alive !== false) {
+      throw new Error('无法确认旧模式预览已停止，未切换预览模式。请先手动停止当前预览后重试。');
+    }
+    checkCancelled();
+  } else {
+    if (status.process_alive === null) throw new Error(String(status.error));
+    if (previous && previous.state !== 'stopped' && !isRetiredFailure(status, previous)) {
+      try {
+        await requestPreview(previous, 'stop', {}, 10000, signal);
+      } catch {
+        throw new Error(
+          'Previous preview ownership could not be verified. Refusing to start a duplicate session.'
+        );
+      }
     }
   }
   const installation = previewInstallation(project);
@@ -429,6 +487,15 @@ async function startPreview(
     token: randomBytes(32).toString('hex'),
     port: 0,
     executable,
+    auth_mode: playerLogin ? 'player' : 'guest',
+    ...(playerLogin
+      ? {
+          player_login: true,
+          game_id: gameId,
+          login_gateway: PLAYER_PREVIEW_GATEWAY,
+          save_tag: PLAYER_PREVIEW_TAG,
+        }
+      : {}),
     state: 'starting',
     runtime,
   };

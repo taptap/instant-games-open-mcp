@@ -2,8 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { getMakerHome, loadProjectConfig } from '../storage.js';
-import { previewEntryName, readPreviewConfiguration } from './configuration.js';
+import {
+  previewEntryName,
+  readPreviewConfiguration,
+  type PreviewAuthMode,
+} from './configuration.js';
 export { writePrivateJson } from '../system/privateJson.js';
+export type { PreviewAuthMode } from './configuration.js';
 
 export const PREVIEW_PROTOCOL_VERSION = 1;
 
@@ -28,6 +33,11 @@ export type PreviewRecord = PreviewIdentity & {
   supervisor_pid: number;
   runtime_pid?: number;
   runtime_launch_pending?: boolean;
+  player_login?: boolean;
+  auth_mode?: PreviewAuthMode;
+  game_id?: string;
+  login_gateway?: string;
+  save_tag?: string;
   started_at: string;
   launch_deadline?: number;
   port: number;
@@ -72,6 +82,11 @@ export function readPreviewRecord(project: string): PreviewRecord | undefined {
       (!Number.isInteger(record.runtime_pid) || record.runtime_pid < 0)) ||
     (record.runtime_launch_pending !== undefined &&
       typeof record.runtime_launch_pending !== 'boolean') ||
+    (record.player_login !== undefined && typeof record.player_login !== 'boolean') ||
+    (record.auth_mode !== undefined && !['guest', 'player'].includes(record.auth_mode)) ||
+    (record.game_id !== undefined && typeof record.game_id !== 'string') ||
+    (record.login_gateway !== undefined && typeof record.login_gateway !== 'string') ||
+    (record.save_tag !== undefined && typeof record.save_tag !== 'string') ||
     !/^[0-9a-f-]{36}$/.test(record.session_id) ||
     !record.supervisor_id ||
     !Number.isSafeInteger(record.reload_id) ||

@@ -615,7 +615,8 @@ export async function startConsoleServer(options: {
           body.confirmedOrientation,
           body.publication,
           body.confirmedBuild,
-          body.sourceTaskId
+          body.sourceTaskId,
+          body.previewAuthMode
         );
         touch();
         json(202, task);

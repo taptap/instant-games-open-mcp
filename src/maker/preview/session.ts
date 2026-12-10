@@ -14,6 +14,11 @@ import {
   type PreviewState,
 } from './protocol.js';
 import { preflightPreview, PreviewRuntime } from './runtime.js';
+import {
+  inspectPlayerPreviewSupport,
+  PLAYER_PREVIEW_GATEWAY,
+  PLAYER_PREVIEW_TAG,
+} from './configuration.js';
 import { previewInstallation } from './installation.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import { trimPreviewEvidence } from './evidence.js';
@@ -83,6 +88,7 @@ export class PreviewSession {
   }
 
   status(): Record<string, unknown> {
+    const playerLogin = this.record.player_login === true || this.record.auth_mode === 'player';
     return {
       protocol_version: this.record.protocol_version,
       project_realpath: this.record.project_realpath,
@@ -99,11 +105,21 @@ export class PreviewSession {
       runtime_version: this.record.runtime.runtime_version,
       capabilities: this.record.runtime.capabilities,
       launch_mode: this.runtime?.launchMode ?? 'local_manifest',
+      auth_mode: playerLogin ? 'player' : 'guest',
+      player_login: playerLogin,
+      ...(playerLogin
+        ? {
+            ...(this.record.game_id ? { game_id: this.record.game_id } : {}),
+            login_gateway: this.record.login_gateway ?? PLAYER_PREVIEW_GATEWAY,
+            save_tag: this.record.save_tag ?? PLAYER_PREVIEW_TAG,
+          }
+        : {}),
       preparation: this.runtime?.preparation,
       ready: false,
       screenshots_supported: false,
-      message:
-        'Process status only; game loading, visuals and cloud/server features are not verified.',
+      message: playerLogin
+        ? 'Desktop player preview running against production debug cloud save; only redacted Lua logs are collected.'
+        : 'Process status only; game loading, visuals and cloud/server features are not verified.',
       install_state: 'ready',
       ok: !this.failure && this.record.state !== 'failed',
       error: this.failure,
@@ -197,7 +213,8 @@ export class PreviewSession {
       await runtime.start(
         String(this.preflight.entry),
         path.join(previewDirectory(this.record.project_realpath), 'storage'),
-        this.preflight.window as PreviewWindow
+        this.preflight.window as PreviewWindow,
+        this.record.player_login === true || this.record.auth_mode === 'player'
       );
       if (this.stopping) throw new Error('CANCELLED');
       return {
@@ -570,12 +587,16 @@ export async function runPreviewSupervisor(
 
 export async function previewStatus(project: string): Promise<Record<string, unknown>> {
   const installation = previewInstallation(project);
+  const playerPreview = inspectPlayerPreviewSupport(project);
   const record = readPreviewRecord(project);
   if (!record)
     return {
       protocol_version: 1,
       project_realpath: project,
       ...installation,
+      auth_mode: 'guest',
+      player_login: false,
+      player_preview: playerPreview,
       state: 'stopped',
       process_alive: false,
       ok: true,
@@ -585,6 +606,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
     return {
       ...status,
       ...installation,
+      player_preview: playerPreview,
       // The control handshake describes the active session; installation describes the shared Runtime.
       executable: status.executable,
       runtime_version: status.runtime_version,
@@ -656,6 +678,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
             : 'Previous preview processes are no longer running. The stale session was retired safely.',
       };
     }
+    const recordPlayerLogin = record.player_login === true || record.auth_mode === 'player';
     return {
       protocol_version: 1,
       project_realpath: project,
@@ -663,6 +686,16 @@ export async function previewStatus(project: string): Promise<Record<string, unk
       reload_id: record.reload_id,
       ...evidence,
       ...installation,
+      auth_mode: recordPlayerLogin ? 'player' : 'guest',
+      player_login: recordPlayerLogin,
+      ...(recordPlayerLogin
+        ? {
+            ...(record.game_id ? { game_id: record.game_id } : {}),
+            login_gateway: record.login_gateway ?? PLAYER_PREVIEW_GATEWAY,
+            save_tag: record.save_tag ?? PLAYER_PREVIEW_TAG,
+          }
+        : {}),
+      player_preview: playerPreview,
       // Installation metadata may describe a different binary than this session's --runtime.
       executable: record.executable,
       state: stopped ? 'stopped' : 'failed',
