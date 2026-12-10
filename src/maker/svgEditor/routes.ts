@@ -1260,11 +1260,29 @@ async function dispatchSvgEditorRoute(
       const canvasId = decodeURIComponent(duplicateMatch[1]);
       const nodeId = decodeURIComponent(duplicateMatch[2]);
       const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+      const { sourceCanvasId, expectedSourceRevision, copiedNodeIds } = body;
+      if (
+        sourceCanvasId !== undefined &&
+        (typeof sourceCanvasId !== 'string' ||
+          typeof expectedSourceRevision !== 'number' ||
+          (copiedNodeIds !== undefined &&
+            (!copiedNodeIds || typeof copiedNodeIds !== 'object' || Array.isArray(copiedNodeIds))))
+      ) {
+        throw new SvgStoreError('跨画布复制参数无效。', 400, 'INVALID_ARGS');
+      }
       const result = await store.duplicateArtboard(canvasId, nodeId, {
         title: typeof body.title === 'string' ? body.title : undefined,
         x: typeof body.x === 'number' ? body.x : undefined,
         y: typeof body.y === 'number' ? body.y : undefined,
         groupId: typeof body.groupId === 'string' ? body.groupId : undefined,
+        ...(typeof sourceCanvasId === 'string'
+          ? {
+              sourceCanvasId,
+              expectedSourceRevision: expectedSourceRevision as number,
+              expectedRevision: body.expectedRevision as number | undefined,
+              copiedNodeIds: copiedNodeIds as Record<string, unknown> | undefined,
+            }
+          : {}),
       });
       writeJson(response, 201, { canvas: result.document, node: result.node });
       return true;

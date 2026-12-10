@@ -2,18 +2,19 @@ import type { SvgArtboardNode } from '../model.js';
 import { inlineCache, state } from './editorState.js';
 import { showToast } from './api.js';
 
-let activeWasmBackdrop: HTMLElement | null = null;
+const sessionsPath = '/api/urhox-wasm/sessions';
+let closeActiveWasmModal: (() => void) | undefined;
 
-function closeUrhoXWasmModal() {
-  if (!activeWasmBackdrop) return;
-  activeWasmBackdrop.remove();
-  activeWasmBackdrop = null;
+async function deleteWasmSession(sessionId: string) {
+  await fetch(sessionsPath + '/' + encodeURIComponent(sessionId), { method: 'DELETE' }).catch(
+    () => {}
+  );
 }
 
 async function createBoardWasmSession(node: SvgArtboardNode, effectId: string) {
   const svg = inlineCache.get(node.id)?.svg;
   if (!svg) throw new Error('画板 SVG 尚未加载，请稍候重试。');
-  const res = await fetch('/api/urhox-wasm/sessions', {
+  const res = await fetch(sessionsPath, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -29,19 +30,44 @@ async function createBoardWasmSession(node: SvgArtboardNode, effectId: string) {
   const data = (await res.json()) as {
     ok?: boolean;
     error?: string;
+    sessionId?: string;
     playerUrl?: string;
     embedPlayerUrl?: string;
   };
-  if (!res.ok || !data.ok || !data.embedPlayerUrl || !data.playerUrl) {
+  if (!res.ok || !data.ok || !data.sessionId || !data.embedPlayerUrl || !data.playerUrl) {
     throw new Error(data.error || `创建 UrhoX WASM 会话失败（HTTP ${res.status}）`);
   }
-  return { playerUrl: data.playerUrl, embedPlayerUrl: data.embedPlayerUrl };
+  return {
+    sessionId: data.sessionId,
+    playerUrl: data.playerUrl,
+    embedPlayerUrl: data.embedPlayerUrl,
+  };
 }
 
 function openUrhoXWasmPreviewModal(node: SvgArtboardNode, effectId: string) {
-  closeUrhoXWasmModal();
+  closeActiveWasmModal?.();
   const backdrop = document.createElement('div');
   backdrop.className = 'wasm-preview-backdrop';
+  let generation = 0;
+  let currentSession: Awaited<ReturnType<typeof createBoardWasmSession>> | undefined;
+  let pendingRelease: Promise<void> | undefined;
+  let detached = false;
+  const release = () => {
+    const session = currentSession;
+    currentSession = undefined;
+    if (session && !detached) {
+      pendingRelease = deleteWasmSession(session.sessionId).finally(() => {
+        pendingRelease = undefined;
+      });
+    }
+    return pendingRelease;
+  };
+  const close = () => {
+    if (closeActiveWasmModal !== close) return;
+    closeActiveWasmModal = undefined;
+    backdrop.remove();
+    void release();
+  };
 
   const dialog = document.createElement('div');
   dialog.className = 'wasm-preview-modal';
@@ -72,7 +98,7 @@ function openUrhoXWasmPreviewModal(node: SvgArtboardNode, effectId: string) {
   closeBtn.type = 'button';
   closeBtn.className = 'mk-btn';
   closeBtn.textContent = '关闭';
-  closeBtn.addEventListener('click', closeUrhoXWasmModal);
+  closeBtn.addEventListener('click', close);
 
   actions.append(rebuildBtn, openTabBtn, closeBtn);
   header.append(titleEl, actions);
@@ -88,26 +114,34 @@ function openUrhoXWasmPreviewModal(node: SvgArtboardNode, effectId: string) {
   dialog.append(header, body);
   backdrop.append(dialog);
   backdrop.addEventListener('click', (ev) => {
-    if (ev.target === backdrop) closeUrhoXWasmModal();
+    if (ev.target === backdrop) close();
   });
   document.body.append(backdrop);
-  activeWasmBackdrop = backdrop;
+  closeActiveWasmModal = close;
 
-  let currentPlayerUrl = '';
   openTabBtn.addEventListener('click', () => {
-    if (currentPlayerUrl) window.open(currentPlayerUrl, '_blank', 'noopener');
+    if (!currentSession) return;
+    window.open(currentSession.playerUrl, '_blank', 'noopener');
+    detached = true;
   });
 
   const launch = async () => {
-    rebuildBtn.disabled = true;
+    const token = ++generation;
+    const isCurrent = () => closeActiveWasmModal === close && token === generation;
     openTabBtn.disabled = true;
     body.replaceChildren(status);
     status.textContent = '正在热拼虚拟资源包并拉起官方 UrhoX WASM 引擎…';
     try {
+      await release();
+      if (!isCurrent()) return;
       const liveNode = state.doc?.nodes.find((entry) => entry.id === node.id) ?? node;
       const session = await createBoardWasmSession(liveNode, effectId);
-      if (activeWasmBackdrop !== backdrop) return;
-      currentPlayerUrl = session.playerUrl;
+      if (!isCurrent()) {
+        await deleteWasmSession(session.sessionId);
+        return;
+      }
+      currentSession = session;
+      detached = false;
       openTabBtn.disabled = false;
       const iframe = document.createElement('iframe');
       iframe.className = 'wasm-preview-iframe';
@@ -116,11 +150,9 @@ function openUrhoXWasmPreviewModal(node: SvgArtboardNode, effectId: string) {
       iframe.title = `${liveNode.title} UrhoX WASM`;
       body.replaceChildren(iframe);
     } catch (error) {
-      if (activeWasmBackdrop !== backdrop) return;
+      if (!isCurrent()) return;
       status.textContent = error instanceof Error ? error.message : String(error);
       showToast(status.textContent, 'error');
-    } finally {
-      rebuildBtn.disabled = false;
     }
   };
 

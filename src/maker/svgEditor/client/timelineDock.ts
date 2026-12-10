@@ -275,6 +275,9 @@ function getEditableTracks(
   ensure = false
 ): SvgTimelineTrack[] | undefined {
   const resolved = resolveActiveAnimationTimeline(spec, activeAnimations.get(nodeId) ?? null);
+  if (resolved.activeClip?.segmentId && resolved.activeClip.tracks === undefined) {
+    return spec?.timeline?.tracks;
+  }
   if (resolved.isMultiClip && resolved.activeClip) {
     if (ensure && !resolved.activeClip.tracks) resolved.activeClip.tracks = [];
     return resolved.activeClip.tracks;

@@ -258,90 +258,82 @@ test('pastes an SVG and image as a new group, using the target image path', asyn
     },
   };
   const requests: Array<[string, Record<string, unknown>]> = [];
-  const apiJson = jest.fn(async (route: string, init: RequestInit) => {
-    const body = JSON.parse(String(init.body));
+  const apiJson = jest.fn(async (route: string, init?: RequestInit) => {
+    if (route === '/canvases/source') {
+      return { canvas: { id: 'source', revision: 4, nodes: [node] } };
+    }
+    const body = JSON.parse(String(init?.body));
     requests.push([route, body]);
     if (route.endsWith('/images/copy')) return { imagePath: 'new.png' };
     const imported = { ...node, ...body, id: 'new-node' };
     return { node: imported, canvas: { ...document, revision: 2, nodes: [imported] } };
   });
   const persist = jest.fn();
-  const rawSvg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
-  const fetchSvg = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(rawSvg));
-  try {
-    let paste!: typeof import('../client/clipboardActions.js').pasteCanvasClipboard;
-    jest.isolateModules(() => {
-      jest.doMock('../client/editorState.js', () => ({
-        state,
-        apiBase: '/api/svg-editor',
-        camera: { scale: 2 },
-        ensureItems: () => state.doc.items,
-        ensureEdges: () => (state.doc.edges ??= []),
-        makeItemId: (prefix: string) => prefix + '-clone',
-        selectedIds: new Set(),
-        syncPrimarySelectedId: jest.fn(),
-      }));
-      jest.doMock('../client/editorDom.js', () => ({
-        canvas: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) },
-      }));
-      jest.doMock('../client/camera.js', () => ({ clientToWorld: () => [500, 700] }));
-      jest.doMock('../client/canvasSelection.js', () => ({ pushUndoSnapshot: jest.fn() }));
-      jest.doMock('../client/api.js', () => ({
-        apiJson,
-        setStatus: jest.fn(),
-        showToast: jest.fn(),
-      }));
-      jest.doMock('../client/editorView.js', () => ({
-        renderAll: jest.fn(),
-        syncSelectionDom: jest.fn(),
-      }));
-      jest.doMock('../client/canvasPersistence.js', () => ({
-        queueSave: persist,
-        syncSummaryFromDoc: jest.fn(),
-        mergeServerCanvasResponse: (serverDoc: typeof state.doc) => {
-          state.doc = serverDoc;
-          return true;
-        },
-      }));
-      ({ pasteCanvasClipboard: paste } = require('../client/clipboardActions.js'));
-    });
-    await paste();
-    expect(fetchSvg).toHaveBeenCalledWith(
-      '/api/svg-editor/canvases/source/artboards/source-node/svg'
-    );
-    expect(requests).toEqual([
-      [
-        '/canvases/target/import',
-        {
-          content: rawSvg,
-          title: '海报',
-          x: 560,
-          y: 795,
-          width: 180,
-          height: 110,
-          spec,
-          groupId: 'grp-clone',
-          expectedRevision: 1,
-        },
-      ],
-      ['/canvases/target/images/copy', { sourceCanvasId: 'source', imagePath: 'old.png' }],
-    ]);
-    expect(state.doc.items).toEqual([
-      expect.objectContaining({ x: 760, y: 805, imagePath: 'new.png', groupId: 'grp-clone' }),
-    ]);
-    expect(state.doc.groups).toEqual([{ id: 'grp-clone', name: '海报素材 副本' }]);
-    expect((state.doc as { edges?: unknown[] }).edges).toEqual([
-      {
-        id: 'edge-clone',
-        fromId: 'image-clone',
-        toId: 'new-node',
-        label: '参考细化',
+  let paste!: typeof import('../client/clipboardActions.js').pasteCanvasClipboard;
+  jest.isolateModules(() => {
+    jest.doMock('../client/editorState.js', () => ({
+      state,
+      apiBase: '/api/svg-editor',
+      camera: { scale: 2 },
+      ensureItems: () => state.doc.items,
+      ensureEdges: () => (state.doc.edges ??= []),
+      makeItemId: (prefix: string) => prefix + '-clone',
+      selectedIds: new Set(),
+      syncPrimarySelectedId: jest.fn(),
+    }));
+    jest.doMock('../client/editorDom.js', () => ({
+      canvas: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) },
+    }));
+    jest.doMock('../client/camera.js', () => ({ clientToWorld: () => [500, 700] }));
+    jest.doMock('../client/canvasSelection.js', () => ({ pushUndoSnapshot: jest.fn() }));
+    jest.doMock('../client/api.js', () => ({
+      apiJson,
+      setStatus: jest.fn(),
+      showToast: jest.fn(),
+    }));
+    jest.doMock('../client/editorView.js', () => ({
+      renderAll: jest.fn(),
+      syncSelectionDom: jest.fn(),
+    }));
+    jest.doMock('../client/canvasPersistence.js', () => ({
+      queueSave: persist,
+      syncSummaryFromDoc: jest.fn(),
+      mergeServerCanvasResponse: (serverDoc: typeof state.doc) => {
+        state.doc = serverDoc;
+        return true;
       },
-    ]);
-    expect(persist).toHaveBeenCalledTimes(1);
-  } finally {
-    fetchSvg.mockRestore();
-  }
+    }));
+    ({ pasteCanvasClipboard: paste } = require('../client/clipboardActions.js'));
+  });
+  await paste();
+  expect(requests).toEqual([
+    [
+      '/canvases/target/artboards/source-node/duplicate',
+      {
+        x: 560,
+        y: 795,
+        sourceCanvasId: 'source',
+        expectedSourceRevision: 4,
+        copiedNodeIds: {},
+        groupId: 'grp-clone',
+        expectedRevision: 1,
+      },
+    ],
+    ['/canvases/target/images/copy', { sourceCanvasId: 'source', imagePath: 'old.png' }],
+  ]);
+  expect(state.doc.items).toEqual([
+    expect.objectContaining({ x: 760, y: 805, imagePath: 'new.png', groupId: 'grp-clone' }),
+  ]);
+  expect(state.doc.groups).toEqual([{ id: 'grp-clone', name: '海报素材 副本' }]);
+  expect((state.doc as { edges?: unknown[] }).edges).toEqual([
+    {
+      id: 'edge-clone',
+      fromId: 'image-clone',
+      toId: 'new-node',
+      label: '参考细化',
+    },
+  ]);
+  expect(persist).toHaveBeenCalledTimes(1);
 });
 
 test('toggles normal, source-hidden, and child layers off and back on without sticking hidden', () => {

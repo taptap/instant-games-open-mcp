@@ -278,10 +278,31 @@ async function cloneObjectsToCanvas(
   const pastedNodeGroups = new Map<string, string>();
   const pastedCoverTimes = new Map<string, number | null>();
   const createdGroups = new Set<string>();
-  const orderedNodes = sortNodesByAssemblyDependencies(nodes);
   state.savingCount += 1;
   setStatus('粘贴画布对象…', 'saving');
   try {
+    let source: SvgCanvasDocument | undefined;
+    if (cross && nodes.length) {
+      try {
+        ({ canvas: source } = await apiJson<{ canvas: SvgCanvasDocument }>(
+          '/canvases/' + encodeURIComponent(sourceId)
+        ));
+      } catch (error) {
+        if (state.doc?.id === targetId) {
+          setStatus('粘贴失败', 'error');
+          showToast((error as Error).message, 'error');
+        }
+        return;
+      }
+    }
+    if (state.doc?.id !== targetId) return;
+    const sourceNodes = new Map(source?.nodes.map((node) => [node.id, node]));
+    const orderedNodes = sortNodesByAssemblyDependencies(
+      nodes.map((node) => ({
+        ...node,
+        assembly: source ? sourceNodes.get(node.id)?.assembly : node.assembly,
+      }))
+    );
     pushUndoSnapshot();
     for (const node of orderedNodes) {
       if (state.doc?.id !== targetId) return;
@@ -289,53 +310,50 @@ async function cloneObjectsToCanvas(
       const placement = { x: node.x + offset.x, y: node.y + offset.y, groupId };
       try {
         let result: { canvas: SvgCanvasDocument; node: SvgArtboardNode };
-        const remappedParts = node.assembly?.parts.map((part) => ({
-          ...part,
-          sourceNodeId:
-            copiedNodeIds.get(part.sourceNodeId) ?? (cross ? undefined : part.sourceNodeId),
-        }));
-        if (
-          node.assembly &&
-          remappedParts?.every((part) => part.sourceNodeId) &&
-          (cross || node.assembly.parts.some((part) => copiedNodeIds.has(part.sourceNodeId)))
-        ) {
-          result = await post('/assemblies', {
-            ...placement,
-            title: cross || clipboard ? node.title : node.title + ' 副本',
-            width: node.assembly.width,
-            height: node.assembly.height,
-            parts: remappedParts,
-            groups: node.assembly.groups,
-            spec: node.spec?.source === 'explicit' ? node.spec : undefined,
-            expectedRevision: state.doc.revision,
-          });
-        } else if (cross) {
-          const response = await fetch(
-            `${apiBase}/canvases/${encodeURIComponent(sourceId)}/artboards/${encodeURIComponent(node.id)}/svg`
-          );
-          if (!response.ok) throw new Error('读取来源画板失败');
-          const content = await response.text();
-          if (state.doc?.id !== targetId) return;
-          result = await post('/import', {
-            ...placement,
-            title: node.title,
-            content,
-            width: node.width,
-            height: node.height,
-            spec: node.spec,
-            expectedRevision: state.doc.revision,
-          });
-        } else {
+        if (source) {
           result = await post('/artboards/' + encodeURIComponent(node.id) + '/duplicate', {
             ...placement,
-            ...(clipboard ? { title: node.title } : {}),
+            sourceCanvasId: source.id,
+            expectedSourceRevision: source.revision,
             expectedRevision: state.doc.revision,
+            copiedNodeIds: Object.fromEntries(copiedNodeIds),
           });
+        } else {
+          const remappedParts = node.assembly?.parts.map((part) => ({
+            ...part,
+            sourceNodeId: copiedNodeIds.get(part.sourceNodeId) ?? part.sourceNodeId,
+          }));
+          if (
+            node.assembly &&
+            remappedParts &&
+            node.assembly.parts.some((part) => copiedNodeIds.has(part.sourceNodeId))
+          ) {
+            result = await post('/assemblies', {
+              ...placement,
+              title: clipboard ? node.title : node.title + ' 副本',
+              width: node.assembly.width,
+              height: node.assembly.height,
+              parts: remappedParts,
+              groups: node.assembly.groups,
+              spec: node.spec?.source === 'explicit' ? node.spec : undefined,
+              expectedRevision: state.doc.revision,
+            });
+          } else {
+            result = await post('/artboards/' + encodeURIComponent(node.id) + '/duplicate', {
+              ...placement,
+              ...(clipboard ? { title: node.title } : {}),
+              expectedRevision: state.doc.revision,
+            });
+          }
         }
         if (state.doc?.id !== targetId) return;
         mergeServerCanvasResponse(result.canvas, { addedNodeIds: [result.node.id] });
         copiedNodeIds.set(node.id, result.node.id);
-        if (node.coverTimeMs !== undefined && node.coverTimeMs !== result.node.coverTimeMs) {
+        if (
+          !source &&
+          node.coverTimeMs !== undefined &&
+          node.coverTimeMs !== result.node.coverTimeMs
+        ) {
           pastedCoverTimes.set(result.node.id, node.coverTimeMs);
         }
         if (groupId) {
@@ -344,7 +362,12 @@ async function cloneObjectsToCanvas(
         }
         createdIds.push(result.node.id);
       } catch (error) {
-        errors.push((error as Error).message);
+        const err = error as Error & { code?: string };
+        errors.push(
+          source && err.code === 'REVISION_CONFLICT'
+            ? '源画布或目标画布在粘贴期间更新，请重试粘贴。'
+            : err.message
+        );
       }
     }
     const copiedPlugins = new Map<string, string>();

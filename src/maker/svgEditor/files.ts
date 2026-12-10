@@ -4338,6 +4338,7 @@ export class SvgCanvasFiles {
           ...(prior?.agentId ? { agentId: prior.agentId } : {}),
           assetKind:
             prior?.assetKind ?? SVG_ASSET_KINDS.find((kind) => kind === candidate.assetKind),
+          ...(prior?.tags ? { tags: prior.tags } : {}),
           ...(baseFrozenHash !== undefined ? { baseFrozenHash } : {}),
           ...(prior?.lastActivity ? { lastActivity: prior.lastActivity } : {}),
           ...(prior &&
@@ -5932,11 +5933,28 @@ export class SvgCanvasFiles {
   async duplicateArtboard(
     canvasId: string,
     nodeId: string,
-    options?: CanvasRevisionOptions & { x?: number; y?: number; title?: string; groupId?: string }
+    options?: CanvasRevisionOptions & {
+      x?: number;
+      y?: number;
+      title?: string;
+      groupId?: string;
+      sourceCanvasId?: string;
+      expectedSourceRevision?: number;
+      copiedNodeIds?: Record<string, unknown>;
+    }
   ): Promise<{ document: SvgCanvasDocument; node: SvgArtboardNode }> {
+    const canonicalCanvasId = normalizeUuid(canvasId, '画布标识');
+    const sourceCanvasId =
+      options?.sourceCanvasId === undefined
+        ? canonicalCanvasId
+        : normalizeUuid(options.sourceCanvasId, '源画布标识');
+    // Capture both the node and the bytes before taking the destination lock.
+    const snapshot =
+      sourceCanvasId === canonicalCanvasId
+        ? undefined
+        : await this.readNodeSvgSnapshot(sourceCanvasId, nodeId);
+    if (snapshot) checkRevision(snapshot.document, options?.expectedSourceRevision);
     return this.withCanvasLock(canvasId, () => {
-      assertUuid(canvasId, '画布标识');
-      const canonicalCanvasId = normalizeUuid(canvasId, '画布标识');
       const canonicalNodeId = normalizeUuid(nodeId, '画板标识');
 
       const current = this.readDocument(canonicalCanvasId, false);
@@ -5948,12 +5966,12 @@ export class SvgCanvasFiles {
           'STORAGE_LIMIT'
         );
       }
-      const source = current.nodes.find((item) => item.id === canonicalNodeId);
+      const source = snapshot?.node ?? current.nodes.find((item) => item.id === canonicalNodeId);
       if (!source) {
         throw new SvgStoreError('要复制的 SVG 画板不存在。', 404, 'NOT_FOUND');
       }
-      const fullSvg = this.safeFile(source.svgPath);
-      const svgContent = fs.readFileSync(fullSvg, 'utf8');
+      const svgContent =
+        snapshot?.content ?? fs.readFileSync(this.safeFile(source.svgPath), 'utf8');
       const newId = randomUUID();
       const canvasRoot = this.canvasRootAbsolute(true)!;
       const svgsDir = this.ensureDir(path.join(canvasRoot, canonicalCanvasId, 'svgs'));
@@ -5972,6 +5990,28 @@ export class SvgCanvasFiles {
           : {}),
       };
       if (!options?.groupId) delete clonedNode.groupId;
+      if (snapshot) {
+        clonedNode.title = source.title;
+        delete clonedNode.sourceAssetPath;
+        delete clonedNode.deliveredAssetPath;
+        delete clonedNode.agentId;
+        delete clonedNode.baseFrozenHash;
+        if (source.assembly) {
+          const parts = source.assembly.parts.map((part) => ({
+            ...part,
+            sourceNodeId: options?.copiedNodeIds?.[part.sourceNodeId],
+          }));
+          if (parts.every((part) => part.sourceNodeId !== undefined)) {
+            clonedNode.assembly = validateAssemblyConfig(
+              { ...source.assembly, parts },
+              new Set(current.nodes.map((node) => node.id)),
+              newId
+            );
+          } else {
+            delete clonedNode.assembly;
+          }
+        }
+      }
       delete clonedNode.locked;
       delete clonedNode.generationPending;
       delete clonedNode.pendingReviewId;

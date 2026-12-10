@@ -34,6 +34,7 @@ import {
 import { getSvgEditorPageHtml } from '../page.js';
 import type { SvgArtboardNode } from '../model.js';
 import type { SvgTimelineTrack } from '../tracksContract.js';
+import { compileTimelineTracks, sampleCompiledTracks } from '../trackSampler.js';
 
 interface MockEl {
   attrs: Map<string, string>;
@@ -79,6 +80,105 @@ function makeFakeSvg(): SVGSVGElement {
     setCurrentTime: () => {},
   } as unknown as SVGSVGElement;
 }
+
+test('adding an animation preserves playback of every linked legacy segment', () => {
+  let migrate!: typeof import('../client/animationsTab.js').ensureAnimationsArray;
+  jest.isolateModules(() => {
+    for (const name of [
+      'api',
+      'artboardView',
+      'editorDom',
+      'editorState',
+      'inspector',
+      'timelineDock',
+      'workbenchShell',
+    ]) {
+      jest.doMock('../client/' + name + '.js', () => ({}));
+    }
+    ({ ensureAnimationsArray: migrate } = require('../client/animationsTab.js'));
+  });
+  const legacy = validateSvgAssetSpec({
+    schema: 1,
+    controls: [],
+    timeline: {
+      animations: [],
+      fps: 30,
+      defaultSegmentId: 'second',
+      segments: [
+        {
+          id: 'first',
+          label: 'First',
+          startMs: 20.5,
+          endMs: 90,
+          loop: false,
+          nextSegmentId: 'second',
+        },
+        { id: 'second', label: 'Second', startMs: 125, endMs: 210, loop: true },
+      ],
+      tracks: [
+        {
+          id: 'move',
+          kind: 'transform',
+          targetId: 'shape',
+          property: 'pose',
+          pivot: [4, 6],
+          keys: [
+            { atMs: 0, value: { translate: [0, 0] }, ease: { cubicBezier: [0.4, 0.1, 0.62, 1] } },
+            { atMs: 250, value: { translate: [40, 20] } },
+          ],
+        },
+        {
+          id: 'swap',
+          kind: 'appearance',
+          targetId: 'frames',
+          property: 'frameSwap',
+          frameIds: ['a', 'b'],
+          keys: [
+            { atMs: 0, value: 'a' },
+            { atMs: 150, value: 'b' },
+          ],
+        },
+        {
+          id: 'glow',
+          kind: 'paint',
+          targetId: 'shape',
+          property: 'glowIntensity',
+          glowLayerId: 'halo',
+          keys: [
+            { atMs: 0, value: 0.25, ease: 'hold' },
+            { atMs: 250, value: 0.8 },
+          ],
+        },
+      ],
+    },
+  });
+  const draft = structuredClone(legacy);
+  migrate(draft).push({ id: 'new', label: 'New', durationMs: 200, tracks: [] });
+  const saved = validateSvgAssetSpec(draft);
+  const before = compileTimelineTracks(legacy);
+  expect(resolveActiveAnimationTimeline(saved).activeAnimationId).toBe('second');
+  expect(resolveActiveAnimationTimeline(saved, 'new').tracks).toEqual([]);
+  for (const segment of legacy.timeline!.segments!) {
+    const resolved = resolveActiveAnimationTimeline(saved, segment.id);
+    const player = new NativeTimelinePlayer(makeFakeSvg(), resolved.timelineSpec);
+    expect(player.segment).toEqual(segment);
+    expect([player.start, player.end, player.loop]).toEqual([
+      segment.startMs,
+      segment.endMs,
+      segment.loop,
+    ]);
+    expect(resolved.durationMs).toBe(segment.endMs - segment.startMs);
+    const compiled = compileTimelineTracks({ timeline: resolved.timelineSpec });
+    player.setPoseSink((atMs) => {
+      expect(sampleCompiledTracks(compiled, atMs)).toEqual(sampleCompiledTracks(before, atMs));
+    });
+    player.setActivity(true, false);
+    for (const fraction of [0, 0.1, 0.5, 0.9, 1]) {
+      player.seek(segment.startMs + fraction * (segment.endMs - segment.startMs));
+    }
+    player.dispose();
+  }
+});
 
 describe('SVG V2 frontend NativeTimelinePlayer runtime', () => {
   test('derives availability and duration from tracks and emits pose on sync & tick', () => {

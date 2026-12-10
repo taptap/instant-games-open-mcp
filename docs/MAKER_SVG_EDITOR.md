@@ -206,6 +206,8 @@ HTTP `GET /canvases/:id/image-providers` 只读发现渠道与模型。`POST /ca
 
 **`action`** 通过 `targetSegmentId` 播放 `timeline.segments` 中的片段，也可用 `bindings` 与 `pulseMs` 声明瞬时操作。时间单位为毫秒。时间轴可定义 `fps`、`durationMs`、`defaultSegmentId`，片段接受 `id`、`label`、`startMs`、`endMs` 和可选 `loop`。仅含时间轴的配置可以传 `"controls": []`。 片段可选 `nextSegmentId`，引用同一时间轴内的后续片段。
 
+对已有时间轴新建动画时，旧片段保留原时间范围。通过 `segmentId` 链接旧片段的动画，在未定义自己的 `tracks` 时沿用全局轨道和全局时间，包括片段边界外关键帧对插值的影响。
+
 ### 3.3 五类通用绑定原语（`bindings`）
 
 | `kind`        | 适用控件            | 关键字段                                                                                                              | 行为                                                                                                          |
@@ -311,6 +313,7 @@ HTTP `GET /canvases/:id/image-providers` 只读发现渠道与模型。`POST /ca
 - `POST /canvases/:canvasId/images/copy` 接受 `{ sourceCanvasId, imagePath }` 并返回目标文件名、原图尺寸与字节数。
 - `POST /canvases/:canvasId/artboards`、`POST /canvases/:canvasId/import` 接受可选 `width`、`height`、`spec`、`groupId`。
 - `POST /canvases/:canvasId/artboards/:nodeId/duplicate`（深拷贝 SVG 画板）
+- 跨画布粘贴复用画板复制接口，传入 `sourceCanvasId` 和 `expectedSourceRevision`。服务端从源画布的同一已保存版本复制 SVG 和画板属性。版本冲突返回 `409 REVISION_CONFLICT`。组合画板的部件均已复制时，可用 `copiedNodeIds` 指定源部件到目标画板的 ID 映射。
 - `POST /canvases/:canvasId/assemblies`、`PUT /canvases/:canvasId/assemblies/:nodeId`（创建/更新组合装配与分组）
 - `POST /canvases/:canvasId/images`、`GET /canvases/:canvasId/images/:fileName`（上传/读取粘贴或拖入的 PNG/JPG/WebP/GIF 参考图）
 - `POST /canvases/:canvasId/artboards/:nodeId/deliver`（交付到 `assets/svg/`）

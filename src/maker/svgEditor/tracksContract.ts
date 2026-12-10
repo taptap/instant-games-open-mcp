@@ -115,6 +115,7 @@ export interface SvgAnimationClip {
   durationMs: number;
   fps?: number;
   loop?: SvgAnimationLoopMode;
+  /** Linked legacy segment. Without explicit clip tracks, it uses the board's global tracks. */
   segmentId?: string;
   controlOverrides?: Record<string, string | number | boolean>;
   tracks?: SvgTimelineTrack[];
@@ -177,15 +178,15 @@ export function resolveActiveAnimationTimeline(
         ? animations.find((a) => a.id === tl.defaultAnimationId)
         : undefined) ??
       animations[0];
-    const tracks = activeClip.tracks ?? [];
     const fps = activeClip.fps ?? tl?.fps;
     const loopMode: SvgAnimationLoopMode = activeClip.loop ?? 'loop';
     const linkedSegment = activeClip.segmentId
       ? tl?.segments?.find((s) => s.id === activeClip.segmentId)
       : undefined;
+    const tracks = activeClip.tracks ?? (linkedSegment ? tl?.tracks : undefined) ?? [];
     const effectiveSpec = {
       fps,
-      durationMs: linkedSegment ? (tl?.durationMs ?? activeClip.durationMs) : activeClip.durationMs,
+      durationMs: linkedSegment ? tl?.durationMs : activeClip.durationMs,
       ...(linkedSegment
         ? {
             segments: tl?.segments,

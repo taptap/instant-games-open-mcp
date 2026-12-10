@@ -24,6 +24,8 @@ Maker 控制台提供独立的 H5 播放器 `/urhox-wasm/player`。播放器加�
 - **共享预算与路径约束**：画板的 SVG、spec 与 `extraFiles` 共享 64 文件、UTF-8 总量 10 MiB 的草稿上限。编译出的粒子文件计入 1,500 文件、64 MiB 的虚拟包总量。挂载和草稿路径不可冲突或重复。`extraFiles` 仅接受 `.lua`、`.json`、`.svg`、`.xml`、`.effect`、`.material`、`.shader`、`.glsl`、`.sc`、`.fnt`、`.txt`。`fsPathPrefix` 和 `particleDir` 都使用包内相对路径，禁止 `.svg`、`.json` 后缀、`..`、驱动器前缀和隐藏段。整个序列化 HTTP 请求体上限为 12 MiB。
 - **快照一致性**：实时画板缺少 spec 时，虚拟包省略同名磁盘 spec。挂载画板保留两个配套路径，显式草稿不能占用它们。包内路径不能同时指向文件和目录。
 
+画板粒子预览弹窗在关闭或热打包刷新时释放当前会话，迟到的创建响应也会释放。选择「新标签全速打开」后，该会话保留给独立播放器。
+
 ## 内置 Lua 桥接模块（`maker/wasm-bridge`）
 
 `project-entry` 会话会自动在虚拟包内注入 `maker/wasm-bridge.lua`（如果 `includeDirs` 已收集项目自带的 `maker/wasm-bridge.lua`，或 `extraFiles` 提供该包内路径，则使用已有版本）。入口脚本直接 `local Bridge = require("maker/wasm-bridge")` 即可完成参数读取、命令轮询与事件回传，无需手写 MEMFS 路径探测或 NDJSON 解析：

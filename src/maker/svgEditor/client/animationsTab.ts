@@ -81,10 +81,10 @@ function ensureEditableSpec(liveSpec: SvgAssetSpec): SvgAssetSpec {
   return liveSpec;
 }
 
-function ensureAnimationsArray(liveSpec: SvgAssetSpec): SvgAnimationClip[] {
+export function ensureAnimationsArray(liveSpec: SvgAssetSpec): SvgAnimationClip[] {
   const spec = ensureEditableSpec(liveSpec);
   const tl = spec.timeline!;
-  if (!tl.animations) {
+  if (!tl.animations?.length) {
     tl.animations = [];
     // Migrate legacy segments or single-timeline tracks cleanly so nothing is lost.
     if (tl.segments && tl.segments.length > 0) {
@@ -92,7 +92,7 @@ function ensureAnimationsArray(liveSpec: SvgAssetSpec): SvgAnimationClip[] {
         tl.animations.push({
           id: seg.id,
           label: seg.label,
-          durationMs: Math.max(100, Math.round(seg.endMs - seg.startMs)),
+          durationMs: Math.max(1, seg.endMs - seg.startMs),
           fps: tl.fps ?? 60,
           loop: seg.loop === false ? 'once' : 'loop',
           segmentId: seg.id,

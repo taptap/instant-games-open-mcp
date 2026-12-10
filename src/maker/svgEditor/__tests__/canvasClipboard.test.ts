@@ -218,6 +218,74 @@ function mountPage(doc: SvgCanvasDocument, origin: string, apiBase = projectApi)
   return { clipboard, copy, page, state, toast, systemCopy, localImport, imageImport };
 }
 
+test('pasting a copied board uses the latest SVG and metadata from one source revision', async () => {
+  const { store, origin, close } = await fixture();
+  const storage = new Map<string, string>();
+  const restoreStorage = setGlobal('localStorage', {
+    setItem: (key: string, value: string) => storage.set(key, value),
+    getItem: (key: string) => storage.get(key),
+  });
+  const restoreDocument = setGlobal('document', { activeElement: null, addEventListener() {} });
+  try {
+    const source = await store.create('Source');
+    const original = await store.importSvgContent(source.id, { content: svg, spec });
+    const token = mountPage(original.document, origin).copy(original.node.id);
+    const content = svg.replace('r="8"', 'r="12"');
+    const updated = await store.updateArtboardSvg(source.id, original.node.id, {
+      content,
+      spec: { ...spec, timeline: { durationMs: 900, fps: 24 } },
+      title: 'Updated board',
+      coverTimeMs: 210,
+      assetKind: 'icon',
+      tags: ['updated'],
+    });
+    await store.save(source.id, {
+      ...updated.document,
+      nodes: [{ ...updated.node, width: 180, height: 120 }],
+    });
+    const target = await store.create('Target');
+    const page = mountPage(target, origin);
+    await page.clipboard.pasteCanvasClipboard(token);
+    const [pasted] = (await store.get(target.id)).nodes;
+    expect(pasted).toMatchObject({
+      contentHash: updated.node.contentHash,
+      spec: updated.node.spec,
+      title: 'Updated board',
+      width: 180,
+      height: 120,
+      coverTimeMs: 210,
+      assetKind: 'icon',
+      tags: ['updated'],
+    });
+    expect((await store.readArtboardSvg(target.id, pasted.id)).content.toString()).toBe(content);
+
+    const conflict = await fetch(
+      origin +
+        projectApi +
+        '/canvases/' +
+        target.id +
+        '/artboards/' +
+        original.node.id +
+        '/duplicate',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceCanvasId: source.id,
+          expectedSourceRevision: original.document.revision,
+        }),
+      }
+    );
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ code: 'REVISION_CONFLICT' });
+    expect((await store.get(target.id)).nodes).toHaveLength(1);
+  } finally {
+    restoreDocument();
+    restoreStorage();
+    await close();
+  }
+}, 30_000);
+
 test('same-project copy tokens restore single cards and mixed relationships across pages and persist the plugin revision', async () => {
   const { store, origin, close } = await fixture();
   const nativeFetch = globalThis.fetch;
