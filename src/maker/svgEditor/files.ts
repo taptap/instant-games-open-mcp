@@ -2233,16 +2233,6 @@ export class SvgCanvasFiles {
     return `${prefix}${canvasId}/svgs/${nodeId}.svg`;
   }
 
-  private expectedSvgRelativePattern(canvasId: string): RegExp {
-    const prefix = this.canvasRootRelative
-      ? `${this.canvasRootRelative.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`
-      : '';
-    return new RegExp(
-      `^${prefix}${canvasId}/svgs/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.svg$`,
-      'i'
-    );
-  }
-
   private assertStorageShape(): void {
     const candidates =
       this.mode === 'project'
@@ -2897,7 +2887,6 @@ export class SvgCanvasFiles {
         'STORAGE_LIMIT'
       );
     }
-    const svgPattern = this.expectedSvgRelativePattern(canonicalCanvasId);
     const seen = new Set<string>();
     const nodes: SvgArtboardNode[] = [];
     for (const item of rawNodes) {
@@ -2909,11 +2898,7 @@ export class SvgCanvasFiles {
       seen.add(nodeId);
       const rawSvgPath = typeof n.svgPath === 'string' ? normalizePosixRelative(n.svgPath) : '';
       const expectedSvgPath = this.svgRelativePath(canonicalCanvasId, nodeId);
-      if (
-        !svgPattern.test(rawSvgPath) ||
-        rawSvgPath.toLowerCase() !== expectedSvgPath.toLowerCase()
-      )
-        continue;
+      if (rawSvgPath.toLowerCase() !== expectedSvgPath.toLowerCase()) continue;
       const svgPath = expectedSvgPath;
       const x = finiteInRange(
         typeof n.x === 'number' ? n.x : 0,
@@ -4235,7 +4220,6 @@ export class SvgCanvasFiles {
       }
 
       const existingById = new Map(current.nodes.map((node) => [node.id, node]));
-      const svgPattern = this.expectedSvgRelativePattern(canonicalCanvasId);
       const seen = new Set<string>();
       const rawNodeLockById = new Map<string, unknown>();
       const restoredAssemblyIds: string[] = [];
@@ -4257,10 +4241,7 @@ export class SvgCanvasFiles {
         const prior = existingById.get(nodeId);
         const rawSvgPath = normalizePosixRelative(candidate.svgPath || prior?.svgPath || '');
         const expectedSvgPath = this.svgRelativePath(canonicalCanvasId, nodeId);
-        if (
-          !svgPattern.test(rawSvgPath) ||
-          rawSvgPath.toLowerCase() !== expectedSvgPath.toLowerCase()
-        ) {
+        if (rawSvgPath.toLowerCase() !== expectedSvgPath.toLowerCase()) {
           throw new SvgStoreError('画板 SVG 文件路径不受信任。', 400, 'UNSAFE_PATH');
         }
         const svgPath = expectedSvgPath;

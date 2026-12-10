@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -1228,6 +1229,7 @@ describe('Maker SVG native MCP tool (maker_svg_canvas)', () => {
     // J16: render refuses overwriting an existing file by default
     const existingOut = path.join(homeDir, 'existing.png');
     fs.writeFileSync(existingOut, 'preexisting');
+    const spawn = jest.spyOn(childProcess, 'spawn');
     const refused = await handleMakerSvgCanvasTool({
       action: 'render',
       canvas_id: canvasId,
@@ -1235,6 +1237,7 @@ describe('Maker SVG native MCP tool (maker_svg_canvas)', () => {
       out_path: existingOut,
     });
     expect(refused).toMatchObject({ success: false, code: 'FILE_EXISTS' });
+    expect(spawn).not.toHaveBeenCalled();
     expect(fs.readFileSync(existingOut, 'utf8')).toBe('preexisting');
   });
 });

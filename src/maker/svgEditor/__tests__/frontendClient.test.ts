@@ -46,8 +46,9 @@ import {
 import type { SvgSandboxItem } from '../model.js';
 
 test('bundles the modular client into one CSP-hashable script', () => {
-  const html = getSvgEditorPageHtml();
-  const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/gi));
+  const inlineScripts = () =>
+    Array.from(getSvgEditorPageHtml().matchAll(/<script>([\s\S]*?)<\/script>/gi));
+  const scripts = inlineScripts();
   expect(scripts).toHaveLength(1);
   const source = scripts[0][1];
   expect(source).toContain('maker-svg-canvas-v1');
@@ -57,9 +58,7 @@ test('bundles the modular client into one CSP-hashable script', () => {
   expect(source).not.toContain('\r');
   expect(() => new Script(source)).not.toThrow();
   const digest = (value: string) => createHash('sha256').update(value).digest('base64');
-  expect(digest(source)).toBe(
-    digest(getSvgEditorPageHtml().match(/<script>([\s\S]*?)<\/script>/)![1])
-  );
+  expect(inlineScripts().map(([, script]) => digest(script))).toEqual([digest(source)]);
 });
 
 test('maps global timeline frames and clamps or wraps at segment boundaries', () => {

@@ -72,7 +72,7 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 
 在线上下文保存在当次控制台进程里，页面定时上报可见性、焦点和选区，过期记录自动淘汰。当前对话未暴露 `maker_svg_canvas` 时，可以使用与运行中的控制台匹配的本地 CLI。现有会话是否能看到新工具取决于其宿主连接。
 
-`svg render` 使用本机 Edge、Chrome 或 Chromium。`--background` 支持 `transparent`、`dark`、`light`、`checker`。例如 `taptap-maker svg render --file demo.svg --out frame.png --time-ms 500 --set arm=25 --zoom 2 --json`。`--set` 也接受 JSON 对象。可传 `--width`、`--height`，只传一边时保持视口比例。`--time-ms` 将 CSS 和 SMIL 暂停在对应毫秒帧。浏览器可执行文件可通过 `TAPTAP_MAKER_SVG_BROWSER` 指定。
+`svg render` 使用本机 Edge、Chrome 或 Chromium。`--background` 支持 `transparent`、`dark`、`light`、`checker`。例如 `taptap-maker svg render --file demo.svg --out frame.png --time-ms 500 --set arm=25 --zoom 2 --json`。`--set` 也接受 JSON 对象。可传 `--width`、`--height`，只传一边时保持视口比例。`--time-ms` 将 CSS 和 SMIL 暂停在对应毫秒帧。浏览器可执行文件可通过 `TAPTAP_MAKER_SVG_BROWSER` 指定。 已有 PNG 需要显式传入 CLI 的 `--overwrite` 或 MCP 的 `overwrite: true`。
 
 打开 iframe 验收台后，点标题栏「设置」旁的「日志」，可以查看并复制当前舞台的启动、握手和 SVG 读取诊断。已安装的插件还会显示自身的控制台消息、脚本异常、Promise 拒绝和资源加载错误。自定义地址只提供宿主侧诊断。日志保留在编辑器会话中，点击验收台「刷新」可以对照上一次启动记录。
 

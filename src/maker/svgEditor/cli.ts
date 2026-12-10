@@ -158,7 +158,7 @@ const commands = {
     specFlag +
     ' | ' +
     node +
-    ') --out PNG_PATH [--zoom 0.25..8] [--width N --height N] [--set JSON_OR_KEY_VALUES] [--time-ms N] [--background transparent|dark|light|checker] [--strip N [--duration-ms N]] [--transparent]',
+    ') --out PNG_PATH [--zoom 0.25..8] [--width N --height N] [--set JSON_OR_KEY_VALUES] [--time-ms N] [--background transparent|dark|light|checker] [--strip N [--duration-ms N]] [--transparent] [--overwrite]',
 };
 
 const commandContracts = Object.fromEntries(
@@ -1178,6 +1178,7 @@ export async function runSvgCli(
       print(
         await renderSvgSnapshot(content, {
           out,
+          overwrite: options.overwrite === true,
           spec,
           zoom: num('zoom'),
           width: num('width'),

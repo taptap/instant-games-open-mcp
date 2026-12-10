@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 // @ts-expect-error pngjs does not ship declarations.
 import pngjs from 'pngjs';
+import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import { evaluateAutoPulseNormalized, resolveSliderNormalizedValue } from './controlEval.js';
 import type { SvgAssetSpec, SvgControlSpec, SvgTimelineSpec } from './controls.js';
 import { SvgStoreError, type SvgArtboardNode } from './model.js';
@@ -691,6 +692,7 @@ function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
   const browser = browserExecutable();
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-svg-render-'));
   let failure: Error | undefined;
+  let stderr = '';
   let child: ChildProcess;
   try {
     child = spawn(
@@ -700,6 +702,7 @@ function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
         '--remote-debugging-port=0',
         '--remote-debugging-address=127.0.0.1',
         '--user-data-dir=' + workspace,
+        ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
         '--disable-extensions',
         '--disable-background-networking',
         '--disable-component-update',
@@ -707,7 +710,7 @@ function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
         '--no-default-browser-check',
         'about:blank',
       ],
-      { windowsHide: true, stdio: 'ignore' }
+      { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }
     );
   } catch (error) {
     try {
@@ -719,6 +722,9 @@ function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
   }
   child.once('error', (error) => {
     failure = error;
+  });
+  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr = (stderr + chunk).slice(-4096);
   });
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   child.once('exit', onDisconnect);
@@ -745,12 +751,20 @@ function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
       }
       await delay(40);
     }
-    if (!endpoint)
+    if (!endpoint) {
+      const diagnostics = [
+        failure?.message,
+        child.exitCode !== null ? 'exit code ' + child.exitCode : child.signalCode,
+        stderr.trim(),
+      ]
+        .filter(Boolean)
+        .map(sanitizeDiagnosticValue);
       throw new SvgStoreError(
-        '无头浏览器启动失败或超时。' + (failure?.message ?? ''),
+        ['无头浏览器启动失败或超时。', ...diagnostics].join('\n'),
         500,
         'RENDER_FAILED'
       );
+    }
     socket = new WebSocket(endpoint, { handshakeTimeout: 5_000, maxPayload: 100 * 1024 * 1024 });
     await new Promise<void>((resolve, reject) => {
       socket!.once('open', resolve);
@@ -1409,8 +1423,26 @@ function renderStrip(
   return PNG.sync.write(output);
 }
 
+function renderFileExists(outPath: string): SvgStoreError {
+  return new SvgStoreError(
+    '输出文件已存在：' + outPath + '。如需覆盖请显式传 overwrite=true。',
+    409,
+    'FILE_EXISTS'
+  );
+}
+
+function assertRenderOutput(outPath: string, overwrite: boolean): void {
+  const stat = fs.lstatSync(outPath, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isFile()) {
+    throw new SvgStoreError('PNG 输出路径不能是符号链接或目录。', 400, 'UNSAFE_PATH');
+  }
+  if (!overwrite) throw renderFileExists(outPath);
+}
+
 export async function renderSvgSnapshot(raw: string, options: SvgRenderOptions) {
   const outPath = path.resolve(options.out);
+  const overwrite = options.overwrite === true;
   if (!/\.png$/i.test(outPath))
     throw new SvgStoreError('--out 必须是 PNG 文件路径。', 400, 'INVALID_ARGS');
   const info = inspectSvgContent(raw, options.spec);
@@ -1494,6 +1526,7 @@ export async function renderSvgSnapshot(raw: string, options: SvgRenderOptions) 
           { length: frames },
           (_, i) => Math.round((timeMs + (i * duration) / (frames - 1)) * 1000) / 1000
         );
+  assertRenderOutput(outPath, overwrite);
   const images = await captureFrames(
     raw,
     {
@@ -1509,21 +1542,9 @@ export async function renderSvgSnapshot(raw: string, options: SvgRenderOptions) 
   );
   const png = frames === undefined ? images[0] : renderStrip(images, timestamps, width, height);
   const outDir = path.dirname(outPath);
-  if (fs.existsSync(outPath)) {
-    const stat = fs.lstatSync(outPath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new SvgStoreError('PNG 输出路径不能是符号链接或目录。', 400, 'UNSAFE_PATH');
-    }
-    if (options.overwrite === false) {
-      throw new SvgStoreError(
-        `输出文件已存在：${outPath}。如需覆盖请显式传 overwrite=true。`,
-        409,
-        'FILE_EXISTS'
-      );
-    }
-  }
+  assertRenderOutput(outPath, overwrite);
   fs.mkdirSync(outDir, { recursive: true });
-  if (options.overwrite === false) {
+  if (!overwrite) {
     try {
       const fd = fs.openSync(outPath, 'wx', 0o600);
       try {
@@ -1533,11 +1554,7 @@ export async function renderSvgSnapshot(raw: string, options: SvgRenderOptions) 
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-        throw new SvgStoreError(
-          `输出文件已存在：${outPath}。如需覆盖请显式传 overwrite=true。`,
-          409,
-          'FILE_EXISTS'
-        );
+        throw renderFileExists(outPath);
       }
       throw error;
     }
