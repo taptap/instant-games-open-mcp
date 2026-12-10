@@ -347,6 +347,12 @@ export function createCanvasModelUiWithHost(options: {
       return undefined;
     }
   }
+  // Realtime updates can replace the document object without switching canvases.
+  function requireCurrentDocument(documentId: string, message: string) {
+    const live = options.current();
+    if (!live || live.id !== documentId) throw new Error(message);
+    return live;
+  }
   async function execute(id: string, action: 'start' | 'query' | 'confirm', reviewId?: string) {
     const unavailable = action !== 'query' && canvasCapabilityReason(options.store, 'model');
     if (unavailable) throw new Error(unavailable);
@@ -359,12 +365,11 @@ export function createCanvasModelUiWithHost(options: {
     if (action !== 'query' && options.sourceBlocked(input.character.id))
       throw new Error('角色图片仍有未确认任务或编辑草稿，请先处理。');
 
-    // Realtime updates replace the document object, including when our own edits are acknowledged.
-    function liveDocument() {
-      const live = options.current();
-      if (!live || live.id !== documentId) throw new Error('画布已切换，未提交模型请求。');
-      return live;
-    }
+    const readCurrent = () =>
+      requireCurrentDocument(
+        documentId,
+        action === 'query' ? '画布已切换，请重新查询状态。' : '画布已切换，未提交模型请求。'
+      );
     function checkedCharacter(doc: CanvasDocument, nodeId: string) {
       const live = canvasModelInput(doc, nodeId);
       if (
@@ -401,7 +406,7 @@ export function createCanvasModelUiWithHost(options: {
           [input.character],
           action === 'start',
           () => {
-            const live = liveDocument();
+            const live = readCurrent();
             refreshedCharacter = checkedCharacter(live, id);
             return live;
           }
@@ -448,7 +453,7 @@ export function createCanvasModelUiWithHost(options: {
               })
           )
         );
-        checkedCharacter(liveDocument(), id);
+        checkedCharacter(readCurrent(), id);
         if (state(id)?.reviewId !== reviewId) throw new Error('多视图已变化，请重新确认。');
         if (input.target.type === 'model-views' && options.createModel) {
           targetId = options.createModel(input.views.id);
@@ -458,7 +463,7 @@ export function createCanvasModelUiWithHost(options: {
       }
       if (controller.signal.aborted) throw new Error('已停止等待。');
       if (!(await options.save())) throw new Error('画布未保存，不提交模型请求。');
-      const saved = liveDocument();
+      const saved = readCurrent();
       if (action !== 'query') checkedCharacter(saved, targetId);
       if (controller.signal.aborted) throw new Error('已停止等待。');
       const result = await options.store.modelAction(
@@ -563,16 +568,25 @@ export function createCanvasModelUiWithHost(options: {
       !options.store.exportModel
     )
       throw new Error('模型结果尚未就绪。');
+    const documentId = current.id;
+    const attemptId = value.id;
+    const changedMessage = '模型来源或结果已变化，请重新核对。';
+    const readCurrent = () => {
+      const live = requireCurrentDocument(documentId, changedMessage);
+      const attempt = state(id);
+      if (attempt?.id !== attemptId || attempt.status !== 'completed' || attempt.stale)
+        throw new Error(changedMessage);
+      return live;
+    };
     const filename = 'mdl' + Date.now().toString(36).slice(-8) + '.zip';
     const produce = async () => {
-      const { character } = canvasModelInput(current, id);
-      if (await refreshCanvasMedia(current, options.store, [character])) {
+      const live = readCurrent();
+      const { character } = canvasModelInput(live, id);
+      if (await refreshCanvasMedia(live, options.store, [character], false, readCurrent)) {
         options.changed();
         options.render();
       }
-      if (options.current() !== current || state(id)?.stale || state(id)?.id !== value.id)
-        throw new Error('模型来源或结果已变化，请重新核对。');
-      return options.store.exportModel!(current.id, id);
+      return options.store.exportModel!(readCurrent().id, id);
     };
     if (sink) {
       await sink(await produce(), filename);

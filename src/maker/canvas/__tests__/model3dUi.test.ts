@@ -3,7 +3,7 @@ import { canvasPresets } from '../presets.js';
 import { canvasNodeVersion } from '../dependencies.js';
 import { emptyDocument } from '../model.js';
 import type { CanvasDocumentStore } from '../store.js';
-import type { CanvasModelAttempt } from '../model3d.js';
+import { appendCanvasModelNode, type CanvasModelAttempt } from '../model3d.js';
 
 const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
 beforeEach(() => {
@@ -14,7 +14,7 @@ afterEach(() => {
   else Reflect.deleteProperty(globalThis, 'window');
 });
 
-function fixture() {
+function fixture(createModel = false) {
   let current = emptyDocument();
   const template = canvasPresets().find((item) => item.name.includes('角色模型'))!;
   current.nodes = structuredClone(template.nodes);
@@ -54,7 +54,14 @@ function fixture() {
     sourceBlocked: () => false,
     remember: jest.fn(),
     changed: jest.fn(),
+    createModel: createModel
+      ? (id: string) => appendCanvasModelNode(current, 'model', id).id
+      : undefined,
   };
+  if (createModel) {
+    current.nodes = current.nodes.filter((node) => node.id !== model.id);
+    current.edges = current.edges.filter((edge) => edge.to !== model.id);
+  }
   const ui = createCanvasModelUi(options);
   return {
     ui,
@@ -178,7 +185,7 @@ test('stop during save prevents dispatch without canceling a remote task', async
 });
 
 test('query keeps the delivered result and does not advertise generation waiting', async () => {
-  const { ui, store, review, model } = fixture();
+  const { ui, options, store, review, model, replaceDocument } = fixture();
   review.phase = 'model';
   review.status = 'completed';
   review.modelPath = 'assets/model/asset/Meshes/model.mdl';
@@ -188,6 +195,10 @@ test('query keeps the delivered result and does not advertise generation waiting
     release = resolve;
   });
   store.modelAction.mockImplementationOnce(() => response);
+  options.save.mockImplementationOnce(async () => {
+    replaceDocument().revision = 12;
+    return true;
+  });
   const query = ui.execute(model.id, 'query');
   expect(ui.canStop(model.id)).toBe(false);
   expect(ui.state(model.id)?.status).toBe('completed');
@@ -195,15 +206,30 @@ test('query keeps the delivered result and does not advertise generation waiting
   await query;
   expect(store.modelAction).toHaveBeenCalledWith(
     expect.any(String),
-    expect.objectContaining({ action: 'query' }),
+    { nodeId: model.id, action: 'query', revision: 12 },
     expect.any(AbortSignal)
   );
 });
 
-test.each([true, false])(
-  'confirmation checks that every preview can decode: valid=%s',
-  async (valid) => {
-    const { ui, store, model, replaceDocument } = fixture();
+test('query asks to reopen status when the canvas actually changes', async () => {
+  const { ui, options, store, model, replaceDocument } = fixture();
+  options.save.mockImplementationOnce(async () => {
+    replaceDocument().id = 'other-canvas';
+    return true;
+  });
+
+  await expect(ui.execute(model.id, 'query')).rejects.toThrow('画布已切换，请重新查询状态。');
+  expect(store.modelAction).not.toHaveBeenCalled();
+});
+
+test.each([
+  { valid: true, createModel: false },
+  { valid: false, createModel: false },
+  { valid: true, createModel: true },
+])(
+  'confirmation checks preview decoding and keeps the target across sync: $valid, $createModel',
+  async ({ valid, createModel }) => {
+    const { ui, options, store, views, model, replaceDocument } = fixture(createModel);
     const globals = globalThis as any;
     const original = globals.Image;
     globals.Image = class {
@@ -221,8 +247,18 @@ test.each([true, false])(
     try {
       await ui.refresh();
       if (valid) {
-        await ui.execute(model.id, 'confirm', 'token');
+        options.save.mockImplementationOnce(async () => {
+          replaceDocument().revision = 12;
+          return true;
+        });
+        await ui.execute(createModel ? views.id : model.id, 'confirm', 'token');
         expect(store.modelAction).toHaveBeenCalledTimes(1);
+        const target = options.current().nodes.find((node) => node.type === 'model')!;
+        expect(store.modelAction).toHaveBeenCalledWith(
+          options.current().id,
+          { nodeId: target.id, action: 'confirm', revision: 12, reviewId: 'token' },
+          expect.any(AbortSignal)
+        );
       } else {
         await expect(ui.execute(model.id, 'confirm', 'token')).rejects.toThrow('预览图片无法显示');
         expect(store.modelAction).not.toHaveBeenCalled();
@@ -231,6 +267,40 @@ test.each([true, false])(
     } finally {
       if (original === undefined) delete globals.Image;
       else globals.Image = original;
+    }
+  }
+);
+
+test.each([false, true])(
+  'download refreshes the live source and blocks changed content: %s',
+  async (sourceChanged) => {
+    const { ui, options, review, model, replaceDocument } = fixture();
+    const character = options.current().nodes[0];
+    const path = character.assetPath!;
+    character.assetVersion = { path, version: 'original' };
+    review.sourceVersion = canvasNodeVersion(character)!;
+    review.phase = 'model';
+    review.status = 'completed';
+    const blob = new Blob();
+    const sink = jest.fn();
+    const exportModel = jest.fn(async () => blob);
+    options.store.exportModel = exportModel;
+    options.store.mediaVersions = jest.fn(async () => {
+      replaceDocument();
+      return { [path]: sourceChanged ? 'replacement' : 'original' };
+    });
+    await ui.refresh();
+
+    if (sourceChanged) {
+      await expect(ui.download(model.id, sink)).rejects.toThrow('模型来源或结果已变化');
+      expect(options.current().nodes[0].assetVersion?.version).toBe('replacement');
+      expect(character.assetVersion.version).toBe('original');
+      expect(exportModel).not.toHaveBeenCalled();
+      expect(sink).not.toHaveBeenCalled();
+    } else {
+      await expect(ui.download(model.id, sink)).resolves.toEqual({ status: 'saved' });
+      expect(exportModel).toHaveBeenCalledWith(options.current().id, model.id);
+      expect(sink).toHaveBeenCalledWith(blob, expect.stringMatching(/\.zip$/));
     }
   }
 );
