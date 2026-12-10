@@ -6,16 +6,16 @@ import type { CanvasDocumentStore } from '../store.js';
 import type { CanvasModelAttempt } from '../model3d.js';
 
 const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
-beforeAll(() => {
+beforeEach(() => {
   Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() });
 });
-afterAll(() => {
+afterEach(() => {
   if (windowDescriptor) Object.defineProperty(globalThis, 'window', windowDescriptor);
   else Reflect.deleteProperty(globalThis, 'window');
 });
 
 function fixture() {
-  const current = emptyDocument();
+  let current = emptyDocument();
   const template = canvasPresets().find((item) => item.name.includes('角色模型'))!;
   current.nodes = structuredClone(template.nodes);
   current.edges = structuredClone(template.edges);
@@ -56,8 +56,58 @@ function fixture() {
     changed: jest.fn(),
   };
   const ui = createCanvasModelUi(options);
-  return { ui, options, store, review, views, model };
+  return {
+    ui,
+    options,
+    store,
+    review,
+    views,
+    model,
+    replaceDocument: () => (current = structuredClone(current)),
+  };
 }
+
+test('starts multiview generation after realtime copies during media refresh and save', async () => {
+  const { ui, options, store, views, replaceDocument } = fixture();
+  const path = 'assets/image/example.jpg';
+  options.store.mediaVersions = jest.fn(async () => {
+    replaceDocument();
+    return { [path]: 'content-hash' };
+  });
+  options.save.mockImplementationOnce(async () => {
+    replaceDocument().revision = 12;
+    return true;
+  });
+
+  await ui.execute(views.id, 'start');
+
+  expect(options.current().nodes[0].assetVersion).toEqual({ path, version: 'content-hash' });
+  expect(store.modelAction).toHaveBeenCalledTimes(1);
+  expect(store.modelAction).toHaveBeenCalledWith(
+    options.current().id,
+    { nodeId: views.id, action: 'start', revision: 12 },
+    expect.any(AbortSignal)
+  );
+});
+
+test.each(['canvas', 'source', 'quality'] as const)(
+  'does not start multiview generation when the %s changes during media refresh',
+  async (changed) => {
+    const { ui, options, store, views, replaceDocument } = fixture();
+    const path = 'assets/image/example.jpg';
+    options.current().nodes[0].assetVersion = { path, version: 'original' };
+    options.store.mediaVersions = jest.fn(async () => {
+      const doc = replaceDocument();
+      if (changed === 'canvas') doc.id = 'other-canvas';
+      if (changed === 'source') doc.nodes[0].assetVersion = { path, version: 'replacement' };
+      if (changed === 'quality') doc.nodes[1].modelQuality = 'fast';
+      return { [path]: 'original' };
+    });
+
+    await expect(ui.execute(views.id, 'start')).rejects.toThrow('未提交模型请求');
+    expect(store.modelAction).not.toHaveBeenCalled();
+  }
+);
 
 test('failed save prevents paid submission and releases local busy state', async () => {
   const { ui, options, store, views } = fixture();
@@ -65,6 +115,17 @@ test('failed save prevents paid submission and releases local busy state', async
   await expect(ui.execute(views.id, 'start')).rejects.toThrow('未保存');
   expect(store.modelAction).not.toHaveBeenCalled();
   expect(ui.isBusy).toBe(false);
+});
+
+test('a character image replacement during save prevents paid submission', async () => {
+  const { ui, options, store, views, replaceDocument } = fixture();
+  options.save.mockImplementationOnce(async () => {
+    replaceDocument().nodes[0].assetPath = 'assets/image/replacement.jpg';
+    return true;
+  });
+
+  await expect(ui.execute(views.id, 'start')).rejects.toThrow('未提交模型请求');
+  expect(store.modelAction).not.toHaveBeenCalled();
 });
 
 test('second request is blocked while first request is still saving', async () => {
@@ -142,6 +203,7 @@ test('query keeps the delivered result and does not advertise generation waiting
 test.each([true, false])(
   'confirmation checks that every preview can decode: valid=%s',
   async (valid) => {
+    const { ui, store, model, replaceDocument } = fixture();
     const globals = globalThis as any;
     const original = globals.Image;
     globals.Image = class {
@@ -149,11 +211,14 @@ test.each([true, false])(
       onload?: () => void;
       onerror?: () => void;
       set src(_value: string) {
-        queueMicrotask(() => (valid ? this.onload?.() : this.onerror?.()));
+        queueMicrotask(() => {
+          replaceDocument();
+          if (valid) this.onload?.();
+          else this.onerror?.();
+        });
       }
     };
     try {
-      const { ui, store, model } = fixture();
       await ui.refresh();
       if (valid) {
         await ui.execute(model.id, 'confirm', 'token');

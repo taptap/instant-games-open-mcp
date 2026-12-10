@@ -3,6 +3,7 @@ import { refreshCanvasMedia } from './mediaVersions.js';
 import { canvasCapabilityReason } from './capabilities.js';
 import type { CanvasDocument, CanvasNode } from '../contracts.js';
 import type { CanvasDocumentStore } from '../browser/store.js';
+import { canvasNodeVersion } from '../core/dependencies.js';
 import {
   canvasModelInput,
   canvasModelIsCurrent,
@@ -352,9 +353,31 @@ export function createCanvasModelUiWithHost(options: {
     if (waiting || options.blocked()) throw new Error('请先完成当前画布操作。');
     const current = options.current();
     if (!current || !options.store.modelAction) throw new Error('模型功能尚未就绪。');
+    const documentId = current.id;
     const input = canvasModelInput(current, id);
+    let sourceVersion = canvasNodeVersion(input.character);
     if (action !== 'query' && options.sourceBlocked(input.character.id))
       throw new Error('角色图片仍有未确认任务或编辑草稿，请先处理。');
+
+    // Realtime updates replace the document object, including when our own edits are acknowledged.
+    function liveDocument() {
+      const live = options.current();
+      if (!live || live.id !== documentId) throw new Error('画布已切换，未提交模型请求。');
+      return live;
+    }
+    function checkedCharacter(doc: CanvasDocument, nodeId: string) {
+      const live = canvasModelInput(doc, nodeId);
+      if (
+        live.views.id !== input.views.id ||
+        live.quality !== input.quality ||
+        live.character.id !== input.character.id ||
+        live.character.templatePending ||
+        canvasNodeVersion(live.character) !== sourceVersion ||
+        options.sourceBlocked(live.character.id)
+      )
+        throw new Error('角色图片或多视图设置已变化，未提交模型请求。');
+      return live.character;
+    }
     waiting = true;
     activeAction = action;
     pollingPaused = false;
@@ -371,9 +394,20 @@ export function createCanvasModelUiWithHost(options: {
     options.render();
     try {
       if (action !== 'query' && options.store.mediaVersions) {
-        if (await refreshCanvasMedia(current, options.store, [input.character], action === 'start'))
-          options.changed();
-        if (options.current() !== current) throw new Error('画布已切换，未提交模型请求。');
+        let refreshedCharacter = input.character;
+        const changed = await refreshCanvasMedia(
+          current,
+          options.store,
+          [input.character],
+          action === 'start',
+          () => {
+            const live = liveDocument();
+            refreshedCharacter = checkedCharacter(live, id);
+            return live;
+          }
+        );
+        sourceVersion = canvasNodeVersion(refreshedCharacter);
+        if (changed) options.changed();
       }
       if (controller.signal.aborted) throw new Error('已停止等待。');
       let targetId = id;
@@ -414,8 +448,8 @@ export function createCanvasModelUiWithHost(options: {
               })
           )
         );
-        if (options.current() !== current || state(id)?.reviewId !== reviewId)
-          throw new Error('多视图已变化，请重新确认。');
+        checkedCharacter(liveDocument(), id);
+        if (state(id)?.reviewId !== reviewId) throw new Error('多视图已变化，请重新确认。');
         if (input.target.type === 'model-views' && options.createModel) {
           targetId = options.createModel(input.views.id);
           activeNodeId = targetId;
@@ -424,19 +458,20 @@ export function createCanvasModelUiWithHost(options: {
       }
       if (controller.signal.aborted) throw new Error('已停止等待。');
       if (!(await options.save())) throw new Error('画布未保存，不提交模型请求。');
-      if (options.current() !== current) throw new Error('画布已切换，请重新查询状态。');
+      const saved = liveDocument();
+      if (action !== 'query') checkedCharacter(saved, targetId);
       if (controller.signal.aborted) throw new Error('已停止等待。');
       const result = await options.store.modelAction(
-        current.id,
+        saved.id,
         {
           nodeId: targetId,
           action,
-          revision: current.revision,
+          revision: saved.revision,
           ...(reviewId ? { reviewId } : {}),
         },
         controller.signal
       );
-      if (options.current()?.id === current.id) {
+      if (options.current()?.id === documentId) {
         readVersion++;
         loading = false;
         stoppedViews.delete(input.views.id);
