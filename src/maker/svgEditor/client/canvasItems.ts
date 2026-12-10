@@ -667,9 +667,7 @@ export function renderCanvasItems() {
             action: {
               label: '刷新状态',
               run: () =>
-                void refreshCanvasAndJobs(activeCanvasId).then(() =>
-                  showToast('已刷新任务状态')
-                ),
+                void refreshCanvasAndJobs(activeCanvasId).then(() => showToast('已刷新任务状态')),
             },
           });
         } else if (isStopped) {
@@ -684,9 +682,7 @@ export function renderCanvasItems() {
             secondaryAction: {
               label: '刷新状态',
               run: () =>
-                void refreshCanvasAndJobs(activeCanvasId).then(() =>
-                  showToast('已刷新任务状态')
-                ),
+                void refreshCanvasAndJobs(activeCanvasId).then(() => showToast('已刷新任务状态')),
             },
           });
         } else if (ext.status === 'failed') {
@@ -828,8 +824,7 @@ export function renderCanvasItems() {
       box.style.opacity = '1';
       const activeCanvasId = state.doc!.id;
       const gen = item.generation;
-      const isMcpTodo =
-        item.status === 'generating' && gen?.provider === 'mcp' && !gen?.taskId;
+      const isMcpTodo = item.status === 'generating' && gen?.provider === 'mcp' && !gen?.taskId;
       const isUnknown = gen?.executionState === 'unknown';
       const isStopped = item.status === 'stopped' || gen?.executionState === 'stopped';
       const isFailed = item.status === 'failed';

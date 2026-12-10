@@ -1,5 +1,13 @@
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
-import { advanceTime, captureCssAnimations, resolveDurationMs, resolveLoopMode, resolveSegment, resolveTimelineSegments, type TimelineSegment } from '../boardRuntime.js';
+import {
+  advanceTime,
+  captureCssAnimations,
+  resolveDurationMs,
+  resolveLoopMode,
+  resolveSegment,
+  resolveTimelineSegments,
+  type TimelineSegment,
+} from '../boardRuntime.js';
 export type { TimelineSegment } from '../boardRuntime.js';
 import type { SvgTimelineTrack } from '../tracksContract.js';
 
@@ -131,12 +139,18 @@ export class NativeTimelinePlayer {
     if (prefersReducedMotion()) this.playing = false;
 
     this.duration = resolveDurationMs(svg, this.animations, {
-      ...spec, segments: this.segments, declaredDuration, fallback: DEFAULT_DURATION,
+      ...spec,
+      segments: this.segments,
+      declaredDuration,
+      fallback: DEFAULT_DURATION,
     });
-    this.naturalLoop = resolveLoopMode(svg, this.animations, {
-      mode: loopMode, tracks: spec?.tracks,
-      declaredOnly: !spec?.durationMs && !this.animations.length && !this.smil && declaredDuration > 0,
-    }) === 'loop';
+    this.naturalLoop =
+      resolveLoopMode(svg, this.animations, {
+        mode: loopMode,
+        tracks: spec?.tracks,
+        declaredOnly:
+          !spec?.durationMs && !this.animations.length && !this.smil && declaredDuration > 0,
+      }) === 'loop';
     if (this.available) this.syncMedia(this.coverTime);
   }
 

@@ -171,7 +171,11 @@ function imageReady(img: HTMLImageElement | HTMLCanvasElement): boolean {
   return Boolean(el.complete && el.naturalWidth > 0 && el.naturalHeight > 0);
 }
 
-function uvRectForFrame(frame: number, cols: number, rows: number): [number, number, number, number] {
+function uvRectForFrame(
+  frame: number,
+  cols: number,
+  rows: number
+): [number, number, number, number] {
   if (frame < 0 || (cols <= 1 && rows <= 1)) return [0, 0, 1, 1];
   const safeCols = Math.max(1, cols);
   const safeRows = Math.max(1, rows);
@@ -192,7 +196,10 @@ class WebGL2ParticleRenderer implements ParticleRenderer {
   private readonly uTex: WebGLUniformLocation | null;
   private readonly uUvScroll: WebGLUniformLocation | null;
   private readonly uTime: WebGLUniformLocation | null;
-  private readonly textures = new Map<string, { tex: WebGLTexture; version: number; repeat: boolean }>();
+  private readonly textures = new Map<
+    string,
+    { tex: WebGLTexture; version: number; repeat: boolean }
+  >();
   private scratch = new Float32Array(4096 * FLOATS_PER_VERTEX);
   private disposed = false;
 
@@ -243,7 +250,9 @@ class WebGL2ParticleRenderer implements ParticleRenderer {
   private getTexture(key: string, mat: ParticleMaterialVisual): WebGLTexture | null {
     if (!imageReady(mat.image)) return null;
     const gl = this.gl;
-    const repeat = mat.repeat === true || Boolean(mat.uvScroll && (mat.uvScroll[0] !== 0 || mat.uvScroll[1] !== 0));
+    const repeat =
+      mat.repeat === true ||
+      Boolean(mat.uvScroll && (mat.uvScroll[0] !== 0 || mat.uvScroll[1] !== 0));
     const existing = this.textures.get(key);
     if (existing && existing.version === mat.version && existing.repeat === repeat) {
       return existing.tex;
@@ -369,7 +378,10 @@ class WebGL2ParticleRenderer implements ParticleRenderer {
         const dx = next.x - prev.x;
         const dy = next.y - prev.y;
         const len = Math.hypot(dx, dy) || 1;
-        halfNormals.push({ nx: (-dy / len) * (samples[i].width * 0.5), ny: (dx / len) * (samples[i].width * 0.5) });
+        halfNormals.push({
+          nx: (-dy / len) * (samples[i].width * 0.5),
+          ny: (dx / len) * (samples[i].width * 0.5),
+        });
       }
 
       for (let i = 0; i < quadCount; i++) {
@@ -609,6 +621,7 @@ export function createParticleRenderer(
     }
   }
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Unable to acquire WebGL2 or 2D rendering context for particle canvas.');
+  if (!ctx)
+    throw new Error('Unable to acquire WebGL2 or 2D rendering context for particle canvas.');
   return new Canvas2DParticleRenderer(canvas, ctx);
 }

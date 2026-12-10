@@ -23,7 +23,9 @@ export function recoveryMutexPort(filename: string, offset = 0): number {
     offset < 0 || shift < LEGACY_PORT_ATTEMPTS
       ? shift
       : (shift - LEGACY_PORT_ATTEMPTS + 1) * MUTEX_PORT_STRIDE;
-  return EPHEMERAL_PORT_BASE + ((preferred - EPHEMERAL_PORT_BASE + distance) % EPHEMERAL_PORT_COUNT);
+  return (
+    EPHEMERAL_PORT_BASE + ((preferred - EPHEMERAL_PORT_BASE + distance) % EPHEMERAL_PORT_COUNT)
+  );
 }
 
 /** 由 OS 自动释放的互斥锁；发生碰撞时 fail closed，不探测或停止占用方。 */

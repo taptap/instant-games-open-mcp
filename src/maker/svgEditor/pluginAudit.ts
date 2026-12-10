@@ -16,7 +16,8 @@ function scanInlineSvg(content: Buffer, visit: (bytes: number, shapes: number) =
     const start = content.indexOf(60, cursor); // <
     if (start < 0) break;
     cursor = start + 1;
-    if (content[cursor] === 47) { // /
+    if (content[cursor] === 47) {
+      // /
       if (content.toString('ascii', cursor + 1, cursor + 4).toLowerCase() !== 'svg') continue;
       let end = cursor + 4;
       while (space(content[end])) end++;

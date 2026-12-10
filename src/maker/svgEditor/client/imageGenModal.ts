@@ -187,10 +187,7 @@ export function openImageGenModal(options?: {
 
   const draft: ComposerDraftState = {
     prompt:
-      slotItem?.slotDraft?.prompt ??
-      slotItem?.generation?.prompt ??
-      savedSession?.prompt ??
-      '',
+      slotItem?.slotDraft?.prompt ?? slotItem?.generation?.prompt ?? savedSession?.prompt ?? '',
     negativePrompt:
       slotItem?.slotDraft?.negativePrompt ??
       slotItem?.generation?.negativePrompt ??
@@ -745,9 +742,10 @@ export function openImageGenModal(options?: {
     }
     if (models.length > 0) {
       if (!models.some((m) => m.id === draft.model)) {
-        draft.model = opCap?.defaultModel && models.some((m) => m.id === opCap.defaultModel)
-          ? opCap.defaultModel
-          : models[0].id;
+        draft.model =
+          opCap?.defaultModel && models.some((m) => m.id === opCap.defaultModel)
+            ? opCap.defaultModel
+            : models[0].id;
       }
       modelSelect.value = draft.model;
     }
@@ -890,8 +888,7 @@ export function openImageGenModal(options?: {
       const jobs = await refreshCanvasAndJobs(originCanvasId);
       const matched = jobs.filter(
         (j) =>
-          j.requestId === interruptedRequestId ||
-          j.requestId.startsWith(interruptedRequestId + ':')
+          j.requestId === interruptedRequestId || j.requestId.startsWith(interruptedRequestId + ':')
       );
       if (matched.length > 0) {
         const j = matched[0];
@@ -949,7 +946,10 @@ export function openImageGenModal(options?: {
   pop.style.width = `${popW}px`;
   if (anchor && anchor.isConnected) {
     const r = anchor.getBoundingClientRect();
-    const left = Math.max(12, Math.min(window.innerWidth - popW - 12, r.left + r.width / 2 - popW / 2));
+    const left = Math.max(
+      12,
+      Math.min(window.innerWidth - popW - 12, r.left + r.width / 2 - popW / 2)
+    );
     const preferBelow = r.bottom + 420 < window.innerHeight;
     if (preferBelow) {
       pop.style.top = `${Math.round(r.bottom + 8)}px`;
@@ -1013,7 +1013,9 @@ export function openImageGenModal(options?: {
     const cardH = Math.round((cardW * safeRh) / safeRw);
 
     const readyById = new Map(getReadyCanvasImages(state.doc).map((img) => [img.id, img]));
-    const firstRef = draft.referenceItemIds[0] ? readyById.get(draft.referenceItemIds[0]) : undefined;
+    const firstRef = draft.referenceItemIds[0]
+      ? readyById.get(draft.referenceItemIds[0])
+      : undefined;
     const cardTitle = firstRef
       ? `${firstRef.name || '图片'} · ${opLabels[activeOperation]}`
       : prompt.slice(0, 14);

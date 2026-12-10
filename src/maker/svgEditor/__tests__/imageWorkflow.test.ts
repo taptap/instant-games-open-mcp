@@ -78,7 +78,11 @@ describe('Omni-Canvas multi-media card registry, image processing, workbench doc
   test('computeNormalizedMaskBbox ignores erase-only strokes and clamps paint strokes to [0..1]', () => {
     expect(computeNormalizedMaskBbox([], 400, 300)).toBeNull();
     expect(
-      computeNormalizedMaskBbox([{ radius: 15, mode: 'erase', points: [{ x: 50, y: 50 }] }], 400, 300)
+      computeNormalizedMaskBbox(
+        [{ radius: 15, mode: 'erase', points: [{ x: 50, y: 50 }] }],
+        400,
+        300
+      )
     ).toBeNull();
     const bbox = computeNormalizedMaskBbox(
       [

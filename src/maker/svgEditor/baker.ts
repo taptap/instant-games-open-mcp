@@ -10,6 +10,7 @@ import {
   validateTracksAgainstSvg,
 } from './trackSampler.js';
 import { parseSvgXml, xmlValue, type XmlElement } from './svgXml.js';
+import { resolveActiveAnimationTimeline } from './tracksContract.js';
 import type {
   BakeSvgOptions,
   BakeSvgResult,
@@ -118,11 +119,12 @@ function safeSource(svg: string, diagnostics: BakeSvgResult['diagnostics']): str
 export function bakeSvgArtboard(
   svg: string,
   spec: SvgAssetSpec | undefined,
-  options: BakeSvgOptions
+  options: BakeSvgOptions & { animationId?: string }
 ): BakeSvgResult {
   if (options.profile !== 'web-css' && options.profile !== 'urhox-svg')
     throw new SvgStoreError('bake profile 必须为 web-css 或 urhox-svg。', 400, 'INVALID_ARGS');
   if (
+    (options.animationId !== undefined && typeof options.animationId !== 'string') ||
     (options.segmentId !== undefined && typeof options.segmentId !== 'string') ||
     (options.includeMetadata !== undefined && typeof options.includeMetadata !== 'boolean') ||
     (options.controlValues !== undefined &&
@@ -136,7 +138,8 @@ export function bakeSvgArtboard(
   const diagnostics: BakeSvgResult['diagnostics'] = [];
   const source = safeSource(svg, diagnostics);
   const document = parseSvgXml(source);
-  const timeline = spec?.timeline;
+  const active = resolveActiveAnimationTimeline(spec, options.animationId);
+  const timeline = active.timelineSpec;
   const requested = options.segmentId ?? timeline?.defaultSegmentId;
   const segment = timeline?.segments?.find(({ id }) => id === requested);
   if (requested !== undefined && !segment)
@@ -150,7 +153,7 @@ export function bakeSvgArtboard(
       ...(timeline?.tracks ?? []).map(({ keys }) => keys.at(-1)?.atMs ?? 0)
     );
   const endMs = segment?.endMs ?? documentEndMs;
-  const loop = segment?.loop ?? !segment;
+  const loop = segment ? (segment.loop ?? false) : (active.loopMode ?? 'loop') === 'loop';
   const compiledTrackIds = new Set(spec?.baked?.compiledTrackIds ?? []);
   const stylesheet = document.elements
     .filter((el) => el.localName === 'style')
@@ -212,8 +215,8 @@ export function bakeSvgArtboard(
     const css = compileWebCss(
       document,
       source,
-      spec,
-      options,
+      { ...spec, timeline },
+      { ...active.activeClip?.controlOverrides, ...options.controlValues },
       startMs,
       endMs,
       loop,
@@ -255,6 +258,9 @@ export function bakeSvgArtboard(
       ...spec,
       schema: 1,
       controls: spec?.controls ?? [],
+      ...(active.activeAnimationId && {
+        timeline: { ...spec?.timeline, defaultAnimationId: active.activeAnimationId },
+      }),
       baked: metadata,
     });
   }
@@ -267,7 +273,7 @@ function compileWebCss(
   document: ReturnType<typeof parseSvgXml>,
   source: string,
   spec: SvgAssetSpec,
-  options: BakeSvgOptions,
+  controlValues: NonNullable<BakeSvgOptions['controlValues']>,
   startMs: number,
   endMs: number,
   loop: boolean,
@@ -486,8 +492,8 @@ function compileWebCss(
     }
     compiledIds.add(track.id);
   }
-  if (Object.keys(options.controlValues ?? {}).length)
-    freezeControls(spec, options.controlValues!, targets, writer, diagnostics);
+  if (Object.keys(controlValues).length)
+    freezeControls(spec, controlValues, targets, writer, diagnostics);
   const edits: Edit[] = [];
   for (const [el, entry] of data) {
     if (entry.animations.length) entry.rules.push('animation:' + entry.animations.join(','));

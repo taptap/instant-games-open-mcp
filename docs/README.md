@@ -14,6 +14,9 @@
 
 - `MAKER.md`：Maker CLI、PAT、项目初始化与客户端集成
 - `MAKER_CONSOLE.md`：控制台与 UI 编辑器
+- `MAKER_SVG_EDITOR.md`：SVG 画板、动画与资源交付
+- `MAKER_SVG_CANVAS_PLUGIN_SDK.md`：SVG 画布插件宿主与消息协议
+- `MAKER_URHOX_WASM_PREVIEW.md`：UrhoX WASM 预览、参数桥接与项目写回
 - `MAKER_LOCAL_PREVIEW.md`：本地预览、运行验证与进程清理
 - `MAKER_ENVIRONMENT_VARIABLES.md`：Maker 环境变量
 - `MAKER_MCP_CONNECTION_TROUBLESHOOTING.md`：MCP 连接问题排查
@@ -27,6 +30,7 @@
 
 ## UI
 
+- `MAKER_UI_DESIGN_SYSTEM.md`：Maker UI 设计令牌、图标与基础组件
 - `MAKER_UI_WORKFLOW.md`：设计稿、切图与布局复原
 - `MAKER_UI_CANVAS_WORKFLOW.md`：画布内 UI 流程
 - `MAKER_CANVAS_IMAGE_FEATURES.md`：图片卡专用功能

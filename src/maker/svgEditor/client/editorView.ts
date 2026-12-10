@@ -46,7 +46,10 @@ function syncCollabAgentsPill() {
         status?: string;
         generation?: { agentId?: string; provider?: string; jobId?: string };
       };
-      if (ext.status === 'generating' && !(ext.generation?.provider === 'mcp' && !ext.generation?.jobId)) {
+      if (
+        ext.status === 'generating' &&
+        !(ext.generation?.provider === 'mcp' && !ext.generation?.jobId)
+      ) {
         activeTargets.push({ id: item.id, rect: item, agent: ext.generation?.agentId });
       }
     } else if (item.type === 'video') {

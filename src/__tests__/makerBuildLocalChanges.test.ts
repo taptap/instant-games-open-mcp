@@ -4428,7 +4428,11 @@ describe('maker build local-change guard', () => {
   });
 
   test('project initialization does not treat a dangling .project symlink as uninitialized', () => {
-    fs.symlinkSync(path.join(tempDir, 'missing-project-dir'), path.join(tempDir, '.project'), 'junction');
+    fs.symlinkSync(
+      path.join(tempDir, 'missing-project-dir'),
+      path.join(tempDir, '.project'),
+      'junction'
+    );
 
     const status = inspectMakerProjectInitialization(tempDir);
     const output = formatMakerProjectInitializationStatus(status);

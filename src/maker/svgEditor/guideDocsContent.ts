@@ -112,7 +112,11 @@ export const iframeStageAuthoringSteps = [
   '交付前在 Maker 里安装并打开验收台，用实际绑定的画板试一遍切换资产、播放或试射、修改参数。缩放窗口并检查封面，确认主要操作和检查器在实际尺寸下清晰可用。',
 ] as const;
 
-import { SVG_BOARD_CONTRACT_GUIDANCE, SVG_BOARD_CONTRACT_PRESETS, SVG_BOARD_SOURCE_RULES } from './workflowGuidance.js';
+import {
+  SVG_BOARD_CONTRACT_GUIDANCE,
+  SVG_BOARD_CONTRACT_PRESETS,
+  SVG_BOARD_SOURCE_RULES,
+} from './workflowGuidance.js';
 
 export const pluginSdk = `# 技术规范 · iframe 扩展与验收台协议
 
@@ -234,9 +238,21 @@ export const assetFoundationGuide = `# 制作规范 · 通用高质量纯矢量 
 
 ## 通用画板契约预设
 
-${Object.entries(SVG_BOARD_CONTRACT_PRESETS).map(([kind, preset]) =>
-  '- ' + kind + '：图层 ' + preset.layers.join(' / ') + '，锚点 ' + preset.anchors.join(' / ') +
-  '，片段 ' + preset.clips.join(' / ') + '，控件 ' + preset.controls.join(' / ')).join('\n')}
+${Object.entries(SVG_BOARD_CONTRACT_PRESETS)
+  .map(
+    ([kind, preset]) =>
+      '- ' +
+      kind +
+      '：图层 ' +
+      preset.layers.join(' / ') +
+      '，锚点 ' +
+      preset.anchors.join(' / ') +
+      '，片段 ' +
+      preset.clips.join(' / ') +
+      '，控件 ' +
+      preset.controls.join(' / ')
+  )
+  .join('\n')}
 
 ${SVG_BOARD_CONTRACT_GUIDANCE.map((rule) => '- ' + rule).join('\n')}
 

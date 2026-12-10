@@ -244,7 +244,9 @@ function mountDebugOverlays(node: SvgArtboardNode, frame: HTMLElement) {
         ]
       : [];
   const pivots =
-    showPivots && runtime.pivotDrivers.length ? createPivotOverlay(frame, runtime, node.id) : undefined;
+    showPivots && runtime.pivotDrivers.length
+      ? createPivotOverlay(frame, runtime, node.id)
+      : undefined;
   if (!ghosts.length && !pivots) return;
   let timer: number | undefined;
   let lastUpdate = -Infinity;
@@ -1358,13 +1360,14 @@ export function renderArtboards() {
 
     const frame = el.querySelector<HTMLElement>('.artboard-frame')!;
     applyDebugMirror(node.id, frame);
-    frame.title = node.workStatus === 'repairing'
-      ? ['返修中', node.repairTask?.summary].filter(Boolean).join(' · ')
-      : node.deliveredAssetPath
-        ? '已交付：' + node.deliveredAssetPath
-        : node.sourceAssetPath
-          ? '来源：' + node.sourceAssetPath
-          : node.svgPath;
+    frame.title =
+      node.workStatus === 'repairing'
+        ? ['返修中', node.repairTask?.summary].filter(Boolean).join(' · ')
+        : node.deliveredAssetPath
+          ? '已交付：' + node.deliveredAssetPath
+          : node.sourceAssetPath
+            ? '来源：' + node.sourceAssetPath
+            : node.svgPath;
 
     const placeholder = el.querySelector<HTMLElement>('.artboard-placeholder')!;
     el.toggleAttribute('data-generation-pending', Boolean(node.generationPending));

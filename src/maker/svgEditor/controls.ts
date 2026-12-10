@@ -1,8 +1,5 @@
 import { SvgStoreError } from './model.js';
-import {
-  validateSvgParticleSpec,
-  type SvgParticleSpec,
-} from './particleContract.js';
+import { validateSvgParticleSpec, type SvgParticleSpec } from './particleContract.js';
 import {
   TRACK_LIMITS,
   type SvgAnimationClip,
@@ -265,7 +262,10 @@ function validateTimeline(raw: unknown): SvgTimelineSpec {
       'INVALID_SPEC'
     );
   }
-  if (t.animations !== undefined && (!Array.isArray(t.animations) || t.animations.length > MAX_IDS)) {
+  if (
+    t.animations !== undefined &&
+    (!Array.isArray(t.animations) || t.animations.length > MAX_IDS)
+  ) {
     throw new SvgStoreError(
       `timeline.animations 必须是长度不超过 ${MAX_IDS} 的数组。`,
       400,
@@ -312,7 +312,11 @@ function validateTimeline(raw: unknown): SvgTimelineSpec {
         typeof a.controlOverrides !== 'object' ||
         Array.isArray(a.controlOverrides)
       ) {
-        throw new SvgStoreError(`animation.${id}.controlOverrides 必须是对象。`, 400, 'INVALID_SPEC');
+        throw new SvgStoreError(
+          `animation.${id}.controlOverrides 必须是对象。`,
+          400,
+          'INVALID_SPEC'
+        );
       }
       controlOverrides = {};
       for (const [k, v] of Object.entries(a.controlOverrides as Record<string, unknown>)) {
@@ -963,8 +967,7 @@ export function validateSvgAssetSpec(raw: unknown): SvgAssetSpec {
         '须引用仅含一条 affine-clip 绑定的滑块。'
       );
   }
-  const particle =
-    obj.particle === undefined ? undefined : validateSvgParticleSpec(obj.particle);
+  const particle = obj.particle === undefined ? undefined : validateSvgParticleSpec(obj.particle);
   return {
     schema: 1,
     source:

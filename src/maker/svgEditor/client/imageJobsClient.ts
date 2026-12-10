@@ -78,10 +78,7 @@ function updateJobCache(canvasId: string, jobs: ImageJobRecord[]): boolean {
   return changed;
 }
 
-export function getCachedJobForItem(
-  canvasId: string,
-  itemId: string
-): ImageJobRecord | undefined {
+export function getCachedJobForItem(canvasId: string, itemId: string): ImageJobRecord | undefined {
   return latestJobsByCanvas.get(canvasId)?.get(itemId);
 }
 
@@ -252,7 +249,12 @@ export function watchCanvasImageJobs(canvasId: string): void {
     try {
       const prevMap = latestJobsByCanvas.get(canvasId);
       const prevSnapshot = prevMap
-        ? new Map([...prevMap.entries()].map(([k, v]) => [k, `${v.executionState}:${v.deliveryState}:${v.recoverable}:${v.updatedAt}`]))
+        ? new Map(
+            [...prevMap.entries()].map(([k, v]) => [
+              k,
+              `${v.executionState}:${v.deliveryState}:${v.recoverable}:${v.updatedAt}`,
+            ])
+          )
         : new Map<string, string>();
       const jobs = await listCanvasImageJobs(canvasId);
       consecutiveErrors = 0;

@@ -7,7 +7,12 @@ import { runMakerCli } from '../../cli/commands.js';
 import { runSvgCli } from '../cli.js';
 import { SvgCanvasFiles } from '../files.js';
 import { handleMakerSvgCanvasTool } from '../mcpTools.js';
-import { emptySvgCanvas, type SvgArtboardNode, type SvgAssemblyConfig, type SvgSandboxItem } from '../model.js';
+import {
+  emptySvgCanvas,
+  type SvgArtboardNode,
+  type SvgAssemblyConfig,
+  type SvgSandboxItem,
+} from '../model.js';
 import { handleStandaloneSvgEditorRoute } from '../routes.js';
 import { MAKER_SVG_PLUGIN_PROTOCOL as protocol } from '../pluginProtocol.js';
 import { apiJson, setStatus } from '../client/api.js';
@@ -591,14 +596,30 @@ test('authorized iframe hands state to the newest bundle, validates feedback, an
       },
     },
   ];
-  doc.nodes = [{ id: 'board-a', type: 'svg', title: 'Bound', width: 100, height: 100, contentHash: 'first', mutationRevision: 1 }] as SvgArtboardNode[];
+  doc.nodes = [
+    {
+      id: 'board-a',
+      type: 'svg',
+      title: 'Bound',
+      width: 100,
+      height: 100,
+      contentHash: 'first',
+      mutationRevision: 1,
+    },
+  ] as SvgArtboardNode[];
   const stage = doc.items[0];
   if (stage.type !== 'sandbox') throw new Error('Missing test stage');
-  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-  useGlobal('fetch', jest.fn(async () => ({
-    ok: true, headers: new Headers({ etag: '"' + doc.nodes[0].contentHash + '"' }),
-    text: async () => '<svg/>',
-  })));
+  const flush = async () => {
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+  };
+  useGlobal(
+    'fetch',
+    jest.fn(async () => ({
+      ok: true,
+      headers: new Headers({ etag: '"' + doc.nodes[0].contentHash + '"' }),
+      text: async () => '<svg/>',
+    }))
+  );
   const confirmWriteback = jest.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
   const writeback = jest.fn(async () => 3);
   doc.pluginVersions = { review: '000000000001' };
@@ -640,54 +661,155 @@ test('authorized iframe hands state to the newest bundle, validates feedback, an
   window.addEventListener('maker-stage-knobs-commit', knobs);
   const send = (type: string, fields: object) =>
     old.onmessage?.({ data: { protocol, stageId: 'stage', type, ...fields } });
-  expect(old.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-    type: 'maker:init', hostCapabilities: expect.arrayContaining(['board-spec-v1', 'incremental-node-updates']),
-    artboards: [expect.objectContaining({ id: 'board-a', contentHash: 'first', mutationRevision: 1 })],
-  }));
-  expect(old.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'maker:lifecycle', active: true }));
+  expect(old.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'maker:init',
+      hostCapabilities: expect.arrayContaining(['board-spec-v1', 'incremental-node-updates']),
+      artboards: [
+        expect.objectContaining({ id: 'board-a', contentHash: 'first', mutationRevision: 1 }),
+      ],
+    })
+  );
+  expect(old.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'maker:lifecycle', active: true })
+  );
   old.postMessage.mockClear();
   doc.nodes[0] = { ...doc.nodes[0], contentHash: 'next', mutationRevision: 2 };
   host.broadcast();
-  expect(old.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-    type: 'maker:node-updated', nodeId: 'board-a', changed: ['svg'], contentHash: 'next',
-  }));
+  expect(old.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'maker:node-updated',
+      nodeId: 'board-a',
+      changed: ['svg'],
+      contentHash: 'next',
+    })
+  );
   send('maker:request-svg', { nodeId: 'board-a', requestId: 'read' });
   await flush();
-  expect(old.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'maker:svg-response', ok: true, mutationRevision: 2 }));
-  const edit = { nodeId: 'board-a', expectedMutationRevision: 2, anchors: [{ layerId: 'body', point: [2, 3] }] };
+  expect(old.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'maker:svg-response', ok: true, mutationRevision: 2 })
+  );
+  const edit = {
+    nodeId: 'board-a',
+    expectedMutationRevision: 2,
+    anchors: [{ layerId: 'body', point: [2, 3] }],
+  };
   for (const [id, version] of [
-    ['missing', { expectedMutationRevision: undefined }], ['stale-revision', { expectedMutationRevision: 1 }],
+    ['missing', { expectedMutationRevision: undefined }],
+    ['stale-revision', { expectedMutationRevision: 1 }],
     ['stale-hash', { expectedContentHash: 'a'.repeat(64) }],
   ] as const) {
     send('maker:commit-board-anchors', { ...edit, ...version, requestId: id });
-    expect(old.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'maker:writeback-result', requestId: id, ok: false, error: expect.any(String) }));
+    expect(old.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'maker:writeback-result',
+        requestId: id,
+        ok: false,
+        error: expect.any(String),
+      })
+    );
   }
   send('maker:commit-board-anchors', { ...edit, nodeId: 'other', requestId: 'forbidden' });
   expect(confirmWriteback).not.toHaveBeenCalled();
   send('maker:commit-board-anchors', { ...edit, requestId: 'cancel' });
   await Promise.resolve();
   expect(writeback).not.toHaveBeenCalled();
-  expect(old.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'maker:writeback-result', requestId: 'cancel', cancelled: true }));
+  expect(old.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'maker:writeback-result',
+      requestId: 'cancel',
+      cancelled: true,
+    })
+  );
   send('maker:commit-board-anchors', { ...edit, requestId: 'accept' });
   await Promise.resolve();
   await Promise.resolve();
-  expect(writeback).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'board-a', version: { expectedMutationRevision: 2, expectedContentHash: 'next', expectedPluginId: 'review', expectedBundleVersion: '000000000001' } }));
-  expect(old.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'maker:writeback-result', requestId: 'accept', ok: true, mutationRevision: 3 }));
+  expect(writeback).toHaveBeenCalledWith(
+    expect.objectContaining({
+      nodeId: 'board-a',
+      version: {
+        expectedMutationRevision: 2,
+        expectedContentHash: 'next',
+        expectedPluginId: 'review',
+        expectedBundleVersion: '000000000001',
+      },
+    })
+  );
+  expect(old.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'maker:writeback-result',
+      requestId: 'accept',
+      ok: true,
+      mutationRevision: 3,
+    })
+  );
   for (const [id, drift, restore] of [
-    ['plugin', () => { stage.spec.pluginId = 'other'; }, () => { stage.spec.pluginId = 'review'; }],
-    ['version', () => { doc.pluginVersions!.review = '000000000002'; }, () => { doc.pluginVersions!.review = '000000000001'; }],
-    ['binding', () => { stage.spec.boundNodeIds = []; }, () => { delete stage.spec.boundNodeIds; }],
-    ['revision', () => { doc.nodes[0].mutationRevision = 3; }, () => { doc.nodes[0].mutationRevision = 2; }],
-    ['hash', () => { doc.nodes[0].contentHash = 'changed'; }, () => { doc.nodes[0].contentHash = 'next'; }],
+    [
+      'plugin',
+      () => {
+        stage.spec.pluginId = 'other';
+      },
+      () => {
+        stage.spec.pluginId = 'review';
+      },
+    ],
+    [
+      'version',
+      () => {
+        doc.pluginVersions!.review = '000000000002';
+      },
+      () => {
+        doc.pluginVersions!.review = '000000000001';
+      },
+    ],
+    [
+      'binding',
+      () => {
+        stage.spec.boundNodeIds = [];
+      },
+      () => {
+        delete stage.spec.boundNodeIds;
+      },
+    ],
+    [
+      'revision',
+      () => {
+        doc.nodes[0].mutationRevision = 3;
+      },
+      () => {
+        doc.nodes[0].mutationRevision = 2;
+      },
+    ],
+    [
+      'hash',
+      () => {
+        doc.nodes[0].contentHash = 'changed';
+      },
+      () => {
+        doc.nodes[0].contentHash = 'next';
+      },
+    ],
   ] as const) {
     let confirm!: (accepted: boolean) => void;
-    confirmWriteback.mockImplementationOnce(() => new Promise<boolean>((resolve) => { confirm = resolve; }));
+    confirmWriteback.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          confirm = resolve;
+        })
+    );
     send('maker:patch-board-meta', { ...edit, patch: { tags: ['sample'] }, requestId: id });
     drift();
     confirm(true);
     await flush();
     expect(writeback).toHaveBeenCalledTimes(1);
-    expect(old.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'maker:writeback-result', requestId: id, ok: false, error: expect.any(String) }));
+    expect(old.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'maker:writeback-result',
+        requestId: id,
+        ok: false,
+        error: expect.any(String),
+      })
+    );
     restore();
   }
   send('maker:pin-feedback', { canvasId: 'spoofed', xPct: 0.25, targetId: 'body' });
@@ -757,18 +879,38 @@ test('authorized iframe hands state to the newest bundle, validates feedback, an
   expect(mismatch).toHaveBeenCalledTimes(1);
   expect(new URL(frames[3].src).searchParams.get('v')).toBe('000000000005');
   const finalPort = handshake(frames[3]);
-  useGlobal('fetch', jest.fn(async () => ({ ok: true, headers: new Headers({ etag: '"next"' }), text: async () => '<svg/>' })));
-  const sendFinal = (type: string, fields: object) => finalPort.onmessage?.({ data: { protocol, stageId: 'stage', type, ...fields } });
+  useGlobal(
+    'fetch',
+    jest.fn(async () => ({
+      ok: true,
+      headers: new Headers({ etag: '"next"' }),
+      text: async () => '<svg/>',
+    }))
+  );
+  const sendFinal = (type: string, fields: object) =>
+    finalPort.onmessage?.({ data: { protocol, stageId: 'stage', type, ...fields } });
   sendFinal('maker:request-svg', { nodeId: 'board-a', requestId: 'last-read' });
   await flush();
   let confirm!: (accepted: boolean) => void;
-  confirmWriteback.mockImplementationOnce(() => new Promise<boolean>((resolve) => { confirm = resolve; }));
+  confirmWriteback.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        confirm = resolve;
+      })
+  );
   sendFinal('maker:commit-board-anchors', { ...edit, requestId: 'closed' });
   host.closeModal(false);
   confirm(true);
   await flush();
   expect(writeback).toHaveBeenCalledTimes(1);
-  expect(finalPort.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'maker:writeback-result', requestId: 'closed', ok: false, error: expect.any(String) }));
+  expect(finalPort.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'maker:writeback-result',
+      requestId: 'closed',
+      ok: false,
+      error: expect.any(String),
+    })
+  );
 });
 
 test('plugin watch pushes nested saves at the latest revision and exits on signal', async () => {

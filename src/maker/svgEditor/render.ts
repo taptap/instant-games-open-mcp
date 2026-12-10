@@ -8,7 +8,7 @@ import WebSocket from 'ws';
 // @ts-expect-error pngjs does not ship declarations.
 import pngjs from 'pngjs';
 import { evaluateAutoPulseNormalized, resolveSliderNormalizedValue } from './controlEval.js';
-import type { SvgAssetSpec, SvgControlSpec } from './controls.js';
+import type { SvgAssetSpec, SvgControlSpec, SvgTimelineSpec } from './controls.js';
 import { SvgStoreError, type SvgArtboardNode } from './model.js';
 import { inspectSvgContent, sanitizeAndScopeSvg, type ParsedSvgInfo } from './svgInfo.js';
 import {
@@ -17,7 +17,7 @@ import {
   sampleCompiledTracks,
   validateTracksAgainstSvg,
 } from './trackSampler.js';
-import type { TrackSampleResult } from './tracksContract.js';
+import { resolveActiveAnimationTimeline, type TrackSampleResult } from './tracksContract.js';
 import { declaredMotionDuration, nativeMotionDuration } from './animationDuration.js';
 import { expandStagePreviewViewport, STAGE_PREVIEW_VIEWPORT } from './stagePreview.js';
 
@@ -28,6 +28,7 @@ type ControlValues = Record<string, ControlValue>;
 export interface SvgRenderOptions {
   out: string;
   spec?: SvgAssetSpec;
+  animationId?: string;
   zoom?: number;
   width?: number;
   height?: number;
@@ -690,22 +691,32 @@ function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
   const browser = browserExecutable();
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-svg-render-'));
   let failure: Error | undefined;
-  const child: ChildProcess = spawn(
-    browser,
-    [
-      '--headless=new',
-      '--remote-debugging-port=0',
-      '--remote-debugging-address=127.0.0.1',
-      '--user-data-dir=' + workspace,
-      '--disable-extensions',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--no-first-run',
-      '--no-default-browser-check',
-      'about:blank',
-    ],
-    { windowsHide: true, stdio: 'ignore' }
-  );
+  let child: ChildProcess;
+  try {
+    child = spawn(
+      browser,
+      [
+        '--headless=new',
+        '--remote-debugging-port=0',
+        '--remote-debugging-address=127.0.0.1',
+        '--user-data-dir=' + workspace,
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--disable-component-update',
+        '--no-first-run',
+        '--no-default-browser-check',
+        'about:blank',
+      ],
+      { windowsHide: true, stdio: 'ignore' }
+    );
+  } catch (error) {
+    try {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    } catch {
+      // Keep the browser launch error if cleanup also fails.
+    }
+    throw error;
+  }
   child.once('error', (error) => {
     failure = error;
   });
@@ -885,10 +896,10 @@ async function withCaptureTarget<T>(cdp: Cdp, run: (call: TargetCall) => Promise
   }
 }
 
-function tracksForFrame(source: string, spec?: SvgAssetSpec) {
-  return spec?.timeline?.tracks?.length
-    ? compileTimelineTracks(spec, validateTracksAgainstSvg(source, spec))
-    : [];
+function tracksForFrame(source: string, spec?: SvgAssetSpec, timeline?: SvgTimelineSpec) {
+  if (!spec || !timeline?.tracks?.length) return [];
+  const activeSpec = { ...spec, timeline };
+  return compileTimelineTracks(activeSpec, validateTracksAgainstSvg(source, activeSpec));
 }
 
 function capture(
@@ -1004,16 +1015,17 @@ let coverBatch: Promise<void> | undefined;
 
 async function captureCover(cdp: Cdp, { node, source }: CoverJob): Promise<CaptureFrame> {
   const size = 768 / Math.max(node.viewBox.width, node.viewBox.height);
+  const { timelineSpec, activeClip } = resolveActiveAnimationTimeline(node.spec);
   const options: CaptureOptions = {
     svg: sanitizeAndScopeSvg(source, 'snapshot'),
     width: Math.max(1, Math.round(node.viewBox.width * size)),
     height: Math.max(1, Math.round(node.viewBox.height * size)),
-    coverDuration: declaredMotionDuration(node.spec),
+    coverDuration: declaredMotionDuration(node.spec && { ...node.spec, timeline: timelineSpec }),
     background: 'transparent',
     controls: node.spec?.controls ?? [],
-    values: controlSettings(undefined, node.spec).values,
+    values: { ...controlSettings(undefined, node.spec).values, ...activeClip?.controlOverrides },
   };
-  const compiled = tracksForFrame(source, node.spec);
+  const compiled = tracksForFrame(source, node.spec, timelineSpec);
   if (node.coverTimeMs != null)
     return (await capture(cdp, options, [node.coverTimeMs], compiled))[0];
 
@@ -1186,9 +1198,10 @@ async function captureFrames(
   svg: string,
   options: Omit<CaptureOptions, 'svg'>,
   timestamps: number[],
-  spec?: SvgAssetSpec
+  spec?: SvgAssetSpec,
+  timeline?: SvgTimelineSpec
 ) {
-  const compiled = tracksForFrame(svg, spec);
+  const compiled = tracksForFrame(svg, spec, timeline);
   return withCaptureBrowser((cdp) =>
     capture(
       cdp,
@@ -1208,16 +1221,18 @@ export function withTransparentSvgFrames<T>(
   spec: SvgAssetSpec | undefined,
   width: number,
   height: number,
-  run: (render: (timestamps: number[]) => Promise<Buffer[]>) => Promise<T>
+  run: (render: (timestamps: number[]) => Promise<Buffer[]>) => Promise<T>,
+  animationId?: string
 ): Promise<T> {
-  const compiled = tracksForFrame(svg, spec);
+  const { timelineSpec, activeClip } = resolveActiveAnimationTimeline(spec, animationId);
+  const compiled = tracksForFrame(svg, spec, timelineSpec);
   const frame: CaptureOptions = {
     svg: sanitizeAndScopeSvg(svg, 'snapshot'),
     width,
     height,
     background: 'transparent',
     controls: spec?.controls ?? [],
-    values: controlSettings(undefined, spec).values,
+    values: { ...controlSettings(undefined, spec).values, ...activeClip?.controlOverrides },
   };
   return withCaptureBrowser((cdp) =>
     run(async (timestamps) =>
@@ -1278,8 +1293,7 @@ export function packTransparentSvgFrames(
   return { png: PNG.sync.write(atlas), positions, width: atlas.width, height: atlas.height };
 }
 
-function timelineDuration(info: ParsedSvgInfo): number | undefined {
-  const timeline = info.spec?.timeline;
+function timelineDuration(timeline?: SvgTimelineSpec): number | undefined {
   return (
     timeline?.durationMs ??
     (timeline?.segments?.length
@@ -1291,8 +1305,9 @@ function timelineDuration(info: ParsedSvgInfo): number | undefined {
 }
 
 export async function verifySvgMotion(raw: string, info: ParsedSvgInfo): Promise<number> {
-  const first = info.spec?.timeline?.segments?.[0];
-  const duration = timelineDuration(info);
+  const { timelineSpec, activeClip } = resolveActiveAnimationTimeline(info.spec);
+  const first = timelineSpec?.segments?.[0];
+  const duration = timelineDuration(timelineSpec);
   const sample = first ? (first.startMs + first.endMs) / 2 : Math.min(350, (duration ?? 700) / 2);
   const { width, height } = info.viewBox;
   const scale = 384 / Math.max(width, height);
@@ -1304,10 +1319,14 @@ export async function verifySvgMotion(raw: string, info: ParsedSvgInfo): Promise
         height: Math.max(1, Math.round(height * scale)),
         background: 'transparent',
         controls: info.spec?.controls ?? [],
-        values: controlSettings(undefined, info.spec).values,
+        values: {
+          ...controlSettings(undefined, info.spec).values,
+          ...activeClip?.controlOverrides,
+        },
       },
       [0, sample],
-      info.spec
+      info.spec,
+      timelineSpec
     )
   ).map((buffer) => PNG.sync.read(buffer));
   let changed = 0;
@@ -1449,20 +1468,25 @@ export async function renderSvgSnapshot(raw: string, options: SvgRenderOptions) 
       'INVALID_ARGS'
     );
   }
+  const { timelineSpec, activeClip } = resolveActiveAnimationTimeline(
+    info.spec,
+    options.animationId
+  );
   const { values, applied } = controlSettings(options.set, info.spec);
+  Object.assign(values, activeClip?.controlOverrides, applied);
   const selectedSegment = info.spec?.controls.find(
     (control) => control.type === 'action' && control.targetSegmentId && values[control.id] === true
   );
   const segmentId =
     selectedSegment?.type === 'action'
       ? selectedSegment.targetSegmentId
-      : info.spec?.timeline?.defaultSegmentId;
-  const start = info.spec?.timeline?.segments?.find(({ id }) => id === segmentId)?.startMs ?? 0;
+      : timelineSpec?.defaultSegmentId;
+  const start = timelineSpec?.segments?.find(({ id }) => id === segmentId)?.startMs ?? 0;
   const timeMs = options.timeMs ?? start;
   if (!Number.isFinite(timeMs) || timeMs < 0) {
     throw new SvgStoreError('--time-ms 必须是非负数。', 400, 'INVALID_ARGS');
   }
-  const duration = options.durationMs ?? timelineDuration(info) ?? 1000;
+  const duration = options.durationMs ?? timelineDuration(timelineSpec) ?? 1000;
   const timestamps =
     frames === undefined
       ? [timeMs]
@@ -1480,7 +1504,8 @@ export async function renderSvgSnapshot(raw: string, options: SvgRenderOptions) 
       values,
     },
     timestamps,
-    info.spec
+    info.spec,
+    timelineSpec
   );
   const png = frames === undefined ? images[0] : renderStrip(images, timestamps, width, height);
   const outDir = path.dirname(outPath);

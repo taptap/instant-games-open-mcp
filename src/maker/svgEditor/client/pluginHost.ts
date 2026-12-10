@@ -1,7 +1,17 @@
-import { normalizeSvgTags, SVG_ASSET_KINDS, type SvgArtboardNode, type SvgCanvasDocument, type SvgSandboxItem } from '../model.js';
+import {
+  normalizeSvgTags,
+  SVG_ASSET_KINDS,
+  type SvgArtboardNode,
+  type SvgCanvasDocument,
+  type SvgSandboxItem,
+} from '../model.js';
 import { matchesBoardVersion, parseBoardVersion, parseBoardWriteback } from '../boardWriteback.js';
 import type { SvgPluginAudit } from '../pluginAudit.js';
-import type { SvgBoardVersion, SvgBoardWriteback, SvgPluginWritebackVersion } from '../pluginProtocol.js';
+import type {
+  SvgBoardVersion,
+  SvgBoardWriteback,
+  SvgPluginWritebackVersion,
+} from '../pluginProtocol.js';
 import {
   cleanPluginDiagnostic,
   SVG_PLUGIN_DIAGNOSTIC,
@@ -30,8 +40,20 @@ import {
   type SvgWasmMountedBoardReceipt,
   type SvgWasmSlotRect,
 } from '../pluginProtocol.js';
-import { changedPluginBoard, describePluginBoard, fingerprintPluginBoard, summarizeBoardReviews, type PluginBoardFingerprint } from '../pluginContext.js';
-import { normalizeBoundNodeId, normalizeCustomStageUrl, resolveStageBoundNodeIds, type SvgSandboxSpec } from '../sandbox.js';
+import {
+  changedPluginBoard,
+  describePluginBoard,
+  fingerprintPluginBoard,
+  summarizeBoardReviews,
+  type PluginBoardFingerprint,
+} from '../pluginContext.js';
+import {
+  normalizeBoundNodeId,
+  normalizeCustomStageUrl,
+  normalizePluginState,
+  resolveStageBoundNodeIds,
+  type SvgSandboxSpec,
+} from '../sandbox.js';
 import { downloadCanvasDiagnostics } from './diagnosticExport.js';
 import { createCardFeedback, type CardFeedback, type CardFeedbackState } from './cardFeedback.js';
 import { decodeCardImage } from './imageCard.js';
@@ -85,7 +107,15 @@ interface HostOptions {
   getDocument: () => SvgCanvasDocument | null;
   rawSvgUrl: (canvasId: string, node: SvgArtboardNode) => string;
   confirmWriteback?: (title: string, summary: string) => Promise<boolean>;
-  writeback?: (target: { canvasId: string; stageId: string; nodeId: string; version: SvgPluginWritebackVersion; change: SvgBoardWriteback; stillActive: () => boolean; onDispatch: () => void }) => Promise<number>;
+  writeback?: (target: {
+    canvasId: string;
+    stageId: string;
+    nodeId: string;
+    version: SvgPluginWritebackVersion;
+    change: SvgBoardWriteback;
+    stillActive: () => boolean;
+    onDispatch: () => void;
+  }) => Promise<number>;
   listPlugins: (canvasId: string) => Promise<SvgCanvasPluginManifest[]>;
   removeUnusedPlugin?: (canvasId: string, plugin: SvgCanvasPluginManifest) => Promise<boolean>;
   onStageActivity?: (active: boolean) => void;
@@ -166,7 +196,11 @@ function readWasmParams(value: unknown): Record<string, string | number | boolea
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const out: Record<string, string | number | boolean> = {};
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof item !== 'string' && typeof item !== 'boolean' && (typeof item !== 'number' || !Number.isFinite(item))) {
+    if (
+      typeof item !== 'string' &&
+      typeof item !== 'boolean' &&
+      (typeof item !== 'number' || !Number.isFinite(item))
+    ) {
       return undefined;
     }
     out[key] = item;
@@ -198,7 +232,10 @@ export function validateWasmMountBoards(
       return { error: 'mountBoards 条目格式无效。' };
     }
     const rawNodeId = (item as Record<string, unknown>).nodeId;
-    const { fsPathPrefix: rawPrefix, particleDir: rawParticleDir } = item as Record<string, unknown>;
+    const { fsPathPrefix: rawPrefix, particleDir: rawParticleDir } = item as Record<
+      string,
+      unknown
+    >;
     if (typeof rawNodeId !== 'string' || !rawNodeId.trim() || rawNodeId.length > 64) {
       return { error: 'mountBoards 缺少有效的 nodeId。' };
     }
@@ -623,11 +660,20 @@ export function createPluginHost(options: HostOptions) {
 
   function isCurrentModal(frame: HostedFrame) {
     const stage = findStage(frame.stageId);
-    return frame === modalFrame && modalId === frame.stageId &&
-      !frame.revoked && !frame.reload && frame.authorized && !!frame.port &&
-      frame.iframe.isConnected && !options.renderCoverOnly && getDocument()?.id === frame.canvasId &&
-      stage?.spec.sceneType === 'plugin-iframe' && stage.spec.pluginId === frame.pluginId &&
-      versionFor(stage) === frame.bundleVersion;
+    return (
+      frame === modalFrame &&
+      modalId === frame.stageId &&
+      !frame.revoked &&
+      !frame.reload &&
+      frame.authorized &&
+      !!frame.port &&
+      frame.iframe.isConnected &&
+      !options.renderCoverOnly &&
+      getDocument()?.id === frame.canvasId &&
+      stage?.spec.sceneType === 'plugin-iframe' &&
+      stage.spec.pluginId === frame.pluginId &&
+      versionFor(stage) === frame.bundleVersion
+    );
   }
 
   function isLiveModal(frame: HostedFrame) {
@@ -635,12 +681,16 @@ export function createPluginHost(options: HostOptions) {
   }
 
   function deleteWasmSession(sessionId: string) {
-    void fetch(sessionsPath + '/' + encodeURIComponent(sessionId), { method: 'DELETE' }).catch(() => {});
+    void fetch(sessionsPath + '/' + encodeURIComponent(sessionId), { method: 'DELETE' }).catch(
+      () => {}
+    );
   }
 
   function disposeWasmSlot(frame: HostedFrame) {
     const slot = frame.wasmSlot;
     if (!slot) return;
+    acknowledgeWasmCommand(frame, slot.pending?.commandId, 'WASM 视口已卸载，待投递命令已取消。');
+    slot.pending = undefined;
     frame.wasmSlot = undefined;
     slot.cleanup?.();
     slot.iframe?.remove();
@@ -655,8 +705,14 @@ export function createPluginHost(options: HostOptions) {
     const frameBox = frame.iframe.getBoundingClientRect();
     const sx = viewport.offsetWidth ? viewportBox.width / viewport.offsetWidth : 1;
     const sy = viewport.offsetHeight ? viewportBox.height / viewport.offsetHeight : 1;
-    const hasLayout = slot.rect.width > 0 && slot.rect.height > 0 &&
-      !backdrop.hidden && sx > 0 && sy > 0 && frame.iframe.clientWidth > 0 && frame.iframe.clientHeight > 0;
+    const hasLayout =
+      slot.rect.width > 0 &&
+      slot.rect.height > 0 &&
+      !backdrop.hidden &&
+      sx > 0 &&
+      sy > 0 &&
+      frame.iframe.clientWidth > 0 &&
+      frame.iframe.clientHeight > 0;
     const visible = slot.visible && hasLayout;
     // Keep display:block with visibility/opacity toggling so Chromium does not suspend
     // requestAnimationFrame or WebGL2 initialization while the loading mask or a dialog is shown.
@@ -681,8 +737,13 @@ export function createPluginHost(options: HostOptions) {
       }
     }
     Object.assign(iframe.style, {
-      left: (frameBox.left - viewportBox.left) / sx - viewport.clientLeft + slot.rect.left * scaleX + 'px',
-      top: (frameBox.top - viewportBox.top) / sy - viewport.clientTop + slot.rect.top * scaleY + 'px',
+      left:
+        (frameBox.left - viewportBox.left) / sx -
+        viewport.clientLeft +
+        slot.rect.left * scaleX +
+        'px',
+      top:
+        (frameBox.top - viewportBox.top) / sy - viewport.clientTop + slot.rect.top * scaleY + 'px',
       width: width + 'px',
       height: height + 'px',
       clipPath,
@@ -690,7 +751,10 @@ export function createPluginHost(options: HostOptions) {
   }
 
   function acknowledgeWasmCommand(
-    frame: HostedFrame, commandId: string | undefined, error?: string, queued = false,
+    frame: HostedFrame,
+    commandId: string | undefined,
+    error?: string,
+    queued = false
   ) {
     if (!commandId) return;
     post(frame, {
@@ -706,21 +770,46 @@ export function createPluginHost(options: HostOptions) {
 
   function sendWasmCommand(frame: HostedFrame, slot: HostedWasmSlot, command: WasmCommand) {
     const iframe = slot.iframe;
-    if (!slot.readyDocument || iframe?.contentDocument !== slot.readyDocument || !iframe.contentWindow) {
+    if (
+      !slot.readyDocument ||
+      iframe?.contentDocument !== slot.readyDocument ||
+      !iframe.contentWindow
+    ) {
       acknowledgeWasmCommand(frame, slot.pending?.commandId, 'WASM 待投递命令已被更新的命令替换。');
       slot.pending = command;
       acknowledgeWasmCommand(frame, command.commandId, undefined, true);
       return;
     }
-    iframe.contentWindow.postMessage({
-      protocol: MAKER_WASM_PLAYER_PROTOCOL, type: 'maker-wasm-command', sessionId: slot.sessionId, ...command,
-    }, window.location.origin);
+    iframe.contentWindow.postMessage(
+      {
+        protocol: MAKER_WASM_PLAYER_PROTOCOL,
+        type: 'maker-wasm-command',
+        sessionId: slot.sessionId,
+        ...command,
+      },
+      window.location.origin
+    );
   }
 
   async function mountWasmSlot(frame: HostedFrame, data: Record<string, unknown>) {
-    const { requestId, mode, entry, includeDirs, effectDirs, nodeId, svg, spec, title, params, minimalChrome, extraFiles, mountBoards } = data;
+    const {
+      requestId,
+      mode,
+      entry,
+      includeDirs,
+      effectDirs,
+      nodeId,
+      svg,
+      spec,
+      title,
+      params,
+      minimalChrome,
+      extraFiles,
+      mountBoards,
+    } = data;
     if (typeof requestId !== 'string' || !requestId || requestId.length > 120) return;
-    const errorStatus = (error: string) => post(frame, { type: 'maker:wasm-status', requestId, status: 'error', error });
+    const errorStatus = (error: string) =>
+      post(frame, { type: 'maker:wasm-status', requestId, status: 'error', error });
     const rect = readWasmRect(data.rect);
     if (!rect || (mode !== 'svg-board' && mode !== 'project-entry' && mode !== 'project-effects')) {
       errorStatus('无效的 WASM 视口参数。');
@@ -737,7 +826,8 @@ export function createPluginHost(options: HostOptions) {
     }
     const doc = getDocument();
     const stage = findStage(frame.stageId);
-    const allowedNodeIds = doc && stage ? resolveStageBoundNodeIds(doc, stage.spec) : new Set<string>();
+    const allowedNodeIds =
+      doc && stage ? resolveStageBoundNodeIds(doc, stage.spec) : new Set<string>();
     let validatedNodeId: string | undefined;
     if (nodeId !== undefined) {
       if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > 64) {
@@ -757,13 +847,21 @@ export function createPluginHost(options: HostOptions) {
       return;
     }
     disposeWasmSlot(frame);
-    const slot: HostedWasmSlot = { requestId, rect, visible: data.visible !== false, params: cleanParams };
+    const slot: HostedWasmSlot = {
+      requestId,
+      rect,
+      visible: data.visible !== false,
+      params: cleanParams,
+    };
     frame.wasmSlot = slot;
     const current = () => frame.wasmSlot === slot && isCurrentModal(frame);
-    const needsCanvasId = Boolean(validatedNodeId || (parsedBoards.boards && parsedBoards.boards.length > 0));
+    const needsCanvasId = Boolean(
+      validatedNodeId || (parsedBoards.boards && parsedBoards.boards.length > 0)
+    );
     try {
       const response = await fetch(sessionsPath, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode,
           entry,
@@ -781,7 +879,7 @@ export function createPluginHost(options: HostOptions) {
           projectKey,
         }),
       });
-      const result = await response.json() as {
+      const result = (await response.json()) as {
         ok?: boolean;
         error?: string;
         sessionId?: string;
@@ -791,7 +889,12 @@ export function createPluginHost(options: HostOptions) {
         bridgeModule?: string;
         mountedBoards?: SvgWasmMountedBoardReceipt[];
       };
-      if (!response.ok || !result.ok || !result.sessionId || !/^[a-f0-9]{16}$/.test(result.sessionId)) {
+      if (
+        !response.ok ||
+        !result.ok ||
+        !result.sessionId ||
+        !/^[a-f0-9]{16}$/.test(result.sessionId)
+      ) {
         throw new Error(result.error || '无法创建 WASM 预览会话。');
       }
       if (!current()) {
@@ -806,19 +909,25 @@ export function createPluginHost(options: HostOptions) {
       slot.mountedBoards = Array.isArray(result.mountedBoards) ? result.mountedBoards : undefined;
       if (!result.embedPlayerUrl) throw new Error('缺少 WASM 播放器地址。');
       const player = new URL(result.embedPlayerUrl, window.location.origin);
-      if (player.origin !== window.location.origin || player.pathname !== '/urhox-wasm/player' ||
-          player.searchParams.get('session') !== slot.sessionId) throw new Error('WASM 播放器地址无效。');
+      if (
+        player.origin !== window.location.origin ||
+        player.pathname !== '/urhox-wasm/player' ||
+        player.searchParams.get('session') !== slot.sessionId
+      )
+        throw new Error('WASM 播放器地址无效。');
       const iframe = document.createElement('iframe');
       iframe.className = 'stage-wasm-slot-frame';
       iframe.title = 'UrhoX WASM 预览';
       iframe.allow = 'cross-origin-isolated';
-      iframe.style.cssText = 'position:absolute;border:0;z-index:5;display:block;visibility:hidden;opacity:0;pointer-events:none';
+      iframe.style.cssText =
+        'position:absolute;border:0;z-index:5;display:block;visibility:hidden;opacity:0;pointer-events:none';
       let inputDocument: Document | undefined;
       const wheel = (event: WheelEvent) => {
         if (!slot.visible || !slot.captureWheel || slot.cutout || !event.deltaY) return;
         event.preventDefault();
         post(frame, {
-          type: 'maker:wasm-event', sessionId: slot.sessionId,
+          type: 'maker:wasm-event',
+          sessionId: slot.sessionId,
           event: { type: 'viewport-wheel', direction: event.deltaY < 0 ? 'in' : 'out' },
         });
       };
@@ -827,7 +936,8 @@ export function createPluginHost(options: HostOptions) {
         event.preventDefault();
         event.stopImmediatePropagation();
         post(frame, {
-          type: 'maker:wasm-event', sessionId: slot.sessionId,
+          type: 'maker:wasm-event',
+          sessionId: slot.sessionId,
           event: { type: 'viewport-dismiss-popup' },
         });
       };
@@ -841,8 +951,14 @@ export function createPluginHost(options: HostOptions) {
       };
       const receive = (ev: MessageEvent) => {
         const msg = ev.data as Record<string, unknown> | null;
-        if (!current() || ev.source !== iframe.contentWindow || ev.origin !== player.origin ||
-            msg?.protocol !== MAKER_WASM_PLAYER_PROTOCOL || msg.sessionId !== slot.sessionId) return;
+        if (
+          !current() ||
+          ev.source !== iframe.contentWindow ||
+          ev.origin !== player.origin ||
+          msg?.protocol !== MAKER_WASM_PLAYER_PROTOCOL ||
+          msg.sessionId !== slot.sessionId
+        )
+          return;
         if (msg.type === 'maker-wasm-loading') {
           slot.readyDocument = undefined;
           setInputDocument();
@@ -867,7 +983,11 @@ export function createPluginHost(options: HostOptions) {
             ...(slot.params ? { params: slot.params } : {}),
           });
         } else if (msg.type === 'maker-wasm-command-ack' && typeof msg.commandId === 'string') {
-          acknowledgeWasmCommand(frame, msg.commandId, typeof msg.error === 'string' ? msg.error : undefined);
+          acknowledgeWasmCommand(
+            frame,
+            msg.commandId,
+            typeof msg.error === 'string' ? msg.error : undefined
+          );
         } else if (msg.type === 'maker-wasm-event') {
           post(frame, { type: 'maker:wasm-event', sessionId: slot.sessionId, event: msg.event });
         } else if (msg.type === 'maker-wasm-error') {
@@ -894,28 +1014,43 @@ export function createPluginHost(options: HostOptions) {
     } catch (error) {
       if (frame.wasmSlot !== slot) return;
       disposeWasmSlot(frame);
-      if (isCurrentModal(frame)) errorStatus(error instanceof Error ? error.message : 'WASM 预览加载失败。');
+      if (isCurrentModal(frame))
+        errorStatus(error instanceof Error ? error.message : 'WASM 预览加载失败。');
     }
   }
 
   async function syncProject(frame: HostedFrame, data: Record<string, unknown>) {
     const { requestId } = data;
     if (typeof requestId !== 'string' || !requestId || requestId.length > 120) return;
-    const reply = (result: Record<string, unknown>) => post(frame, { type: 'maker:project-sync-result', requestId, ...result });
+    const reply = (result: Record<string, unknown>) =>
+      post(frame, { type: 'maker:project-sync-result', requestId, ...result });
     if (!projectKey || !isLiveModal(frame) || document.hidden || frame.projectSyncPending) {
       reply({ ok: false, error: '当前验收台无法写回项目资源。' });
       return;
     }
     const files = data.files as SvgPluginSyncFile[] | undefined;
-    if (!Array.isArray(files) || !files.length || files.length > MAKER_PLUGIN_SYNC_MAX_FILES ||
-        files.some((file) => !file || typeof file.path !== 'string' || file.path.length > 1024 ||
-          hasControlChar(file.path) || typeof file.content !== 'string' ||
-          file.content.length > MAKER_PLUGIN_SYNC_MAX_BYTES)) {
+    if (
+      !Array.isArray(files) ||
+      !files.length ||
+      files.length > MAKER_PLUGIN_SYNC_MAX_FILES ||
+      files.some(
+        (file) =>
+          !file ||
+          typeof file.path !== 'string' ||
+          file.path.length > 1024 ||
+          hasControlChar(file.path) ||
+          typeof file.content !== 'string' ||
+          file.content.length > MAKER_PLUGIN_SYNC_MAX_BYTES
+      )
+    ) {
       reply({ ok: false, error: '无效的项目写回文件列表。' });
       return;
     }
     const encoder = new TextEncoder();
-    if (files.reduce((total, { content }) => total + encoder.encode(content).length, 0) > MAKER_PLUGIN_SYNC_MAX_BYTES) {
+    if (
+      files.reduce((total, { content }) => total + encoder.encode(content).length, 0) >
+      MAKER_PLUGIN_SYNC_MAX_BYTES
+    ) {
       reply({ ok: false, error: '项目写回文本总量不能超过 4 MiB。' });
       return;
     }
@@ -925,20 +1060,31 @@ export function createPluginHost(options: HostOptions) {
       if (!isLiveModal(frame) || document.hidden) throw new Error('验收台已变更。');
       const confirmed = await askConfirm({
         title: '写回项目资源',
-        message: '以下路径将写入当前绑定项目。同名文件会被替换。\n\n' + files.map(({ path }) => path).join('\n'),
-        confirmLabel: '确认写回', danger: true,
+        message:
+          '以下路径将写入当前绑定项目。同名文件会被替换。\n\n' +
+          files.map(({ path }) => path).join('\n'),
+        confirmLabel: '确认写回',
+        danger: true,
       });
       if (!confirmed || !isLiveModal(frame) || document.hidden) {
         reply({ ok: false, error: '项目写回已取消。' });
         return;
       }
-      const response = await fetch('/api/projects/' + encodeURIComponent(projectKey) + '/svg-editor/canvases/' +
-        encodeURIComponent(frame.canvasId) + '/plugin-sync', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ files: files.map(({ path, content }) => ({ path, content })) }),
-      });
-      const result = await response.json() as Record<string, unknown>;
-      if (!response.ok || result.ok !== true) throw new Error(typeof result.error === 'string' ? result.error : '项目写回失败。');
+      const response = await fetch(
+        '/api/projects/' +
+          encodeURIComponent(projectKey) +
+          '/svg-editor/canvases/' +
+          encodeURIComponent(frame.canvasId) +
+          '/plugin-sync',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: files.map(({ path, content }) => ({ path, content })) }),
+        }
+      );
+      const result = (await response.json()) as Record<string, unknown>;
+      if (!response.ok || result.ok !== true)
+        throw new Error(typeof result.error === 'string' ? result.error : '项目写回失败。');
       reply({ ok: true, written: result.written });
     } catch (error) {
       reply({ ok: false, error: error instanceof Error ? error.message : '项目写回失败。' });
@@ -1022,19 +1168,26 @@ export function createPluginHost(options: HostOptions) {
     const bound = resolveStageBoundNodeIds(doc, stage.spec);
     const reviews = summarizeBoardReviews(doc.items);
     const fingerprints = new Map<string, PluginBoardFingerprint>();
-    const artboards = doc.nodes.filter((node) => bound.has(normalizeBoundNodeId(node.id))).map((node) => {
-      const board = describePluginBoard(node, rawSvgUrl(doc.id, node), reviews.get(node.id));
-      const fingerprint = fingerprintPluginBoard(node, board);
-      fingerprints.set(node.id, fingerprint);
-      if (type === 'maker:canvas-updated') {
-        const changed = changedPluginBoard(frame.boardFingerprints?.get(node.id), fingerprint);
-        if (changed.length) post(frame, {
-          type: 'maker:node-updated', nodeId: node.id, mutationRevision: board.mutationRevision,
-          contentHash: board.contentHash, changed, artboard: board,
-        });
-      }
-      return board;
-    });
+    const artboards = doc.nodes
+      .filter((node) => bound.has(normalizeBoundNodeId(node.id)))
+      .map((node) => {
+        const board = describePluginBoard(node, rawSvgUrl(doc.id, node), reviews.get(node.id));
+        const fingerprint = fingerprintPluginBoard(node, board);
+        fingerprints.set(node.id, fingerprint);
+        if (type === 'maker:canvas-updated') {
+          const changed = changedPluginBoard(frame.boardFingerprints?.get(node.id), fingerprint);
+          if (changed.length)
+            post(frame, {
+              type: 'maker:node-updated',
+              nodeId: node.id,
+              mutationRevision: board.mutationRevision,
+              contentHash: board.contentHash,
+              changed,
+              artboard: board,
+            });
+        }
+        return board;
+      });
     frame.boardFingerprints = fingerprints;
     post(frame, {
       type,
@@ -1459,24 +1612,55 @@ export function createPluginHost(options: HostOptions) {
       diagnostics.append(p);
       return p;
     };
-    line(modalFrame?.authorized ? '✓ 宿主能力 · ' + MAKER_SVG_HOST_CAPABILITIES.join(' · ') : '等待宿主能力握手');
+    line(
+      modalFrame?.authorized
+        ? '✓ 宿主能力 · ' + MAKER_SVG_HOST_CAPABILITIES.join(' · ')
+        : '等待宿主能力握手'
+    );
     const reviews = summarizeBoardReviews(doc.items);
     const bound = resolveStageBoundNodeIds(doc, stage.spec);
     if (!bound.size) line('当前没有绑定画板。');
     for (const board of doc.nodes.filter(({ id }) => bound.has(normalizeBoundNodeId(id)))) {
       const timeline = board.spec?.timeline;
       const clips = timeline?.animations ?? [];
-      const tracks = (timeline?.tracks?.length ?? 0) + clips.reduce((sum, clip) => sum + (clip.tracks?.length ?? 0), 0);
+      const tracks =
+        (timeline?.tracks?.length ?? 0) +
+        clips.reduce((sum, clip) => sum + (clip.tracks?.length ?? 0), 0);
       const review = reviews.get(board.id);
-      line(board.title + ' · SVG ' + (board.byteSize && !board.generationPending ? '✓ ' + (board.byteSize / 1024).toFixed(1) + ' KiB' : '✗') +
-        ' · Spec ' + (board.spec ? '✓' : '✗') + ' · Timeline ' + (timeline ? '✓' : '✗') +
-        ' · 轨道 ' + tracks + ' · 片段 ' + (clips.length || timeline?.segments?.length || 0) +
-        ' · r' + (board.mutationRevision ?? 0) + ' · 审校 ' + (review?.latestStatus ?? '无') +
-        (review ? '（待修 ' + review.openCount + ' / 已修 ' + review.revisedCount + ' / 通过 ' + review.approvedCount + '）' : ''));
+      line(
+        board.title +
+          ' · SVG ' +
+          (board.byteSize && !board.generationPending
+            ? '✓ ' + (board.byteSize / 1024).toFixed(1) + ' KiB'
+            : '✗') +
+          ' · Spec ' +
+          (board.spec ? '✓' : '✗') +
+          ' · Timeline ' +
+          (timeline ? '✓' : '✗') +
+          ' · 轨道 ' +
+          tracks +
+          ' · 片段 ' +
+          (clips.length || timeline?.segments?.length || 0) +
+          ' · r' +
+          (board.mutationRevision ?? 0) +
+          ' · 审校 ' +
+          (review?.latestStatus ?? '无') +
+          (review
+            ? '（待修 ' +
+              review.openCount +
+              ' / 已修 ' +
+              review.revisedCount +
+              ' / 通过 ' +
+              review.approvedCount +
+              '）'
+            : '')
+      );
       const issues = [
         timeline && !tracks ? '缺少声明式轨道' : '',
         tracks && !board.layers?.some((layer) => layer.pivot) ? '缺少图层枢轴' : '',
-        ...(board.qa?.issues ?? []).filter(({ code }) => /PIVOT|HEAVY|ANTIPATTERN|KEYFRAMES|DEGENERATE/.test(code)).map(({ message }) => message),
+        ...(board.qa?.issues ?? [])
+          .filter(({ code }) => /PIVOT|HEAVY|ANTIPATTERN|KEYFRAMES|DEGENERATE/.test(code))
+          .map(({ message }) => message),
       ].filter(Boolean);
       if (issues.length) line(issues.join(' · '));
     }
@@ -1487,14 +1671,30 @@ export function createPluginHost(options: HostOptions) {
     if (latestAudit?.key === key) return;
     const audit = { key, text: entry.textContent ?? '' };
     latestAudit = audit;
-    void fetch(apiBase + '/canvases/' + encodeURIComponent(doc.id) + '/plugin-audit/' + encodeURIComponent(id))
+    void fetch(
+      apiBase +
+        '/canvases/' +
+        encodeURIComponent(doc.id) +
+        '/plugin-audit/' +
+        encodeURIComponent(id)
+    )
       .then(async (response) => {
         if (!response.ok) throw new Error(String(response.status));
-        const { audit: result } = await response.json() as { audit: SvgPluginAudit };
-        audit.text = '插件审计 · ' + (result.totalBytes / 1024).toFixed(1) + ' KiB · ' +
-          (result.warnings.map(({ path, message }) => (path ? path + ' · ' : '') + message).join(' ') || '无告警');
-      }).catch(() => { audit.text = '插件审计读取失败。折叠后重新展开可重试。'; })
-      .finally(() => { if (latestAudit === audit && diagnosticPanel?.open) renderSourceDiagnostics(); });
+        const { audit: result } = (await response.json()) as { audit: SvgPluginAudit };
+        audit.text =
+          '插件审计 · ' +
+          (result.totalBytes / 1024).toFixed(1) +
+          ' KiB · ' +
+          (result.warnings
+            .map(({ path, message }) => (path ? path + ' · ' : '') + message)
+            .join(' ') || '无告警');
+      })
+      .catch(() => {
+        audit.text = '插件审计读取失败。折叠后重新展开可重试。';
+      })
+      .finally(() => {
+        if (latestAudit === audit && diagnosticPanel?.open) renderSourceDiagnostics();
+      });
   }
   diagnosticPanel?.addEventListener('toggle', () => {
     if (diagnosticPanel.open) {
@@ -1766,8 +1966,16 @@ export function createPluginHost(options: HostOptions) {
     const rule = spec.bindingRule;
     const dynamic = rule?.mode === 'dynamic';
     const resolved = resolveStageBoundNodeIds(doc, spec);
-    select('绑定方式', dynamic ? 'dynamic' : 'manual', [['manual', '手动'], ['dynamic', '按分类或标签']],
-      (mode) => update({ bindingRule: { ...rule, mode } }, true), bindings);
+    select(
+      '绑定方式',
+      dynamic ? 'dynamic' : 'manual',
+      [
+        ['manual', '手动'],
+        ['dynamic', '按分类或标签'],
+      ],
+      (mode) => update({ bindingRule: { ...rule, mode } }, true),
+      bindings
+    );
     if (dynamic) {
       const fields = [
         ['assetKinds', '分类', rule.assetKinds ?? []],
@@ -1785,9 +1993,18 @@ export function createPluginHost(options: HostOptions) {
         input.addEventListener('change', () => {
           const current = findStage(stage.id)?.spec.bindingRule;
           const parts = input.value.split(',').map((part) => part.trim());
-          update({ bindingRule: { ...current, mode: 'dynamic',
-            ...(key === 'tags' ? { tags: normalizeSvgTags(parts) } : { assetKinds: SVG_ASSET_KINDS.filter((kind) => parts.includes(kind)) }),
-          } }, true);
+          update(
+            {
+              bindingRule: {
+                ...current,
+                mode: 'dynamic',
+                ...(key === 'tags'
+                  ? { tags: normalizeSvgTags(parts) }
+                  : { assetKinds: SVG_ASSET_KINDS.filter((kind) => parts.includes(kind)) }),
+              },
+            },
+            true
+          );
         });
         field.append(caption, input);
         bindings.append(field);
@@ -1808,7 +2025,13 @@ export function createPluginHost(options: HostOptions) {
           include.delete(node.id);
           exclude.delete(node.id);
           (check.checked ? include : exclude).add(node.id);
-          update({ bindingRule: { ...currentRule, includeNodeIds: [...include], excludeNodeIds: [...exclude] } });
+          update({
+            bindingRule: {
+              ...currentRule,
+              includeNodeIds: [...include],
+              excludeNodeIds: [...exclude],
+            },
+          });
           return;
         }
         const bound = new Set(current.spec.boundNodeIds ?? doc.nodes.map((board) => board.id));
@@ -1961,11 +2184,21 @@ export function createPluginHost(options: HostOptions) {
       void syncProject(frame, data);
       return;
     }
-    if (data.type === 'maker:wasm-mount' || data.type === 'maker:wasm-rect' ||
-        data.type === 'maker:wasm-command' || data.type === 'maker:wasm-unmount') {
+    if (
+      data.type === 'maker:wasm-mount' ||
+      data.type === 'maker:wasm-rect' ||
+      data.type === 'maker:wasm-command' ||
+      data.type === 'maker:wasm-unmount'
+    ) {
       if (!isLiveModal(frame)) {
-        post(frame, { type: 'maker:wasm-status', status: 'error', error: 'WASM 视口仅在展开的验收台中可用。',
-          ...(typeof data.requestId === 'string' ? { requestId: data.requestId.slice(0, 120) } : {}) });
+        post(frame, {
+          type: 'maker:wasm-status',
+          status: 'error',
+          error: 'WASM 视口仅在展开的验收台中可用。',
+          ...(typeof data.requestId === 'string'
+            ? { requestId: data.requestId.slice(0, 120) }
+            : {}),
+        });
       } else if (data.type === 'maker:wasm-mount') {
         void mountWasmSlot(frame, data);
       } else if (data.type === 'maker:wasm-unmount') {
@@ -1979,7 +2212,8 @@ export function createPluginHost(options: HostOptions) {
             frame.wasmSlot.rect = rect;
             if (typeof data.visible === 'boolean') frame.wasmSlot.visible = data.visible;
             if (data.cutout !== undefined) frame.wasmSlot.cutout = readWasmRect(data.cutout);
-            if (typeof data.captureWheel === 'boolean') frame.wasmSlot.captureWheel = data.captureWheel;
+            if (typeof data.captureWheel === 'boolean')
+              frame.wasmSlot.captureWheel = data.captureWheel;
             positionWasmSlot(frame);
           }
         }
@@ -1997,7 +2231,13 @@ export function createPluginHost(options: HostOptions) {
       return;
     }
     if (data.type === 'maker:commit-board-anchors' || data.type === 'maker:patch-board-meta') {
-      if (typeof data.requestId !== 'string' || data.requestId.length > 120 || typeof data.nodeId !== 'string' || data.nodeId.length > 64) return;
+      if (
+        typeof data.requestId !== 'string' ||
+        data.requestId.length > 120 ||
+        typeof data.nodeId !== 'string' ||
+        data.nodeId.length > 64
+      )
+        return;
       const { requestId, nodeId } = data;
       let replied = false;
       const reply = (result: object) => {
@@ -2014,11 +2254,24 @@ export function createPluginHost(options: HostOptions) {
       const activeTarget = () => {
         const currentDoc = getDocument();
         const currentStage = findStage(frame.stageId);
-        if (frame !== modalFrame || modalId !== frame.stageId || backdrop.hidden || document.hidden ||
-          frame.revoked || !frame.authorized || frame.port !== expectedPort || !frame.iframe.isConnected ||
-          frame.reload || options.renderCoverOnly || currentDoc?.id !== frame.canvasId ||
-          currentStage?.spec.sceneType !== 'plugin-iframe' || currentStage.spec.pluginId !== pluginId ||
-          versionFor(currentStage) !== bundleVersion || !resolveStageBoundNodeIds(currentDoc, currentStage.spec).has(target)) return;
+        if (
+          frame !== modalFrame ||
+          modalId !== frame.stageId ||
+          backdrop.hidden ||
+          document.hidden ||
+          frame.revoked ||
+          !frame.authorized ||
+          frame.port !== expectedPort ||
+          !frame.iframe.isConnected ||
+          frame.reload ||
+          options.renderCoverOnly ||
+          currentDoc?.id !== frame.canvasId ||
+          currentStage?.spec.sceneType !== 'plugin-iframe' ||
+          currentStage.spec.pluginId !== pluginId ||
+          versionFor(currentStage) !== bundleVersion ||
+          !resolveStageBoundNodeIds(currentDoc, currentStage.spec).has(target)
+        )
+          return;
         return currentDoc.nodes.find((board) => board.id === target);
       };
       const node = activeTarget();
@@ -2028,31 +2281,68 @@ export function createPluginHost(options: HostOptions) {
       }
       const conflict = '验收台或画板已变更，请重新读取并确认。';
       let dispatched = false;
-      frame.interruptWriteback = () => { if (!dispatched) reply({ ok: false, error: conflict }); };
+      frame.interruptWriteback = () => {
+        if (!dispatched) reply({ ok: false, error: conflict });
+      };
       void (async () => {
         try {
           const requested = parseBoardVersion(data);
           const read = frame.boardReads?.get(target);
-          if (!read || read.expectedMutationRevision !== requested.expectedMutationRevision ||
-            !matchesBoardVersion(node, requested) || !matchesBoardVersion(node, read)) throw new Error(conflict);
+          if (
+            !read ||
+            read.expectedMutationRevision !== requested.expectedMutationRevision ||
+            !matchesBoardVersion(node, requested) ||
+            !matchesBoardVersion(node, read)
+          )
+            throw new Error(conflict);
           const version: SvgPluginWritebackVersion = {
-            ...read, expectedPluginId: pluginId, expectedBundleVersion: bundleVersion,
+            ...read,
+            expectedPluginId: pluginId,
+            expectedBundleVersion: bundleVersion,
           };
           const stillActive = () => {
             const current = activeTarget();
             return Boolean(!replied && current && matchesBoardVersion(current, version));
           };
           const change = parseBoardWriteback(data);
-          const summary = change.type === 'maker:commit-board-anchors'
-            ? change.anchors.map(({ layerId, name, point }) => layerId + ' / ' + (name ?? 'pivot') + ' → ' + point.join(', ')).join('\n')
-            : Object.entries(change.patch).filter(([, value]) => value !== undefined).map(([key, value]) =>
-                ({ tags: '标签', assetKind: '分类', controlDefaults: '控件默认值' })[key] + ' → ' + JSON.stringify(value)).join('\n');
-          if (!(await requestConfirmation(node.title, summary + (change.note ? '\n\n' + change.note : '')))) {
+          const summary =
+            change.type === 'maker:commit-board-anchors'
+              ? change.anchors
+                  .map(
+                    ({ layerId, name, point }) =>
+                      layerId + ' / ' + (name ?? 'pivot') + ' → ' + point.join(', ')
+                  )
+                  .join('\n')
+              : Object.entries(change.patch)
+                  .filter(([, value]) => value !== undefined)
+                  .map(
+                    ([key, value]) =>
+                      ({ tags: '标签', assetKind: '分类', controlDefaults: '控件默认值' })[key] +
+                      ' → ' +
+                      JSON.stringify(value)
+                  )
+                  .join('\n');
+          if (
+            !(await requestConfirmation(
+              node.title,
+              summary + (change.note ? '\n\n' + change.note : '')
+            ))
+          ) {
             reply({ ok: false, cancelled: true });
             return;
           }
           if (!stillActive()) throw new Error(conflict);
-          const mutationRevision = await writeback({ canvasId: doc.id, stageId: stage.id, nodeId: target, version, change, stillActive, onDispatch: () => { dispatched = true; } });
+          const mutationRevision = await writeback({
+            canvasId: doc.id,
+            stageId: stage.id,
+            nodeId: target,
+            version,
+            change,
+            stillActive,
+            onDispatch: () => {
+              dispatched = true;
+            },
+          });
           reply({ ok: true, mutationRevision });
         } catch (error) {
           reply({ ok: false, error: error instanceof Error ? error.message : '画板回写失败。' });
@@ -2140,9 +2430,7 @@ export function createPluginHost(options: HostOptions) {
       const normalizedNodeId = normalizeBoundNodeId(nodeId);
       const bound = resolveStageBoundNodeIds(doc, stage.spec);
       const node = doc.nodes.find(
-        (item) =>
-          normalizeBoundNodeId(item.id) === normalizedNodeId &&
-          bound.has(normalizedNodeId)
+        (item) => normalizeBoundNodeId(item.id) === normalizedNodeId && bound.has(normalizedNodeId)
       );
       const expectedToken = frame.token;
       const expectedPort = frame.port;
@@ -2192,13 +2480,23 @@ export function createPluginHost(options: HostOptions) {
               send({ ok: false, error: '画板 SVG 已更新，请重新读取' });
               return;
             }
-            const board = describePluginBoard(latestNode, rawSvgUrl(latestDoc.id, latestNode), summarizeBoardReviews(latestDoc.items).get(latestNode.id));
+            const board = describePluginBoard(
+              latestNode,
+              rawSvgUrl(latestDoc.id, latestNode),
+              summarizeBoardReviews(latestDoc.items).get(latestNode.id)
+            );
             (frame.boardReads ??= new Map()).set(normalizedNodeId, {
               expectedMutationRevision: board.mutationRevision,
               expectedContentHash: board.contentHash,
             });
-            send({ ok: true, svg, spec: latestNode.spec ?? null, mutationRevision: board.mutationRevision,
-              contentHash: board.contentHash, reviewState: board.reviewState });
+            send({
+              ok: true,
+              svg,
+              spec: latestNode.spec ?? null,
+              mutationRevision: board.mutationRevision,
+              contentHash: board.contentHash,
+              reviewState: board.reviewState,
+            });
             finish?.();
           })
           .catch((error: unknown) => {
@@ -2218,11 +2516,20 @@ export function createPluginHost(options: HostOptions) {
       !options.renderCoverOnly
     ) {
       const patch = (data.patch as { pluginState?: unknown } | undefined)?.pluginState;
-      if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
-        stage.spec.pluginState = { ...stage.spec.pluginState, ...patch };
-        options.update(stage);
-        broadcast();
+      if (patch === undefined) return;
+      const nextState =
+        patch &&
+        typeof patch === 'object' &&
+        [Object.prototype, null].includes(Object.getPrototypeOf(patch))
+          ? normalizePluginState({ ...stage.spec.pluginState, ...patch })
+          : undefined;
+      if (!nextState) {
+        log('warn', '舞台状态须为不超过 64 KiB 的 JSON 对象，本次未保存。', frame);
+        return;
       }
+      stage.spec.pluginState = nextState;
+      options.update(stage);
+      broadcast();
     } else if (data.type === 'maker:open-modal' && frame.mode === 'cover') {
       openModal(stage.id);
     } else if (

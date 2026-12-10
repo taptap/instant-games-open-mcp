@@ -56,7 +56,9 @@ export function buildExternalVideoAgentPrompt(
   refs: SvgImageItem[]
 ): string {
   const gen = item.generation;
-  const mode = gen?.mode ?? (refs.length === 0 ? 'text_to_video' : refs.length === 2 ? 'first_last_frame' : 'first_frame');
+  const mode =
+    gen?.mode ??
+    (refs.length === 0 ? 'text_to_video' : refs.length === 2 ? 'first_last_frame' : 'first_frame');
   const lines = [
     `请使用外部视频生成工具（如 Mivo / mivo_run）生成视频，完成后调用 maker_svg_canvas(action="push_video") 回填到当前画布：`,
     `- canvas_id: ${canvasId}`,
@@ -156,7 +158,8 @@ export function openVideoGenModal(options?: {
 
   let activeModel = options?.slotItem?.generation?.model || '2.0';
   let durationSec = options?.slotItem?.generation?.durationSec ?? 4;
-  let ratio = options?.slotItem?.generation?.ratio || (activeMode === 'text_to_video' ? '16:9' : 'adaptive');
+  let ratio =
+    options?.slotItem?.generation?.ratio || (activeMode === 'text_to_video' ? '16:9' : 'adaptive');
   let resolution = options?.slotItem?.generation?.resolution || '720p';
   let promptText = options?.slotItem?.generation?.prompt || '';
   let refIds = [...initialRefIds];
@@ -239,7 +242,8 @@ export function openVideoGenModal(options?: {
   promptInput.className = 'image-mask-prompt';
   promptInput.rows = 3;
   promptInput.value = promptText;
-  promptInput.placeholder = '描述镜头运动、角色动作、光影与氛围（例如：镜头缓慢推近，角色轻眨眼，发丝随微风轻摆）…';
+  promptInput.placeholder =
+    '描述镜头运动、角色动作、光影与氛围（例如：镜头缓慢推近，角色轻眨眼，发丝随微风轻摆）…';
   promptInput.addEventListener('input', () => {
     promptText = promptInput.value;
     requestId = createStableRequestId();
@@ -645,7 +649,11 @@ export function openVideoGenModal(options?: {
             body: file,
           }
         );
-        const data = (await res.json()) as { canvas?: SvgCanvasDocument; item?: SvgVideoItem; error?: string };
+        const data = (await res.json()) as {
+          canvas?: SvgCanvasDocument;
+          item?: SvgVideoItem;
+          error?: string;
+        };
         if (!res.ok || !data.canvas || !data.item) {
           throw new Error(data.error || '导入视频失败');
         }
@@ -757,7 +765,10 @@ export function openVideoGenModal(options?: {
   pop.style.width = `${popW}px`;
   if (anchor && anchor.isConnected) {
     const r = anchor.getBoundingClientRect();
-    const left = Math.max(12, Math.min(window.innerWidth - popW - 12, r.left + r.width / 2 - popW / 2));
+    const left = Math.max(
+      12,
+      Math.min(window.innerWidth - popW - 12, r.left + r.width / 2 - popW / 2)
+    );
     pop.style.left = `${Math.round(left)}px`;
     if (r.bottom + 420 < window.innerHeight) {
       pop.style.top = `${Math.round(r.bottom + 8)}px`;

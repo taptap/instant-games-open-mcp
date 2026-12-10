@@ -473,7 +473,11 @@ export function bindEditorShortcuts() {
     }
 
     // When focus is inside the timeline dock, prevent single-letter canvas drawing tools from hijacking keys.
-    if (dockFocused && !event.shiftKey && ['f', 'r', 't', 's', 'p', 'a', 'e', 'n', 'g'].includes(key)) {
+    if (
+      dockFocused &&
+      !event.shiftKey &&
+      ['f', 'r', 't', 's', 'p', 'a', 'e', 'n', 'g'].includes(key)
+    ) {
       return;
     }
 

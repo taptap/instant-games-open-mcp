@@ -51,6 +51,8 @@
 | `TAPTAP_MAKER_UI_MOTION_REFERENCE_DIR`   | 不设置                            | UI 动效参考游戏项目根目录，须含 `ui-motion-native/catalog.json`。仅提供清单列出的独立 PNG、UI.json、Lua 与预览文件，不自动复制或公开分发。                    |
 | `TAPTAP_MAKER_NO_BROWSER`                | 不设置                            | 设为 `1`/`true` 时禁止 `maker_open_workbench`、`console open` 和 `ui open` 自动拉起系统浏览器，仅启动或复用本地制造工作台服务并返回 URL。不影响登录认证流程。 |
 | `TAPTAP_MAKER_WORKBENCH_AUTO_OPEN`       | 不设置（默认开启）                | 设为 `0`/`false`/`off` 时全局禁用制造工作台自动唤醒（`auto=true`），等同于在设置页取消勾选「自动开启 制造工作台」；不阻止用户主动请求打开。                   |
+| `TAPTAP_MAKER_CONSOLE_PORT`              | 上次成功绑定的端口或系统分配       | 制造工作台首选 loopback 端口，接受 1024–65535 的整数。首选端口被占用时由系统分配。 |
+| `TAPTAP_MAKER_SVG_BROWSER`               | 自动探测 Chromium 系浏览器         | 指定 SVG 截图与资源导出使用的无头浏览器可执行文件路径。 |
 
 以下变量仅由 Maker 内部进程启动器临时注入，不是用户配置接口，也不得持久化：
 

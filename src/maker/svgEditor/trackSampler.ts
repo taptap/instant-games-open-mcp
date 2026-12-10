@@ -41,7 +41,10 @@ export function isDegenerateBezier(ease: TrackEase | undefined): boolean {
   return Math.abs(x1 - y1) < 1e-3 && Math.abs(x2 - y2) < 1e-3;
 }
 
-export function isDegenerateBezierSegment(keys: readonly { ease?: TrackEase }[] | SvgTimelineTrack['keys'], index: number): boolean {
+export function isDegenerateBezierSegment(
+  keys: readonly { ease?: TrackEase }[] | SvgTimelineTrack['keys'],
+  index: number
+): boolean {
   const key = keys[index];
   return index < keys.length - 1 && Boolean(key && 'ease' in key && isDegenerateBezier(key.ease));
 }

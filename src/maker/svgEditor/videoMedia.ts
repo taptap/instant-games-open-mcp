@@ -29,7 +29,10 @@ export function videoMimeForExt(ext: string): 'video/mp4' | 'video/webm' | 'vide
 export function detectVideoFormat(
   bytes: Buffer,
   declaredMime?: string
-): { ext: 'mp4' | 'webm' | 'mov'; mimeType: 'video/mp4' | 'video/webm' | 'video/quicktime' } | null {
+): {
+  ext: 'mp4' | 'webm' | 'mov';
+  mimeType: 'video/mp4' | 'video/webm' | 'video/quicktime';
+} | null {
   if (bytes.length < 12) return null;
   // WebM / Matroska EBML header: 1A 45 DF A3
   if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
@@ -127,11 +130,7 @@ export async function downloadRemoteVideo(
       throw new SvgStoreError('视频链接不能包含认证信息。', 400, 'INVALID_VIDEO_URL');
     }
     const hostname = parsed.hostname;
-    if (
-      hostname === 'localhost' ||
-      hostname.endsWith('.local') ||
-      hostname.endsWith('.internal')
-    ) {
+    if (hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
       throw new SvgStoreError('禁止下载内网或本机视频链接。', 400, 'BLOCKED_VIDEO_URL');
     }
     const resolved = net.isIP(hostname)
@@ -172,7 +171,11 @@ export async function downloadRemoteVideo(
           if (status < 200 || status >= 300) {
             res.resume();
             reject(
-              new SvgStoreError(`下载远端视频失败（HTTP ${status}）。`, 502, 'VIDEO_DOWNLOAD_FAILED')
+              new SvgStoreError(
+                `下载远端视频失败（HTTP ${status}）。`,
+                502,
+                'VIDEO_DOWNLOAD_FAILED'
+              )
             );
             return;
           }

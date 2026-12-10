@@ -545,7 +545,8 @@ export function extractLegacyCascadeParticleSpec(svgMarkup: string): SvgParticle
   const ppm = Number.isFinite(rawPpm) && rawPpm >= 1 && rawPpm <= 2000 ? rawPpm : 100;
 
   const textures: SvgParticleTextureBinding[] = [];
-  const mappingRegex = /<(?:g|rect|path|image|use|metadata)\b[^>]*\bdata-urhox-material\s*=\s*(?:"[^"]*"|'[^']*')[^>]*>/gi;
+  const mappingRegex =
+    /<(?:g|rect|path|image|use|metadata)\b[^>]*\bdata-urhox-material\s*=\s*(?:"[^"]*"|'[^']*')[^>]*>/gi;
   let mapMatch: RegExpExecArray | null;
   while ((mapMatch = mappingRegex.exec(atlasMarkup)) !== null) {
     const tag = mapMatch[0];
@@ -568,9 +569,15 @@ export function extractLegacyCascadeParticleSpec(svgMarkup: string): SvgParticle
         hideSourceInPreview: true,
       });
     } else if (subuvFrames && subuvFrames.length > 0) {
-      const gridTokens = (readTagAttr(tag, 'data-subuv-grid') ?? '').trim().split(/[\s,]+/).map(Number);
+      const gridTokens = (readTagAttr(tag, 'data-subuv-grid') ?? '')
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number);
       const cell = Number(readTagAttr(tag, 'data-subuv-cell') ?? '128');
-      const pivotTokens = (readTagAttr(tag, 'data-subuv-pivot') ?? '0 0').trim().split(/[\s,]+/).map(Number);
+      const pivotTokens = (readTagAttr(tag, 'data-subuv-pivot') ?? '0 0')
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number);
       if (
         gridTokens.length === 2 &&
         gridTokens.every((n) => Number.isInteger(n) && n > 0) &&
@@ -609,7 +616,8 @@ export function extractLegacyCascadeParticleSpec(svgMarkup: string): SvgParticle
     if (cdata) body = cdata[1].trim();
     else if (!body.includes('<ParticleSystem')) body = unescapeXmlEntities(body);
     if (!/<ParticleSystem\b[^>]*\bversion\s*=\s*["']2["']/.test(body)) continue;
-    const id = effectRole.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || `effect_${effects.length + 1}`;
+    const id =
+      effectRole.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || `effect_${effects.length + 1}`;
     const label = readTagAttr('<metadata ' + attrs + '>', 'data-urhox-label')?.trim() || id;
     const fileName = readTagAttr('<metadata ' + attrs + '>', 'data-urhox-file')?.trim();
     const anchorLayer = readTagAttr('<metadata ' + attrs + '>', 'data-urhox-anchor-layer')?.trim();

@@ -138,15 +138,31 @@ test('writeback is atomic and rejects stale, unbound, invalid or locked targets'
   const docAfterInstall = await store.get(doc.id);
   const baseline = version(node);
   for (const mismatch of [
-    { expectedPluginId: 'other' }, { expectedBundleVersion: 'a'.repeat(12) },
-    { expectedBundleVersion: undefined }, { expectedMutationRevision: 0 },
+    { expectedPluginId: 'other' },
+    { expectedBundleVersion: 'a'.repeat(12) },
+    { expectedBundleVersion: undefined },
+    { expectedMutationRevision: 0 },
     { expectedContentHash: 'a'.repeat(64) },
   ]) {
-    await expect(store.commitBoardWriteback(doc.id, 'stage-test', node.id,
-      { ...baseline, ...mismatch }, meta({ tags: ['stale'] }))).rejects.toMatchObject({ status: 409 });
+    await expect(
+      store.commitBoardWriteback(
+        doc.id,
+        'stage-test',
+        node.id,
+        { ...baseline, ...mismatch },
+        meta({ tags: ['stale'] })
+      )
+    ).rejects.toMatchObject({ status: 409 });
   }
-  await expect(store.commitBoardWriteback(doc.id, 'stage-test', node.id,
-    { ...baseline, expectedMutationRevision: undefined }, anchors())).rejects.toMatchObject({ code: 'INVALID_BOARD_BASELINE' });
+  await expect(
+    store.commitBoardWriteback(
+      doc.id,
+      'stage-test',
+      node.id,
+      { ...baseline, expectedMutationRevision: undefined },
+      anchors()
+    )
+  ).rejects.toMatchObject({ code: 'INVALID_BOARD_BASELINE' });
   await expect(
     store.commitBoardWriteback(doc.id, 'unknown', node.id, baseline, anchors())
   ).rejects.toMatchObject({ code: 'BOARD_WRITEBACK_FORBIDDEN' });
@@ -154,7 +170,13 @@ test('writeback is atomic and rejects stale, unbound, invalid or locked targets'
     store.commitBoardWriteback(doc.id, 'stage-test', node.id, baseline, anchors('Bad Name'))
   ).rejects.toMatchObject({ code: 'INVALID_BOARD_WRITEBACK' });
   await expect(
-    store.commitBoardWriteback(doc.id, 'stage-test', node.id, baseline, anchors('attach', [Infinity, 3]))
+    store.commitBoardWriteback(
+      doc.id,
+      'stage-test',
+      node.id,
+      baseline,
+      anchors('attach', [Infinity, 3])
+    )
   ).rejects.toMatchObject({ code: 'INVALID_BOARD_WRITEBACK' });
   const first = await store.commitBoardWriteback(
     doc.id,
@@ -194,35 +216,45 @@ test('writeback is atomic and rejects stale, unbound, invalid or locked targets'
     contentHash: first.node.contentHash,
     spec: { controls: [{ defaultValue: 0.5 }] },
   });
-  await store.savePlugin(doc.id, { id: 'demo', name: 'Demo', files: { 'index.html': '<p>New version</p>' } });
-  await expect(store.commitBoardWriteback(doc.id, 'stage-test', node.id,
-    version(updated.node), anchors())).rejects.toMatchObject({ status: 409, code: 'BOARD_WRITEBACK_FORBIDDEN' });
+  await store.savePlugin(doc.id, {
+    id: 'demo',
+    name: 'Demo',
+    files: { 'index.html': '<p>New version</p>' },
+  });
+  await expect(
+    store.commitBoardWriteback(doc.id, 'stage-test', node.id, version(updated.node), anchors())
+  ).rejects.toMatchObject({ status: 409, code: 'BOARD_WRITEBACK_FORBIDDEN' });
   docAfterInstall.pluginVersions = (await store.get(doc.id)).pluginVersions;
   const locked = await store.updateArtboardSvg(doc.id, node.id, { locked: true });
   await expect(
-    store.commitBoardWriteback(
-      doc.id,
-      'stage-test',
-      node.id,
-      version(locked.node),
-      anchors()
-    )
+    store.commitBoardWriteback(doc.id, 'stage-test', node.id, version(locked.node), anchors())
   ).rejects.toMatchObject({ status: 409 });
 });
 
 test('native anchor history snapshots and exact version checks are atomic', async () => {
   const doc = await store.create('Anchor');
   const { node } = await store.importSvgContent(doc.id, { content: svg });
-  const version = { expectedMutationRevision: node.mutationRevision ?? 0, baseContentHash: node.contentHash };
+  const version = {
+    expectedMutationRevision: node.mutationRevision ?? 0,
+    baseContentHash: node.contentHash,
+  };
   const change = anchors('pin').anchors;
   const result = await store.setArtboardAnchors(doc.id, node.id, change, version);
   expect(result.beforeXml).toBe(svg);
   expect(result.afterXml).toContain('data-anchor-pin="5 7"');
   expect((await store.readArtboardSvg(doc.id, node.id)).content.toString()).toBe(result.afterXml);
-  await expect(store.setArtboardAnchors(doc.id, node.id, change, { ...version, baseContentHash: result.node.contentHash }))
-    .rejects.toMatchObject({ status: 409, code: 'ARTBOARD_CONTENT_CHANGED' });
-  await expect(store.setArtboardAnchors(doc.id, node.id, change, { ...version, expectedMutationRevision: result.node.mutationRevision }))
-    .rejects.toMatchObject({ status: 409, code: 'ARTBOARD_CONTENT_CHANGED' });
+  await expect(
+    store.setArtboardAnchors(doc.id, node.id, change, {
+      ...version,
+      baseContentHash: result.node.contentHash,
+    })
+  ).rejects.toMatchObject({ status: 409, code: 'ARTBOARD_CONTENT_CHANGED' });
+  await expect(
+    store.setArtboardAnchors(doc.id, node.id, change, {
+      ...version,
+      expectedMutationRevision: result.node.mutationRevision,
+    })
+  ).rejects.toMatchObject({ status: 409, code: 'ARTBOARD_CONTENT_CHANGED' });
 });
 
 test('scaffolds a single-file build, preserves existing files and reports SVG copies without blocking icons', () => {
@@ -255,24 +287,48 @@ test('scans truncated inline SVG in linear time and bounds warnings while keepin
   const closed = '<SvG>' + '<path d="M0 0"/>'.repeat(340) + '</sVG >';
   const truncated = '<svg '.repeat(375_000);
   const started = performance.now();
-  const report = auditSvgPlugin({ 'index.html': truncated + closed.repeat(80), 'partial.js': '<svg>'.repeat(90_000) });
+  const report = auditSvgPlugin({
+    'index.html': truncated + closed.repeat(80),
+    'partial.js': '<svg>'.repeat(90_000),
+  });
   expect(performance.now() - started).toBeLessThan(2500);
   expect(report.warnings).toHaveLength(MAX_PLUGIN_AUDIT_WARNINGS);
-  expect(report.warnings.filter(({ code }) => code === 'PLUGIN_INLINE_ARTWORK'))
-    .toEqual(Array(MAX_PLUGIN_AUDIT_WARNINGS - 3).fill(expect.objectContaining({ path: 'index.html' })));
-  expect(report.warnings.map(({ code }) => code)).toEqual(expect.arrayContaining([
-    'PLUGIN_LARGE_FILE', 'PLUGIN_POSSIBLE_SVG_COPIES', 'PLUGIN_LARGE_BUNDLE',
-  ]));
-  expect(auditSvgPlugin({ 'index.html': truncated }).warnings.map(({ code }) => code))
-    .toEqual(['PLUGIN_LARGE_FILE', 'PLUGIN_LARGE_BUNDLE']);
+  expect(report.warnings.filter(({ code }) => code === 'PLUGIN_INLINE_ARTWORK')).toEqual(
+    Array(MAX_PLUGIN_AUDIT_WARNINGS - 3).fill(expect.objectContaining({ path: 'index.html' }))
+  );
+  expect(report.warnings.map(({ code }) => code)).toEqual(
+    expect.arrayContaining([
+      'PLUGIN_LARGE_FILE',
+      'PLUGIN_POSSIBLE_SVG_COPIES',
+      'PLUGIN_LARGE_BUNDLE',
+    ])
+  );
+  expect(auditSvgPlugin({ 'index.html': truncated }).warnings.map(({ code }) => code)).toEqual([
+    'PLUGIN_LARGE_FILE',
+    'PLUGIN_LARGE_BUNDLE',
+  ]);
 });
 
 test('terminal Bézier easing has no sampled outgoing segment or diagnostic', () => {
   const easing = { cubicBezier: [0.2, 0.2, 0.8, 0.8] as [number, number, number, number] };
-  const result = inspectSvgContent(svg, { schema: 1, controls: [], timeline: { tracks: [{
-    id: 'fade', kind: 'appearance', targetId: 'body', property: 'opacity',
-    keys: [{ atMs: 0, value: 0 }, { atMs: 100, value: 1, ease: easing }],
-  }] } });
+  const result = inspectSvgContent(svg, {
+    schema: 1,
+    controls: [],
+    timeline: {
+      tracks: [
+        {
+          id: 'fade',
+          kind: 'appearance',
+          targetId: 'body',
+          property: 'opacity',
+          keys: [
+            { atMs: 0, value: 0 },
+            { atMs: 100, value: 1, ease: easing },
+          ],
+        },
+      ],
+    },
+  });
   expect(result.qa.issues.map(({ code }) => code)).not.toContain('TIMELINE_DEGENERATE_BEZIER');
 });
 
@@ -331,32 +387,63 @@ test('the bundled runtime exposes the browser API and the exact native track ada
   });
 });
 
-const browser = process.env.TAPTAP_MAKER_SVG_BROWSER ?? path.join(
-  process.env['ProgramFiles(x86)'] ?? '', 'Microsoft/Edge/Application/msedge.exe'
-);
+const browser =
+  process.env.TAPTAP_MAKER_SVG_BROWSER ??
+  path.join(process.env['ProgramFiles(x86)'] ?? '', 'Microsoft/Edge/Application/msedge.exe');
 const browserTest = fs.existsSync(browser) ? test : test.skip;
 
-browserTest('the runtime samples wired CSS-only and mixed timelines with loop, once, hold and segments', () => {
-  const file = path.join(root, 'playback.html');
-  const markup = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><style>circle { animation: fade 2s linear infinite; } @keyframes fade { from { opacity: 0; } to { opacity: 1; } }</style><circle id="dot" r="8"/></svg>';
-  function playbackFixture(svg: string) {
+browserTest(
+  'the runtime samples wired CSS-only and mixed timelines with loop, once, hold and segments',
+  () => {
+    const file = path.join(root, 'playback.html');
+    const markup =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><style>circle { animation: fade 2s linear infinite; } @keyframes fade { from { opacity: 0; } to { opacity: 1; } }</style><circle id="dot" r="8"/></svg>';
+    function playbackFixture(svg: string) {
       const host = document.querySelector<HTMLElement>('#host')!;
-      const runtime = (window as unknown as { MakerSvgBoardRuntime: typeof import('../boardRuntime.js') }).MakerSvgBoardRuntime;
-      const mount = (spec: Parameters<typeof runtime.mountBoard>[2]) => runtime.mountBoard(host, svg, spec, { nodeId: 'probe' });
+      const runtime = (
+        window as unknown as { MakerSvgBoardRuntime: typeof import('../boardRuntime.js') }
+      ).MakerSvgBoardRuntime;
+      const mount = (spec: Parameters<typeof runtime.mountBoard>[2]) =>
+        runtime.mountBoard(host, svg, spec, { nodeId: 'probe' });
       const css = mount(null);
       css.seek(1000);
-      const cssData = [css.durationMs, Number(getComputedStyle(css.svg.querySelector('circle')!).opacity)];
+      const cssData = [
+        css.durationMs,
+        Number(getComputedStyle(css.svg.querySelector('circle')!).opacity),
+      ];
       css.dispose();
-      const track = { id: 'fade', kind: 'appearance', property: 'opacity', targetId: 'dot',
-        keys: [{ atMs: 0, value: 1 }, { atMs: 700, value: 0 }] } as const;
-      const mixed = mount({ schema: 1, controls: [], timeline: { tracks: [structuredClone(track) as unknown as import('../tracksContract.js').SvgTimelineTrack] } });
+      const track = {
+        id: 'fade',
+        kind: 'appearance',
+        property: 'opacity',
+        targetId: 'dot',
+        keys: [
+          { atMs: 0, value: 1 },
+          { atMs: 700, value: 0 },
+        ],
+      } as const;
+      const mixed = mount({
+        schema: 1,
+        controls: [],
+        timeline: {
+          tracks: [
+            structuredClone(track) as unknown as import('../tracksContract.js').SvgTimelineTrack,
+          ],
+        },
+      });
       const mixedDuration = mixed.durationMs;
       mixed.dispose();
-      const clips = mount({ schema: 1, controls: [], timeline: { animations: [
-        { id: 'loop', label: 'Loop', durationMs: 1000, loop: 'loop' },
-        { id: 'once', label: 'Once', durationMs: 1000, loop: 'once' },
-        { id: 'hold', label: 'Hold', durationMs: 1000, loop: 'hold' },
-      ] } });
+      const clips = mount({
+        schema: 1,
+        controls: [],
+        timeline: {
+          animations: [
+            { id: 'loop', label: 'Loop', durationMs: 1000, loop: 'loop' },
+            { id: 'once', label: 'Once', durationMs: 1000, loop: 'once' },
+            { id: 'hold', label: 'Hold', durationMs: 1000, loop: 'hold' },
+          ],
+        },
+      });
       const sample = (id: string) => {
         clips.selectAnimation(id);
         clips.play();
@@ -365,31 +452,72 @@ browserTest('the runtime samples wired CSS-only and mixed timelines with loop, o
       };
       const [loop, once, hold] = ['loop', 'once', 'hold'].map(sample);
       clips.dispose();
-      const segment = mount({ schema: 1, controls: [], timeline: { defaultSegmentId: 'start', segments: [
-        { id: 'start', label: 'Start', startMs: 250, endMs: 500, nextSegmentId: 'end' },
-        { id: 'end', label: 'End', startMs: 600, endMs: 800 },
-      ] } });
+      const segment = mount({
+        schema: 1,
+        controls: [],
+        timeline: {
+          defaultSegmentId: 'start',
+          segments: [
+            { id: 'start', label: 'Start', startMs: 250, endMs: 500, nextSegmentId: 'end' },
+            { id: 'end', label: 'End', startMs: 600, endMs: 800 },
+          ],
+        },
+      });
       const start = segment.time;
       segment.play();
       segment.advance(251);
       const chained = [segment.time, segment.segmentId];
       segment.advance(200);
-      document.querySelector('#result')!.textContent = JSON.stringify({ css: cssData, mixed: mixedDuration,
-        loop, once, hold, segment: [start, ...chained, segment.time, segment.playing] });
+      document.querySelector('#result')!.textContent = JSON.stringify({
+        css: cssData,
+        mixed: mixedDuration,
+        loop,
+        once,
+        hold,
+        segment: [start, ...chained, segment.time, segment.playing],
+      });
     }
-  fs.writeFileSync(file, '<!doctype html><div id="host"></div><output id="result"></output><script>' +
-    getSvgBoardRuntimeScript() + '</script><script>(' + playbackFixture.toString() + ')(' + JSON.stringify(markup) + ');</script>');
-  const output = execFileSync(browser, ['--headless=new', '--disable-gpu', '--no-first-run',
-    '--user-data-dir=' + path.join(root, 'browser'), '--dump-dom', file],
-    { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'ignore'] });
-  const matched = /<output id="result">([^<]+)<\/output>/.exec(output);
-  expect(matched?.[1]).toBeDefined();
-  expect(JSON.parse(matched![1])).toEqual({ css: [2000, 0.5], mixed: 2000, loop: [250, true],
-    once: [1000, false], hold: [1000, false], segment: [250, 600, 'end', 800, false] });
-}, 30_000);
+    fs.writeFileSync(
+      file,
+      '<!doctype html><div id="host"></div><output id="result"></output><script>' +
+        getSvgBoardRuntimeScript() +
+        '</script><script>(' +
+        playbackFixture.toString() +
+        ')(' +
+        JSON.stringify(markup) +
+        ');</script>'
+    );
+    const output = execFileSync(
+      browser,
+      [
+        '--headless=new',
+        '--disable-gpu',
+        '--no-first-run',
+        '--user-data-dir=' + path.join(root, 'browser'),
+        '--dump-dom',
+        file,
+      ],
+      { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const matched = /<output id="result">([^<]+)<\/output>/.exec(output);
+    expect(matched?.[1]).toBeDefined();
+    expect(JSON.parse(matched![1])).toEqual({
+      css: [2000, 0.5],
+      mixed: 2000,
+      loop: [250, true],
+      once: [1000, false],
+      hold: [1000, false],
+      segment: [250, 600, 'end', 800, false],
+    });
+  },
+  30_000
+);
 
 test('the Canvas authoring skill names the timeline animation array', () => {
-  const skills = fs.readFileSync(path.join(process.cwd(), '.agents/skills/taptap-maker-svg-canvas/SKILL.md'), 'utf8');
+  const skills = fs.readFileSync(
+    path.join(process.cwd(), '.agents/skills/taptap-maker-svg-canvas/SKILL.md'),
+    'utf8'
+  );
   expect(skills).toContain('spec.timeline.animations[]');
 });
 
@@ -397,46 +525,94 @@ test('the generated plugin mounts visibly and manually plays when autoPlay is of
   const { directory } = scaffoldSvgPlugin(path.join(root, 'manual'));
   const app = fs.readFileSync(path.join(directory, 'app.tsx'), 'utf8');
   const code = ts.transpileModule(app, {
-    fileName: 'app.tsx', compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React },
+    fileName: 'app.tsx',
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React },
   }).outputText;
-  interface ElementNode { tag: unknown; props: Record<string, unknown>; children: unknown[] }
+  interface ElementNode {
+    tag: unknown;
+    props: Record<string, unknown>;
+    children: unknown[];
+  }
   const refs: Array<{ current: unknown }> = [];
   let refIndex = 0;
   let mounted: ElementNode;
   let onEffect: (() => void) | undefined;
   let appComponent: (() => ElementNode) | undefined;
-  const render = () => { refIndex = 0; mounted = appComponent!(); };
+  const render = () => {
+    refIndex = 0;
+    mounted = appComponent!();
+  };
   const react = {
-    createElement: (tag: unknown, props: Record<string, unknown>, ...children: unknown[]) => ({ tag, props, children }),
+    createElement: (tag: unknown, props: Record<string, unknown>, ...children: unknown[]) => ({
+      tag,
+      props,
+      children,
+    }),
     useRef: (initial: unknown) => refs[refIndex++] ?? (refs[refIndex - 1] = { current: initial }),
     useState: (initial: unknown) => [initial, jest.fn()],
-    useEffect: (effect: () => void) => { onEffect = effect; },
+    useEffect: (effect: () => void) => {
+      onEffect = effect;
+    },
   };
   const frames: Array<(t: number) => void> = [];
   const instance = {
-    time: 0, durationMs: 2000, playing: false, segments: [],
-    play: jest.fn(() => { instance.playing = true; }),
-    advance: jest.fn((elapsed: number) => { instance.time += elapsed; }),
-    pause: jest.fn(), dispose: jest.fn(),
+    time: 0,
+    durationMs: 2000,
+    playing: false,
+    segments: [],
+    play: jest.fn(() => {
+      instance.playing = true;
+    }),
+    advance: jest.fn((elapsed: number) => {
+      instance.time += elapsed;
+    }),
+    pause: jest.fn(),
+    dispose: jest.fn(),
   };
   const mountBoard = jest.fn(() => instance);
   type Handlers = {
-    context: (data: object) => void; active: (active: boolean) => void;
-    source: (message: object) => void; snapshot: () => { playing: boolean; time: number };
+    context: (data: object) => void;
+    active: (active: boolean) => void;
+    source: (message: object) => void;
+    snapshot: () => { playing: boolean; time: number };
   };
   let handlers!: Handlers;
   const read = jest.fn();
-  const requireModule = (id: string) => ({
-    react: { ...react, default: react },
-    'react-dom/client': { createRoot: () => ({ render: (element: { tag: () => ElementNode }) => {
-      appComponent = element.tag; render();
-    } }) },
-    './bridge': { connect: (value: Handlers) => { handlers = value; return { read }; }, requiredCapabilities: [] },
-    './style.css': {},
-  })[id];
-  new Function('require', 'exports', 'window', 'document', 'requestAnimationFrame', 'cancelAnimationFrame', code)(
-    requireModule, {}, { MakerSvgBoardRuntime: { mountBoard }, setTimeout: jest.fn(), clearTimeout: jest.fn() },
-    { getElementById: jest.fn() }, (tick: (t: number) => void) => frames.push(tick), jest.fn()
+  const requireModule = (id: string) =>
+    ({
+      react: { ...react, default: react },
+      'react-dom/client': {
+        createRoot: () => ({
+          render: (element: { tag: () => ElementNode }) => {
+            appComponent = element.tag;
+            render();
+          },
+        }),
+      },
+      './bridge': {
+        connect: (value: Handlers) => {
+          handlers = value;
+          return { read };
+        },
+        requiredCapabilities: [],
+      },
+      './style.css': {},
+    })[id];
+  new Function(
+    'require',
+    'exports',
+    'window',
+    'document',
+    'requestAnimationFrame',
+    'cancelAnimationFrame',
+    code
+  )(
+    requireModule,
+    {},
+    { MakerSvgBoardRuntime: { mountBoard }, setTimeout: jest.fn(), clearTimeout: jest.fn() },
+    { getElementById: jest.fn() },
+    (tick: (t: number) => void) => frames.push(tick),
+    jest.fn()
   );
   const scene = mounted!.children[0] as ElementNode;
   const board = scene.children[0] as ElementNode;
@@ -453,7 +629,9 @@ test('the generated plugin mounts visibly and manually plays when autoPlay is of
   expect(handlers.snapshot().playing).toBe(false);
   expect(instance.play).not.toHaveBeenCalled();
   render();
-  const button = (mounted!.children[2] as ElementNode).children.find((child) => (child as ElementNode)?.tag === 'button') as ElementNode;
+  const button = (mounted!.children[2] as ElementNode).children.find(
+    (child) => (child as ElementNode)?.tag === 'button'
+  ) as ElementNode;
   expect(button.children).toEqual(['Play']);
   (button.props.onClick as () => void)();
   frames.shift()!(26);
@@ -484,7 +662,8 @@ test('validateWasmMountBoards enforces bound node authorization, prefix hygiene 
 
   // Unbound board is rejected
   expect(
-    validateWasmMountBoards([{ nodeId: 'board-other', fsPathPrefix: 'drafts/other' }], allowed).error
+    validateWasmMountBoards([{ nodeId: 'board-other', fsPathPrefix: 'drafts/other' }], allowed)
+      .error
   ).toContain('未绑定');
 
   // Traversal, extension, hidden segment, control char and duplicates are rejected

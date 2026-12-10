@@ -1136,5 +1136,7 @@ describe('SVG V2 frontend NativeTimelinePlayer runtime', () => {
 
 test('timeline property and shared easing labels use general motion terms', () => {
   expect(TRACK_PROP_META.affineClip.label).toBe('仿射裁切');
-  expect(EASE_OPTIONS.map(({ label }) => label)).toEqual(expect.arrayContaining(['急停 Snap', '预备回弹 Back']));
+  expect(EASE_OPTIONS.map(({ label }) => label)).toEqual(
+    expect.arrayContaining(['急停 Snap', '预备回弹 Back'])
+  );
 });

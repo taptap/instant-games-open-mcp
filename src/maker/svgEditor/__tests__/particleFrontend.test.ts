@@ -169,17 +169,25 @@ describe('SVG Canvas 2D Particle Contract & Frontend Runtime', () => {
   });
 
   test('validates explicit layer texture crops and output dimensions', () => {
-    const source = { kind: 'layer', layerId: 'trail', viewBox: [124, 102, 68, 36], width: 256, height: 64 };
+    const source = {
+      kind: 'layer',
+      layerId: 'trail',
+      viewBox: [124, 102, 68, 36],
+      width: 256,
+      height: 64,
+    };
     const rawSpec = {
       schema: SVG_PARTICLE_SCHEMA,
       textures: [{ material: 'Effects/Demo/Ribbon.material', source }],
       effects: [{ id: 'sample', label: 'Sample', xml: SAMPLE_SPRITE_AND_RIBBON_XML }],
     };
     expect(validateSvgParticleSpec(rawSpec).textures[0].source).toEqual(source);
-    expect(() => validateSvgParticleSpec({
-      ...rawSpec,
-      textures: [{ ...rawSpec.textures[0], source: { ...source, viewBox: [124, 102, 0, 36] } }],
-    })).toThrow(/viewBox/);
+    expect(() =>
+      validateSvgParticleSpec({
+        ...rawSpec,
+        textures: [{ ...rawSpec.textures[0], source: { ...source, viewBox: [124, 102, 0, 36] } }],
+      })
+    ).toThrow(/viewBox/);
   });
 
   test('simulates Sprite, Ribbon, SubUV LinearBlend, and deterministic seek/reset', () => {

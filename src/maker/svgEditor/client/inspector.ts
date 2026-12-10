@@ -67,7 +67,11 @@ import { renderAssemblyCard } from './assembly.js';
 import { clearControlVisibilityOverrides, resetControls, toggleControl } from './controlState.js';
 import { openSpecDocModal } from './dialogs.js';
 import { showToast } from './api.js';
-import { buildLiveKnobsCommitPrompt, buildQaRepairPrompt, describeQaIssueForHuman } from './qaPromptBuilder.js';
+import {
+  buildLiveKnobsCommitPrompt,
+  buildQaRepairPrompt,
+  describeQaIssueForHuman,
+} from './qaPromptBuilder.js';
 import { snapshotControlValues } from './reviewWorkflow.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
 import {
@@ -447,7 +451,10 @@ function renderQaTab(node: SvgArtboardNode) {
       await runSerializedMutation(canvasId, '保存画板信息…', async () => {
         const result = await apiJson<{ canvas: SvgCanvasDocument }>(
           '/canvases/' + encodeURIComponent(canvasId) + '/artboards/' + encodeURIComponent(node.id),
-          { method: 'PUT', body: JSON.stringify({ ...patch, expectedRevision: state.doc!.revision }) }
+          {
+            method: 'PUT',
+            body: JSON.stringify({ ...patch, expectedRevision: state.doc!.revision }),
+          }
         );
         mergeServerCanvasResponse(result.canvas);
         renderAll();
@@ -458,8 +465,9 @@ function renderQaTab(node: SvgArtboardNode) {
   };
   kind.disabled = tags.disabled = Boolean(node.locked || node.generationPending || node.repairTask);
   kind.addEventListener('change', () => void updateMetadata({ assetKind: kind.value }));
-  tags.addEventListener('change', () =>
-    void updateMetadata({ tags: normalizeSvgTags(tags.value.split(',')) })
+  tags.addEventListener(
+    'change',
+    () => void updateMetadata({ tags: normalizeSvgTags(tags.value.split(',')) })
   );
 
   const kindRow = document.createElement('div');
@@ -1569,10 +1577,10 @@ export function renderInspector() {
     state.activeTab === 'boards'
       ? '__boards__'
       : (selectedSandboxItem()?.id ??
-          selectedImageItem()?.id ??
-          selectedVideoItem()?.id ??
-          selectedNode()?.id ??
-          '__none__');
+        selectedImageItem()?.id ??
+        selectedVideoItem()?.id ??
+        selectedNode()?.id ??
+        '__none__');
   const nextRenderKey = `${state.activeTab}:${activeTargetId}`;
   const preserveScroll = nextRenderKey === lastInspectorRenderKey;
   const prevBodyScroll = preserveScroll ? inspectorBody.scrollTop : 0;
@@ -1613,7 +1621,9 @@ export function renderInspector() {
           renderParticleInspectorSection(
             inspectorBody,
             node,
-            state.editorInfo.mode === 'project' ? () => openDeliverPanel('urhox-particle') : undefined
+            state.editorInfo.mode === 'project'
+              ? () => openDeliverPanel('urhox-particle')
+              : undefined
           );
         }
         // Append clean SVG -> Image Card conversion footer for bidirectional SVG <-> Image interop

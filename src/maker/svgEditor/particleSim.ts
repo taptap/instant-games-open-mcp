@@ -273,9 +273,7 @@ function parseDistribution(node: XmlNode | undefined, defaults: number[]): Distr
     if (a.interpMode === 'Constant') return [...a.outVal];
     // Smoothstep approximation for CurveAuto/CurveAutoClamped to stay overshoot-free.
     const smooth =
-      a.interpMode === 'CurveAuto' || a.interpMode === 'CurveAutoClamped'
-        ? u * u * (3 - 2 * u)
-        : u;
+      a.interpMode === 'CurveAuto' || a.interpMode === 'CurveAutoClamped' ? u * u * (3 - 2 * u) : u;
     const out = new Array<number>(dim);
     for (let i = 0; i < dim; i++) {
       out[i] = a.outVal[i] + (b.outVal[i] - a.outVal[i]) * smooth;
@@ -403,7 +401,11 @@ function compileModule(modNode: XmlNode): SimModule | null {
           const hMax = Math.max(0, heightDist(ctx.emitterTime, ctx.rand)[0]);
           const theta = ctx.rand() * TAU;
           const r = surfaceOnly ? rMax : rMax * Math.sqrt(ctx.rand());
-          const local: ParticleVec3 = [Math.cos(theta) * r, (ctx.rand() - 0.5) * hMax, Math.sin(theta) * r];
+          const local: ParticleVec3 = [
+            Math.cos(theta) * r,
+            (ctx.rand() - 0.5) * hMax,
+            Math.sin(theta) * r,
+          ];
           const offset = rotate2D(local, ctx.pose.angle);
           p.point[0] += offset[0];
           p.point[1] += offset[1];
@@ -435,7 +437,10 @@ function compileModule(modNode: XmlNode): SimModule | null {
         birth: (p, ctx) => {
           const v = startVel(ctx.emitterTime, ctx.rand) as ParticleVec3;
           const speedMult = ctx.overrides.speedScale ?? 1;
-          const rot = rotate2D([v[0] * speedMult, v[1] * speedMult, v[2] * speedMult], ctx.pose.angle);
+          const rot = rotate2D(
+            [v[0] * speedMult, v[1] * speedMult, v[2] * speedMult],
+            ctx.pose.angle
+          );
           p.baseVelocity[0] += rot[0];
           p.baseVelocity[1] += rot[1];
           p.baseVelocity[2] += rot[2];
@@ -583,9 +588,18 @@ export function compileCascadeEffectXml(xml: string): CompiledCascadeEffect {
     const ribbonNode = findChild(emNode, 'TypeDataRibbon');
     const ribbon: RibbonConfig | undefined = ribbonNode
       ? {
-          maxParticleInTrailCount: Math.max(2, Math.floor(numAttr(ribbonNode, 'maxParticleInTrailCount', 32))),
-          distanceTessellationStepSize: Math.max(0, numAttr(ribbonNode, 'distanceTessellationStepSize', 0)),
-          maxTessellationBetweenParticles: Math.max(0, Math.floor(numAttr(ribbonNode, 'maxTessellationBetweenParticles', 8))),
+          maxParticleInTrailCount: Math.max(
+            2,
+            Math.floor(numAttr(ribbonNode, 'maxParticleInTrailCount', 32))
+          ),
+          distanceTessellationStepSize: Math.max(
+            0,
+            numAttr(ribbonNode, 'distanceTessellationStepSize', 0)
+          ),
+          maxTessellationBetweenParticles: Math.max(
+            0,
+            Math.floor(numAttr(ribbonNode, 'maxTessellationBetweenParticles', 8))
+          ),
           tilingDistance: Math.max(0, numAttr(ribbonNode, 'tilingDistance', 0)),
           clipSourceSegement: boolAttr(ribbonNode, 'clipSourceSegement', false),
           deadTrailsOnDeactivate: boolAttr(ribbonNode, 'deadTrailsOnDeactivate', false),
@@ -984,7 +998,10 @@ export class CascadeParticleSimulator {
     };
   }
 
-  private resolveSubUv(p: SimParticle, req: RequiredConfig): { frameA: number; frameB: number; blend: number } {
+  private resolveSubUv(
+    p: SimParticle,
+    req: RequiredConfig
+  ): { frameA: number; frameB: number; blend: number } {
     const total = req.subImagesHorizontal * req.subImagesVertical;
     if (total <= 1 || req.interpolationMethod === 'None') {
       return { frameA: -1, frameB: -1, blend: 0 };
@@ -1020,7 +1037,7 @@ export class CascadeParticleSimulator {
       const req = state.emitter.required;
       const matKey = materials.has(req.materialKey)
         ? req.materialKey
-        : req.materialKey.split('/').pop() ?? req.materialKey;
+        : (req.materialKey.split('/').pop() ?? req.materialKey);
 
       if (state.emitter.ribbon) {
         if (state.particles.length < 2) continue;
@@ -1052,9 +1069,7 @@ export class CascadeParticleSimulator {
         const pt = this.toScreenPoint(p, req);
         const w = Math.max(0, p.size[0] * this.ppm * poseScale);
         const h =
-          req.screenAlignment === 'Square'
-            ? w
-            : Math.max(0, p.size[1] * this.ppm * poseScale);
+          req.screenAlignment === 'Square' ? w : Math.max(0, p.size[1] * this.ppm * poseScale);
         let angle = p.rotation;
         if (req.screenAlignment === 'Velocity') {
           const vx = p.velocity[0];

@@ -1242,7 +1242,8 @@ function syncAction(canvasId: string) {
 function canApplyExternalRevision() {
   const active = globalThis.document?.activeElement;
   const current = state.doc;
-  const hasBaseline = current && dirtyCanvasBaselines.get(current.id)?.revision === current.revision;
+  const hasBaseline =
+    current && dirtyCanvasBaselines.get(current.id)?.revision === current.revision;
   return (
     !state.savingCount &&
     !state.interaction &&

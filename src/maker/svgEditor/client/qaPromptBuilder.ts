@@ -499,14 +499,16 @@ function describePromptScope(projectKey?: string, canvasTitle?: string): string 
 
 function stringifyPromptJson(value: unknown): string {
   const parents: object[] = [];
-  return JSON.stringify(value, function (_key, entry: unknown) {
-    if (typeof entry === 'bigint') return entry.toString();
-    if (!entry || typeof entry !== 'object') return entry;
-    while (parents.length && parents.at(-1) !== this) parents.pop();
-    if (parents.includes(entry)) return '[循环引用]';
-    parents.push(entry);
-    return entry;
-  }) ?? 'null';
+  return (
+    JSON.stringify(value, function (_key, entry: unknown) {
+      if (typeof entry === 'bigint') return entry.toString();
+      if (!entry || typeof entry !== 'object') return entry;
+      while (parents.length && parents.at(-1) !== this) parents.pop();
+      if (parents.includes(entry)) return '[循环引用]';
+      parents.push(entry);
+      return entry;
+    }) ?? 'null'
+  );
 }
 
 export function safeJsonStringify(value: unknown, maxLength = 4000): string {

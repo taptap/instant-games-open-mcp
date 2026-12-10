@@ -11,7 +11,7 @@ import {
   withTransparentSvgFrames,
 } from './render.js';
 import { inspectSvgContent } from './svgInfo.js';
-import type { UrhoXSpriteExportOptions } from './tracksContract.js';
+import { resolveActiveAnimationTimeline, type UrhoXSpriteExportOptions } from './tracksContract.js';
 
 const MAX_ATLAS = 4096;
 const MAX_FRAMES = 1200;
@@ -124,6 +124,7 @@ export async function exportUrhoXSpriteSheet(
     projectRoot: string;
     targetDir: string;
     overwrite?: boolean;
+    animationId?: string;
   }
 ) {
   const root = fs.realpathSync(options.projectRoot);
@@ -136,9 +137,11 @@ export async function exportUrhoXSpriteSheet(
   safeExisting(requested.target, options.overwrite === true);
   const info = inspectSvgContent(svg, spec);
   spec = info.spec;
+  const active = resolveActiveAnimationTimeline(spec, options.animationId);
+  const timeline = active.timelineSpec;
   const fps = numberOption(
     options.fps,
-    Math.min(120, Math.max(1, Math.round(spec?.timeline?.fps ?? 30))),
+    Math.min(120, Math.max(1, Math.round(active.fps ?? 30))),
     'fps',
     1,
     120
@@ -160,7 +163,6 @@ export async function exportUrhoXSpriteSheet(
     )
   )
     throw new SvgStoreError('pivot 需为 0 至 1 的 x、y。', 400, 'INVALID_ARGS');
-  const timeline = spec?.timeline;
   const declared = timeline?.segments ?? [];
   const ids = options.segmentIds;
   if (
@@ -183,17 +185,20 @@ export async function exportUrhoXSpriteSheet(
     info.capabilities.hasAnimation
       ? await readSvgPlaybackDuration(svg, spec)
       : 0;
+  const implicitId = active.activeAnimationId ?? 'default';
   const selected = declared.length
     ? ids
       ? ids.map((id) => declared.find((segment) => segment.id === id))
-      : declared
-    : !ids || (ids.length === 1 && ids[0] === 'default')
+      : active.activeClip?.segmentId
+        ? [declared.find((segment) => segment.id === timeline?.defaultSegmentId)]
+        : declared
+    : !ids || (ids.length === 1 && (ids[0] === implicitId || ids[0] === 'default'))
       ? [
           {
-            id: 'default',
+            id: ids?.[0] ?? implicitId,
             startMs: 0,
             endMs: timeline?.durationMs ?? Math.max(1000 / fps, inferredDuration, keyedDuration),
-            loop: true,
+            loop: (active.loopMode ?? 'loop') === 'loop',
           },
         ]
       : [undefined];
@@ -239,69 +244,76 @@ export async function exportUrhoXSpriteSheet(
     const pageSize = Math.min(64, columns * Math.floor(MAX_ATLAS / cellH));
     const aggregated = segments.length > 1;
     const childEntries: string[] = [];
-    await withTransparentSvgFrames(svg, spec, width, height, async (render) => {
-      for (const [segmentIndex, segment] of segments.entries()) {
-        const prefix = aggregated ? 'clip-' + (segmentIndex + 1) + '-' + segment.id + '/' : '';
-        if (prefix) fs.mkdirSync(path.join(staging!, prefix), { recursive: true });
-        const pageCount = Math.ceil(segment.frames.length / pageSize);
-        const frameKeys = segment.frames.map(
-          (_, i) => 'clip' + segmentIndex + '_' + String(i).padStart(4, '0')
-        );
-        const remaining = Array.from(
-          { length: pageCount - 1 },
-          (_, i) => 'spritesheet-' + (i + 2) + '.json'
-        );
-        for (let page = 0; page < pageCount; page++) {
-          const first = page * pageSize;
-          const frames = segment.frames.slice(first, first + pageSize);
-          const png = await render(frames.map(({ timeMs }) => timeMs));
-          const packed = packTransparentSvgFrames(png, width, height, padding, columns);
-          const stem = 'spritesheet' + (page ? '-' + (page + 1) : '');
-          write(prefix + stem + '.png', packed.png);
-          write(
-            prefix + stem + '.json',
-            JSON.stringify(
-              {
-                frames: Object.fromEntries(
-                  frames.map(({ duration }, i) => [
-                    frameKeys[first + i],
-                    {
-                      frame: packed.positions[i],
-                      rotated: false,
-                      trimmed: false,
-                      spriteSourceSize: { x: 0, y: 0, w: width, h: height },
-                      sourceSize: { w: width, h: height },
-                      duration,
-                    },
-                  ])
-                ),
-                ...(page === 0
-                  ? {
-                      animations: [
-                        {
-                          name: segment.id,
-                          frames: frameKeys,
-                          repeat: segment.loop ? 0 : 1,
-                          fps,
-                          pivot,
-                        },
-                      ],
-                    }
-                  : {}),
-                meta: {
-                  image: stem + '.png',
-                  size: { w: packed.width, h: packed.height },
-                  ...(page === 0 && remaining.length ? { relatedMultiPacks: remaining } : {}),
-                },
-              },
-              null,
-              2
-            ) + '\n'
+    await withTransparentSvgFrames(
+      svg,
+      spec,
+      width,
+      height,
+      async (render) => {
+        for (const [segmentIndex, segment] of segments.entries()) {
+          const prefix = aggregated ? 'clip-' + (segmentIndex + 1) + '-' + segment.id + '/' : '';
+          if (prefix) fs.mkdirSync(path.join(staging!, prefix), { recursive: true });
+          const pageCount = Math.ceil(segment.frames.length / pageSize);
+          const frameKeys = segment.frames.map(
+            (_, i) => 'clip' + segmentIndex + '_' + String(i).padStart(4, '0')
           );
+          const remaining = Array.from(
+            { length: pageCount - 1 },
+            (_, i) => 'spritesheet-' + (i + 2) + '.json'
+          );
+          for (let page = 0; page < pageCount; page++) {
+            const first = page * pageSize;
+            const frames = segment.frames.slice(first, first + pageSize);
+            const png = await render(frames.map(({ timeMs }) => timeMs));
+            const packed = packTransparentSvgFrames(png, width, height, padding, columns);
+            const stem = 'spritesheet' + (page ? '-' + (page + 1) : '');
+            write(prefix + stem + '.png', packed.png);
+            write(
+              prefix + stem + '.json',
+              JSON.stringify(
+                {
+                  frames: Object.fromEntries(
+                    frames.map(({ duration }, i) => [
+                      frameKeys[first + i],
+                      {
+                        frame: packed.positions[i],
+                        rotated: false,
+                        trimmed: false,
+                        spriteSourceSize: { x: 0, y: 0, w: width, h: height },
+                        sourceSize: { w: width, h: height },
+                        duration,
+                      },
+                    ])
+                  ),
+                  ...(page === 0
+                    ? {
+                        animations: [
+                          {
+                            name: segment.id,
+                            frames: frameKeys,
+                            repeat: segment.loop ? 0 : 1,
+                            fps,
+                            pivot,
+                          },
+                        ],
+                      }
+                    : {}),
+                  meta: {
+                    image: stem + '.png',
+                    size: { w: packed.width, h: packed.height },
+                    ...(page === 0 && remaining.length ? { relatedMultiPacks: remaining } : {}),
+                  },
+                },
+                null,
+                2
+              ) + '\n'
+            );
+          }
+          childEntries.push(prefix + 'spritesheet.json');
         }
-        childEntries.push(prefix + 'spritesheet.json');
-      }
-    });
+      },
+      active.activeAnimationId
+    );
     if (aggregated)
       write(
         'sprite.json',

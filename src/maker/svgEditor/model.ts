@@ -1,8 +1,5 @@
 import type { SvgAssetSpec } from './controls.js';
-import type {
-  SvgVideoGenerationMeta,
-  SvgVideoSlotDraft,
-} from './videoContract.js';
+import type { SvgVideoGenerationMeta, SvgVideoSlotDraft } from './videoContract.js';
 import type {
   SvgImageCropRect,
   SvgImageDeliveryState,
@@ -100,8 +97,14 @@ export type SvgAssetKind = (typeof SVG_ASSET_KINDS)[number];
 
 export function normalizeSvgTags(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
-  return [...new Set(raw.filter((tag): tag is string => typeof tag === 'string')
-    .map((tag) => tag.trim().slice(0, 48)).filter(Boolean))].slice(0, 16);
+  return [
+    ...new Set(
+      raw
+        .filter((tag): tag is string => typeof tag === 'string')
+        .map((tag) => tag.trim().slice(0, 48))
+        .filter(Boolean)
+    ),
+  ].slice(0, 16);
 }
 
 export interface SvgTimelineReviewTarget {

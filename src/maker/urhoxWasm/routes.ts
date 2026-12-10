@@ -65,10 +65,11 @@ function mountBoardList(input: unknown): SvgWasmMountBoard[] {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       throw new Error('mountBoards 条目格式无效。');
     }
-    const { nodeId, fsPathPrefix: rawPrefix, particleDir: rawParticleDir } = item as Record<
-      string,
-      unknown
-    >;
+    const {
+      nodeId,
+      fsPathPrefix: rawPrefix,
+      particleDir: rawParticleDir,
+    } = item as Record<string, unknown>;
     if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > 64) {
       throw new Error('mountBoards 缺少有效的 nodeId。');
     }
@@ -273,7 +274,8 @@ export async function handleUrhoXWasmRoute(
         const boards = mountBoardList(body.mountBoards);
         const extras = readWasmExtraFiles(body.extraFiles);
         const excludedBoardSpecs = new Set<string>();
-        const boardParticles: NonNullable<CreateProjectEntryWasmSessionInput['boardParticles']> = [];
+        const boardParticles: NonNullable<CreateProjectEntryWasmSessionInput['boardParticles']> =
+          [];
         if (boards.length > 0) {
           const { canvasId } = body;
           const { readCanvasArtboards } = context;

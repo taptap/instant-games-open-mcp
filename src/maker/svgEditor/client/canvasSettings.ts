@@ -98,7 +98,9 @@ function loadCanvasPreferences(): CanvasPreferences {
           : DEFAULT_CANVAS_PREFS.autoOpenInspector,
       // Migrate legacy v1 default ('mcp') to 'maker'; keep explicit 'custom' choice.
       defaultImageProvider:
-        parsed.defaultImageProvider === 'custom' ? 'custom' : DEFAULT_CANVAS_PREFS.defaultImageProvider,
+        parsed.defaultImageProvider === 'custom'
+          ? 'custom'
+          : DEFAULT_CANVAS_PREFS.defaultImageProvider,
       defaultAspectRatio:
         parsed.defaultAspectRatio === '16:9' ||
         parsed.defaultAspectRatio === '9:16' ||

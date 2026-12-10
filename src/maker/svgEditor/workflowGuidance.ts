@@ -10,10 +10,38 @@ export const UNIVERSAL_SVG_INVARIANTS = [
 
 /** Starting points for new boards. Preserve the geometry and layer IDs of an approved board. */
 export const SVG_BOARD_CONTRACT_PRESETS = {
-  character: { viewBox: [0, 0, 512, 512], ground: 448, layers: ['back', 'root', 'body', 'front'], anchors: ['origin', 'ground', 'attach'], clips: ['idle', 'active'], controls: ['variant', 'intensity'] },
-  prop: { viewBox: [0, 0, 512, 512], ground: 448, layers: ['back', 'root', 'body', 'moving', 'front'], anchors: ['origin', 'ground', 'attach'], clips: ['idle', 'activate'], controls: ['state', 'amount'] },
-  vfx: { viewBox: [0, 0, 512, 512], ground: 448, layers: ['back', 'root', 'core', 'front'], anchors: ['origin', 'ground', 'extent'], clips: ['enter', 'sustain', 'exit'], controls: ['intensity', 'scale'] },
-  'interactive-object': { viewBox: [0, 0, 512, 512], ground: 448, layers: ['back', 'root', 'surface', 'feedback', 'front'], anchors: ['origin', 'ground', 'focus'], clips: ['idle', 'activate', 'reset'], controls: ['state', 'progress'] },
+  character: {
+    viewBox: [0, 0, 512, 512],
+    ground: 448,
+    layers: ['back', 'root', 'body', 'front'],
+    anchors: ['origin', 'ground', 'attach'],
+    clips: ['idle', 'active'],
+    controls: ['variant', 'intensity'],
+  },
+  prop: {
+    viewBox: [0, 0, 512, 512],
+    ground: 448,
+    layers: ['back', 'root', 'body', 'moving', 'front'],
+    anchors: ['origin', 'ground', 'attach'],
+    clips: ['idle', 'activate'],
+    controls: ['state', 'amount'],
+  },
+  vfx: {
+    viewBox: [0, 0, 512, 512],
+    ground: 448,
+    layers: ['back', 'root', 'core', 'front'],
+    anchors: ['origin', 'ground', 'extent'],
+    clips: ['enter', 'sustain', 'exit'],
+    controls: ['intensity', 'scale'],
+  },
+  'interactive-object': {
+    viewBox: [0, 0, 512, 512],
+    ground: 448,
+    layers: ['back', 'root', 'surface', 'feedback', 'front'],
+    anchors: ['origin', 'ground', 'focus'],
+    clips: ['idle', 'activate', 'reset'],
+    controls: ['state', 'progress'],
+  },
 } as const satisfies Partial<Record<SvgAssetKind, unknown>>;
 
 export const SVG_BOARD_SOURCE_RULES = [

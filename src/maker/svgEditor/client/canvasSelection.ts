@@ -242,10 +242,7 @@ export interface VideoToolbarHandlers {
   togglePlay: (item: SvgVideoItem) => void;
   extractFrame: (item: SvgVideoItem) => Promise<void>;
   replaceVideo: (item: SvgVideoItem) => void;
-  openVideoGen: (options: {
-    slotItem?: SvgVideoItem;
-    anchorEl?: HTMLElement | null;
-  }) => void;
+  openVideoGen: (options: { slotItem?: SvgVideoItem; anchorEl?: HTMLElement | null }) => void;
 }
 let videoToolbarHandlers: VideoToolbarHandlers | undefined;
 
@@ -396,9 +393,7 @@ function applyLayoutSnapshotLocally(snap: Extract<HistorySnapshot, { kind: 'layo
       // Never regress a server-completed image card back to empty/generating during layout undo,
       // while still allowing explicit user image replacement to undo back to a previous valid imagePath.
       const canRestoreImagePath =
-        Boolean(item.imagePath) &&
-        live.status !== 'generating' &&
-        item.status !== 'generating';
+        Boolean(item.imagePath) && live.status !== 'generating' && item.status !== 'generating';
       return {
         ...item,
         locked: Boolean(item.locked),
@@ -416,9 +411,7 @@ function applyLayoutSnapshotLocally(snap: Extract<HistorySnapshot, { kind: 'layo
     }
     if (item.type === 'video' && live?.type === 'video') {
       const canRestoreVideoPath =
-        Boolean(item.videoPath) &&
-        live.status !== 'generating' &&
-        item.status !== 'generating';
+        Boolean(item.videoPath) && live.status !== 'generating' && item.status !== 'generating';
       return {
         ...item,
         locked: Boolean(item.locked),
@@ -431,8 +424,8 @@ function applyLayoutSnapshotLocally(snap: Extract<HistorySnapshot, { kind: 'layo
           ? item.naturalHeight || live.naturalHeight
           : live.naturalHeight || item.naturalHeight,
         durationSec: canRestoreVideoPath
-          ? item.durationSec ?? live.durationSec
-          : live.durationSec ?? item.durationSec,
+          ? (item.durationSec ?? live.durationSec)
+          : (live.durationSec ?? item.durationSec),
         generation: live.generation ?? item.generation,
         mutationRevision: live.mutationRevision ?? item.mutationRevision,
       };
@@ -1831,7 +1824,10 @@ function renderSelectionBar() {
       addBtn(
         revStatus === 'revised' ? '复审' : '评审意见',
         revStatus === 'revised' ? '查看 AI 修改并复审通过或继续打回' : '填写评审意见并复制给 AI',
-        () => void import('./reviewWorkflow.js').then(({ openReviewPopover }) => openReviewPopover(id, revStatus !== 'revised')),
+        () =>
+          void import('./reviewWorkflow.js').then(({ openReviewPopover }) =>
+            openReviewPopover(id, revStatus !== 'revised')
+          ),
         revStatus === 'revised' || revStatus === 'open',
         item.locked
       );

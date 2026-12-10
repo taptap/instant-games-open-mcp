@@ -24,7 +24,11 @@ import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
 import { openInlineNameEditor, setInspectorOpen } from './inspector.js';
 import { renderKeyframeInspectorPanel } from './keyframeInspector.js';
 import { createPoseGizmoController } from './poseGizmo.js';
-import { buildKeyframeRepairPrompt, getTimelineReviewClipContext, type TimelineReviewTarget } from './qaPromptBuilder.js';
+import {
+  buildKeyframeRepairPrompt,
+  getTimelineReviewClipContext,
+  type TimelineReviewTarget,
+} from './qaPromptBuilder.js';
 import { createTimelineReviewTodo } from './reviewWorkflow.js';
 import { formatTrackDeltaTransform, isDegenerateBezierSegment } from '../trackSampler.js';
 import {
@@ -1089,7 +1093,9 @@ export function createSvgTimelineDockModule(callbacks: {
       if (loopPlayBtn.dataset.active !== String(loopingNow)) {
         loopPlayBtn.dataset.active = String(loopingNow);
         loopPlayBtn.setAttribute('aria-pressed', String(loopingNow));
-        loopPlayBtn.title = loopingNow ? '循环播放：已开启（点击切为单次）' : '循环播放：已关闭（点击开启循环）';
+        loopPlayBtn.title = loopingNow
+          ? '循环播放：已开启（点击切为单次）'
+          : '循环播放：已关闭（点击开启循环）';
       }
     }
     const nextSegmentBand = segmentBands.get(currentPlayer.segment?.id ?? '');
@@ -1214,8 +1220,9 @@ export function createSvgTimelineDockModule(callbacks: {
           let desiredMs: number | null = null;
           if (selectedKeysNodeId === node.id && selectedKeys.length > 0) {
             const primarySel = selectedKeys[0];
-            const selKeyObj = getEditableTracks(node.spec, node.id)?.find((t) => t.id === primarySel.trackId)
-              ?.keys[primarySel.keyIndex];
+            const selKeyObj = getEditableTracks(node.spec, node.id)?.find(
+              (t) => t.id === primarySel.trackId
+            )?.keys[primarySel.keyIndex];
             if (selKeyObj) desiredMs = selKeyObj.atMs;
           }
           if (desiredMs === null && !switchingNode && lastDesiredPlayheadMs !== null) {
@@ -1303,7 +1310,9 @@ export function createSvgTimelineDockModule(callbacks: {
     loopPlayBtn.dataset.active = String(isLoopInit);
     loopPlayBtn.setAttribute('aria-label', '循环播放');
     loopPlayBtn.setAttribute('aria-pressed', String(isLoopInit));
-    loopPlayBtn.title = isLoopInit ? '循环播放：已开启（点击切为单次）' : '循环播放：已关闭（点击开启循环）';
+    loopPlayBtn.title = isLoopInit
+      ? '循环播放：已开启（点击切为单次）'
+      : '循环播放：已关闭（点击开启循环）';
     loopPlayBtn.disabled = !player?.available;
     loopPlayBtn.addEventListener('click', () => player?.toggleLoop());
 
@@ -2138,9 +2147,12 @@ export function createSvgTimelineDockModule(callbacks: {
             node.id,
             (liveSpec) => {
               if (!getEditableTracks(liveSpec, node.id)) return false;
-              const resolved = resolveSnapshotSelection((getEditableTracks(liveSpec, node.id) ?? []), colSnap);
+              const resolved = resolveSnapshotSelection(
+                getEditableTracks(liveSpec, node.id) ?? [],
+                colSnap
+              );
               const shiftRes = tryShiftSelectedKeys(
-                (getEditableTracks(liveSpec, node.id) ?? []),
+                getEditableTracks(liveSpec, node.id) ?? [],
                 resolved,
                 delta,
                 durationMs
@@ -2650,9 +2662,15 @@ export function createSvgTimelineDockModule(callbacks: {
       nGroupLane.append(groupBar);
       lanesRows.append(nGroupLane);
 
-      const renderNativeRow = (entry: NativeCssTrackEntry, displayLabel: string, indented: boolean) => {
+      const renderNativeRow = (
+        entry: NativeCssTrackEntry,
+        displayLabel: string,
+        indented: boolean
+      ) => {
         const nRow = document.createElement('div');
-        nRow.className = indented ? 'tdock-row tdock-native-row indented' : 'tdock-row tdock-native-row';
+        nRow.className = indented
+          ? 'tdock-row tdock-native-row indented'
+          : 'tdock-row tdock-native-row';
         if (entry.targetId) {
           nRow.addEventListener('pointerenter', () =>
             highlightTargetOnCanvas(node.id, entry.targetId)
@@ -2710,9 +2728,7 @@ export function createSvgTimelineDockModule(callbacks: {
 
         const maxTicks = 24;
         const stride =
-          entry.keyTimesMs.length > maxTicks
-            ? Math.ceil(entry.keyTimesMs.length / maxTicks)
-            : 1;
+          entry.keyTimesMs.length > maxTicks ? Math.ceil(entry.keyTimesMs.length / maxTicks) : 1;
         for (let i = 0; i < entry.keyTimesMs.length; i += stride) {
           const tMs = entry.keyTimesMs[i];
           const dot = document.createElement('button');
@@ -2732,7 +2748,10 @@ export function createSvgTimelineDockModule(callbacks: {
 
       if (!nativeCollapsed && nativeEntries.length > 0) {
         if (nativeEntries.length > 10) {
-          const subGroups = new Map<string, Array<{ entry: NativeCssTrackEntry; childLabel: string }>>();
+          const subGroups = new Map<
+            string,
+            Array<{ entry: NativeCssTrackEntry; childLabel: string }>
+          >();
           for (const entry of nativeEntries) {
             const dotParts = entry.label.split(/\s*[·•:/]\s*/);
             const hasPrefix = dotParts.length >= 2 && dotParts[0].trim().length > 0;
@@ -2858,9 +2877,12 @@ export function createSvgTimelineDockModule(callbacks: {
                 node.id,
                 (liveSpec) => {
                   if (!getEditableTracks(liveSpec, node.id)) return false;
-                  const resolved = resolveSnapshotSelection((getEditableTracks(liveSpec, node.id) ?? []), snap);
+                  const resolved = resolveSnapshotSelection(
+                    getEditableTracks(liveSpec, node.id) ?? [],
+                    snap
+                  );
                   const stretchRes = tryStretchSelectedKeys(
-                    (getEditableTracks(liveSpec, node.id) ?? []),
+                    getEditableTracks(liveSpec, node.id) ?? [],
                     resolved,
                     anchorMs,
                     scale,
@@ -3140,8 +3162,14 @@ export function createSvgTimelineDockModule(callbacks: {
               node.id,
               (liveSpec) => {
                 if (!getEditableTracks(liveSpec, node.id)) return false;
-                const resolved = resolveSnapshotSelection((getEditableTracks(liveSpec, node.id) ?? []), snap);
-                const revRes = tryReverseSelectedKeys((getEditableTracks(liveSpec, node.id) ?? []), resolved);
+                const resolved = resolveSnapshotSelection(
+                  getEditableTracks(liveSpec, node.id) ?? [],
+                  snap
+                );
+                const revRes = tryReverseSelectedKeys(
+                  getEditableTracks(liveSpec, node.id) ?? [],
+                  resolved
+                );
                 if (!revRes.ok) {
                   conflictMsg = revRes.conflictReason ?? '倒放发生时间冲突，已取消';
                   return false;
@@ -3161,9 +3189,12 @@ export function createSvgTimelineDockModule(callbacks: {
               node.id,
               (liveSpec) => {
                 if (!getEditableTracks(liveSpec, node.id)) return false;
-                const resolved = resolveSnapshotSelection((getEditableTracks(liveSpec, node.id) ?? []), snap);
+                const resolved = resolveSnapshotSelection(
+                  getEditableTracks(liveSpec, node.id) ?? [],
+                  snap
+                );
                 const shiftRes = tryShiftSelectedKeys(
-                  (getEditableTracks(liveSpec, node.id) ?? []),
+                  getEditableTracks(liveSpec, node.id) ?? [],
                   resolved,
                   deltaMs,
                   durationMs

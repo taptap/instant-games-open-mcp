@@ -12,7 +12,11 @@ import {
   syncControlValues,
 } from './boardControls.js';
 import { createTrackRuntimeAdapter } from './boardTracks.js';
-import { resolveActiveAnimationTimeline, type SvgAnimationLoopMode, type SvgTimelineTrack } from './tracksContract.js';
+import {
+  resolveActiveAnimationTimeline,
+  type SvgAnimationLoopMode,
+  type SvgTimelineTrack,
+} from './tracksContract.js';
 import { declaredMotionDuration, nativeMotionDuration } from './animationDuration.js';
 
 export { createTrackRuntimeAdapter } from './boardTracks.js';
@@ -32,20 +36,26 @@ export function captureCssAnimations(svg: SVGSVGElement): Animation[] {
 }
 
 export function resolveTimelineSegments(segments?: TimelineSegment[]): TimelineSegment[] {
-  return segments?.filter((segment) => segment.startMs >= 0 && segment.endMs > segment.startMs) ?? [];
+  return (
+    segments?.filter((segment) => segment.startMs >= 0 && segment.endMs > segment.startMs) ?? []
+  );
 }
 
 export function resolveSegment(segments: readonly TimelineSegment[], id?: string) {
   return segments.find((segment) => segment.id === id);
 }
 
-export function resolveDurationMs(svg: SVGSVGElement, animations: readonly Animation[], options: {
-  durationMs?: number;
-  tracks?: SvgTimelineTrack[];
-  segments?: TimelineSegment[];
-  declaredDuration?: number;
-  fallback?: number;
-}): number {
+export function resolveDurationMs(
+  svg: SVGSVGElement,
+  animations: readonly Animation[],
+  options: {
+    durationMs?: number;
+    tracks?: SvgTimelineTrack[];
+    segments?: TimelineSegment[];
+    declaredDuration?: number;
+    fallback?: number;
+  }
+): number {
   let trackEnd = 0;
   for (const track of options.tracks ?? []) {
     for (const key of track.keys) {
@@ -53,31 +63,48 @@ export function resolveDurationMs(svg: SVGSVGElement, animations: readonly Anima
     }
   }
   const inferred = Math.max(options.declaredDuration ?? 0, nativeMotionDuration(svg, animations));
-  return Math.max(options.durationMs || inferred || trackEnd || options.fallback || 0,
-    trackEnd, ...(options.segments ?? []).map(({ endMs }) => endMs));
+  return Math.max(
+    options.durationMs || inferred || trackEnd || options.fallback || 0,
+    trackEnd,
+    ...(options.segments ?? []).map(({ endMs }) => endMs)
+  );
 }
 
-export function resolveLoopMode(svg: SVGSVGElement, animations: readonly Animation[], options: {
-  mode?: SvgAnimationLoopMode;
-  tracks?: SvgTimelineTrack[];
-  declaredOnly?: boolean;
-}): SvgAnimationLoopMode {
+export function resolveLoopMode(
+  svg: SVGSVGElement,
+  animations: readonly Animation[],
+  options: {
+    mode?: SvgAnimationLoopMode;
+    tracks?: SvgTimelineTrack[];
+    declaredOnly?: boolean;
+  }
+): SvgAnimationLoopMode {
   if (options.mode) return options.mode;
-  return options.tracks?.length || options.declaredOnly ||
-    animations.some((animation) => animation.effect?.getComputedTiming()?.iterations === Infinity) ||
+  return options.tracks?.length ||
+    options.declaredOnly ||
+    animations.some(
+      (animation) => animation.effect?.getComputedTiming()?.iterations === Infinity
+    ) ||
     Array.from(svg.querySelectorAll('animate, animateTransform, animateMotion, set')).some(
       (element) => element.getAttribute('repeatCount') === 'indefinite'
     )
-    ? 'loop' : 'once';
+    ? 'loop'
+    : 'once';
 }
 
 /** One clock step. Once and hold both settle on the terminal pose in the native editor. */
-export function advanceTime(time: number, start: number, end: number, mode: SvgAnimationLoopMode, reverse = false) {
+export function advanceTime(
+  time: number,
+  start: number,
+  end: number,
+  mode: SvgAnimationLoopMode,
+  reverse = false
+) {
   if (end <= start) return { time: start, ended: true };
   if (reverse ? time > start : time < end) return { time, ended: false };
   if (mode === 'loop') {
     const length = end - start;
-    const remainder = ((time - start) % length + length) % length;
+    const remainder = (((time - start) % length) + length) % length;
     return { time: reverse && remainder === 0 ? end : start + remainder, ended: false };
   }
   return { time: reverse ? start : end, ended: true };
@@ -166,11 +193,19 @@ export function mountBoard(
     const timeline = active.timelineSpec;
     segments = resolveTimelineSegments(timeline?.segments);
     segment = resolveSegment(segments, timeline?.defaultSegmentId);
-    durationMs = resolveDurationMs(svg, nativeAnimations, { ...timeline, segments, declaredDuration });
+    durationMs = resolveDurationMs(svg, nativeAnimations, {
+      ...timeline,
+      segments,
+      declaredDuration,
+    });
     mode = resolveLoopMode(svg, nativeAnimations, {
-      mode: active.loopMode, tracks: timeline?.tracks,
-      declaredOnly: !timeline?.durationMs && !nativeAnimations.length &&
-        !svg.querySelectorAll('animate, animateTransform, animateMotion, set').length && declaredDuration > 0,
+      mode: active.loopMode,
+      tracks: timeline?.tracks,
+      declaredOnly:
+        !timeline?.durationMs &&
+        !nativeAnimations.length &&
+        !svg.querySelectorAll('animate, animateTransform, animateMotion, set').length &&
+        declaredDuration > 0,
     });
     sample(range().start);
     return true;
@@ -190,14 +225,23 @@ export function mountBoard(
         sample(speed < 0 ? end : start);
       playing = true;
     },
-    pause() { playing = false; },
+    pause() {
+      playing = false;
+    },
     advance(elapsedMs: number, speed = 1) {
       if (!playing || !Number.isFinite(elapsedMs) || !Number.isFinite(speed) || speed === 0) return;
       const { start, end } = range();
-      const next = advanceTime(time + Math.max(0, elapsedMs) * speed, start, end,
-        segment ? (segment.loop ? 'loop' : 'once') : mode, speed < 0);
-      const chained = next.ended && speed > 0 && segment?.nextSegmentId !== segment?.id
-        ? resolveSegment(segments, segment?.nextSegmentId) : undefined;
+      const next = advanceTime(
+        time + Math.max(0, elapsedMs) * speed,
+        start,
+        end,
+        segment ? (segment.loop ? 'loop' : 'once') : mode,
+        speed < 0
+      );
+      const chained =
+        next.ended && speed > 0 && segment?.nextSegmentId !== segment?.id
+          ? resolveSegment(segments, segment?.nextSegmentId)
+          : undefined;
       if (chained) {
         segment = chained;
         sample(chained.startMs);
@@ -213,10 +257,18 @@ export function mountBoard(
       sample(range().start);
       return true;
     },
-    get segments(): readonly TimelineSegment[] { return segments; },
-    get segmentId() { return segment?.id; },
-    get time() { return time; },
-    get playing() { return playing; },
+    get segments(): readonly TimelineSegment[] {
+      return segments;
+    },
+    get segmentId() {
+      return segment?.id;
+    },
+    get time() {
+      return time;
+    },
+    get playing() {
+      return playing;
+    },
     selectAnimation,
     get animationId() {
       return active.activeAnimationId;

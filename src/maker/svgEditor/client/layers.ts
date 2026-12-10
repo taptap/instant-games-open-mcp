@@ -15,7 +15,14 @@ import {
   svgLocalName,
 } from './controlsRuntime.js';
 import { flipLayerVisibility, isLayerHiddenState } from './controlState.js';
-import { inlineCache, rawSvgCache, runtimes, state, timelinePlayers, undoStack } from './editorState.js';
+import {
+  inlineCache,
+  rawSvgCache,
+  runtimes,
+  state,
+  timelinePlayers,
+  undoStack,
+} from './editorState.js';
 import { apiJson, setStatus, showToast } from './api.js';
 import {
   mergeServerCanvasResponse,
@@ -585,22 +592,45 @@ export function collectLiveLayerEntries(
   return { entries, entryByPath, groupEntries, hasAnyGroup };
 }
 
-const layerTreeCache = new WeakMap<Element, {
-  observer?: MutationObserver;
-  domGeneration: number;
-  player?: object;
-  signature?: string;
-  tree?: ReturnType<typeof collectLiveLayerEntries>;
-}>();
+const layerTreeCache = new WeakMap<
+  Element,
+  {
+    observer?: MutationObserver;
+    domGeneration: number;
+    player?: object;
+    signature?: string;
+    tree?: ReturnType<typeof collectLiveLayerEntries>;
+  }
+>();
 
-export function readLiveLayerEntries(svg: Element, node: SvgArtboardNode, st: ReturnType<typeof getQaState>) {
+export function readLiveLayerEntries(
+  svg: Element,
+  node: SvgArtboardNode,
+  st: ReturnType<typeof getQaState>
+) {
   let cache = layerTreeCache.get(svg);
   if (!cache) {
     const entry = { domGeneration: 0, observer: undefined as MutationObserver | undefined };
     if (typeof MutationObserver !== 'undefined') {
-      entry.observer = new MutationObserver(() => { entry.domGeneration++; });
-      entry.observer.observe(svg, { subtree: true, childList: true, characterData: true, attributes: true,
-        attributeFilter: ['display', 'style', 'class', 'id', 'data-orig-id', 'data-source-hidden', 'data-pivot', 'data-label'] });
+      entry.observer = new MutationObserver(() => {
+        entry.domGeneration++;
+      });
+      entry.observer.observe(svg, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: [
+          'display',
+          'style',
+          'class',
+          'id',
+          'data-orig-id',
+          'data-source-hidden',
+          'data-pivot',
+          'data-label',
+        ],
+      });
     }
     layerTreeCache.set(svg, entry);
     cache = entry;
@@ -609,8 +639,17 @@ export function readLiveLayerEntries(svg: Element, node: SvgArtboardNode, st: Re
   if (cache.observer?.takeRecords().length) cache.domGeneration++;
   const player = timelinePlayers.get(node.id);
   const signature = JSON.stringify([
-    node.contentHash, node.mutationRevision, st.showShapeNodes, st.values, [...st.hiddenLayers], [...st.shownLayers],
-    st.soloLayerId, st.basePreviewMode, player?.activeAnimationId, player?.displayTime, player?.poseGeneration,
+    node.contentHash,
+    node.mutationRevision,
+    st.showShapeNodes,
+    st.values,
+    [...st.hiddenLayers],
+    [...st.shownLayers],
+    st.soloLayerId,
+    st.basePreviewMode,
+    player?.activeAnimationId,
+    player?.displayTime,
+    player?.poseGeneration,
     cache.domGeneration,
   ]);
   if (cache.tree && cache.signature === signature && cache.player === player) return cache.tree;

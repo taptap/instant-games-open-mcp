@@ -1832,6 +1832,7 @@ test('T8: pluginHost enforces per-document MessageChannel handshake and revokes 
     const { createPluginHost } =
       require('../client/pluginHost.js') as typeof import('../client/pluginHost.js');
     const toastMock = jest.fn();
+    const update = jest.fn();
     const doc: import('../model.js').SvgCanvasDocument = {
       schema: 1,
       id: 'c1',
@@ -1868,6 +1869,7 @@ test('T8: pluginHost enforces per-document MessageChannel handshake and revokes 
             sceneType: 'plugin-iframe',
             pluginId: 'qa-plugin',
             pluginEntry: 'index.html',
+            pluginState: { previous: '文'.repeat(12_000) },
             boundNodeIds: ['AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE'],
           },
         },
@@ -1886,7 +1888,7 @@ test('T8: pluginHost enforces per-document MessageChannel handshake and revokes 
       getDocument: () => doc,
       rawSvgUrl: (canvasId, node) => `/api/svg-editor/canvases/${canvasId}/nodes/${node.id}/svg`,
       listPlugins: async () => [],
-      update: jest.fn(),
+      update,
       guide: jest.fn(),
       toast: toastMock,
     });
@@ -1969,6 +1971,45 @@ test('T8: pluginHost enforces per-document MessageChannel handshake and revokes 
     // T12: uppercase UUID in boundNodeIds matches lowercase node.id!
     expect(initMsg?.artboards?.map((a) => a.id)).toEqual(['aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee']);
     expect(posted.some((m) => (m as { type?: string }).type === 'maker:lifecycle')).toBe(true);
+
+    const send = (type: string, fields: Record<string, unknown> = {}) =>
+      mockPort.onmessage?.({
+        data: { protocol: 'maker-svg-canvas-v1', stageId: 'st1', type, ...fields },
+      });
+    const stage = doc.items?.[0] as SvgSandboxItem;
+    const previous = stage.spec.pluginState;
+    send('maker:save-spec', { patch: { pluginState: { extra: '字'.repeat(12_000) } } });
+    send('maker:save-spec', { patch: { pluginState: { invalid: new Map() } } });
+    expect(stage.spec.pluginState).toBe(previous);
+    expect(update).not.toHaveBeenCalled();
+    send('maker:save-spec', { patch: { pluginState: { speed: 2 } } });
+    expect(stage.spec.pluginState).toEqual({ ...previous, speed: 2 });
+    expect(update).toHaveBeenCalledTimes(1);
+
+    send('maker:wasm-mount', {
+      requestId: 'wasm-loading',
+      mode: 'svg-board',
+      rect: { left: 0, top: 0, width: 100, height: 100 },
+    });
+    send('maker:wasm-command', { commandId: 'queued-for-unmount', payload: { playing: true } });
+    send('maker:wasm-unmount');
+    send('maker:wasm-unmount');
+    expect(
+      posted.filter((m) => (m as { commandId?: string }).commandId === 'queued-for-unmount')
+    ).toEqual([
+      expect.objectContaining({
+        type: 'maker:wasm-command-ack',
+        ok: true,
+        delivered: false,
+        queued: true,
+      }),
+      expect.objectContaining({
+        type: 'maker:wasm-command-ack',
+        ok: false,
+        delivered: false,
+        error: expect.any(String),
+      }),
+    ]);
 
     // 3. Start an async maker:request-svg (with uppercase UUID), then trigger secondary maker:ready before fetch resolves -> revoked immediately, zero data delivered
     const countBeforeReq = posted.length;
@@ -2381,10 +2422,17 @@ test('T9/T11/T13: layer tree traverses composed nested <svg> and prefixed <s:g> 
   expect(bodyEntries.map((e) => e.path)).toEqual(['0.0.0', '1.0.0']);
 
   const svgElement = composedSvg as unknown as Element;
-  const board = { id: 'asm-real', contentHash: 'same', mutationRevision: 1 } as import('../model.js').SvgArtboardNode;
+  const board = {
+    id: 'asm-real',
+    contentHash: 'same',
+    mutationRevision: 1,
+  } as import('../model.js').SvgArtboardNode;
   const player = { activeAnimationId: 'shown', displayTime: 0, poseGeneration: 0 };
   playerMap.set(board.id, player);
-  const visibility = () => layersMod.readLiveLayerEntries(svgElement, board, qa).entries.find((e) => e.key === 'part_a::body')?.currentlyHidden;
+  const visibility = () =>
+    layersMod
+      .readLiveLayerEntries(svgElement, board, qa)
+      .entries.find((e) => e.key === 'part_a::body')?.currentlyHidden;
   expect(visibility()).toBe(false);
   bodyA.setAttribute('display', 'none');
   player.activeAnimationId = 'hidden';

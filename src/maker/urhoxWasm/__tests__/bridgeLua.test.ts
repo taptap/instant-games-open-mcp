@@ -7,6 +7,7 @@ import {
   MAKER_WASM_BRIDGE_MODULE,
 } from '../bridgeLua.js';
 import { UrhoXWasmSessionManager, type VirtualPackageFileEntry } from '../virtualPackage.js';
+import { buildParticleStageLua } from '../stageLua.js';
 
 const { lua, lauxlib, lualib, to_luastring } = require('fengari');
 
@@ -276,4 +277,50 @@ test('adds the bridge alongside an entry outside the project include list', asyn
   } finally {
     fs.rmSync(projectRoot, { recursive: true, force: true });
   }
+});
+
+const escapedText = '路径\\"\n\r\t\x00\x016\x1f\x7f🚀';
+const escapedTextBytes = Buffer.from(escapedText, 'utf8').join(', ');
+
+test('round-trips control characters and UTF-8 in WASM entry parameter keys and values', async () => {
+  const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-wasm-bridge-')));
+  try {
+    fs.mkdirSync(path.join(projectRoot, 'scripts'));
+    fs.writeFileSync(path.join(projectRoot, 'scripts/main.lua'), '-- Original project entry\n');
+    const session = await new UrhoXWasmSessionManager().create({
+      mode: 'project-entry',
+      origin: 'http://127.0.0.1:9000',
+      projectRoot,
+      entry: 'main.lua',
+      params: { [escapedText]: escapedText, number: 42, flag: false },
+    });
+    const files = JSON.parse(session.manifestJson).files as VirtualPackageFileEntry[];
+    const { uuid, hash, ext } = files.find(({ fs_path }) => fs_path === session.entry)!;
+    const luaSource = session.assetsByKey.get(uuid + '-' + hash + ext)?.buffer?.toString('utf8');
+    expect(luaSource).toBeDefined();
+    runLua(
+      luaSource +
+        '\nlocal text = string.char(' +
+        escapedTextBytes +
+        ')\n' +
+        'assert(MAKER_WASM_PARAMS[text] == text)\n' +
+        'assert(MAKER_WASM_PARAMS.number == 42 and MAKER_WASM_PARAMS.flag == false)'
+    );
+  } finally {
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  }
+});
+
+test('round-trips control characters and UTF-8 in the particle Lua stage title and labels', () => {
+  const stage = buildParticleStageLua({
+    title: escapedText,
+    effects: [{ id: 'demo', label: escapedText, path: 'Effects/Demo.effect' }],
+  });
+  runLua(
+    stage +
+      '\nlocal text = string.char(' +
+      escapedTextBytes +
+      ')\n' +
+      'assert(STAGE_TITLE == text and STAGE_EFFECTS[1].label == text)'
+  );
 });

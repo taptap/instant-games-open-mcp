@@ -96,18 +96,18 @@ test('remote results distinguish content, layout and terminal actions', () => {
 });
 
 test('repair feedback takes priority during preview loading', () => {
-  expect(
-    resolveArtboardFeedback({ workStatus: 'repairing', preview: 'loading' })
-  ).toEqual({ label: '返修中', tone: 'active' });
-  expect(
-    resolveArtboardFeedback({ workStatus: 'review', preview: 'loading' })
-  ).toEqual({ label: '正在呈现', tone: 'active' });
+  expect(resolveArtboardFeedback({ workStatus: 'repairing', preview: 'loading' })).toEqual({
+    label: '返修中',
+    tone: 'active',
+  });
+  expect(resolveArtboardFeedback({ workStatus: 'review', preview: 'loading' })).toEqual({
+    label: '正在呈现',
+    tone: 'active',
+  });
   expect(resolveArtboardFeedback({ workStatus: 'review' })).toEqual({
     label: '待验收',
   });
-  expect(
-    resolveArtboardFeedback({ workStatus: 'review', reviewApproved: true })
-  ).toBeUndefined();
+  expect(resolveArtboardFeedback({ workStatus: 'review', reviewApproved: true })).toBeUndefined();
   expect(
     resolveArtboardFeedback({
       workStatus: 'review',

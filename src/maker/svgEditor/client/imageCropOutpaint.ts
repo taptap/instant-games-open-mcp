@@ -30,10 +30,7 @@ import {
   uploadCanvasImageArtifact,
   watchCanvasImageJobs,
 } from './imageJobsClient.js';
-import {
-  bakeImageCardToPngBase64,
-  buildOutpaintCanvasPngBase64,
-} from './imageProcessEngine.js';
+import { bakeImageCardToPngBase64, buildOutpaintCanvasPngBase64 } from './imageProcessEngine.js';
 import { fitWorldRectInCanvas } from './navigation.js';
 
 let activeOverlayCleanup: (() => void) | null = null;
@@ -476,7 +473,13 @@ export function openImageOutpaintModal(item: SvgImageItem): void {
     dimReadout.textContent = `${natW}×${natH} → ${totalW}×${totalH}px`;
   };
 
-  const applyOutpaintPreset = (next: { top: number; right: number; bottom: number; left: number; targetAspectRatio?: string }) => {
+  const applyOutpaintPreset = (next: {
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+    targetAspectRatio?: string;
+  }) => {
     pads.top = Math.max(0, Math.round(next.top));
     pads.right = Math.max(0, Math.round(next.right));
     pads.bottom = Math.max(0, Math.round(next.bottom));
@@ -574,8 +577,7 @@ export function openImageOutpaintModal(item: SvgImageItem): void {
   // Provider + model + paid confirmation
   let caps: ImageCapabilitiesResponse | null = null;
   let probing = true;
-  let activeProvider: SvgImageProviderKind =
-    getCanvasPreference('defaultImageProvider') || 'maker';
+  let activeProvider: SvgImageProviderKind = getCanvasPreference('defaultImageProvider') || 'maker';
   const modeRow = document.createElement('div');
   modeRow.className = 'image-gen-inline-row';
   const modeLbl = document.createElement('span');
@@ -769,7 +771,9 @@ export function openImageOutpaintModal(item: SvgImageItem): void {
           name: `${item.name || '图片'} · 扩图`,
           prompt,
           provider: activeProvider,
-          providerFingerprint: opCap?.providerFingerprint ?? caps?.[activeProvider === 'custom' ? 'custom' : 'maker']?.providerFingerprint,
+          providerFingerprint:
+            opCap?.providerFingerprint ??
+            caps?.[activeProvider === 'custom' ? 'custom' : 'maker']?.providerFingerprint,
           model: paid && !modelSelect.hidden ? modelSelect.value : undefined,
           operation: 'outpaint',
           sourceItemId: item.id,

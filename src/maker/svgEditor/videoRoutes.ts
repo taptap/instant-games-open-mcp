@@ -92,7 +92,10 @@ function extractToolPayload(raw: unknown): Record<string, unknown> {
   return obj;
 }
 
-function extractVideoError(payload: Record<string, unknown>, fallback?: string): string | undefined {
+function extractVideoError(
+  payload: Record<string, unknown>,
+  fallback?: string
+): string | undefined {
   const direct =
     strField(payload.error) ??
     strField(payload.message) ??
@@ -181,18 +184,13 @@ async function settleMakerVideoResult(
   }
 
   if (status === 'failed' || status === 'canceled' || status === 'cancelled') {
-    await store.failVideo(
-      canvasId,
-      itemId,
-      extractVideoError(payload, '远端视频任务执行失败。')!,
-      {
-        attemptId,
-        taskId,
-        remoteStatus: 'failed',
-        executionState: 'failed',
-        allowLocked: true,
-      }
-    );
+    await store.failVideo(canvasId, itemId, extractVideoError(payload, '远端视频任务执行失败。')!, {
+      attemptId,
+      taskId,
+      remoteStatus: 'failed',
+      executionState: 'failed',
+      allowLocked: true,
+    });
     return { settled: true, pending: false, taskId };
   }
 
@@ -334,7 +332,9 @@ export async function generateSvgCanvasVideo(
   }
   const provider: SvgVideoProviderKind = input.provider ?? 'maker';
   const refIds = Array.isArray(input.referenceItemIds)
-    ? input.referenceItemIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+    ? input.referenceItemIds.filter(
+        (id): id is string => typeof id === 'string' && Boolean(id.trim())
+      )
     : [];
   const mode: SvgVideoMode =
     input.mode ??
@@ -391,7 +391,11 @@ export async function generateSvgCanvasVideo(
 
   const model = input.model === '2.5' ? '2.5' : '2.0';
   const modelMeta = MAKER_VIDEO_MODELS.find((m) => m.id === model)!;
-  if (!Number.isInteger(durationSec) || durationSec < modelMeta.minDurationSec || durationSec > modelMeta.maxDurationSec) {
+  if (
+    !Number.isInteger(durationSec) ||
+    durationSec < modelMeta.minDurationSec ||
+    durationSec > modelMeta.maxDurationSec
+  ) {
     throw new SvgStoreError(
       `Seedance ${model} 视频时长须在 ${modelMeta.minDurationSec}–${modelMeta.maxDurationSec} 秒之间。`,
       400,
@@ -410,9 +414,16 @@ export async function generateSvgCanvasVideo(
     throw new SvgStoreError('首帧图生视频模式需要且仅需要 1 张画布图片。', 400, 'INVALID_ARGS');
   }
   if (mode === 'first_last_frame' && refIds.length !== 2) {
-    throw new SvgStoreError('首尾帧视频模式需要 2 张画布图片（顺序为首帧、尾帧）。', 400, 'INVALID_ARGS');
+    throw new SvgStoreError(
+      '首尾帧视频模式需要 2 张画布图片（顺序为首帧、尾帧）。',
+      400,
+      'INVALID_ARGS'
+    );
   }
-  if (mode === 'multi_modal_reference' && (refIds.length < 1 || refIds.length > modelMeta.maxReferenceImages)) {
+  if (
+    mode === 'multi_modal_reference' &&
+    (refIds.length < 1 || refIds.length > modelMeta.maxReferenceImages)
+  ) {
     throw new SvgStoreError(
       `多图参考模式需要 1–${modelMeta.maxReferenceImages} 张画布图片。`,
       400,
@@ -535,7 +546,11 @@ export async function querySvgCanvasVideo(
   manager: MakerRemoteProxyManager | undefined
 ) {
   if (store.mode !== 'project' || !store.projectRoot || !manager) {
-    throw new SvgStoreError('当前不在项目模式，无法查询 Maker 远端视频任务。', 400, 'PROVIDER_UNAVAILABLE');
+    throw new SvgStoreError(
+      '当前不在项目模式，无法查询 Maker 远端视频任务。',
+      400,
+      'PROVIDER_UNAVAILABLE'
+    );
   }
   const doc = await store.get(canvasId, { refreshSvgMeta: false });
   const item = doc.items?.find((e) => e.id === itemId);
@@ -550,7 +565,11 @@ export async function querySvgCanvasVideo(
   if (startedMs > 0 && Date.now() - startedMs > SIX_HOURS_MS) {
     throw new SvgStoreError('已超过提交后 6 小时查询有效期。', 410, 'QUERY_EXPIRED');
   }
-  if (gen.nextQueryAt && Date.parse(gen.nextQueryAt) > Date.now() && gen.remoteStatus === 'pending') {
+  if (
+    gen.nextQueryAt &&
+    Date.parse(gen.nextQueryAt) > Date.now() &&
+    gen.remoteStatus === 'pending'
+  ) {
     const waitSec = Math.ceil((Date.parse(gen.nextQueryAt) - Date.now()) / 1000);
     throw new SvgStoreError(
       `首次查询需等待冷却期，请在 ${waitSec} 秒后再查询原任务。`,
@@ -566,7 +585,9 @@ export async function querySvgCanvasVideo(
   });
   await settleMakerVideoResult(store, canvasId, itemId, gen.attemptId, raw);
   const updated = await store.get(canvasId, { refreshSvgMeta: false });
-  const updatedItem = updated.items?.find((e): e is SvgVideoItem => e.id === itemId && e.type === 'video');
+  const updatedItem = updated.items?.find(
+    (e): e is SvgVideoItem => e.id === itemId && e.type === 'video'
+  );
   return { canvas: updated, item: updatedItem };
 }
 

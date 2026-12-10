@@ -17,14 +17,29 @@ import { canvas, world } from './editorDom.js';
 import { getViewportWorldRect } from './camera.js';
 import { subscribeFrame, unsubscribeFrame } from './frameTicker.js';
 import {
-  SVG_NS, activeBoardBindings, applyBoardControls, applyBoardDeclarativePose, captureOriginal,
+  SVG_NS,
+  activeBoardBindings,
+  applyBoardControls,
+  applyBoardDeclarativePose,
+  captureOriginal,
   findElementByLayerKey,
-  queryByOrigId, resolveBoardPresetLayerId, restoreBaselineTransforms, syncControlValues,
+  queryByOrigId,
+  resolveBoardPresetLayerId,
+  restoreBaselineTransforms,
+  syncControlValues,
 } from '../boardControls.js';
 export {
-  SVG_NS, buildArtboardRuntime, getLayerOverrideKey, getRenderableSvgChildren, getScopedOrigId,
-  isSvgNamespaceElement, NON_RENDERABLE_SVG_TAGS, queryByOrigId, readInitialDisplayHidden,
-  syncControlValues, svgLocalName,
+  SVG_NS,
+  buildArtboardRuntime,
+  getLayerOverrideKey,
+  getRenderableSvgChildren,
+  getScopedOrigId,
+  isSvgNamespaceElement,
+  NON_RENDERABLE_SVG_TAGS,
+  queryByOrigId,
+  readInitialDisplayHidden,
+  syncControlValues,
+  svgLocalName,
 } from '../boardControls.js';
 
 export function resolvePresetLayerId(node: SvgArtboardNode, rawId: string) {
@@ -254,7 +269,10 @@ export function applyControls(
   pulseOverrides?: Record<string, number>,
   options: { skipTrackReplay?: boolean; trackOverrides?: Record<string, number> } = {}
 ) {
-  applyBoardControls(node, runtime, state, pulseOverrides, { ...options, actions: actionPulses.get(node.id)?.values() });
+  applyBoardControls(node, runtime, state, pulseOverrides, {
+    ...options,
+    actions: actionPulses.get(node.id)?.values(),
+  });
   replayTrackAdapterAfterControls(node, runtime, state, options.skipTrackReplay);
 }
 
@@ -262,9 +280,16 @@ function activeAnimatedBindings(node: SvgArtboardNode, state: NodeQaState) {
   return activeBoardBindings(node, state, runtimes.get(node.id));
 }
 
-function applyDeclarativePose(node: SvgArtboardNode, runtime: ArtboardRuntime, st: NodeQaState,
-  bindings: ReturnType<typeof activeAnimatedBindings>, seconds: number) {
-  applyBoardDeclarativePose(node, runtime, bindings, seconds, (overrides) => applyControls(node, runtime, st, overrides));
+function applyDeclarativePose(
+  node: SvgArtboardNode,
+  runtime: ArtboardRuntime,
+  st: NodeQaState,
+  bindings: ReturnType<typeof activeAnimatedBindings>,
+  seconds: number
+) {
+  applyBoardDeclarativePose(node, runtime, bindings, seconds, (overrides) =>
+    applyControls(node, runtime, st, overrides)
+  );
 }
 
 export function resetRuntimeLayerVisibility(node: SvgArtboardNode) {

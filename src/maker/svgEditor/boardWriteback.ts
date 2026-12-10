@@ -14,18 +14,27 @@ export const SVG_ANCHOR_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 
 export function parseBoardVersion(raw: Record<string, unknown>): SvgBoardVersion {
   const { expectedMutationRevision, expectedContentHash } = raw;
-  if (typeof expectedMutationRevision !== 'number' ||
-    !Number.isSafeInteger(expectedMutationRevision) || expectedMutationRevision < 0 ||
+  if (
+    typeof expectedMutationRevision !== 'number' ||
+    !Number.isSafeInteger(expectedMutationRevision) ||
+    expectedMutationRevision < 0 ||
     (expectedContentHash !== undefined &&
-      (typeof expectedContentHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedContentHash)))) {
-    throw new SvgStoreError('请从画板读取结果提供有效的 expectedMutationRevision 和可选 expectedContentHash。', 400, 'INVALID_BOARD_BASELINE');
+      (typeof expectedContentHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedContentHash)))
+  ) {
+    throw new SvgStoreError(
+      '请从画板读取结果提供有效的 expectedMutationRevision 和可选 expectedContentHash。',
+      400,
+      'INVALID_BOARD_BASELINE'
+    );
   }
   return { expectedMutationRevision, expectedContentHash };
 }
 
 export function matchesBoardVersion(node: SvgArtboardNode, version: SvgBoardVersion): boolean {
-  return (node.mutationRevision ?? 0) === version.expectedMutationRevision &&
-    (version.expectedContentHash === undefined || node.contentHash === version.expectedContentHash);
+  return (
+    (node.mutationRevision ?? 0) === version.expectedMutationRevision &&
+    (version.expectedContentHash === undefined || node.contentHash === version.expectedContentHash)
+  );
 }
 
 export function parseBoardWriteback(raw: unknown): SvgBoardWriteback {

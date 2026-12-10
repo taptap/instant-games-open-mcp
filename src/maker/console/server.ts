@@ -116,9 +116,18 @@ export function consoleSessionIdentity(
   isIsolatedHome = false
 ) {
   return {
-    origin, port: Number(new URL(origin).port), pid, instanceId: instanceId ?? null,
+    origin,
+    port: Number(new URL(origin).port),
+    pid,
+    instanceId: instanceId ?? null,
     isIsolatedHome,
-    isPrimarySession: Boolean(!isIsolatedHome && primary && primary.origin === origin && primary.instanceId === instanceId && primary.pid === pid),
+    isPrimarySession: Boolean(
+      !isIsolatedHome &&
+        primary &&
+        primary.origin === origin &&
+        primary.instanceId === instanceId &&
+        primary.pid === pid
+    ),
     primaryOrigin: primary?.origin ?? null,
   };
 }
@@ -176,7 +185,14 @@ export async function startConsoleServer(options: {
   const remoteProxyManager = options.remoteProxyManager || createMakerRemoteProxyManager();
   let preferences = readConsolePreferences(options.preferencesFile);
   function savePreferences(next: ConsolePreferences) {
-    if (options.preferencesFile) writePrivateJson(options.preferencesFile, { schema: 1, ...next });
+    const { svgCanvasBackground, ...preferencesToSave } = next;
+    if (options.preferencesFile) {
+      writePrivateJson(options.preferencesFile, {
+        schema: 1,
+        ...preferencesToSave,
+        ...(svgCanvasBackground != null ? { svgCanvasBackground } : {}),
+      });
+    }
     preferences = next;
   }
   let luaLspCache: { at: number; value: Record<string, unknown> } | undefined;
@@ -317,14 +333,14 @@ export async function startConsoleServer(options: {
         throw new ConsoleError('Foreign host or origin rejected.', 403);
       }
       if (isSvgRuntimeRead) {
-        const serve = url.pathname === SVG_PARTICLE_RUNTIME_PATH ? serveSvgParticleRuntime : serveSvgBoardRuntime;
+        const serve =
+          url.pathname === SVG_PARTICLE_RUNTIME_PATH
+            ? serveSvgParticleRuntime
+            : serveSvgBoardRuntime;
         serve(response, request.method ?? 'GET');
         return;
       }
-      if (
-        url.pathname === '/urhox-wasm/player' ||
-        url.pathname.startsWith('/api/urhox-wasm/')
-      ) {
+      if (url.pathname === '/urhox-wasm/player' || url.pathname.startsWith('/api/urhox-wasm/')) {
         const mutatesSession = request.method === 'POST' || request.method === 'DELETE';
         if (mutatesSession && request.headers.origin !== origin) {
           throw new ConsoleError('Same-origin writes are required.', 403);
@@ -512,7 +528,16 @@ export async function startConsoleServer(options: {
       )
         throw new ConsoleError('Same-origin writes are required.', 403);
       if (request.method === 'GET' && url.pathname === '/api/maker/console/status') {
-        json(200, consoleSessionIdentity(origin, options.instanceId, process.pid, options.readPrimarySession?.(), options.isIsolatedHome));
+        json(
+          200,
+          consoleSessionIdentity(
+            origin,
+            options.instanceId,
+            process.pid,
+            options.readPrimarySession?.(),
+            options.isIsolatedHome
+          )
+        );
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/health') {

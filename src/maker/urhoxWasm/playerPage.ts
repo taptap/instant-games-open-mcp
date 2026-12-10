@@ -1,4 +1,8 @@
-import { LOCAL_WASM_CDN_ROUTE_PREFIX, OFFICIAL_WASM_CDN_ORIGIN, OFFICIAL_WASM_CDN_PREFIX } from './cdnProxy.js';
+import {
+  LOCAL_WASM_CDN_ROUTE_PREFIX,
+  OFFICIAL_WASM_CDN_ORIGIN,
+  OFFICIAL_WASM_CDN_PREFIX,
+} from './cdnProxy.js';
 
 export interface WasmPlayerPageOptions {
   title: string;

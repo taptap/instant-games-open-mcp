@@ -55,12 +55,20 @@ function sessionPath(makerHome = getMakerHome()): string {
 export function consoleSessionStatusOptions() {
   const formalHome = getDefaultMakerHome();
   const canonical = (dir: string) => {
-    try { return fs.realpathSync.native(dir); } catch { return path.resolve(dir); }
+    try {
+      return fs.realpathSync.native(dir);
+    } catch {
+      return path.resolve(dir);
+    }
   };
   return {
     isIsolatedHome: path.relative(canonical(formalHome), canonical(getMakerHome())) !== '',
     readPrimarySession: () => {
-      try { return readSession(true, sessionPath(formalHome)); } catch { return undefined; }
+      try {
+        return readSession(true, sessionPath(formalHome));
+      } catch {
+        return undefined;
+      }
     },
   };
 }

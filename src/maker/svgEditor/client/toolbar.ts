@@ -65,7 +65,10 @@ function getSafeCanvasBounds() {
 export function updateToolsDockPosition() {
   if (!toolsDock || !canvas) return;
   const edge = state.dockEdge;
-  const ratio = Math.max(0, Math.min(1, Number.isFinite(state.dockOffsetRatio) ? state.dockOffsetRatio : 0.5));
+  const ratio = Math.max(
+    0,
+    Math.min(1, Number.isFinite(state.dockOffsetRatio) ? state.dockOffsetRatio : 0.5)
+  );
   const { rect, statusH, dockH, safeTop, safeBottom, safeLeft, safeRight } = getSafeCanvasBounds();
   const maxAvailH = Math.max(120, Math.floor(safeBottom - safeTop));
   const maxAvailW = Math.max(180, Math.floor(safeRight - safeLeft));

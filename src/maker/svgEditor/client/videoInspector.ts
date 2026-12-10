@@ -32,8 +32,10 @@ export async function uploadLocalVideoFile(
   const qs = new URLSearchParams();
   qs.set('name', file.name.replace(/\.[^.]+$/, '').slice(0, 64) || '视频素材');
   if (options?.itemId) qs.set('itemId', options.itemId);
-  if (typeof options?.x === 'number' && Number.isFinite(options.x)) qs.set('x', String(Math.round(options.x)));
-  if (typeof options?.y === 'number' && Number.isFinite(options.y)) qs.set('y', String(Math.round(options.y)));
+  if (typeof options?.x === 'number' && Number.isFinite(options.x))
+    qs.set('x', String(Math.round(options.x)));
+  if (typeof options?.y === 'number' && Number.isFinite(options.y))
+    qs.set('y', String(Math.round(options.y)));
   const res = await fetch(
     apiBase + '/canvases/' + encodeURIComponent(originCanvasId) + '/videos/upload?' + qs.toString(),
     {
@@ -265,7 +267,11 @@ export function renderVideoInspector(host: HTMLElement, item: SvgVideoItem): voi
       removeBtn.addEventListener('click', () => {
         removeBtn.disabled = true;
         void apiJson<{ canvas: SvgCanvasDocument }>(
-          '/canvases/' + encodeURIComponent(canvasId) + '/videos/' + encodeURIComponent(item.id) + '/cancel',
+          '/canvases/' +
+            encodeURIComponent(canvasId) +
+            '/videos/' +
+            encodeURIComponent(item.id) +
+            '/cancel',
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -297,7 +303,11 @@ export function renderVideoInspector(host: HTMLElement, item: SvgVideoItem): voi
         queryBtn.addEventListener('click', () => {
           queryBtn.disabled = true;
           void apiJson<{ canvas: SvgCanvasDocument }>(
-            '/canvases/' + encodeURIComponent(canvasId) + '/videos/' + encodeURIComponent(item.id) + '/query',
+            '/canvases/' +
+              encodeURIComponent(canvasId) +
+              '/videos/' +
+              encodeURIComponent(item.id) +
+              '/query',
             { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
           )
             .then((res) => {
@@ -322,7 +332,11 @@ export function renderVideoInspector(host: HTMLElement, item: SvgVideoItem): voi
         stopBtn.addEventListener('click', () => {
           stopBtn.disabled = true;
           void apiJson<{ canvas: SvgCanvasDocument }>(
-            '/canvases/' + encodeURIComponent(canvasId) + '/videos/' + encodeURIComponent(item.id) + '/stop-wait',
+            '/canvases/' +
+              encodeURIComponent(canvasId) +
+              '/videos/' +
+              encodeURIComponent(item.id) +
+              '/stop-wait',
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },

@@ -7,8 +7,22 @@ export interface ParticleStageLuaConfig {
   bgColor?: [number, number, number];
 }
 
-function luaQuote(value: string): string {
-  return JSON.stringify(value);
+export function luaQuote(value: string): string {
+  const escapes = new Map([
+    ['\\', '\\\\'],
+    ['"', '\\"'],
+    ['\n', '\\n'],
+    ['\r', '\\r'],
+    ['\t', '\\t'],
+  ]);
+  let quoted = '"';
+  for (const character of value) {
+    const escaped = escapes.get(character);
+    const code = character.charCodeAt(0);
+    quoted +=
+      escaped ?? (code < 0x20 || code === 0x7f ? '\\' + String(code).padStart(3, '0') : character);
+  }
+  return quoted + '"';
 }
 
 /**

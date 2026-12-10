@@ -23,8 +23,7 @@ function makeMinimalMp4Bytes(): Buffer {
 function makeMinimalWebmBytes(): Buffer {
   // EBML header magic 0x1A 0x45 0xDF 0xA3 + padding
   return Buffer.from([
-    0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42, 0xf2,
-    0x81,
+    0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42, 0xf2, 0x81,
   ]);
 }
 
@@ -161,7 +160,10 @@ describe('SVG Canvas Video Workflow (Maker + External MCP / Mivo + Local)', () =
       duration_sec: 4,
       aspect_ratio: '16:9',
       external_source: 'mivo',
-    })) as unknown as { success: boolean; item: { id: string; generation?: { attemptId?: string } } };
+    })) as unknown as {
+      success: boolean;
+      item: { id: string; generation?: { attemptId?: string } };
+    };
     expect(reserved.success).toBe(true);
 
     // Push via local file_path
@@ -195,7 +197,10 @@ describe('SVG Canvas Video Workflow (Maker + External MCP / Mivo + Local)', () =
       item_id: reserved2.item.id,
       attempt_id: reserved2.item.generation?.attemptId,
       error: '外部服务超时',
-    })) as unknown as { success: boolean; item: { status?: string; generation?: { error?: string } } };
+    })) as unknown as {
+      success: boolean;
+      item: { status?: string; generation?: { error?: string } };
+    };
     expect(failed.success).toBe(true);
     expect(failed.item.status).toBe('failed');
     expect(failed.item.generation?.error).toContain('超时');

@@ -40,13 +40,24 @@ test('status reports the registered default console from both Home directories',
     fs.mkdirSync(path.dirname(file(home)), { recursive: true });
     const server = await startConsoleServer({
       registry: new ConsoleProjects(path.join(home, 'registry.json')),
-      execute: async () => ({ ok: true }), html: '', version: 'test', instanceId,
+      execute: async () => ({ ok: true }),
+      html: '',
+      version: 'test',
+      instanceId,
       ...consoleSessionStatusOptions(),
     });
     servers.push(server);
-    if (register) fs.writeFileSync(file(home), JSON.stringify({
-      schema: 1, origin: server.origin, pid: process.pid, instanceId, launcher: 'test',
-    }));
+    if (register)
+      fs.writeFileSync(
+        file(home),
+        JSON.stringify({
+          schema: 1,
+          origin: server.origin,
+          pid: process.pid,
+          instanceId,
+          launcher: 'test',
+        })
+      );
     return server.origin;
   };
   const status = async (origin: string) => {
@@ -58,12 +69,33 @@ test('status reports the registered default console from both Home directories',
     const primaryOrigin = await start(formal);
     const isolatedOrigin = await start(isolated);
     const temporaryOrigin = await start(formal, false);
-    expect(await status(primaryOrigin)).toMatchObject({ isPrimarySession: true, isIsolatedHome: false, primaryOrigin });
-    expect(await status(isolatedOrigin)).toMatchObject({ isPrimarySession: false, isIsolatedHome: true, primaryOrigin, origin: isolatedOrigin });
-    expect(await status(temporaryOrigin)).toMatchObject({ isPrimarySession: false, isIsolatedHome: false, primaryOrigin, origin: temporaryOrigin });
+    expect(await status(primaryOrigin)).toMatchObject({
+      isPrimarySession: true,
+      isIsolatedHome: false,
+      primaryOrigin,
+    });
+    expect(await status(isolatedOrigin)).toMatchObject({
+      isPrimarySession: false,
+      isIsolatedHome: true,
+      primaryOrigin,
+      origin: isolatedOrigin,
+    });
+    expect(await status(temporaryOrigin)).toMatchObject({
+      isPrimarySession: false,
+      isIsolatedHome: false,
+      primaryOrigin,
+      origin: temporaryOrigin,
+    });
     fs.writeFileSync(file(formal), '{invalid');
-    expect(await status(isolatedOrigin)).toMatchObject({ isPrimarySession: false, isIsolatedHome: true, primaryOrigin: null });
-    expect(await status(primaryOrigin)).toMatchObject({ isPrimarySession: false, primaryOrigin: null });
+    expect(await status(isolatedOrigin)).toMatchObject({
+      isPrimarySession: false,
+      isIsolatedHome: true,
+      primaryOrigin: null,
+    });
+    expect(await status(primaryOrigin)).toMatchObject({
+      isPrimarySession: false,
+      primaryOrigin: null,
+    });
   } finally {
     await Promise.all(servers.map((server) => server.close()));
     if (previousHome === undefined) delete process.env.TAPTAP_MAKER_HOME;

@@ -17,6 +17,7 @@ import {
 } from '../particleXml.js';
 import { closeCaptureBrowser, configureCaptureBrowserKeepAlive } from '../render.js';
 import { exportUrhoXParticlePackage } from '../urhoxParticleExport.js';
+import * as particleExport from '../urhoxParticleExport.js';
 // @ts-expect-error pngjs does not ship declarations.
 import pngjs from 'pngjs';
 
@@ -292,7 +293,9 @@ describe('particle delivery', () => {
     const legacySvg = svg.replace(
       '</svg>',
       '<g id="urhox_atlas_sources" data-urhox-schema="cascade-v2">' +
-        '<metadata data-urhox-effect="sample"><![CDATA[' + xml + ']]></metadata></g></svg>'
+        '<metadata data-urhox-effect="sample"><![CDATA[' +
+        xml +
+        ']]></metadata></g></svg>'
     );
     await expect(exportUrhoXParticlePackage(legacySvg, undefined, options)).rejects.toMatchObject({
       code: 'NO_PARTICLE_SPEC',
@@ -380,6 +383,7 @@ describe('particle delivery', () => {
         '/svg-editor/canvases/' +
         projectCanvas.id;
       const expectedRevision = (await projectStore.get(projectCanvas.id)).revision;
+      const exportSpy = jest.spyOn(particleExport, 'exportArtboardParticlePackage');
       const delivery = await fetch(
         projectUrl + '/artboards/' + projectNode.id + '/export-urhox-particle',
         {
@@ -393,7 +397,17 @@ describe('particle delivery', () => {
             projectRoot: path.join(root, 'unverified'),
           }),
         }
-      );
+      )
+        .then((response) => {
+          expect(exportSpy).toHaveBeenCalledWith(
+            expect.any(SvgCanvasFiles),
+            projectCanvas.id,
+            projectNode.id,
+            { targetDir, expectedRevision, writeMeta: false, includeShaders: false }
+          );
+          return response;
+        })
+        .finally(() => exportSpy.mockRestore());
       expect(delivery.status).toBe(200);
       expect(await delivery.json()).toMatchObject({
         targetDir,
@@ -414,11 +428,23 @@ describe('particle delivery', () => {
       const cliTarget = 'assets/particles/cli';
       try {
         await runMakerCli([
-          'svg', 'export-particle', '--target-dir', root, '--canvas-id', projectCanvas.id,
-          '--node-id', projectNode.id, '--out', cliTarget, '--no-meta=true',
-          '--include-shaders=false', '--json',
+          'svg',
+          'export-particle',
+          '--target-dir',
+          root,
+          '--canvas-id',
+          projectCanvas.id,
+          '--node-id',
+          projectNode.id,
+          '--out',
+          cliTarget,
+          '--no-meta=true',
+          '--include-shaders=false',
+          '--json',
         ]);
-        expect(JSON.parse(stdout.mock.calls.map(([chunk]) => String(chunk)).join(''))).toMatchObject({
+        expect(
+          JSON.parse(stdout.mock.calls.map(([chunk]) => String(chunk)).join(''))
+        ).toMatchObject({
           ok: true,
           shaders: [],
         });

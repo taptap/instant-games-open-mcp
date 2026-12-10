@@ -116,7 +116,11 @@ export function findTargetNodeForPoint(
 
 type LayerHit = { id: string; label?: string; chain?: string[] };
 
-function layerHitFromElement(svg: SVGSVGElement, element: Element, nodeId: string): LayerHit | undefined {
+function layerHitFromElement(
+  svg: SVGSVGElement,
+  element: Element,
+  nodeId: string
+): LayerHit | undefined {
   const chain: string[] = [];
   let label: string | undefined;
   for (let cur: Element | null = element; cur && cur !== svg; cur = cur.parentElement) {
@@ -133,7 +137,14 @@ const NON_RENDERING_SVG = 'defs, clipPath, mask, marker, pattern, symbol, [data-
 
 function inScreenBounds(el: Element, x: number, y: number): boolean {
   const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    x >= rect.left &&
+    x <= rect.right &&
+    y >= rect.top &&
+    y <= rect.bottom
+  );
 }
 
 function inspectPaint(el: Element, svg: SVGSVGElement) {
@@ -151,7 +162,9 @@ function inspectPaint(el: Element, svg: SVGSVGElement) {
 
 function hitByGeometry(svg: SVGSVGElement, x: number, y: number): Element | undefined {
   const point = new DOMPoint(x, y);
-  const candidates = svg.querySelectorAll<SVGGeometryElement>('path, rect, circle, ellipse, line, polyline, polygon, text, use, image');
+  const candidates = svg.querySelectorAll<SVGGeometryElement>(
+    'path, rect, circle, ellipse, line, polyline, polygon, text, use, image'
+  );
   for (let i = candidates.length - 1; i >= 0; i -= 1) {
     const element = candidates[i];
     if (element.closest(NON_RENDERING_SVG) || !element.getClientRects().length) continue;
@@ -166,15 +179,24 @@ function hitByGeometry(svg: SVGSVGElement, x: number, y: number): Element | unde
     if (!matrix) continue;
     const local = point.matrixTransform(matrix.inverse());
     if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) continue;
-    if ((style.fill !== 'none' && Number(style.fillOpacity) !== 0 && element.isPointInFill(local)) ||
-        (style.stroke !== 'none' && Number(style.strokeOpacity) !== 0 && element.isPointInStroke(local))) {
+    if (
+      (style.fill !== 'none' && Number(style.fillOpacity) !== 0 && element.isPointInFill(local)) ||
+      (style.stroke !== 'none' &&
+        Number(style.strokeOpacity) !== 0 &&
+        element.isPointInStroke(local))
+    ) {
       return clipped ? undefined : element;
     }
   }
   return undefined;
 }
 
-function hitLiveSvgLayer(svg: SVGSVGElement, nodeId: string, x: number, y: number): LayerHit | undefined {
+function hitLiveSvgLayer(
+  svg: SVGSVGElement,
+  nodeId: string,
+  x: number,
+  y: number
+): LayerHit | undefined {
   const shadow = svg.getRootNode() as ShadowRoot;
   const host = shadow.host as HTMLElement | undefined;
   if (!host) return undefined;
@@ -442,40 +464,42 @@ async function copyFeedbackPrompt(build: () => string, success: string) {
   else showToast('复制失败，请检查浏览器剪贴板权限', 'error');
 }
 
-if (typeof window !== 'undefined') window.addEventListener('maker-stage-pin-feedback', (event) => {
-  const detail = (event as CustomEvent<StagePinPromptInput>).detail;
-  if (!detail?.stageId || (detail.canvasId && detail.canvasId !== state.doc?.id)) return;
-  void copyFeedbackPrompt(
-    () =>
-      buildStagePinPrompt({
-        ...detail,
-        projectKey: projectKey || undefined,
-        canvasTitle: state.doc?.title,
-        canvasId: detail.canvasId ?? state.doc?.id,
-      }),
-    '已复制定位改图指令，可直接发给 AI'
-  );
-});
+if (typeof window !== 'undefined')
+  window.addEventListener('maker-stage-pin-feedback', (event) => {
+    const detail = (event as CustomEvent<StagePinPromptInput>).detail;
+    if (!detail?.stageId || (detail.canvasId && detail.canvasId !== state.doc?.id)) return;
+    void copyFeedbackPrompt(
+      () =>
+        buildStagePinPrompt({
+          ...detail,
+          projectKey: projectKey || undefined,
+          canvasTitle: state.doc?.title,
+          canvasId: detail.canvasId ?? state.doc?.id,
+        }),
+      '已复制定位改图指令，可直接发给 AI'
+    );
+  });
 
-if (typeof window !== 'undefined') window.addEventListener('maker-stage-knobs-commit', (event) => {
-  const detail = (event as CustomEvent<LiveKnobsCommitPromptInput>).detail;
-  if (
-    !detail?.stageId ||
-    (detail.canvasId && detail.canvasId !== state.doc?.id) ||
-    (!detail.params && !detail.controls)
-  )
-    return;
-  void copyFeedbackPrompt(
-    () =>
-      buildLiveKnobsCommitPrompt({
-        ...detail,
-        projectKey: projectKey || undefined,
-        canvasTitle: state.doc?.title,
-        canvasId: detail.canvasId ?? state.doc?.id,
-      }),
-    '已复制当前参数快照，发给 AI 即可固化'
-  );
-});
+if (typeof window !== 'undefined')
+  window.addEventListener('maker-stage-knobs-commit', (event) => {
+    const detail = (event as CustomEvent<LiveKnobsCommitPromptInput>).detail;
+    if (
+      !detail?.stageId ||
+      (detail.canvasId && detail.canvasId !== state.doc?.id) ||
+      (!detail.params && !detail.controls)
+    )
+      return;
+    void copyFeedbackPrompt(
+      () =>
+        buildLiveKnobsCommitPrompt({
+          ...detail,
+          projectKey: projectKey || undefined,
+          canvasTitle: state.doc?.title,
+          canvasId: detail.canvasId ?? state.doc?.id,
+        }),
+      '已复制当前参数快照，发给 AI 即可固化'
+    );
+  });
 
 export function isReviewPopoverOpen(): boolean {
   return Boolean(activeReviewStampId && reviewPopover && !reviewPopover.hidden);

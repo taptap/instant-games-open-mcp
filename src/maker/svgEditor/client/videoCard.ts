@@ -168,7 +168,10 @@ export function renderVideoCard(
   };
 
   const syncTime = () => {
-    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (item.durationSec ?? 0);
+    const dur =
+      Number.isFinite(video.duration) && video.duration > 0
+        ? video.duration
+        : (item.durationSec ?? 0);
     const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
     if (!scrubbing && dur > 0) {
       scrub.value = String(Math.round((cur / dur) * 1000));

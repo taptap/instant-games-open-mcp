@@ -53,7 +53,8 @@ function getClientBundle() {
 }
 
 export function getSvgBoardRuntimeScript() {
-  if (typeof __MAKER_SVG_BOARD_RUNTIME_SCRIPT__ === 'string') return __MAKER_SVG_BOARD_RUNTIME_SCRIPT__;
+  if (typeof __MAKER_SVG_BOARD_RUNTIME_SCRIPT__ === 'string')
+    return __MAKER_SVG_BOARD_RUNTIME_SCRIPT__;
   return (sourceRuntimeBundle ??= bundleSvgBrowserEntry('boardRuntimeEntry.ts'));
 }
 

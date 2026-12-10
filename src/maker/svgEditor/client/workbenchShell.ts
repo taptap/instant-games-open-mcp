@@ -21,12 +21,25 @@ export async function showConsoleSessionNotice() {
   try {
     const response = await fetch('/api/maker/console/status', { cache: 'no-store' });
     if (!response.ok) return;
-    const status = await response.json() as { isPrimarySession?: boolean; isIsolatedHome?: boolean; port?: number; primaryOrigin?: string | null };
+    const status = (await response.json()) as {
+      isPrimarySession?: boolean;
+      isIsolatedHome?: boolean;
+      port?: number;
+      primaryOrigin?: string | null;
+    };
     notice.hidden = !status.isIsolatedHome && status.isPrimarySession !== false;
     if (notice.hidden) return;
     const instance = status.isIsolatedHome ? '隔离 Home 控制台' : '临时控制台实例';
-    notice.textContent = '当前为' + instance + '（端口 ' + status.port + '）。请核对操作目标。' + (status.primaryOrigin ? ' 主会话 ' + status.primaryOrigin : '');
-  } catch { /* Older hosts may not expose their session identity. */ }
+    notice.textContent =
+      '当前为' +
+      instance +
+      '（端口 ' +
+      status.port +
+      '）。请核对操作目标。' +
+      (status.primaryOrigin ? ' 主会话 ' + status.primaryOrigin : '');
+  } catch {
+    /* Older hosts may not expose their session identity. */
+  }
 }
 
 export type WorkspaceMode = 'canvas' | 'studio';

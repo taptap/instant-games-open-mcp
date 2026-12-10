@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -64,6 +65,36 @@ const spec = validateSvgAssetSpec({
         keys: [
           { atMs: 0, value: 0 },
           { atMs: 200, value: 1 },
+        ],
+      },
+    ],
+  },
+});
+const clipSvg =
+  '<svg viewBox="0 0 48 16"><rect id="chip" x="2" y="4" width="4" height="4" fill="red"/></svg>';
+const namedClipSpec = validateSvgAssetSpec({
+  schema: 1,
+  timeline: {
+    defaultAnimationId: 'dash',
+    animations: [
+      { id: 'idle', label: 'Idle', durationMs: 100 },
+      {
+        id: 'dash',
+        label: 'Dash',
+        durationMs: 200,
+        fps: 20,
+        loop: 'once',
+        tracks: [
+          {
+            id: 'dash-pose',
+            kind: 'transform',
+            property: 'pose',
+            targetId: 'chip',
+            keys: [
+              { atMs: 0, value: {} },
+              { atMs: 200, value: { translate: [32, 0] } },
+            ],
+          },
         ],
       },
     ],
@@ -175,6 +206,30 @@ test('web-css bakes a single segment, preserves native motion and marks compiled
   expect(
     bakeSvgArtboard(input, effective, { profile: 'web-css', includeMetadata: false }).svg
   ).not.toContain('maker-spec');
+});
+
+test('bakes named animation tracks and uses the selected animation as the embedded default', () => {
+  const baked = bakeSvgArtboard(clipSvg, namedClipSpec, { profile: 'web-css' });
+  expect(baked.metadata).toMatchObject({
+    endMs: 200,
+    loop: false,
+    compiledTrackIds: ['dash-pose'],
+  });
+  expect(baked.svg).toContain('@keyframes');
+  expect(bakeSvgArtboard(clipSvg, namedClipSpec, { profile: 'urhox-svg' }).diagnostics).toEqual([
+    expect.objectContaining({ code: 'URHOX_SVG_UNSUPPORTED' }),
+  ]);
+
+  const idle = bakeSvgArtboard(clipSvg, namedClipSpec, { profile: 'web-css', animationId: 'idle' });
+  expect(idle.metadata).toMatchObject({ endMs: 100, loop: true, compiledTrackIds: [] });
+  expect(extractInlineSvgSpec(idle.svg)?.timeline?.defaultAnimationId).toBe('idle');
+
+  const firstClip = bakeSvgArtboard(
+    clipSvg,
+    { ...namedClipSpec, timeline: { ...namedClipSpec.timeline, defaultAnimationId: undefined } },
+    { profile: 'web-css' }
+  );
+  expect(firstClip.metadata.endMs).toBe(100);
 });
 
 test('strips executable markup and rejects external dependencies', () => {
@@ -420,6 +475,30 @@ describe('production delivery', () => {
     }
   });
 
+  test('removes the capture workspace and rethrows a synchronous spawn error', async () => {
+    await closeCaptureBrowser();
+    const previous = process.env.TAPTAP_MAKER_SVG_BROWSER;
+    process.env.TAPTAP_MAKER_SVG_BROWSER = process.execPath;
+    const error = new Error('spawn UNKNOWN');
+    const spawn = jest.spyOn(childProcess, 'spawn').mockImplementation(() => {
+      throw error;
+    });
+    const mkdtemp = jest.spyOn(fs, 'mkdtempSync');
+    try {
+      await expect(
+        withTransparentSvgFrames(clipSvg, undefined, 48, 16, (render) => render([0]))
+      ).rejects.toBe(error);
+      const workspace = mkdtemp.mock.results[0]?.value;
+      expect(workspace).toBeDefined();
+      expect(fs.existsSync(workspace)).toBe(false);
+    } finally {
+      mkdtemp.mockRestore();
+      spawn.mockRestore();
+      if (previous === undefined) delete process.env.TAPTAP_MAKER_SVG_BROWSER;
+      else process.env.TAPTAP_MAKER_SVG_BROWSER = previous;
+    }
+  });
+
   const edge = path.join(
     process.env['ProgramFiles(x86)'] ?? '',
     'Microsoft/Edge/Application/msedge.exe'
@@ -427,6 +506,52 @@ describe('production delivery', () => {
   const browserTest = fs.existsSync(process.env.TAPTAP_MAKER_SVG_BROWSER ?? edge)
     ? test
     : test.skip;
+  browserTest(
+    'renders the named clip through frame capture and the sprite atlas',
+    async () => {
+      const [first, middle] = await withTransparentSvgFrames(
+        clipSvg,
+        namedClipSpec,
+        48,
+        16,
+        (render) => render([0, 100])
+      ).then((frames) => frames.map((frame) => pngjs.PNG.sync.read(frame)));
+      const alpha = (image: { width: number; data: Buffer }, x: number, y: number) =>
+        image.data[(y * image.width + x) * 4 + 3];
+      expect([alpha(first, 3, 5), alpha(middle, 3, 5), alpha(middle, 19, 5)]).toEqual([
+        255, 0, 255,
+      ]);
+
+      const result = await exportUrhoXSpriteSheet(clipSvg, namedClipSpec, {
+        projectRoot: root,
+        targetDir: 'assets/clip',
+        width: 48,
+        height: 16,
+        writeMeta: false,
+      });
+      const manifestPath = path.join(root, result.entryJson);
+      const sheet = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      expect(sheet.animations[0]).toMatchObject({ name: 'dash', fps: 20, repeat: 1 });
+      expect(sheet.animations[0].frames).toHaveLength(4);
+      const png = pngjs.PNG.sync.read(
+        fs.readFileSync(path.join(path.dirname(manifestPath), sheet.meta.image))
+      );
+      const { x, y } = sheet.frames[sheet.animations[0].frames[2]].frame;
+      expect([alpha(png, x + 3, y + 5), alpha(png, x + 19, y + 5)]).toEqual([0, 255]);
+
+      const out = path.join(temp, 'idle.png');
+      await renderSvgSnapshot(clipSvg, {
+        spec: namedClipSpec,
+        animationId: 'idle',
+        timeMs: 100,
+        out,
+      });
+      const idle = pngjs.PNG.sync.read(fs.readFileSync(out));
+      expect([alpha(idle, 3, 5), alpha(idle, 19, 5)]).toEqual([255, 0]);
+    },
+    30_000
+  );
+
   browserTest(
     'hot frames match independent SVG mounts through forward and backward seeks',
     async () => {

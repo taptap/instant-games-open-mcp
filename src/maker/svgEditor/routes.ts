@@ -162,7 +162,12 @@ async function servePluginFile(
   if (pathVersion !== undefined && queryVersion !== undefined && pathVersion !== queryVersion) {
     throw new SvgStoreError('插件请求的版本不一致。', 409, 'PLUGIN_VERSION_MISMATCH');
   }
-  const file = await store.readPluginAsset(canvasId, pluginId, relPath, pathVersion ?? queryVersion);
+  const file = await store.readPluginAsset(
+    canvasId,
+    pluginId,
+    relPath,
+    pathVersion ?? queryVersion
+  );
   const bundleVersion =
     pathVersion !== undefined || queryVersion !== undefined || query.has('stageId')
       ? file.bundleVersion
@@ -188,7 +193,9 @@ async function servePluginFile(
       ...(resourceScope
         ? [SVG_BOARD_RUNTIME_PATH, SVG_PARTICLE_RUNTIME_PATH].map((file) => 'http://' + host + file)
         : []),
-    ].filter(Boolean).join(' '),
+    ]
+      .filter(Boolean)
+      .join(' '),
     ["style-src 'unsafe-inline'", resourceScope].filter(Boolean).join(' '),
     ['img-src data: blob:', resourceScope].filter(Boolean).join(' '),
     'connect-src ' + (resourceScope || "'none'"),
@@ -296,10 +303,22 @@ function pluginSyncFiles(input: unknown) {
     }
     const relative = item.path.replace(/\\/g, '/') as string;
     const parts = relative.split('/');
-    if (parts[0] !== 'assets' || parts.length < 2 || relative.length > 1024 ||
-      parts.some((part) => !part || part.length > 240 || /^\.{1,2}$/.test(part) || /[. ]$/.test(part) ||
-        /[<>:"|?*\p{Cc}]/u.test(part) || /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part)) ||
-      !pluginSyncExtensions.has(path.extname(relative).toLowerCase())) unsafePluginSyncPath();
+    if (
+      parts[0] !== 'assets' ||
+      parts.length < 2 ||
+      relative.length > 1024 ||
+      parts.some(
+        (part) =>
+          !part ||
+          part.length > 240 ||
+          /^\.{1,2}$/.test(part) ||
+          /[. ]$/.test(part) ||
+          /[<>:"|?*\p{Cc}]/u.test(part) ||
+          /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part)
+      ) ||
+      !pluginSyncExtensions.has(path.extname(relative).toLowerCase())
+    )
+      unsafePluginSyncPath();
     const key = relative.toLowerCase();
     if (paths.has(key)) throw new SvgStoreError('插件写回包含重复路径。', 400, 'INVALID_ARGS');
     paths.add(key);
@@ -323,8 +342,11 @@ function inspectSyncPath(root: string, parts: string[], create: boolean) {
       info = fs.lstatSync(current);
     }
     if (!info) return undefined;
-    if (!(target ? info.isFile() : info.isDirectory()) ||
-      path.relative(current, fs.realpathSync(current))) unsafePluginSyncPath();
+    if (
+      !(target ? info.isFile() : info.isDirectory()) ||
+      path.relative(current, fs.realpathSync(current))
+    )
+      unsafePluginSyncPath();
     if (target) return info;
   }
   return undefined;
@@ -332,10 +354,17 @@ function inspectSyncPath(root: string, parts: string[], create: boolean) {
 
 async function syncPluginProjectFiles(root: string, input: unknown) {
   const files = pluginSyncFiles(input);
-  const release = await claimRecoveryMutex(path.join(root, '.maker', 'svg-plugin-sync.lock'),
-    () => new SvgStoreError('项目正在处理插件写回。', 409, 'PROJECT_BUSY'));
+  const release = await claimRecoveryMutex(
+    path.join(root, '.maker', 'svg-plugin-sync.lock'),
+    () => new SvgStoreError('项目正在处理插件写回。', 409, 'PROJECT_BUSY')
+  );
   const staged: Array<{
-    file: string; parts: string[]; pending: string; backup?: string; published: boolean; keepBackup?: boolean;
+    file: string;
+    parts: string[];
+    pending: string;
+    backup?: string;
+    published: boolean;
+    keepBackup?: boolean;
   }> = [];
   try {
     for (const { parts } of files) inspectSyncPath(root, parts, false);
@@ -343,13 +372,22 @@ async function syncPluginProjectFiles(root: string, input: unknown) {
       const existing = inspectSyncPath(root, parts, true);
       const file = path.join(root, ...parts);
       const tempBase = path.join(path.dirname(file), '.maker-sync-' + randomUUID());
-      const row = { file, parts, pending: tempBase + '.tmp', backup: undefined as string | undefined, published: false };
+      const row = {
+        file,
+        parts,
+        pending: tempBase + '.tmp',
+        backup: undefined as string | undefined,
+        published: false,
+      };
       if (existing) {
         fs.linkSync(file, tempBase + '.bak');
         row.backup = tempBase + '.bak';
       }
       staged.push(row);
-      fs.writeFileSync(row.pending, content, { flag: 'wx', mode: existing ? existing.mode & 0o777 : 0o644 });
+      fs.writeFileSync(row.pending, content, {
+        flag: 'wx',
+        mode: existing ? existing.mode & 0o777 : 0o644,
+      });
     }
     try {
       for (const row of staged) {
@@ -375,11 +413,17 @@ async function syncPluginProjectFiles(root: string, input: unknown) {
           else fs.unlinkSync(row.file);
         } catch {
           row.keepBackup = true;
-          recovery.push((row.backup ? [...row.parts.slice(0, -1), path.basename(row.backup)] : row.parts).join('/'));
+          recovery.push(
+            (row.backup ? [...row.parts.slice(0, -1), path.basename(row.backup)] : row.parts).join(
+              '/'
+            )
+          );
         }
       }
       if (recovery.length) {
-        throw new SvgStoreError('插件写回未能完整回滚。', 500, 'PLUGIN_SYNC_RECOVERY_REQUIRED', { recovery });
+        throw new SvgStoreError('插件写回未能完整回滚。', 500, 'PLUGIN_SYNC_RECOVERY_REQUIRED', {
+          recovery,
+        });
       }
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
         throw new SvgStoreError('目标文件在写回期间出现。', 409, 'TARGET_CHANGED');
@@ -521,7 +565,10 @@ async function dispatchSvgEditorRoute(
 
     const pluginAuditMatch = route.match(/^canvases\/([^/]+)\/plugin-audit\/([^/]+)$/);
     if (method === 'GET' && pluginAuditMatch) {
-      const audit = await store.auditPlugin(decodeRouteValue(pluginAuditMatch[1]), decodeRouteValue(pluginAuditMatch[2]));
+      const audit = await store.auditPlugin(
+        decodeRouteValue(pluginAuditMatch[1]),
+        decodeRouteValue(pluginAuditMatch[2])
+      );
       writeJson(response, 200, { audit }, { 'Cache-Control': 'no-store' });
       return true;
     }
@@ -852,7 +899,9 @@ async function dispatchSvgEditorRoute(
       return true;
     }
 
-    const nativeAnchors = route.match(/^canvases\/([^/]+)\/artboards\/([^/]+)\/layers\/set-anchors$/);
+    const nativeAnchors = route.match(
+      /^canvases\/([^/]+)\/artboards\/([^/]+)\/layers\/set-anchors$/
+    );
     if (method === 'POST' && nativeAnchors) {
       const [canvasId, nodeId] = nativeAnchors.slice(1).map(decodeRouteValue);
       const body = await readJsonBody(request, 32 * 1024);
@@ -861,12 +910,19 @@ async function dispatchSvgEditorRoute(
         expectedMutationRevision: version.expectedMutationRevision,
         baseContentHash: version.expectedContentHash,
       });
-      writeJson(response, 200, { canvas: result.document, node: result.node,
-        beforeXml: result.beforeXml, afterXml: result.afterXml, beforeSpec: result.beforeSpec });
+      writeJson(response, 200, {
+        canvas: result.document,
+        node: result.node,
+        beforeXml: result.beforeXml,
+        afterXml: result.afterXml,
+        beforeSpec: result.beforeSpec,
+      });
       return true;
     }
 
-    const writeback = route.match(/^canvases\/([^/]+)\/stages\/([^/]+)\/boards\/([^/]+)\/writeback$/);
+    const writeback = route.match(
+      /^canvases\/([^/]+)\/stages\/([^/]+)\/boards\/([^/]+)\/writeback$/
+    );
     if (method === 'POST' && writeback) {
       const [canvasId, stageId, nodeId] = writeback.slice(1).map(decodeRouteValue);
       const body = await readJsonBody(request, 32 * 1024);
@@ -901,7 +957,8 @@ async function dispatchSvgEditorRoute(
         throw new SvgStoreError('提交 Spec 评审时请省略 content。', 400, 'INVALID_ARGS');
       }
       const assetKind = SVG_ASSET_KINDS.find((kind) => kind === body.assetKind);
-      if (body.assetKind !== undefined && !assetKind) throw new SvgStoreError('画板分类无效。', 400, 'INVALID_ARGS');
+      if (body.assetKind !== undefined && !assetKind)
+        throw new SvgStoreError('画板分类无效。', 400, 'INVALID_ARGS');
       const result = await store.updateArtboardSvg(canvasId, nodeId, {
         assetKind,
         tags: body.tags,
@@ -1409,7 +1466,9 @@ async function dispatchSvgEditorRoute(
           locked: body.locked as boolean | undefined,
           generation: body.generation,
           slotDraft: body.slotDraft,
-          referenceItemIds: Array.isArray(body.referenceItemIds) ? body.referenceItemIds : undefined,
+          referenceItemIds: Array.isArray(body.referenceItemIds)
+            ? body.referenceItemIds
+            : undefined,
           crop: body.crop,
         },
         body.expectedRevision as number | undefined
@@ -1672,12 +1731,21 @@ async function dispatchSvgEditorRoute(
     if (method === 'POST' && particleExportMatch) {
       const [, rawCanvas, rawNode] = particleExportMatch;
       const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
+      const {
+        targetDir,
+        overwrite,
+        writeMeta,
+        includeShaders,
+        shaderDir,
+        effectIds,
+        expectedRevision,
+      } = body as unknown as UrhoXParticleExportOptions & { expectedRevision?: number };
       configureCaptureBrowserKeepAlive();
       const pending = exportArtboardParticlePackage(
         store,
         decodeRouteValue(rawCanvas),
         decodeRouteValue(rawNode),
-        body as unknown as UrhoXParticleExportOptions & { expectedRevision?: number }
+        { targetDir, overwrite, writeMeta, includeShaders, shaderDir, effectIds, expectedRevision }
       );
       writeJson(response, 200, await (options.trackOperation?.(pending) ?? pending));
       return true;

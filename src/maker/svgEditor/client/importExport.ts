@@ -601,9 +601,7 @@ export function openImportPanel() {
   }
 }
 
-export function openDeliverPanel(
-  preferredMode?: 'svg' | 'urhox-sprite' | 'urhox-particle'
-) {
+export function openDeliverPanel(preferredMode?: 'svg' | 'urhox-sprite' | 'urhox-particle') {
   const node = selectedNode();
   if (!node || state.editorInfo.mode !== 'project') return;
   setImportOpen(false);
@@ -622,7 +620,8 @@ export function openDeliverPanel(
     deliverSvgProfileSelect.value = hasTracks ? 'web-css' : 'raw';
   }
   const initialMode =
-    preferredMode ?? (node.spec?.particle ? 'urhox-particle' : hasAnim && hasTracks ? 'urhox-sprite' : 'svg');
+    preferredMode ??
+    (node.spec?.particle ? 'urhox-particle' : hasAnim && hasTracks ? 'urhox-sprite' : 'svg');
   syncDeliverPanelUi(node, defaultSlug, initialMode);
   bindDeliverPanelEvents(node, defaultSlug);
   deliverPanel.hidden = false;
@@ -688,7 +687,8 @@ function syncDeliverPanelUi(
       deliverPathInput.value = `assets/Effects/${defaultSlug}`;
     }
     if (deliverHintEl) {
-      deliverHintEl.textContent = '输出 .effect · .material · 贴图 PNG · Shader · 保留原 UUID 的 .meta';
+      deliverHintEl.textContent =
+        '输出 .effect · .material · 贴图 PNG · Shader · 保留原 UUID 的 .meta';
     }
   } else if (isSprite) {
     if (deliverPathLabel) {
@@ -851,102 +851,103 @@ export async function confirmDeliver(overwrite = false, pinnedRevision?: number)
           return;
         }
         if (isSprite) {
-        const fps = Number(deliverSpriteFpsSelect?.value || 30) || 30;
-        const size = Number(deliverSpriteSizeSelect?.value || 256) || 256;
+          const fps = Number(deliverSpriteFpsSelect?.value || 30) || 30;
+          const size = Number(deliverSpriteSizeSelect?.value || 256) || 256;
+          const result = await apiJson<{
+            canvas?: SvgCanvasDocument;
+            assetDir?: string;
+            files?: string[];
+            entryJson?: string;
+          }>(
+            '/canvases/' +
+              encodeURIComponent(canvasId) +
+              '/artboards/' +
+              encodeURIComponent(node.id) +
+              '/export-urhox-sprite',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                targetDir: targetPath,
+                overwrite,
+                expectedRevision,
+                fps,
+                width: size,
+                height: size,
+                writeMeta: true,
+              }),
+            }
+          );
+          if (state.doc?.id !== canvasId) return;
+          if (result.canvas) {
+            mergeServerCanvasResponse(result.canvas, { updatedNodeIds: [node.id] });
+          }
+          deliverPanel.hidden = true;
+          const dest = result.entryJson || result.assetDir || targetPath;
+          setArtboardNotice(canvasId, node.id, {
+            feedback: { label: '已交付精灵表 · ' + dest },
+            highlight: 'done',
+          });
+          renderAll();
+          showToast(`已交付 UrhoX 精灵表到 ${dest}`);
+          return;
+        }
+        const profile = deliverSvgProfileSelect?.value || 'raw';
         const result = await apiJson<{
-          canvas?: SvgCanvasDocument;
-          assetDir?: string;
-          files?: string[];
-          entryJson?: string;
+          canvas: SvgCanvasDocument;
+          node: SvgArtboardNode;
+          assetPath: string;
+          diagnostics?: Array<{
+            severity: string;
+            code?: string;
+            message: string;
+            targetId?: string;
+          }>;
         }>(
           '/canvases/' +
             encodeURIComponent(canvasId) +
             '/artboards/' +
             encodeURIComponent(node.id) +
-            '/export-urhox-sprite',
+            '/deliver',
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              targetDir: targetPath,
+              targetPath,
               overwrite,
               expectedRevision,
-              fps,
-              width: size,
-              height: size,
-              writeMeta: true,
+              ...(profile !== 'raw' ? { profile } : {}),
             }),
           }
         );
         if (state.doc?.id !== canvasId) return;
-        if (result.canvas) {
-          mergeServerCanvasResponse(result.canvas, { updatedNodeIds: [node.id] });
-        }
+        mergeServerCanvasResponse(result.canvas, { updatedNodeIds: [node.id] });
         deliverPanel.hidden = true;
-        const dest = result.entryJson || result.assetDir || targetPath;
+        const warnings = (result.diagnostics ?? [])
+          .filter((d) => d.severity === 'warning' || d.severity === 'error')
+          .map((d) => d.message);
         setArtboardNotice(canvasId, node.id, {
-          feedback: { label: '已交付精灵表 · ' + dest },
+          feedback: {
+            label:
+              warnings.length > 0
+                ? `已交付 · ${result.assetPath}（含 ${warnings.length} 项烘焙提示）`
+                : '已交付 · ' + result.assetPath,
+            ...(warnings.length > 0 ? { detail: warnings.join('；') } : {}),
+          },
           highlight: 'done',
         });
         renderAll();
-        showToast(`已交付 UrhoX 精灵表到 ${dest}`);
-        return;
+        setStatus(
+          state.layoutDirty ? '存在待保存本地改动…' : '已保存到 ' + state.editorInfo.storageHint,
+          state.layoutDirty ? 'saving' : 'saved'
+        );
+        showToast(
+          warnings.length > 0
+            ? `已交付到 ${result.assetPath}（提示：${warnings[0]}；需完整效果请改用 UrhoX 精灵表）`
+            : '已交付到 ' + result.assetPath
+        );
       }
-      const profile = deliverSvgProfileSelect?.value || 'raw';
-      const result = await apiJson<{
-        canvas: SvgCanvasDocument;
-        node: SvgArtboardNode;
-        assetPath: string;
-        diagnostics?: Array<{
-          severity: string;
-          code?: string;
-          message: string;
-          targetId?: string;
-        }>;
-      }>(
-        '/canvases/' +
-          encodeURIComponent(canvasId) +
-          '/artboards/' +
-          encodeURIComponent(node.id) +
-          '/deliver',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            targetPath,
-            overwrite,
-            expectedRevision,
-            ...(profile !== 'raw' ? { profile } : {}),
-          }),
-        }
-      );
-      if (state.doc?.id !== canvasId) return;
-      mergeServerCanvasResponse(result.canvas, { updatedNodeIds: [node.id] });
-      deliverPanel.hidden = true;
-      const warnings = (result.diagnostics ?? [])
-        .filter((d) => d.severity === 'warning' || d.severity === 'error')
-        .map((d) => d.message);
-      setArtboardNotice(canvasId, node.id, {
-        feedback: {
-          label:
-            warnings.length > 0
-              ? `已交付 · ${result.assetPath}（含 ${warnings.length} 项烘焙提示）`
-              : '已交付 · ' + result.assetPath,
-          ...(warnings.length > 0 ? { detail: warnings.join('；') } : {}),
-        },
-        highlight: 'done',
-      });
-      renderAll();
-      setStatus(
-        state.layoutDirty ? '存在待保存本地改动…' : '已保存到 ' + state.editorInfo.storageHint,
-        state.layoutDirty ? 'saving' : 'saved'
-      );
-      showToast(
-        warnings.length > 0
-          ? `已交付到 ${result.assetPath}（提示：${warnings[0]}；需完整效果请改用 UrhoX 精灵表）`
-          : '已交付到 ' + result.assetPath
-      );
-    });
+    );
   } catch (error) {
     const err = error as Error & { code?: string };
     if (err.code === 'TARGET_EXISTS' && !overwrite) {

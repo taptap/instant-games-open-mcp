@@ -27,7 +27,11 @@ export function setAnchorGizmoEnabled(nodeId: string, enabled: boolean) {
   anchorBoardId = enabled ? nodeId : undefined;
 }
 
-export function anchorPointFromClient(layer: SVGGraphicsElement, x: number, y: number): [number, number] | undefined {
+export function anchorPointFromClient(
+  layer: SVGGraphicsElement,
+  x: number,
+  y: number
+): [number, number] | undefined {
   const inverse = safeInvert(layer.getScreenCTM?.() ?? null);
   if (!inverse) return;
   return applyMatrixPoint(inverse, x, y);
@@ -52,13 +56,22 @@ export function syncAnchorGizmo(node: SvgArtboardNode | null) {
   const positionHandles: Array<(inverse: DOMMatrix) => void> = [];
   const size = Math.max(width, height) / 100;
   const canvasId = state.doc?.id;
-  const readonly = !canvasId || node.locked || node.assembly || node.generationPending || node.repairTask;
-  for (const layer of [runtime.svg, ...Array.from(runtime.svg.querySelectorAll<SVGGraphicsElement>('[data-orig-id], [id]'))]) {
+  const readonly =
+    !canvasId || node.locked || node.assembly || node.generationPending || node.repairTask;
+  for (const layer of [
+    runtime.svg,
+    ...Array.from(runtime.svg.querySelectorAll<SVGGraphicsElement>('[data-orig-id], [id]')),
+  ]) {
     const id = getScopedOrigId(layer);
     if (!id || layer.closest('defs, clipPath, mask, pattern, symbol, marker')) continue;
 
     for (const attr of Array.from(layer.attributes)) {
-      const name = attr.name === 'data-pivot' ? 'pivot' : attr.name.startsWith('data-anchor-') ? attr.name.slice(12) : '';
+      const name =
+        attr.name === 'data-pivot'
+          ? 'pivot'
+          : attr.name.startsWith('data-anchor-')
+            ? attr.name.slice(12)
+            : '';
       const point = parsePivotCoords(attr.value);
       if (!SVG_ANCHOR_NAME.test(name) || !point) continue;
       const handle = document.createElementNS(SVG_NS, 'circle');
@@ -87,16 +100,24 @@ export function syncAnchorGizmo(node: SvgArtboardNode | null) {
       positionHandles.push(place);
       if (!readonly) {
         handle.classList.add('is-editable');
-        const version = { expectedMutationRevision: node.mutationRevision ?? 0, expectedContentHash: node.contentHash };
+        const version = {
+          expectedMutationRevision: node.mutationRevision ?? 0,
+          expectedContentHash: node.contentHash,
+        };
         let startClient: [number, number] | undefined;
         handle.addEventListener('pointerdown', (event) => {
           if (event.button !== 0 || draggingAnchor) return;
           event.stopPropagation();
           event.preventDefault();
           const current = state.doc?.nodes.find((board) => board.id === node.id);
-          if (!current || state.doc?.id !== canvasId || !matchesBoardVersion(current, version) ||
+          if (
+            !current ||
+            state.doc?.id !== canvasId ||
+            !matchesBoardVersion(current, version) ||
             runtime.svg.getAttribute('data-rendered-content-hash') !== node.contentHash ||
-            !anchorPointFromClient(layer, event.clientX, event.clientY)) return;
+            !anchorPointFromClient(layer, event.clientX, event.clientY)
+          )
+            return;
           startClient = [event.clientX, event.clientY];
           pointer = event.pointerId;
           draggingAnchor = true;
@@ -121,25 +142,47 @@ export function syncAnchorGizmo(node: SvgArtboardNode | null) {
         handle.addEventListener('pointerup', (event) => {
           if (pointer !== event.pointerId) return;
           const moved = startClient?.[0] !== event.clientX || startClient?.[1] !== event.clientY;
-          const next = moved ? anchorPointFromClient(layer, event.clientX, event.clientY) : undefined;
+          const next = moved
+            ? anchorPointFromClient(layer, event.clientX, event.clientY)
+            : undefined;
           cancel();
           if (!next || (next[0] === point[0] && next[1] === point[1])) return;
           const initSeq = ++state.historySeq;
           const saving = runSerializedMutation(canvasId, '保存画板锚点…', async () => {
             const res = await apiJson<{
-              canvas: SvgCanvasDocument; node: SvgArtboardNode; beforeXml: string; afterXml: string;
+              canvas: SvgCanvasDocument;
+              node: SvgArtboardNode;
+              beforeXml: string;
+              afterXml: string;
               beforeSpec?: SvgArtboardNode['spec'];
             }>(
-              '/canvases/' + encodeURIComponent(canvasId) + '/artboards/' + encodeURIComponent(node.id) + '/layers/set-anchors',
-              { method: 'POST', body: JSON.stringify({ ...version, anchors: [{ layerId: id, name, point: next }] }) }
+              '/canvases/' +
+                encodeURIComponent(canvasId) +
+                '/artboards/' +
+                encodeURIComponent(node.id) +
+                '/layers/set-anchors',
+              {
+                method: 'POST',
+                body: JSON.stringify({ ...version, anchors: [{ layerId: id, name, point: next }] }),
+              }
             );
             if (state.doc?.id !== canvasId) return;
             mergeServerCanvasResponse(res.canvas, { updatedNodeIds: [node.id] });
-            pushSvgContentUndo(canvasId, node.id, res.beforeXml, res.afterXml, res.beforeSpec, res.node.spec, initSeq);
+            pushSvgContentUndo(
+              canvasId,
+              node.id,
+              res.beforeXml,
+              res.afterXml,
+              res.beforeSpec,
+              res.node.spec,
+              initSeq
+            );
             renderAll();
           });
           trackPendingSvgHistory(canvasId, saving);
-          void saving.catch((error: unknown) => { showToast((error as Error).message, 'error'); });
+          void saving.catch((error: unknown) => {
+            showToast((error as Error).message, 'error');
+          });
         });
       }
       overlay.append(handle);

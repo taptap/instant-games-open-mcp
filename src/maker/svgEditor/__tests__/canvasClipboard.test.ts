@@ -263,7 +263,8 @@ test('same-project copy tokens restore single cards and mixed relationships acro
     if (stage?.type !== 'sandbox') throw new Error('Fixture missing stage');
     stage.spec.boundNodeIds = [node.id, assembly.node.id];
     stage.spec.bindingRule = {
-      mode: 'dynamic', includeNodeIds: [node.id, 'uncopied-include'],
+      mode: 'dynamic',
+      includeNodeIds: [node.id, 'uncopied-include'],
       excludeNodeIds: [assembly.node.id, 'uncopied-exclude'],
     };
     stage.spec.pluginState = { value: 5 };
@@ -334,7 +335,8 @@ test('same-project copy tokens restore single cards and mixed relationships acro
           pluginState: { value: 5 },
           boundNodeIds: board && combo ? [board.id, combo.id] : [],
           bindingRule: {
-            mode: 'dynamic', includeNodeIds: board ? [board.id] : [],
+            mode: 'dynamic',
+            includeNodeIds: board ? [board.id] : [],
             excludeNodeIds: combo ? [combo.id] : [],
           },
         });

@@ -22,10 +22,7 @@ import {
   svgCompletionGuidance,
   svgQualityChecklist,
 } from './workflowGuidance.js';
-import {
-  MAKER_SVG_HOST_CAPABILITIES,
-  MAKER_SVG_PLUGIN_PROTOCOL,
-} from './pluginProtocol.js';
+import { MAKER_SVG_HOST_CAPABILITIES, MAKER_SVG_PLUGIN_PROTOCOL } from './pluginProtocol.js';
 import {
   SVG_EDGE_SIDES,
   SVG_ASSET_KINDS,
@@ -348,7 +345,8 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       source_url: {
         type: 'string',
-        description: 'HTTPS video URL to download safely into the canvas for push_video (e.g. from Mivo).',
+        description:
+          'HTTPS video URL to download safely into the canvas for push_video (e.g. from Mivo).',
       },
       mode: {
         type: 'string',
@@ -365,7 +363,8 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       external_source: {
         type: 'string',
-        description: 'Optional external MCP/provider tag (for example "mivo") recorded on video cards.',
+        description:
+          'Optional external MCP/provider tag (for example "mivo") recorded on video cards.',
       },
       name: { type: 'string', description: 'Image card name.' },
       prompt: { type: 'string', description: 'Image task brief.' },
@@ -428,7 +427,8 @@ export const MAKER_SVG_CANVAS_TOOL = {
       y: { type: 'number', description: 'Optional world Y coordinate (for push create).' },
       width: {
         type: 'number',
-        description: 'Optional width in px (for push or render). For snapshot_diff, width per cell, 1–2048, default 320.',
+        description:
+          'Optional width in px (for push or render). For snapshot_diff, width per cell, 1–2048, default 320.',
       },
       height: { type: 'number', description: 'Optional height in px (for push or render).' },
       group_id: { type: 'string', description: 'Optional canvas group ID (for push create).' },
@@ -538,7 +538,8 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       asset_dir: {
         type: 'string',
-        description: 'Project-relative assets/ directory for export_urhox_sprite or export_particle.',
+        description:
+          'Project-relative assets/ directory for export_urhox_sprite or export_particle.',
       },
       effect_ids: {
         type: 'array',
@@ -554,7 +555,8 @@ export const MAKER_SVG_CANVAS_TOOL = {
       },
       shader_dir: {
         type: 'string',
-        description: 'Project-relative assets/ directory for default particle shaders. Defaults to assets/Shaders/BLGL.',
+        description:
+          'Project-relative assets/ directory for default particle shaders. Defaults to assets/Shaders/BLGL.',
       },
       segment_ids: {
         type: 'array',
@@ -848,8 +850,17 @@ const ALLOWED_KEYS_BY_ACTION: Record<string, ReadonlySet<string>> = {
     'expected_revision',
   ]),
   export_particle: new Set([
-    'action', 'target_dir', 'canvas_id', 'node_id', 'asset_dir', 'overwrite',
-    'effect_ids', 'include_shaders', 'shader_dir', 'write_meta', 'expected_revision',
+    'action',
+    'target_dir',
+    'canvas_id',
+    'node_id',
+    'asset_dir',
+    'overwrite',
+    'effect_ids',
+    'include_shaders',
+    'shader_dir',
+    'write_meta',
+    'expected_revision',
   ]),
   render: new Set([
     'action',
@@ -1583,7 +1594,8 @@ export async function handleMakerSvgCanvasTool(
           width: optionalNumber(rawArgs, 'width'),
           height: optionalNumber(rawArgs, 'height'),
           prompt: optionalString(rawArgs, 'prompt'),
-          provider: (optionalString(rawArgs, 'provider') as SvgVideoProviderKind | undefined) ?? 'mcp',
+          provider:
+            (optionalString(rawArgs, 'provider') as SvgVideoProviderKind | undefined) ?? 'mcp',
           mode: optionalString(rawArgs, 'mode') as SvgVideoMode | undefined,
           model: optionalString(rawArgs, 'model'),
           durationSec: optionalNumber(rawArgs, 'duration_sec'),
@@ -1629,7 +1641,8 @@ export async function handleMakerSvgCanvasTool(
         height: optionalNumber(rawArgs, 'height'),
         durationSec: optionalNumber(rawArgs, 'duration_sec'),
         prompt: optionalString(rawArgs, 'prompt'),
-        provider: (optionalString(rawArgs, 'provider') as SvgVideoProviderKind | undefined) ?? 'mcp',
+        provider:
+          (optionalString(rawArgs, 'provider') as SvgVideoProviderKind | undefined) ?? 'mcp',
         externalSource: optionalString(rawArgs, 'external_source') ?? 'mcp',
         referenceItemIds: rawArgs.reference_item_ids as string[] | undefined,
       });
@@ -1694,15 +1707,20 @@ export async function handleMakerSvgCanvasTool(
       return { success: true, action, ...meta, ...result };
     }
     if (action === 'export_particle') {
-      const result = await exportArtboardParticlePackage(store, canvasId, requireString(rawArgs, 'node_id'), {
-        targetDir: requireString(rawArgs, 'asset_dir'),
-        overwrite: optionalBoolean(rawArgs, 'overwrite'),
-        effectIds: rawArgs.effect_ids as string[] | undefined,
-        includeShaders: optionalBoolean(rawArgs, 'include_shaders'),
-        shaderDir: optionalString(rawArgs, 'shader_dir'),
-        writeMeta: optionalBoolean(rawArgs, 'write_meta'),
-        expectedRevision,
-      });
+      const result = await exportArtboardParticlePackage(
+        store,
+        canvasId,
+        requireString(rawArgs, 'node_id'),
+        {
+          targetDir: requireString(rawArgs, 'asset_dir'),
+          overwrite: optionalBoolean(rawArgs, 'overwrite'),
+          effectIds: rawArgs.effect_ids as string[] | undefined,
+          includeShaders: optionalBoolean(rawArgs, 'include_shaders'),
+          shaderDir: optionalString(rawArgs, 'shader_dir'),
+          writeMeta: optionalBoolean(rawArgs, 'write_meta'),
+          expectedRevision,
+        }
+      );
       return { success: true, action, ...meta, ...result };
     }
 

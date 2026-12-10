@@ -135,7 +135,10 @@ const ICONS = {
     '<path d="M3 4.5h10M6 4.5V3.2c0-.4.3-.7.7-.7h2.6c.4 0 .7.3.7.7v1.3M5 4.5l.6 8.2c0 .5.4.8.9.8h3c.5 0 .9-.3.9-.8l.6-8.2"/>',
     12
   ),
-  timeline: makeMiniSvg('<rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M2 8.5h12M6 10.8h2M10 10.8h2.5"/>', 12),
+  timeline: makeMiniSvg(
+    '<rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M2 8.5h12M6 10.8h2M10 10.8h2.5"/>',
+    12
+  ),
 };
 
 function createDebugBar(nodeId: string) {
@@ -416,7 +419,11 @@ export function renderAnimationsTab(node: SvgArtboardNode): (() => void) | undef
       playIconBtn.type = 'button';
       playIconBtn.className = 'anim-row-play';
       playIconBtn.innerHTML = isPlaying ? ICONS.pause : ICONS.play;
-      playIconBtn.title = isActive ? (isPlaying ? '暂停预览' : '继续播放') : `切换并播放「${clip.label}」`;
+      playIconBtn.title = isActive
+        ? isPlaying
+          ? '暂停预览'
+          : '继续播放'
+        : `切换并播放「${clip.label}」`;
       playIconBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         if (isActive && player) {
@@ -749,7 +756,10 @@ export function renderAnimationsTab(node: SvgArtboardNode): (() => void) | undef
     durIn.value = String(Math.round(activeClip.durationMs));
     durIn.disabled = locked;
     durIn.addEventListener('change', async () => {
-      const nextDur = Math.max(100, Math.min(60000, Math.round(Number(durIn.value) || activeClip.durationMs)));
+      const nextDur = Math.max(
+        100,
+        Math.min(60000, Math.round(Number(durIn.value) || activeClip.durationMs))
+      );
       if (nextDur === activeClip.durationMs) return;
       const res = await mutateNodeSpec(
         node.id,
@@ -761,7 +771,8 @@ export function renderAnimationsTab(node: SvgArtboardNode): (() => void) | undef
         },
         `时长已调整为 ${nextDur}ms`
       );
-      if (res.ok) switchArtboardAnimation(node.id, activeClip.id, { autoPlay: Boolean(player?.playing) });
+      if (res.ok)
+        switchArtboardAnimation(node.id, activeClip.id, { autoPlay: Boolean(player?.playing) });
     });
     durField.append(durSpan, durIn);
 
@@ -789,7 +800,8 @@ export function renderAnimationsTab(node: SvgArtboardNode): (() => void) | undef
         },
         `帧率已设为 ${nextFps}fps`
       );
-      if (res.ok) switchArtboardAnimation(node.id, activeClip.id, { autoPlay: Boolean(player?.playing) });
+      if (res.ok)
+        switchArtboardAnimation(node.id, activeClip.id, { autoPlay: Boolean(player?.playing) });
     });
     fpsField.append(fpsSpan, fpsIn);
     timingRow.append(durField, fpsField);

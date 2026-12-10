@@ -455,10 +455,11 @@ async function cloneObjectsToCanvas(
             }
             clone.spec.pluginId = pluginId;
           }
-          const remapBoardIds = (ids?: string[]) => ids?.flatMap((id) => {
-            const cloned = copiedNodeIds.get(id);
-            return cloned ? [cloned] : cross ? [] : [id];
-          });
+          const remapBoardIds = (ids?: string[]) =>
+            ids?.flatMap((id) => {
+              const cloned = copiedNodeIds.get(id);
+              return cloned ? [cloned] : cross ? [] : [id];
+            });
           clone.spec.boundNodeIds = remapBoardIds(clone.spec.boundNodeIds);
           if (clone.spec.bindingRule) {
             const binding = clone.spec.bindingRule;

@@ -4,10 +4,7 @@ import {
   type SvgParticleEffectEntry,
   type SvgParticleSpec,
 } from './particleContract.js';
-import {
-  createParticleRenderer,
-  type ParticleRenderer,
-} from './particleRenderer.js';
+import { createParticleRenderer, type ParticleRenderer } from './particleRenderer.js';
 import {
   CascadeParticleSimulator,
   compileCascadeEffectXml,
@@ -53,9 +50,7 @@ export interface MountedParticleController {
 function resolveEffect(spec: SvgParticleSpec, effectId?: string): SvgParticleEffectEntry {
   return (
     (effectId ? spec.effects.find((e) => e.id === effectId) : undefined) ??
-    (spec.defaultEffectId
-      ? spec.effects.find((e) => e.id === spec.defaultEffectId)
-      : undefined) ??
+    (spec.defaultEffectId ? spec.effects.find((e) => e.id === spec.defaultEffectId) : undefined) ??
     spec.effects[0]
   );
 }
@@ -80,7 +75,10 @@ export function mountParticles(
   let activeEffect = resolveEffect(spec, options?.effectId);
   let width = Math.max(1, options?.width ?? (host.clientWidth || 512));
   let height = Math.max(1, options?.height ?? (host.clientHeight || 512));
-  let dpr = Math.max(1, Math.min(2, options?.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1)));
+  let dpr = Math.max(
+    1,
+    Math.min(2, options?.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1))
+  );
 
   const canvas = host.ownerDocument.createElement('canvas');
   canvas.style.cssText = 'display:block;width:100%;height:100%;pointer-events:none;';

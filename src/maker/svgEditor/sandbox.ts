@@ -1,4 +1,10 @@
-import { normalizeSvgTags, SVG_ASSET_KINDS, SvgStoreError, type SvgAssetKind, type SvgCanvasDocument } from './model.js';
+import {
+  normalizeSvgTags,
+  SVG_ASSET_KINDS,
+  SvgStoreError,
+  type SvgAssetKind,
+  type SvgCanvasDocument,
+} from './model.js';
 import { validatePluginId, validatePluginRelPath } from './pluginProtocol.js';
 
 export type SvgSceneType = 'plugin-iframe' | 'custom-url';
@@ -44,7 +50,7 @@ function bounded(raw: unknown, min: number, max: number): number | undefined {
     : undefined;
 }
 
-function normalizePluginState(raw: unknown): Record<string, unknown> | undefined {
+export function normalizePluginState(raw: unknown): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   try {
     const json = JSON.stringify(raw, (_key, value: unknown) => {
@@ -97,26 +103,45 @@ export function normalizeBoundNodeId(id: string): string {
 }
 
 function normalizeNodeIds(raw: unknown): string[] {
-  return Array.isArray(raw) ? [...new Set(raw
-    .filter((id): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(id))
-    .map(normalizeBoundNodeId))] : [];
+  return Array.isArray(raw)
+    ? [
+        ...new Set(
+          raw
+            .filter(
+              (id): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(id)
+            )
+            .map(normalizeBoundNodeId)
+        ),
+      ]
+    : [];
 }
 
-export function resolveStageBoundNodeIds(doc: Pick<SvgCanvasDocument, 'nodes'>, spec: SvgSandboxSpec): Set<string> {
+export function resolveStageBoundNodeIds(
+  doc: Pick<SvgCanvasDocument, 'nodes'>,
+  spec: SvgSandboxSpec
+): Set<string> {
   const rule = spec.bindingRule;
   if (rule?.mode !== 'dynamic') {
     const bound = spec.boundNodeIds && new Set(spec.boundNodeIds.map(normalizeBoundNodeId));
-    return new Set(doc.nodes.map((node) => normalizeBoundNodeId(node.id)).filter((id) => !bound || bound.has(id)));
+    return new Set(
+      doc.nodes.map((node) => normalizeBoundNodeId(node.id)).filter((id) => !bound || bound.has(id))
+    );
   }
   const included = new Set(rule.includeNodeIds?.map(normalizeBoundNodeId));
   const excluded = new Set(rule.excludeNodeIds?.map(normalizeBoundNodeId));
   const tags = new Set(rule.tags);
   const kinds = new Set(rule.assetKinds);
-  return new Set(doc.nodes.flatMap((node) => {
-    const id = normalizeBoundNodeId(node.id);
-    return !excluded.has(id) && (included.has(id) || kinds.has(node.assetKind ?? 'general') ||
-      node.tags?.some((tag) => tags.has(tag))) ? [id] : [];
-  }));
+  return new Set(
+    doc.nodes.flatMap((node) => {
+      const id = normalizeBoundNodeId(node.id);
+      return !excluded.has(id) &&
+        (included.has(id) ||
+          kinds.has(node.assetKind ?? 'general') ||
+          node.tags?.some((tag) => tags.has(tag)))
+        ? [id]
+        : [];
+    })
+  );
 }
 
 export function normalizeSandboxSpec(raw: unknown, fallbackTitle = '交互验收舞台'): SvgSandboxSpec {
@@ -144,13 +169,15 @@ export function normalizeSandboxSpec(raw: unknown, fallbackTitle = '交互验收
   const rule = record(obj.bindingRule);
   const assetKinds: unknown[] = Array.isArray(rule.assetKinds) ? rule.assetKinds : [];
   const bindingRule: SvgStageBindingRule | undefined =
-    rule.mode === 'manual' || rule.mode === 'dynamic' ? {
-      mode: rule.mode,
-      assetKinds: SVG_ASSET_KINDS.filter((kind) => assetKinds.includes(kind)),
-      tags: normalizeSvgTags(rule.tags),
-      includeNodeIds: normalizeNodeIds(rule.includeNodeIds),
-      excludeNodeIds: normalizeNodeIds(rule.excludeNodeIds),
-    } : undefined;
+    rule.mode === 'manual' || rule.mode === 'dynamic'
+      ? {
+          mode: rule.mode,
+          assetKinds: SVG_ASSET_KINDS.filter((kind) => assetKinds.includes(kind)),
+          tags: normalizeSvgTags(rule.tags),
+          includeNodeIds: normalizeNodeIds(rule.includeNodeIds),
+          excludeNodeIds: normalizeNodeIds(rule.excludeNodeIds),
+        }
+      : undefined;
   const pluginId = validatePluginId(obj.pluginId) ? obj.pluginId : undefined;
   const pluginEntry = validatePluginRelPath(obj.pluginEntry) ? obj.pluginEntry : 'index.html';
   const pluginState = normalizePluginState(obj.pluginState);

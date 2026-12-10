@@ -44,9 +44,11 @@ taptap-maker svg plugin push --standalone --canvas-id ID --dir ./review --plugin
 | `maker:request-svg` / `maker:svg-response` | 请求含 `{ requestId, nodeId, format? }`。成功结果包含 `{ ok: true, svg, spec, mutationRevision, contentHash, reviewState }` 及请求标识。默认读取 SVG 原文。指定 `format: "runtime"` 可获取与原生编辑器同样净化和限定作用域的 SVG。 |
 | `maker:commit-board-anchors` | `{ requestId, nodeId, expectedMutationRevision, expectedContentHash?, anchors: [{ layerId, name?, point }], note? }`。未指定名称或名称为 `pivot` 时更新 `data-pivot`，其余合法名称更新 `data-anchor-<name>`。坐标属于目标图层。 |
 | `maker:patch-board-meta` | `{ requestId, nodeId, expectedMutationRevision, expectedContentHash?, patch: { tags?, assetKind?, controlDefaults? }, note? }`。控件须已声明，值须符合原控件范围或选项。 |
-| `maker:writeback-result` | `{ requestId, nodeId, ok, cancelled?, mutationRevision?, error? }`。当前大窗经宿主确认后回写画板，舞台预览参数独立保留。游戏工程同步仍走画板交付。 |
+| `maker:writeback-result` | `{ requestId, nodeId, ok, cancelled?, mutationRevision?, error? }`。当前大窗经宿主确认后回写画板锚点或元数据。 |
 
 两种回写都须携带计算改动时使用的成功 SVG 读取结果中的 `mutationRevision`；可一并发送 `contentHash`。宿主只接受当前大窗曾读取且仍有效的版本。确认期间版本、插件身份、绑定或大窗状态变化时，回写返回错误，插件应重新读取后重新计算。
+
+`maker:save-spec` 保存验收舞台的 `pluginState`。`maker:project-sync` 经宿主确认后将指定资源写入已绑定项目的 `assets/`，并以 `maker:project-sync-result` 返回结果。文件范围、确认流程和回执详见 [受控项目写回](MAKER_URHOX_WASM_PREVIEW.md#受控项目写回)。
 
 审校状态从原生评审章汇总，包含 `latestStatus`、`openCount`、`revisedCount`、`approvedCount`，以及可选 `latestStamp: { id, label, status, comment?, round, updatedAt? }`。无章时 `latestStatus` 为 `null`。
 

@@ -16,7 +16,9 @@ jest.mock('../client/canvasPersistence.js', () => ({}));
 jest.mock('../client/canvasSelection.js', () => ({}));
 jest.mock('../client/editorDom.js', () => ({}));
 jest.mock('../client/editorState.js', () => ({}));
-jest.mock('../client/workbenchShell.js', () => ({ getStudioViewportInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }));
+jest.mock('../client/workbenchShell.js', () => ({
+  getStudioViewportInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
 
 test('ruler marks retain world coordinates as the viewport pans or zooms', () => {
   expect(rulerTicks(10, 1, 220).filter((tick) => tick.label)).toEqual([

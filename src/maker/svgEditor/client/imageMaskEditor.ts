@@ -241,7 +241,11 @@ export function openImageMaskEditorModal(options: {
       },
       {
         id: 'custom',
-        label: probing ? '自定义 API（探测中…）' : customAvail ? '自定义 API 改图' : '自定义 API（未配置）',
+        label: probing
+          ? '自定义 API（探测中…）'
+          : customAvail
+            ? '自定义 API 改图'
+            : '自定义 API（未配置）',
         enabled: probing || customAvail,
       },
       { id: 'mcp', label: '仅建待办 (MCP)', enabled: true },

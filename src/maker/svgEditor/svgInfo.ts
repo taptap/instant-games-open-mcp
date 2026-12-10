@@ -582,16 +582,26 @@ function hasDuplicatedHiddenFrames(elements: XmlElement[]): boolean {
   for (let i = elements.length - 1; i >= 0; i--) {
     const el = elements[i];
     const nested = signatures.get(el) ?? { count: 0, hash: 0 };
-    const tagHash = [...el.localName].reduce((sum, char) => Math.imul(sum, 31) + char.charCodeAt(0), 0);
+    const tagHash = [...el.localName].reduce(
+      (sum, char) => Math.imul(sum, 31) + char.charCodeAt(0),
+      0
+    );
     const hash = (nested.hash + Math.imul(31, tagHash)) | 0;
     if (el.parent) {
       const parent = signatures.get(el.parent) ?? { count: 0, hash: 0 };
       parent.count += nested.count + 1;
       parent.hash = (Math.imul(parent.hash, 31) + hash) | 0;
       signatures.set(el.parent, parent);
-      if (el.localName === 'g' && nested.count >= 24 && (xmlValue(el, 'display') === 'none' ||
-        /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0)(?=\s*(?:!important|;|$))/i.test(xmlValue(el, 'style') ?? '') ||
-        xmlValue(el, 'visibility') === 'hidden' || xmlValue(el, 'opacity') === '0')) {
+      if (
+        el.localName === 'g' &&
+        nested.count >= 24 &&
+        (xmlValue(el, 'display') === 'none' ||
+          /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0)(?=\s*(?:!important|;|$))/i.test(
+            xmlValue(el, 'style') ?? ''
+          ) ||
+          xmlValue(el, 'visibility') === 'hidden' ||
+          xmlValue(el, 'opacity') === '0')
+      ) {
         const siblings = siblingGroups.get(el.parent) ?? new Map<number, number>();
         const count = (siblings.get(hash) ?? 0) + 1;
         if (count >= 4) return true;
@@ -637,13 +647,38 @@ function analyzeStructure(
     if (issues.length < MAX_QA_ISSUES) issues.push(issue);
   };
 
-  if (byteSize > 256 * 1024) pushIssue({ level: 'warn', code: 'SVG_HEAVY_BYTES', message: byteSize > 1024 * 1024 ? '画板超过 1 MiB，解析与渲染开销很高。' : '画板超过 256 KiB。' });
-  if (elements.length > 800) pushIssue({ level: 'warn', code: 'SVG_HEAVY_DOM', message: '画板包含 ' + elements.length + ' 个 SVG 元素。' });
-  if (styles.some((css) => [...css.matchAll(/@(?:-webkit-)?keyframes\s+[^{]+\{(?:[^{}]|\{[^{}]*\})*\}/gi)]
-    .some(([rule]) => (rule.match(/\b(?:\d+(?:\.\d+)?%|from|to)\s*(?=[,{])/gi)?.length ?? 0) > 60))) {
-    pushIssue({ level: 'warn', code: 'SVG_EXCESSIVE_KEYFRAMES', message: '单段 CSS 动画超过 60 个采样点。优先保留关键姿势并用缓动插值。' });
+  if (byteSize > 256 * 1024)
+    pushIssue({
+      level: 'warn',
+      code: 'SVG_HEAVY_BYTES',
+      message:
+        byteSize > 1024 * 1024 ? '画板超过 1 MiB，解析与渲染开销很高。' : '画板超过 256 KiB。',
+    });
+  if (elements.length > 800)
+    pushIssue({
+      level: 'warn',
+      code: 'SVG_HEAVY_DOM',
+      message: '画板包含 ' + elements.length + ' 个 SVG 元素。',
+    });
+  if (
+    styles.some((css) =>
+      [...css.matchAll(/@(?:-webkit-)?keyframes\s+[^{]+\{(?:[^{}]|\{[^{}]*\})*\}/gi)].some(
+        ([rule]) => (rule.match(/\b(?:\d+(?:\.\d+)?%|from|to)\s*(?=[,{])/gi)?.length ?? 0) > 60
+      )
+    )
+  ) {
+    pushIssue({
+      level: 'warn',
+      code: 'SVG_EXCESSIVE_KEYFRAMES',
+      message: '单段 CSS 动画超过 60 个采样点。优先保留关键姿势并用缓动插值。',
+    });
   }
-  if (hasDuplicatedHiddenFrames(elements)) pushIssue({ level: 'warn', code: 'SVG_DUPLICATED_FRAME_ANTIPATTERN', message: '检测到同级的多个大型同结构隐藏图层。请检查是否逐帧复制了主体。' });
+  if (hasDuplicatedHiddenFrames(elements))
+    pushIssue({
+      level: 'warn',
+      code: 'SVG_DUPLICATED_FRAME_ANTIPATTERN',
+      message: '检测到同级的多个大型同结构隐藏图层。请检查是否逐帧复制了主体。',
+    });
 
   if (!hasExplicitViewBox) {
     pushIssue({
@@ -1237,12 +1272,16 @@ function applyXmlMicroEdits(svg: string, edits: Array<XmlSpan & { value: string 
   return parts.join('');
 }
 
-export function batchSetBoardAnchors(svg: string, edits: import('./pluginProtocol.js').SvgBoardAnchorEdit[]): string {
+export function batchSetBoardAnchors(
+  svg: string,
+  edits: import('./pluginProtocol.js').SvgBoardAnchorEdit[]
+): string {
   const index = geometryIndex(svg);
   const updates = new Map<XmlElement, Map<string, string>>();
   for (const edit of edits) {
     const entry = geometryTarget(index, edit.layerId);
-    const attribute = !edit.name || edit.name === 'pivot' ? 'data-pivot' : 'data-anchor-' + edit.name;
+    const attribute =
+      !edit.name || edit.name === 'pivot' ? 'data-pivot' : 'data-anchor-' + edit.name;
     const attributes = updates.get(entry.element) ?? new Map<string, string>();
     if (entry.blocked || attributes.has(attribute)) {
       throw new SvgStoreError('锚点目标重复或不属于绘制图层。', 400, 'INVALID_BOARD_WRITEBACK');
@@ -1250,9 +1289,14 @@ export function batchSetBoardAnchors(svg: string, edits: import('./pluginProtoco
     attributes.set(attribute, edit.point.join(' '));
     updates.set(entry.element, attributes);
   }
-  return applyXmlMicroEdits(svg, [...updates].map(([element, attributes]) => ({
-    start: element.start, end: element.openEnd, value: renderXmlOpen(svg, element, attributes),
-  })));
+  return applyXmlMicroEdits(
+    svg,
+    [...updates].map(([element, attributes]) => ({
+      start: element.start,
+      end: element.openEnd,
+      value: renderXmlOpen(svg, element, attributes),
+    }))
+  );
 }
 
 export function batchSetSvgPivots(
@@ -1856,10 +1900,27 @@ export function applySvgSpec(
     }
   }
   const issues = structure.qa.issues.slice();
-  const trackLists = [spec?.timeline?.tracks ?? [], ...(spec?.timeline?.animations?.map((clip) => clip.tracks ?? []) ?? [])];
-  const degenerate = trackLists.reduce((count, tracks) => count + tracks.reduce((sum, track) =>
-    sum + track.keys.filter((_, index) => isDegenerateBezierSegment(track.keys, index)).length, 0), 0);
-  if (degenerate) issues.push({ level: 'warn', code: 'TIMELINE_DEGENERATE_BEZIER', message: '发现 ' + degenerate + ' 个退化为线性的贝塞尔关键帧。' });
+  const trackLists = [
+    spec?.timeline?.tracks ?? [],
+    ...(spec?.timeline?.animations?.map((clip) => clip.tracks ?? []) ?? []),
+  ];
+  const degenerate = trackLists.reduce(
+    (count, tracks) =>
+      count +
+      tracks.reduce(
+        (sum, track) =>
+          sum +
+          track.keys.filter((_, index) => isDegenerateBezierSegment(track.keys, index)).length,
+        0
+      ),
+    0
+  );
+  if (degenerate)
+    issues.push({
+      level: 'warn',
+      code: 'TIMELINE_DEGENERATE_BEZIER',
+      message: '发现 ' + degenerate + ' 个退化为线性的贝塞尔关键帧。',
+    });
   if (capabilities.hasAnimation && (!deliberate || !spec?.timeline?.segments?.length)) {
     issues.push({
       level: 'warn',

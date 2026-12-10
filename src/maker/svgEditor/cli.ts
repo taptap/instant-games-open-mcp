@@ -14,7 +14,9 @@ import {
   buildArtboardWorkflowHint,
   svgCompletionGuidance,
   svgQualityChecklist,
-  SVG_BOARD_CONTRACT_PRESETS, SVG_BOARD_CONTRACT_GUIDANCE, SVG_BOARD_SOURCE_RULES,
+  SVG_BOARD_CONTRACT_PRESETS,
+  SVG_BOARD_CONTRACT_GUIDANCE,
+  SVG_BOARD_SOURCE_RULES,
 } from './workflowGuidance.js';
 import {
   SvgStoreError,
@@ -200,7 +202,11 @@ const templates = {
 
 const capabilities = {
   particleRuntimeUrl: SVG_PARTICLE_RUNTIME_PATH,
-  boardContracts: { presets: SVG_BOARD_CONTRACT_PRESETS, guidance: SVG_BOARD_CONTRACT_GUIDANCE, sourceRules: SVG_BOARD_SOURCE_RULES },
+  boardContracts: {
+    presets: SVG_BOARD_CONTRACT_PRESETS,
+    guidance: SVG_BOARD_CONTRACT_GUIDANCE,
+    sourceRules: SVG_BOARD_SOURCE_RULES,
+  },
   svgBakeProfiles: ['web-css', 'urhox-svg'],
   urhoxSpriteExport: true,
   [TIMELINE_TRACKS_CAPABILITY]: true,
@@ -329,14 +335,23 @@ const capabilities = {
     ],
   },
   attributes: {
-    'data-anchor-<name>': '图层局部 x,y 坐标，name 为小写 ASCII 字母开头，后续允许字母、数字和连字符。',
+    'data-anchor-<name>':
+      '图层局部 x,y 坐标，name 为小写 ASCII 字母开头，后续允许字母、数字和连字符。',
     'data-pivot': 'x,y，单位为 SVG 用户坐标；提供稳定 id 以生成旋转滑块。',
     'data-seal': 'leftY,rightY，用于 path[data-seal] 的仿射裁剪封线。',
   },
   iframe: {
     protocol: MAKER_SVG_PLUGIN_PROTOCOL,
     hostCapabilities: MAKER_SVG_HOST_CAPABILITIES,
-    artboardFields: ['assetKind', 'tags', 'mutationRevision', 'contentHash', 'hasTimeline', 'animationIds', 'reviewState'],
+    artboardFields: [
+      'assetKind',
+      'tags',
+      'mutationRevision',
+      'contentHash',
+      'hasTimeline',
+      'animationIds',
+      'reviewState',
+    ],
     svgResponseFields: ['svg', 'spec', 'mutationRevision', 'contentHash', 'reviewState'],
     envelope: ['protocol', 'type', 'stageId'],
     hostToPlugin: [
@@ -367,17 +382,46 @@ const capabilities = {
       globalName: 'MakerSvgBoardRuntime',
       requestFormat: 'runtime',
       visibleContainerRequired: true,
-      methods: ['mountBoard', 'play', 'pause', 'seek', 'advance', 'selectAnimation', 'selectSegment', 'setControls', 'dispose'],
-      lifecycleNote: 'maker:lifecycle.active reflects foreground visibility; spec.autoPlay only sets initial play state.',
+      methods: [
+        'mountBoard',
+        'play',
+        'pause',
+        'seek',
+        'advance',
+        'selectAnimation',
+        'selectSegment',
+        'setControls',
+        'dispose',
+      ],
+      lifecycleNote:
+        'maker:lifecycle.active reflects foreground visibility; spec.autoPlay only sets initial play state.',
     },
-    nodeUpdated: { fields: ['nodeId', 'mutationRevision', 'contentHash', 'changed', 'artboard'], changed: ['svg', 'spec', 'review', 'meta'] },
+    nodeUpdated: {
+      fields: ['nodeId', 'mutationRevision', 'contentHash', 'changed', 'artboard'],
+      changed: ['svg', 'spec', 'review', 'meta'],
+    },
     reviewState: ['latestStatus', 'openCount', 'revisedCount', 'approvedCount', 'latestStamp'],
     writeback: {
-      anchors: ['requestId', 'nodeId', 'expectedMutationRevision', 'expectedContentHash?', 'anchors', 'note?'],
-      meta: ['requestId', 'nodeId', 'expectedMutationRevision', 'expectedContentHash?', 'patch', 'note?'],
+      anchors: [
+        'requestId',
+        'nodeId',
+        'expectedMutationRevision',
+        'expectedContentHash?',
+        'anchors',
+        'note?',
+      ],
+      meta: [
+        'requestId',
+        'nodeId',
+        'expectedMutationRevision',
+        'expectedContentHash?',
+        'patch',
+        'note?',
+      ],
       metaPatch: ['tags', 'assetKind', 'controlDefaults'],
       result: ['requestId', 'nodeId', 'ok', 'cancelled', 'mutationRevision', 'error'],
-      baselineRule: 'expectedMutationRevision (and optional expectedContentHash) must come from a successful maker:svg-response read in the active modal; re-read on conflict.',
+      baselineRule:
+        'expectedMutationRevision (and optional expectedContentHash) must come from a successful maker:svg-response read in the active modal; re-read on conflict.',
     },
     bindingRule: ['mode', 'assetKinds', 'tags', 'includeNodeIds', 'excludeNodeIds'],
   },
@@ -1038,9 +1082,14 @@ export async function runSvgCli(
       );
     }
     if (name === 'plugin init') {
-      print({ ok: true, ...scaffoldSvgPlugin(requireOption('dir'), {
-        pluginId: str('plugin_id'), name: str('name'), force: options.force === true,
-      }) });
+      print({
+        ok: true,
+        ...scaffoldSvgPlugin(requireOption('dir'), {
+          pluginId: str('plugin_id'),
+          name: str('name'),
+          force: options.force === true,
+        }),
+      });
       return;
     }
     if (action === 'guides') {
@@ -2039,7 +2088,10 @@ export async function runSvgCli(
         throw new SvgStoreError('--no-meta 只接受 true 或 false。', 400, 'INVALID_ARGS');
       }
       const includeShaders = options.include_shaders;
-      if (includeShaders !== undefined && ![true, false, 'true', 'false'].includes(includeShaders)) {
+      if (
+        includeShaders !== undefined &&
+        ![true, false, 'true', 'false'].includes(includeShaders)
+      ) {
         throw new SvgStoreError('--include-shaders 只接受 true 或 false。', 400, 'INVALID_ARGS');
       }
       const result = await exportArtboardParticlePackage(store, id, requireOption('node_id'), {
@@ -2047,7 +2099,9 @@ export async function runSvgCli(
         overwrite: options.overwrite === true,
         writeMeta: noMeta !== true && noMeta !== 'true',
         includeShaders: includeShaders !== false && includeShaders !== 'false',
-        effectIds: str('effect_ids')?.split(',').map((value) => value.trim()),
+        effectIds: str('effect_ids')
+          ?.split(',')
+          .map((value) => value.trim()),
         expectedRevision,
       });
       print({ ok: true, ...result });

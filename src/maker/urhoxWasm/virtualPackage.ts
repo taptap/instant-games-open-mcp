@@ -14,7 +14,7 @@ import {
   LOCAL_WASM_CDN_ROUTE_PREFIX,
   type EngineResManifestEntry,
 } from './cdnProxy.js';
-import { buildParticleStageLua } from './stageLua.js';
+import { buildParticleStageLua, luaQuote } from './stageLua.js';
 
 export interface VirtualPackageFileEntry {
   uuid: string;
@@ -337,11 +337,8 @@ async function buildBoardParticles(
 
 function buildLuaParamsPrelude(params: Record<string, string | number | boolean>): string {
   const entries = Object.entries(params).map(([key, value]) => {
-    const k = JSON.stringify(key);
-    const v =
-      typeof value === 'boolean' || typeof value === 'number'
-        ? String(value)
-        : JSON.stringify(String(value));
+    const k = luaQuote(key);
+    const v = typeof value === 'string' ? luaQuote(value) : String(value);
     return `  [${k}] = ${v},`;
   });
   return `-- Injected by TapTap Maker WASM Preview\n_G.MAKER_WASM_PARAMS = {\n${entries.join('\n')}\n}\n`;
@@ -423,7 +420,10 @@ export class UrhoXWasmSessionManager {
     if (input.mode === 'svg-board') {
       cameraMode = input.cameraMode ?? '2d';
       orbitMotion = input.orbitMotion ?? false;
-      const particle = await buildBoardParticles(input.svg, input.spec, 'Effects/Preview',
+      const particle = await buildBoardParticles(
+        input.svg,
+        input.spec,
+        'Effects/Preview',
         (fsPath, buffer) => addBufferFile(fsPath, buffer)
       );
       effects = particle.effects;

@@ -58,17 +58,21 @@ export const pluginHost = createPluginHost({
     syncAnimationSelection();
   },
   rawSvgUrl,
-  confirmWriteback: (title, summary) => askConfirm({
-    title: '回写画板「' + title + '」',
-    message: '写回画板权威源，不影响舞台预览状态，也不会直接同步到游戏工程。\n\n' + summary,
-    confirmLabel: '写回画板',
-  }),
+  confirmWriteback: (title, summary) =>
+    askConfirm({
+      title: '回写画板「' + title + '」',
+      message: '写回画板权威源，不影响舞台预览状态，也不会直接同步到游戏工程。\n\n' + summary,
+      confirmLabel: '写回画板',
+    }),
   writeback: async ({ canvasId, stageId, nodeId, version, change, stillActive, onDispatch }) => {
     const result = await runSerializedMutation(canvasId, '回写画板…', async () => {
       if (!stillActive()) throw new Error('验收台、画板版本或绑定已变更，请重新读取并确认。');
       onDispatch();
       const receipt = await apiJson<{ node: SvgArtboardNode; canvas: { revision: number } }>(
-        '/canvases/' + [canvasId, 'stages', stageId, 'boards', nodeId, 'writeback'].map(encodeURIComponent).join('/'),
+        '/canvases/' +
+          [canvasId, 'stages', stageId, 'boards', nodeId, 'writeback']
+            .map(encodeURIComponent)
+            .join('/'),
         { method: 'POST', body: JSON.stringify({ ...version, change }) }
       );
       state.pendingRemoteRevision = Math.max(state.pendingRemoteRevision, receipt.canvas.revision);

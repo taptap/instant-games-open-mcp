@@ -117,15 +117,25 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
       location: new URL(origin + URHOX_WASM_PLAYER_PATH),
       URL,
       URLSearchParams,
-      document: { getElementById: (id: string) => id === 'wasm-error-banner' ? banner : null },
+      document: { getElementById: (id: string) => (id === 'wasm-error-banner' ? banner : null) },
       XMLHttpRequest: class {},
     });
 
     const onError = listeners.get('error')!;
-    onError({ target: { tagName: 'SCRIPT', src: 'https://tapcode-sce.spark.xd.com/src/web/libs/eruda.min.js' } });
+    onError({
+      target: {
+        tagName: 'SCRIPT',
+        src: 'https://tapcode-sce.spark.xd.com/src/web/libs/eruda.min.js',
+      },
+    });
     expect(banner.style.display).toBe('none');
-    onError({ target: { tagName: 'SCRIPT', src: origin + '/api/urhox-wasm/cdn/web/src/index.min.js' } });
-    expect(banner).toEqual({ textContent: 'UrhoX WASM 脚本加载失败。', style: { display: 'block' } });
+    onError({
+      target: { tagName: 'SCRIPT', src: origin + '/api/urhox-wasm/cdn/web/src/index.min.js' },
+    });
+    expect(banner).toEqual({
+      textContent: 'UrhoX WASM 脚本加载失败。',
+      style: { display: 'block' },
+    });
   });
 
   test('builds a dynamic virtual manifest from project effects and serves all UrhoX boot endpoints', async () => {
@@ -418,8 +428,16 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
       ]);
       expect(messages.mock.calls.map(([message]) => message)).toEqual([
         expect.objectContaining({ type: 'maker-wasm-loading' }),
-        expect.objectContaining({ type: 'maker-wasm-command-ack', commandId: 'old', error: expect.any(String) }),
-        expect.objectContaining({ type: 'maker-wasm-command-ack', commandId: 'new', error: undefined }),
+        expect.objectContaining({
+          type: 'maker-wasm-command-ack',
+          commandId: 'old',
+          error: expect.any(String),
+        }),
+        expect.objectContaining({
+          type: 'maker-wasm-command-ack',
+          commandId: 'new',
+          error: undefined,
+        }),
         expect.objectContaining({ type: 'maker-wasm-ready' }),
       ]);
       expect(messages).toHaveBeenCalledWith(
@@ -432,16 +450,23 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
         '/Data/maker_bridge_in.json',
         '{"seq":3,"payload":"ready"}\n'
       );
-      writeFile.mockImplementationOnce(() => { throw new Error('test write failure'); });
+      writeFile.mockImplementationOnce(() => {
+        throw new Error('test write failure');
+      });
       listeners.get('message')!({ origin, source: parent, data: command('oops', 'write-error') });
       expect(messages).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          type: 'maker-wasm-command-ack', commandId: 'write-error', error: expect.stringContaining('MEMFS'),
+          type: 'maker-wasm-command-ack',
+          commandId: 'write-error',
+          error: expect.stringContaining('MEMFS'),
         }),
         origin
       );
       listeners.get('pagehide')!({});
-      expect(messages).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'maker-wasm-loading' }), origin);
+      expect(messages).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'maker-wasm-loading' }),
+        origin
+      );
       consoleApi.log('line\n__MAKER_WASM_EVENT__:{"state":"ready"}\n__MAKER_WASM_EVENT__:invalid');
       expect(messages).toHaveBeenLastCalledWith(
         expect.objectContaining({ type: 'maker-wasm-event', event: { state: 'ready' } }),
@@ -596,7 +621,10 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
     fs.mkdirSync(path.join(projectRoot, 'assets/Effects/Panel'), { recursive: true });
     fs.writeFileSync(path.join(projectRoot, 'assets/Effects/Panel/sample.effect'), 'old effect');
     fs.mkdirSync(path.join(projectRoot, 'assets/Shaders/BLGL'), { recursive: true });
-    fs.writeFileSync(path.join(projectRoot, 'assets/Shaders/BLGL/ParticleAlpha.shader'), 'custom shader');
+    fs.writeFileSync(
+      path.join(projectRoot, 'assets/Shaders/BLGL/ParticleAlpha.shader'),
+      'custom shader'
+    );
 
     const projectStore = new SvgCanvasFiles({ mode: 'project', projectRoot });
     canvasId = (await projectStore.create('Preview')).id;
@@ -718,10 +746,16 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
     expect([image.width, image.height]).toEqual([19, 14]);
     const center = (7 * image.width + 9) * 4;
     expect([...image.data.subarray(center, center + 4)]).toEqual([0, 255, 0, 255]);
-    expect((await fetchAsset('Shaders/BLGL/ParticleAlpha.shader')).toString()).toBe('custom shader');
+    expect((await fetchAsset('Shaders/BLGL/ParticleAlpha.shader')).toString()).toBe(
+      'custom shader'
+    );
     expect((await fetchAsset('Shaders/BLGL/ParticleAdd.shader')).toString()).toContain('blend_add');
-    expect(fs.existsSync(path.join(projectRoot, 'assets/Shaders/BLGL/ParticleAdd.shader'))).toBe(false);
-    expect(fs.readFileSync(path.join(projectRoot, 'assets/Effects/Panel/sample.effect'), 'utf8')).toBe('old effect');
+    expect(fs.existsSync(path.join(projectRoot, 'assets/Shaders/BLGL/ParticleAdd.shader'))).toBe(
+      false
+    );
+    expect(
+      fs.readFileSync(path.join(projectRoot, 'assets/Effects/Panel/sample.effect'), 'utf8')
+    ).toBe('old effect');
     expect(fs.readFileSync(path.join(projectRoot, 'assets', svgPath), 'utf8')).toBe(initialSvg);
     expect(fs.readFileSync(path.join(projectRoot, 'assets', specPath), 'utf8')).toBe('{}');
   });
@@ -768,7 +802,9 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
       await fetch(session.gameUrl + latest.version + '/manifest-' + latest.client + '.json')
     ).json()) as { files: Array<{ fs_path: string }> };
     expect(files.map((file) => file.fs_path)).not.toContain(fsPathPrefix + '.spec.json');
-    expect(fs.readFileSync(path.join(projectRoot, 'assets', fsPathPrefix + '.spec.json'), 'utf8')).toBe('{}');
+    expect(
+      fs.readFileSync(path.join(projectRoot, 'assets', fsPathPrefix + '.spec.json'), 'utf8')
+    ).toBe('{}');
   });
 
   test.each([
@@ -821,10 +857,7 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
         '与 extraFiles 冲突',
       ],
       [{ extraFiles }, '64'],
-      [
-        { mountBoards: [{ nodeId, fsPathPrefix, particleDir: '../outside' }] },
-        'particleDir',
-      ],
+      [{ mountBoards: [{ nodeId, fsPathPrefix, particleDir: '../outside' }] }, 'particleDir'],
       [{ mountBoards: [{ nodeId, fsPathPrefix, particleDir: 'Effects/CON' }] }, 'particleDir'],
       [{ mountBoards: [{ nodeId, fsPathPrefix: 'Drafts:/panel' }] }, 'fsPathPrefix'],
       [
@@ -832,7 +865,9 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
         '粒子挂载路径冲突',
       ],
       [
-        { mountBoards: [...request.mountBoards, { nodeId, fsPathPrefix: 'Drafts/panel.svg/child' }] },
+        {
+          mountBoards: [...request.mountBoards, { nodeId, fsPathPrefix: 'Drafts/panel.svg/child' }],
+        },
         '文件与目录路径冲突',
       ],
       [
@@ -872,7 +907,9 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
     expect(session).toMatchObject({ ok: true });
     expect(response.status).toBe(200);
     expect(session.mountedBoards).toHaveLength(32);
-    expect(session.mountedBoards.flatMap(({ files }: { files: string[] }) => files)).toHaveLength(64);
+    expect(session.mountedBoards.flatMap(({ files }: { files: string[] }) => files)).toHaveLength(
+      64
+    );
     expect(
       session.mountedBoards.flatMap(
         ({ particle }: { particle: { files: string[] } }) => particle.files
