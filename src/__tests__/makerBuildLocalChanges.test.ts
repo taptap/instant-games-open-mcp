@@ -1599,12 +1599,15 @@ describe('maker build local-change guard', () => {
       'maker_build_current_directory',
       'generate_resource_meta',
       'maker_open_workbench',
-      'maker_svg_canvas',
     ]);
     expect(resources.map((item) => item.uri)).toEqual([
       'maker://status',
       'maker://ads-integration-guide',
     ]);
+    expect(toolNames).not.toContain('maker_svg_canvas');
+    expect(
+      tools.find((item) => item.name === 'maker_open_workbench')?.inputSchema.properties
+    ).toMatchObject({ page: { enum: expect.arrayContaining(['svg-editor']) } });
     expect(toolNames).not.toContain('maker_pull_runtime_logs');
     expect(toolNames).not.toContain('maker_exchange_pat');
     expect(toolNames).not.toContain('maker_list_apps');
@@ -1805,7 +1808,6 @@ describe('maker build local-change guard', () => {
       'maker_build_current_directory',
       'generate_resource_meta',
       'maker_open_workbench',
-      'maker_svg_canvas',
       ...proxySnapshot.toolOrder,
     ]);
     expect(MAKER_REMOTE_PROXY_EXPOSED_TOOL_NAMES).toEqual(proxySnapshot.toolOrder);
@@ -2028,7 +2030,6 @@ describe('maker build local-change guard', () => {
       'maker_build_current_directory',
       'generate_resource_meta',
       'maker_open_workbench',
-      'maker_svg_canvas',
       ...proxySnapshot.toolOrder,
     ]);
     for (const toolName of MAKER_REMOTE_PROXY_EXPOSED_TOOL_NAMES) {
@@ -2072,7 +2073,6 @@ describe('maker build local-change guard', () => {
       'maker_build_current_directory',
       'generate_resource_meta',
       'maker_open_workbench',
-      'maker_svg_canvas',
       ...proxySnapshot.toolOrder,
     ]);
     expect(result.tools.find((tool) => tool.name === 'generate_image')!.description).toContain(

@@ -125,9 +125,9 @@ describe('Maker tool description override coverage', () => {
         ...baseline.toolOrder.slice(0, 2),
         'generate_resource_meta',
         'maker_open_workbench',
-        'maker_svg_canvas',
         ...baseline.toolOrder.slice(2),
       ]);
+      expect(result.tools.map(({ name }) => name)).not.toContain('maker_svg_canvas');
       expect(JSON.stringify(result.tools)).not.toMatch(
         /prefer(?: this)? Maker MCP proxy tools?|over native AI|client-native|Other client media tools/iu
       );

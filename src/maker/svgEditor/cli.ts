@@ -2,9 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { getMakerHome } from '../storage.js';
+import { identifyMakerProject } from '../server/identify.js';
 import { openSvgEditorConsole, svgEditorContext } from '../console/cli.js';
 import { validateSvgAssetSpec, type SvgAssetSpec } from './controls.js';
 import { SvgCanvasFiles } from './files.js';
+import { getDesignSystemManifest } from '../designSystem/index.js';
+import { pendingImageJobs, summarizeActiveAgents } from './imageMedia.js';
+import { downloadRemoteVideo } from './videoMedia.js';
+import type { SvgVideoMode, SvgVideoProviderKind } from './videoContract.js';
 import { SVG_PARTICLE_RUNTIME_PATH } from './particleContract.js';
 import { exportArtboardParticlePackage } from './urhoxParticleExport.js';
 import type { BakeSvgOptions, ReparentLayerRequest, SetPivotEdit } from './tracksContract.js';
@@ -34,6 +39,7 @@ import {
   type SvgLinkedAnnotation,
   type SvgPenItem,
   type SvgSandboxItem,
+  type SvgVideoItem,
 } from './model.js';
 import {
   getCanvasGuideDocById,
@@ -53,6 +59,7 @@ import { normalizeSandboxSpec } from './sandbox.js';
 import { scaffoldSvgPlugin } from './pluginScaffold.js';
 import {
   inspectSvgContent,
+  inspectSvgGeometryAnchors,
   MAX_SVG_BYTES,
   svgDeliveryReadiness,
   svgProfileIssues,
@@ -76,6 +83,15 @@ const profiles = {
 const profileFlag = ' [--profile static|layered|rigged|animated]';
 const readCanvas = scope + ' [--canvas-id ID]';
 const placement = ' [--title TEXT] [--x N --y N] [--width N --height N]';
+const mediaSlot = ' [--item-id ID] [--attempt-id ID]';
+const mediaTarget = canvas + ' --item-id ID [--attempt-id ID]' + revision;
+const mediaPayload = ' (--file PATH | --data-base64 DATA) [--mime-type TYPE]';
+const mediaPlacement =
+  ' [--name TEXT] [--prompt TEXT] [--provider ID] [--reference-item-ids ID,ID] [--x N --y N] [--width N --height N]';
+const imagePlacement =
+  mediaPlacement +
+  ' [--title TEXT] [--negative-prompt TEXT] [--model ID] [--aspect-ratio W:H] [--operation ID] [--source-item-id ID] [--agent-id ID] [--mask-bbox JSON] [--link-from ID_OR_JSON] [--link-refs=true|false] [--quality ID] [--target-size SIZE] [--transparent]';
+const videoPlacement = mediaPlacement + ' [--external-source ID] [--duration-sec N]';
 const commands = {
   help: '',
   capabilities: '',
@@ -86,7 +102,7 @@ const commands = {
   create: scope + ' [--title TEXT]' + revision,
   inspect:
     readCanvas +
-    ' (--node-id ID [--geometry=true | --include-geometry=true] [--layer-ids ID,ID] [--neighbors=true] [--max-depth N] | [--frame-id ID] [--region X,Y,W,H] [--limit N] [--cursor CURSOR]) [--raw-items]',
+    ' (--node-id ID [--geometry=true | --include-geometry=true] [--include-svg=true] [--layer-ids ID,ID] [--neighbors=true] [--max-depth N] | [--frame-id ID] [--region X,Y,W,H] [--selected-only=true] [--limit N] [--cursor CURSOR]) [--raw-items]',
   selection: readCanvas,
   link:
     canvas +
@@ -96,7 +112,7 @@ const commands = {
   lock: node + ' [--unlock]' + revision,
   'patch-layer':
     readCanvas +
-    ' --node-id ID --layer-id LAYER_ID [--label TEXT] [--summary TEXT] [--pivot X,Y | --clear-pivot] [--transform STR] [--display none|inline|clear] [--replace-file PATH] [--force]' +
+    ' --node-id ID --layer-id LAYER_ID [--label TEXT] [--summary TEXT] [--pivot X,Y | --clear-pivot] [--transform STR] [--display none|inline|clear] [--replace-file PATH | --replace-xml XML] [--locked=false] [--force]' +
     ' [--base-content-hash HASH] [--geometry=true]' +
     revision,
   'set-pivots': node + ' --edits JSON_PATH [--base-content-hash HASH]' + revision,
@@ -105,15 +121,15 @@ const commands = {
   validate: '--file PATH' + specFlag + profileFlag,
   push:
     scope +
-    ' (--canvas-id ID | --create-canvas) (--placeholder [--title TEXT] | --file PATH [--source import])' +
+    ' (--canvas-id ID | --create-canvas) (--placeholder | --empty | (--file PATH | --svg-content SVG) [--source import])' +
     specFlag +
     placement +
-    ' [--group-id ID] [--link-from ID] [--review-id ID] [--asset-kind KIND]' +
+    ' [--group-id ID] [--link-from ID_OR_JSON] [--review-id ID] [--asset-kind KIND] [--agent-id ID]' +
     profileFlag +
     revision,
   update:
     node +
-    ' [--file PATH] [--title TEXT] [--spec JSON_PATH_OR_OBJECT | --clear-spec] [--force]' +
+    ' [--file PATH | --svg-content SVG] [--title TEXT] [--locked=true|false] [--spec JSON_PATH_OR_OBJECT | --clear-spec] [--force]' +
     ' [--complete-placeholder | --cancel-placeholder]' +
     ' [--freeze-base=true | --unfreeze-base=true] [--allow-frozen-base-overwrite=true]' +
     ' [--repair begin|complete|cancel|fail] [--base-content-hash HASH] [--task-id ID] [--review-id ID] [--summary TEXT]' +
@@ -136,6 +152,23 @@ const commands = {
   'plugin remove': canvas + ' --plugin-id ID' + revision,
   'image list': canvas,
   'image add': canvas + ' --file IMAGE_PATH [--name TEXT] [--x N --y N]' + revision,
+  'image reserve': canvas + imagePlacement + revision,
+  'image push': canvas + mediaSlot + mediaPayload + imagePlacement + revision,
+  'image fail': mediaTarget + ' --error TEXT',
+  'image cancel': mediaTarget,
+  'video reserve':
+    canvas +
+    videoPlacement +
+    ' [--mode ID] [--model ID] [--aspect-ratio W:H] [--resolution SIZE]' +
+    revision,
+  'video push':
+    canvas +
+    mediaSlot +
+    ' (--file PATH | --source-url HTTPS_URL | --data-base64 DATA) [--mime-type TYPE]' +
+    videoPlacement +
+    revision,
+  'video fail': mediaTarget + ' --error TEXT',
+  'video cancel': mediaTarget,
   group: canvas + ' --ids ID,ID [--name TEXT]' + revision,
   ungroup: canvas + ' --group-id ID' + revision,
   deliver:
@@ -148,7 +181,7 @@ const commands = {
     '--target-dir PATH --canvas-id ID --node-id ID --to assets/sprites/name [--segment-ids ID,ID] [--fps N] [--width N] [--height N] [--padding N] [--pivot X,Y] [--write-meta=false] [--overwrite]' +
     revision,
   'export-particle':
-    '--target-dir PATH --canvas-id ID --node-id ID --out assets/particles/name [--effect-ids ID,ID] [--overwrite] [--no-meta=true] [--include-shaders=false]' +
+    '--target-dir PATH --canvas-id ID --node-id ID --out assets/particles/name [--effect-ids ID,ID] [--overwrite] [--no-meta=true] [--include-shaders=false] [--shader-dir PATH]' +
     revision,
   'snapshot-diff':
     node +
@@ -166,7 +199,7 @@ const commandContracts = Object.fromEntries(
     name,
     {
       usage: ['taptap-maker svg', name, args, '[--json]'].filter(Boolean).join(' '),
-      flags: [...(args + ' [--json]').matchAll(/(--[a-z-]+)(?: ([A-Za-z0-9_.|,]+))?/g)].map(
+      flags: [...(args + ' [--json]').matchAll(/(--[a-z0-9-]+)(?: ([A-Za-z0-9_.|,]+))?/g)].map(
         ([, flag, argument]) => ({ flag, ...(argument ? { argument } : {}) })
       ),
     },
@@ -202,6 +235,7 @@ const templates = {
 
 const capabilities = {
   particleRuntimeUrl: SVG_PARTICLE_RUNTIME_PATH,
+  urhoxParticleExport: true,
   boardContracts: {
     presets: SVG_BOARD_CONTRACT_PRESETS,
     guidance: SVG_BOARD_CONTRACT_GUIDANCE,
@@ -452,7 +486,11 @@ const capabilities = {
   templates,
 };
 
-function createStore(targetDir?: string, standalone = false): SvgCanvasFiles {
+function createStore(
+  targetDir?: string,
+  standalone = false,
+  requireBoundProject = false
+): SvgCanvasFiles {
   if (targetDir && standalone) {
     throw new SvgStoreError(
       '请只选一个存储范围，例如 svg list --target-dir PATH 或 svg list --standalone。',
@@ -460,8 +498,19 @@ function createStore(targetDir?: string, standalone = false): SvgCanvasFiles {
       'CONFLICTING_SCOPE'
     );
   }
-  if (targetDir)
-    return new SvgCanvasFiles({ mode: 'project', projectRoot: path.resolve(targetDir) });
+  if (targetDir) {
+    const store = new SvgCanvasFiles({ mode: 'project', projectRoot: path.resolve(targetDir) });
+    if (
+      requireBoundProject &&
+      identifyMakerProject({ cwd: store.projectRoot }).projectRoot !== store.projectRoot
+    )
+      throw new SvgStoreError(
+        '--target-dir 必须是已绑定 Maker 项目的根目录。',
+        400,
+        'PROJECT_NOT_BOUND'
+      );
+    return store;
+  }
   if (!standalone) {
     throw new SvgStoreError(
       '请显式选择范围，例如 svg list --target-dir PATH 或 svg list --standalone。',
@@ -475,9 +524,13 @@ function createStore(targetDir?: string, standalone = false): SvgCanvasFiles {
   });
 }
 
-function readText(filename: string, maxBytes: number): string {
+function readText(filename: string, maxBytes: number, regularOnly = false): string {
   const full = path.resolve(filename);
-  const stat = fs.statSync(full, { throwIfNoEntry: false });
+  const stat = regularOnly
+    ? fs.lstatSync(full, { throwIfNoEntry: false })
+    : fs.statSync(full, { throwIfNoEntry: false });
+  if (regularOnly && !stat?.isFile())
+    throw new SvgStoreError('SVG 文件不存在或不受信任：' + filename, 404, 'FILE_NOT_FOUND');
   if (!stat) throw new SvgStoreError('文件不存在：' + filename, 404, 'NOT_FOUND');
   if (!stat.isFile()) throw new SvgStoreError('路径不是文件：' + filename, 400, 'INVALID_PATH');
   if (stat.size > maxBytes)
@@ -920,13 +973,14 @@ function inspectPage(
   region?: SvgWorldRect,
   limit = 100,
   cursor?: string,
-  rawItems = false
+  rawItems = false,
+  selection?: { selectedNodeIds?: string[]; selectedItemIds?: string[] }
 ) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
     throw new SvgStoreError('--limit 必须为 1 至 100 的整数。', 400, 'INVALID_ARGS');
   }
   const filterSig = createHash('sha256')
-    .update(JSON.stringify({ canvasId: doc.id, frameId, region, limit, rawItems }))
+    .update(JSON.stringify({ canvasId: doc.id, frameId, region, limit, rawItems, selection }))
     .digest('base64url');
   let offset = 0;
   if (cursor) {
@@ -965,8 +1019,14 @@ function inspectPage(
   const match = (item: SvgWorldRect & { id: string }) =>
     (!frame || (item.id !== frame.id && intersects(item, frame))) &&
     (!region || intersects(item, region));
-  const nodes = doc.nodes.filter(match);
-  const items = (doc.items ?? []).filter(match);
+  const selectedNodes = new Set(selection?.selectedNodeIds);
+  const selectedItems = new Set(selection?.selectedItemIds);
+  const nodes = doc.nodes.filter(
+    (node) => match(node) && (!selection || selectedNodes.has(node.id))
+  );
+  const items = (doc.items ?? []).filter(
+    (item) => match(item) && (!selection || selectedItems.has(item.id))
+  );
   const size = nodes.length + items.length;
   if (offset > size) throw new SvgStoreError('--cursor 的偏移量无效。', 400, 'INVALID_CURSOR');
   const end = offset + limit;
@@ -1014,6 +1074,32 @@ function inspectNodeEdges(doc: SvgCanvasDocument, nodeId: string) {
   };
 }
 
+function mediaCollaboration(doc: SvgCanvasDocument) {
+  const pendingVideoJobs = (doc.items ?? [])
+    .filter((item): item is SvgVideoItem => item.type === 'video' && item.status === 'generating')
+    .map(({ id, name, generation, durationSec }) => ({
+      itemId: id,
+      name,
+      provider: generation?.provider ?? 'mcp',
+      mode: generation?.mode,
+      model: generation?.model,
+      durationSec: generation?.durationSec ?? durationSec,
+      ratio: generation?.ratio,
+      resolution: generation?.resolution,
+      prompt: generation?.prompt,
+      attemptId: generation?.attemptId,
+      taskId: generation?.taskId,
+      externalSource: generation?.externalSource,
+      refs: generation?.refs,
+    }));
+  return {
+    activeAgents: summarizeActiveAgents(doc),
+    pendingImageJobs: pendingImageJobs(doc),
+    pendingVideoJobs,
+    pluginVersions: doc.pluginVersions ?? {},
+  };
+}
+
 export async function runSvgCli(
   action: string | undefined,
   options: Record<string, string | boolean>,
@@ -1025,11 +1111,40 @@ export async function runSvgCli(
     const value = options[key];
     return typeof value === 'string' && value.trim() ? value.trim() : undefined;
   };
+  const raw = (key: string) => {
+    const value = options[key];
+    return typeof value === 'string' && value.trim() ? value : undefined;
+  };
   const requireOption = (key: string) => {
     const value = str(key);
     if (!value)
       throw new SvgStoreError('缺少 --' + key.replace(/_/g, '-') + ' 参数。', 400, 'INVALID_ARGS');
     return value;
+  };
+  const bool = (key: string) => {
+    const value = options[key];
+    if (value === undefined) return undefined;
+    if (value === true || value === 'true') return true;
+    if (value === false || value === 'false') return false;
+    throw new SvgStoreError(
+      '--' + key.replace(/_/g, '-') + ' 只接受 true 或 false。',
+      400,
+      'INVALID_ARGS'
+    );
+  };
+  const json = (key: string) =>
+    options[key] === undefined ? undefined : parseJson(requireOption(key), key, 'INVALID_ARGS');
+  const stringList = (key: string) => {
+    if (options[key] === undefined) return undefined;
+    const raw = requireOption(key);
+    const values = raw.startsWith('[') ? json(key) : raw.split(',').map((id) => id.trim());
+    if (!Array.isArray(values) || values.some((id) => typeof id !== 'string' || !id.trim()))
+      throw new SvgStoreError(
+        '--' + key.replace(/_/g, '-') + ' 需要 ID 列表。',
+        400,
+        'INVALID_ARGS'
+      );
+    return values as string[];
   };
   const num = (key: string) => {
     const raw = str(key);
@@ -1053,7 +1168,7 @@ export async function runSvgCli(
     const name = operation ? action + ' ' + operation : (action ?? 'help');
     if (
       positionals.length &&
-      (!['plugin', 'image'].includes(action ?? '') || positionals.length > 1)
+      (!['plugin', 'image', 'video'].includes(action ?? '') || positionals.length > 1)
     ) {
       throw new SvgStoreError(
         'svg 命令使用命名参数，例如 --target-dir、--file。',
@@ -1069,7 +1184,7 @@ export async function runSvgCli(
       };
       print(
         name === 'capabilities'
-          ? { ...base, ...capabilities }
+          ? { ...base, ...capabilities, designSystem: getDesignSystemManifest() }
           : { ...base, guides: getCanvasGuideSummaries() }
       );
       return;
@@ -1194,12 +1309,16 @@ export async function runSvgCli(
       return;
     }
 
-    const store = createStore(targetDir, standalone);
+    const store = createStore(
+      targetDir,
+      standalone,
+      action === 'video' || (action === 'image' && operation !== 'add' && operation !== 'list')
+    );
     const workflowHint = (node: SvgArtboardNode, canvasId: string) =>
       buildArtboardWorkflowHint(node, { canvasId, targetDir: store.projectRoot });
-    const receipt = (action: 'push' | 'update' | 'render', flags: string[], requires?: string) => {
-      const scopeArgs = store.projectRoot ? ['--target-dir', store.projectRoot] : ['--standalone'];
-      const args = ['svg', action, ...scopeArgs, ...flags, '--json'];
+    const scopeArgs = store.projectRoot ? ['--target-dir', store.projectRoot] : ['--standalone'];
+    const receipt = (command: keyof typeof commands, flags: string[], requires?: string) => {
+      const args = ['svg', ...command.split(' '), ...scopeArgs, ...flags, '--json'];
       const quote = (arg: string) => {
         if (/^[\w./:-]+$/.test(arg)) return arg;
         if (process.platform === 'win32') return "'" + arg.replace(/'/g, "''") + "'";
@@ -1284,13 +1403,21 @@ export async function runSvgCli(
     }
     if (action === 'context') {
       const context: Record<string, unknown> = await svgEditorContext(store.projectRoot);
+      const active =
+        context.status === 'active' && typeof context.canvasId === 'string'
+          ? await store.get(context.canvasId, { refreshSvgMeta: false })
+          : undefined;
       print({
         ok: true,
         mode,
         storage,
         ...context,
-        ...(context.status === 'active' && typeof context.canvasId === 'string'
-          ? reviews(await store.get(context.canvasId, { refreshSvgMeta: false }))
+        ...(active
+          ? {
+              recommendedScope: [...scopeArgs, '--canvas-id', active.id],
+              ...reviews(active),
+              ...mediaCollaboration(active),
+            }
           : {}),
       });
       return;
@@ -1360,7 +1487,15 @@ export async function runSvgCli(
         });
         return;
       }
-      const idFilter = str('node_id');
+      const idFilter = str('node_id')?.toLowerCase();
+      const includeSvg = bool('include_svg');
+      const selectedOnly = bool('selected_only');
+      if ((includeSvg && !idFilter) || (selectedOnly && idFilter))
+        throw new SvgStoreError(
+          '--include-svg 需要 --node-id，--selected-only 不与 --node-id 一起使用。',
+          400,
+          'INVALID_ARGS'
+        );
       const layerIds = str('layer_ids')
         ?.split(',')
         .map((value) => value.trim());
@@ -1377,10 +1512,20 @@ export async function runSvgCli(
       if (includeGeometry && !idFilter)
         throw new SvgStoreError('几何查询需要 --node-id。', 400, 'INVALID_ARGS');
       const inspected =
-        includeGeometry && idFilter
+        includeGeometry && idFilter && !includeSvg
           ? await store.inspectArtboardGeometry(id, idFilter, { layerIds, neighbors, maxDepth })
           : undefined;
-      const doc = inspected?.document ?? (await store.get(id));
+      const source =
+        includeSvg && idFilter ? await store.inspectNodeSnapshot(id, idFilter) : undefined;
+      const selection = selectedOnly ? await store.inspectSelectionSnapshot(id) : undefined;
+      const doc =
+        source?.document ?? inspected?.document ?? selection?.document ?? (await store.get(id));
+      const svg = source?.content.toString('utf8');
+      const geometry =
+        inspected?.geometry ??
+        (includeGeometry && svg !== undefined
+          ? inspectSvgGeometryAnchors(svg, { layerIds, neighbors, maxDepth })
+          : undefined);
       const filtered = doc.nodes.find((entry) => entry.id === idFilter);
       if (idFilter && !filtered) throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
       const rawItems = options.raw_items === true || options.raw_items === 'true';
@@ -1398,7 +1543,8 @@ export async function runSvgCli(
             parseRegion(str('region')),
             num('limit'),
             str('cursor'),
-            rawItems
+            rawItems,
+            selection?.selection ?? (selectedOnly ? {} : undefined)
           );
       const selected = filtered ?? (page.nodes.length === 1 ? page.nodes[0] : undefined);
       const nodes = page.nodes.map((entry) => ({
@@ -1442,7 +1588,9 @@ export async function runSvgCli(
           : {}),
         ...(filtered ? inspectNodeEdges(doc, filtered.id) : {}),
         ...(filtered ? { node: nodes[0] } : {}),
-        ...(inspected ? { geometry: inspected.geometry } : {}),
+        ...(geometry ? { geometry } : {}),
+        ...(svg === undefined ? {} : { svg }),
+        ...mediaCollaboration(doc),
         truncated: page.truncated,
         nextCursor: page.nextCursor,
         linkedAnnotations: linkedAnnotations(doc).filter((entry) => ids.has(entry.targetNodeId)),
@@ -1454,6 +1602,34 @@ export async function runSvgCli(
       return;
     }
 
+    const linkFrom = (defaultLabel?: string) => {
+      if (options.link_from === undefined) return undefined;
+      const raw = requireOption('link_from');
+      if (!raw.startsWith('{')) return { fromId: raw, label: defaultLabel };
+      const link = record(json('link_from'));
+      if (
+        Object.keys(link).some(
+          (key) => !['from_id', 'from_side', 'to_side', 'label'].includes(key)
+        ) ||
+        typeof link.from_id !== 'string' ||
+        !link.from_id.trim() ||
+        (link.label !== undefined && typeof link.label !== 'string') ||
+        [link.from_side, link.to_side].some(
+          (side) => side !== undefined && !SVG_EDGE_SIDES.some((entry) => entry === side)
+        )
+      )
+        throw new SvgStoreError(
+          '--link-from 需要 ID 或有效的 from_id、from_side、to_side、label 对象。',
+          400,
+          'INVALID_ARGS'
+        );
+      return {
+        fromId: link.from_id.trim(),
+        fromSide: SVG_EDGE_SIDES.find((side) => side === link.from_side),
+        toSide: SVG_EDGE_SIDES.find((side) => side === link.to_side),
+        label: typeof link.label === 'string' ? link.label : defaultLabel,
+      };
+    };
     const position = () => ({ x: num('x'), y: num('y') });
     const size = () => ({ width: num('width'), height: num('height') });
     const profile =
@@ -1555,6 +1731,13 @@ export async function runSvgCli(
     };
 
     if (action === 'push') {
+      if (
+        options.locked !== undefined ||
+        options.force !== undefined ||
+        options.freeze_base !== undefined ||
+        options.allow_frozen_base_overwrite !== undefined
+      )
+        throw new SvgStoreError('新画板创建后才可锁定或冻结。', 400, 'INVALID_ARGS');
       const source = str('source');
       const reviewId = options.review_id === undefined ? undefined : requireOption('review_id');
       const assetKind = SVG_ASSET_KINDS.find((kind) => kind === str('asset_kind'));
@@ -1580,10 +1763,19 @@ export async function runSvgCli(
       }
       if (requestedId && flag)
         throw new SvgStoreError('--canvas-id 和 --create-canvas 只能选一个。', 400, 'INVALID_ARGS');
-      if (options.placeholder === true) {
-        if (options.file !== undefined || options.spec !== undefined || importFlag || preflight) {
+      const placeholder = options.placeholder === true;
+      const empty = options.empty === true;
+      if (placeholder || empty) {
+        if (
+          (placeholder && empty) ||
+          options.file !== undefined ||
+          options.svg_content !== undefined ||
+          (placeholder && options.spec !== undefined) ||
+          importFlag ||
+          preflight
+        ) {
           throw new SvgStoreError(
-            '--placeholder 无需文件、规范、导入声明或验收 profile。',
+            '占位与空白画板互斥，均不接受 SVG、导入声明或验收 profile。占位不接受 Spec。',
             400,
             'INVALID_ARGS'
           );
@@ -1609,29 +1801,26 @@ export async function runSvgCli(
             groupId: str('group_id'),
             title: str('title'),
             expectedRevision,
-            generationPending: true,
+            ...(placeholder ? { generationPending: true } : { spec: readSpec(str('spec')) }),
             reviewId,
             assetKind,
-            ...(options.link_from !== undefined
-              ? {
-                  linkFrom: {
-                    fromId: requireOption('link_from'),
-                    ...(reviewId ? {} : { label: '衍生' }),
-                  },
-                }
-              : {}),
+            agentId: str('agent_id'),
+            linkFrom: linkFrom(placeholder && !reviewId ? '衍生' : undefined),
           }),
-          'reserve'
+          placeholder ? 'reserve' : undefined
         );
         return;
       }
-      const file = requireOption('file');
+      const file = str('file');
+      const inline = raw('svg_content');
+      if (Boolean(file) === Boolean(inline))
+        throw new SvgStoreError('请提供 --file 或 --svg-content 其中之一。', 400, 'INVALID_ARGS');
       if (!requestedId) {
         const candidates = await store.list();
         if (candidates.length || !flag) await missingCanvas(store, candidates);
         requireNewRevision();
       }
-      const assetPath = store.projectSvgAssetPath(file);
+      const assetPath = file ? store.projectSvgAssetPath(file) : undefined;
       if (!importFlag && !assetPath) {
         const placementFlags = [
           'title',
@@ -1641,6 +1830,7 @@ export async function runSvgCli(
           'height',
           'group_id',
           'link_from',
+          'agent_id',
           'expected_revision',
         ];
         throw new SvgStoreError(
@@ -1663,18 +1853,12 @@ export async function runSvgCli(
           }
         );
       }
-      if (options.link_from !== undefined) {
-        throw new SvgStoreError(
-          '--link-from 用于新建对比占位，需配合 --placeholder。',
-          400,
-          'INVALID_ARGS'
-        );
-      }
       const spec = readSpec(str('spec'), assetPath ? undefined : file);
+      const readContent = () => (file ? readText(file, MAX_SVG_BYTES, true) : inline!);
       if (!requestedId) {
         const source = assetPath
           ? store.readProjectSvgForImport(assetPath, spec)
-          : { content: readText(file, MAX_SVG_BYTES), spec };
+          : { content: readContent(), spec };
         const raw = source.spec as SvgAssetSpec | undefined;
         const info = inspectSvgContent(source.content, raw);
         await preflight?.(source.content, info);
@@ -1684,6 +1868,8 @@ export async function runSvgCli(
         ...size(),
         groupId: str('group_id'),
         title: str('title'),
+        agentId: str('agent_id'),
+        linkFrom: linkFrom(),
         spec,
         expectedRevision,
         preflight,
@@ -1703,8 +1889,8 @@ export async function runSvgCli(
           ? await store.importProjectSvg(id, { ...placement, assetPath })
           : await store.importSvgContent(id, {
               ...placement,
-              filename: path.basename(file),
-              content: readText(file, MAX_SVG_BYTES),
+              filename: file ? path.basename(file) : undefined,
+              content: readContent(),
             })
       );
       return;
@@ -1793,6 +1979,14 @@ export async function runSvgCli(
         .split(/[\s,]+/)
         .map(Number) as [number, number] | undefined;
       const replacement = str('replace_file');
+      const replaceXml = raw('replace_xml');
+      const locked = bool('locked');
+      if ((replacement && replaceXml) || locked === true)
+        throw new SvgStoreError(
+          '替换内容只接受一种来源，--locked 仅接受 false。',
+          400,
+          'INVALID_ARGS'
+        );
       const label = typeof options.label === 'string' ? options.label : undefined;
       const transform = typeof options.transform === 'string' ? options.transform : undefined;
       const display = str('display') as 'none' | 'inline' | 'clear' | undefined;
@@ -1802,6 +1996,8 @@ export async function runSvgCli(
         transform === undefined &&
         !display &&
         !replacement &&
+        !replaceXml &&
+        locked === undefined &&
         !clearPivot &&
         !pivot
       ) {
@@ -1815,7 +2011,8 @@ export async function runSvgCli(
         display,
         clearPivot,
         pivot,
-        replaceXml: replacement ? readText(replacement, MAX_SVG_BYTES) : undefined,
+        replaceXml: replacement ? readText(replacement, MAX_SVG_BYTES) : replaceXml,
+        locked,
         force: options.force === true,
         expectedRevision,
         baseContentHash: str('base_content_hash'),
@@ -1877,6 +2074,10 @@ export async function runSvgCli(
     if (action === 'update') {
       const nodeId = requireOption('node_id');
       const file = str('file');
+      const inline = raw('svg_content');
+      if (file && inline)
+        throw new SvgStoreError('--file 与 --svg-content 只能提供其一。', 400, 'INVALID_ARGS');
+      const locked = bool('locked');
       const specPath = str('spec');
       const title = str('title');
       const clearSpec = options.clear_spec === true;
@@ -1887,21 +2088,10 @@ export async function runSvgCli(
       const reviewId = options.review_id === undefined ? undefined : requireOption('review_id');
       const taskId = str('task_id');
       const specReview = Boolean(
-        reviewId && specPath && !file && !complete && !cancel && !repairPhase
+        reviewId && specPath && !file && !inline && !complete && !cancel && !repairPhase
       );
-      const frozenFlag = (key: string) => {
-        const raw = options[key];
-        if (raw === undefined) return undefined;
-        if (raw === true || raw === 'true') return true;
-        if (raw === false || raw === 'false') return false;
-        throw new SvgStoreError(
-          '--' + key.replace(/_/g, '-') + ' 只接受 true 或 false。',
-          400,
-          'INVALID_ARGS'
-        );
-      };
-      const freeze = frozenFlag('freeze_base');
-      const unfreeze = frozenFlag('unfreeze_base');
+      const freeze = bool('freeze_base');
+      const unfreeze = bool('unfreeze_base');
       if (freeze !== undefined && unfreeze !== undefined)
         throw new SvgStoreError(
           '--freeze-base 与 --unfreeze-base 只能选一个。',
@@ -1909,7 +2099,7 @@ export async function runSvgCli(
           'INVALID_ARGS'
         );
       const freezeBase = unfreeze ? false : freeze;
-      const allowFrozenBaseOverwrite = frozenFlag('allow_frozen_base_overwrite');
+      const allowFrozenBaseOverwrite = bool('allow_frozen_base_overwrite');
       if (
         (options.repair !== undefined && !repairPhase) ||
         (!repairPhase &&
@@ -1938,6 +2128,8 @@ export async function runSvgCli(
         throw new SvgStoreError('--spec 与 --clear-spec 只能选一个。', 400, 'INVALID_ARGS');
       if (
         !file &&
+        !inline &&
+        locked === undefined &&
         !specPath &&
         !title &&
         !clearSpec &&
@@ -1955,7 +2147,8 @@ export async function runSvgCli(
       printNode(
         await store.updateArtboardSvg(id, nodeId, {
           title,
-          content: file ? readText(file, MAX_SVG_BYTES) : undefined,
+          content: file ? readText(file, MAX_SVG_BYTES, true) : inline,
+          locked,
           spec,
           companionSpec: Boolean(spec && !specPath),
           expectedRevision,
@@ -2097,6 +2290,7 @@ export async function runSvgCli(
       }
       const result = await exportArtboardParticlePackage(store, id, requireOption('node_id'), {
         targetDir: requireOption('out'),
+        shaderDir: str('shader_dir'),
         overwrite: options.overwrite === true,
         writeMeta: noMeta !== true && noMeta !== 'true',
         includeShaders: includeShaders !== false && includeShaders !== 'false',
@@ -2205,21 +2399,164 @@ export async function runSvgCli(
       }
       return;
     }
-    if (action === 'image') {
-      if (operation === 'list') {
-        const doc = await store.get(id);
-        const images = (doc.items ?? []).flatMap((item) =>
-          item.type === 'image' ? [store.canvasImageInfo(id, item)] : []
-        );
-        print({ ok: true, canvasId: id, revision: doc.revision, images });
-        return;
-      }
+    if (name === 'image list') {
+      const doc = await store.get(id);
+      const images = (doc.items ?? []).flatMap((item) =>
+        item.type === 'image' ? [store.canvasImageInfo(id, item)] : []
+      );
+      print({ ok: true, canvasId: id, revision: doc.revision, images });
+      return;
+    }
+    if (name === 'image add') {
       const result = await store.addCanvasImage(id, path.resolve(requireOption('file')), {
         ...position(),
         name: str('name'),
         expectedRevision,
       });
       print({ ok: true, canvasId: id, revision: result.document.revision, image: result.image });
+      return;
+    }
+    if (action === 'image' || action === 'video') {
+      const flags = new Set(
+        commandContracts[name].flags.map(({ flag }) => flag.slice(2).replace(/-/g, '_'))
+      );
+      const unknown = Object.keys(options).find((key) => !flags.has(key));
+      if (unknown)
+        throw new SvgStoreError(
+          '此子命令不支持 --' + unknown.replace(/_/g, '-') + '。',
+          400,
+          'INVALID_ARGS'
+        );
+      const guards = { expectedRevision, attemptId: str('attempt_id') };
+      const printResult = <T extends { document: SvgCanvasDocument }>(
+        { document, ...result }: T,
+        actions?: Record<string, unknown>
+      ) =>
+        print({
+          ok: true,
+          mode,
+          storage,
+          canvasId: document.id,
+          revision: document.revision,
+          ...result,
+          ...actions,
+        });
+      if (operation === 'fail' || operation === 'cancel') {
+        const itemId = requireOption('item_id');
+        const result =
+          operation === 'fail'
+            ? action === 'image'
+              ? await store.failImage(id, itemId, requireOption('error'), guards)
+              : await store.failVideo(id, itemId, requireOption('error'), guards)
+            : action === 'image'
+              ? await store.cancelImage(id, itemId, guards)
+              : await store.cancelVideo(id, itemId, guards);
+        printResult(result);
+        return;
+      }
+      const placement = {
+        expectedRevision,
+        ...position(),
+        ...size(),
+        name: str('name'),
+        prompt: str('prompt'),
+        referenceItemIds: stringList('reference_item_ids'),
+      };
+      const payload = {
+        ...guards,
+        itemId: str('item_id'),
+        filePath: str('file'),
+        dataBase64: str('data_base64'),
+        mimeType: str('mime_type'),
+      };
+      const sourceUrl = str('source_url');
+      if (
+        operation === 'push' &&
+        [payload.filePath, payload.dataBase64, sourceUrl].filter(Boolean).length !== 1
+      )
+        throw new SvgStoreError(
+          '请提供一种媒体来源：--file、--data-base64 或视频 --source-url。',
+          400,
+          'INVALID_ARGS'
+        );
+      const reserveActions = (
+        document: SvgCanvasDocument,
+        item: { id: string; generation?: { attemptId?: string } }
+      ) => {
+        const target = ['--canvas-id', document.id, '--item-id', item.id];
+        if (item.generation?.attemptId) target.push('--attempt-id', item.generation.attemptId);
+        const guarded = [...target, '--expected-revision', String(document.revision)];
+        return {
+          nextAction: receipt(
+            action === 'image' ? 'image push' : 'video push',
+            [...guarded, '--file', 'PATH'],
+            action === 'image'
+              ? 'Replace PATH with the result file or supply --data-base64 and --mime-type.'
+              : 'Replace PATH with the result file or supply --source-url (HTTPS) or --data-base64.'
+          ),
+          failAction: receipt(
+            action === 'image' ? 'image fail' : 'video fail',
+            [...guarded, '--error', 'MESSAGE'],
+            'Replace MESSAGE with the provider error.'
+          ),
+          cancelAction: receipt(action === 'image' ? 'image cancel' : 'video cancel', guarded),
+        };
+      };
+      if (action === 'image') {
+        const image = {
+          ...placement,
+          title: str('title'),
+          linkFrom: linkFrom(),
+          negativePrompt: str('negative_prompt'),
+          provider: str('provider'),
+          model: str('model'),
+          aspectRatio: str('aspect_ratio'),
+          operation: str('operation'),
+          sourceItemId: str('source_item_id'),
+          agentId: str('agent_id'),
+          maskBbox: json('mask_bbox'),
+          linkRefs: bool('link_refs'),
+          quality: str('quality'),
+          targetSize: str('target_size'),
+          transparent: bool('transparent'),
+        };
+        if (operation === 'reserve') {
+          const result = await store.reserveImage(id, {
+            ...image,
+            provider: image.provider ?? 'mcp',
+          });
+          printResult(result, reserveActions(result.document, result.item));
+        } else {
+          printResult(await store.pushImage(id, { ...image, ...payload }));
+        }
+        return;
+      }
+      const video = {
+        ...placement,
+        durationSec: num('duration_sec'),
+        provider: (str('provider') ?? 'mcp') as SvgVideoProviderKind,
+        externalSource: str('external_source') ?? 'mcp',
+      };
+      if (operation === 'reserve') {
+        const result = await store.reserveVideo(id, {
+          ...video,
+          mode: str('mode') as SvgVideoMode | undefined,
+          model: str('model'),
+          ratio: str('aspect_ratio'),
+          resolution: str('resolution'),
+        });
+        printResult(result, reserveActions(result.document, result.item));
+      } else {
+        const downloaded = sourceUrl ? await downloadRemoteVideo(sourceUrl) : undefined;
+        printResult(
+          await store.pushVideo(id, {
+            ...video,
+            ...payload,
+            bytes: downloaded?.bytes,
+            mimeType: downloaded?.mimeType ?? payload.mimeType,
+          })
+        );
+      }
       return;
     }
 

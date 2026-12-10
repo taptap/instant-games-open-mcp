@@ -79,27 +79,11 @@ export function buildArtboardWorkflowHint(
   node: SvgArtboardNode,
   scope?: { canvasId: string; targetDir?: string }
 ) {
-  const command = (
-    action: string,
-    args: Record<string, unknown>,
-    cliAction: string,
-    flags: string[],
-    requires?: string
-  ) => ({
-    mcp: {
-      tool: 'maker_svg_canvas',
-      arguments: {
-        action,
-        canvas_id: scope?.canvasId ?? 'CANVAS_ID',
-        node_id: node.id,
-        ...(scope?.targetDir ? { target_dir: scope.targetDir } : {}),
-        ...args,
-      },
-    },
+  const command = (action: string, flags: string[], requires?: string) => ({
     cli: {
       args: [
         'svg',
-        cliAction,
+        action,
         ...(scope?.targetDir ? ['--target-dir', scope.targetDir] : ['--standalone']),
         '--canvas-id',
         scope?.canvasId ?? 'CANVAS_ID',
@@ -111,29 +95,19 @@ export function buildArtboardWorkflowHint(
     },
     ...(requires ? { requires } : {}),
   });
-  const inspect = command('inspect', { include_geometry: true }, 'inspect', ['--geometry=true']);
-  const freeze = command(
-    'push',
-    { freeze_base: true },
-    'update',
-    ['--freeze-base=true'],
-    '用户确认底稿后执行。'
-  );
+  const inspect = command('inspect', ['--geometry=true']);
+  const freeze = command('update', ['--freeze-base=true'], '用户确认底稿后执行。');
   const specOnly = command(
-    'push',
-    { spec: 'SPEC' },
     'update',
     ['--spec', 'SPEC.json'],
-    '提交保留原有字段的完整 Spec。若 pendingReviews 有 timelineTarget，先 inspect(include_geometry=true)，按选区编辑 timeline.tracks，附上 review_id（CLI --review-id）和 summary，省略 SVG 内容。'
+    '提交保留原有字段的完整 Spec。若 pendingReviews 有 timelineTarget，先运行 svg inspect --geometry=true，再改对应片段的轨道，附上 --review-id 和 --summary。'
   );
   const outputs = () => [
-    command('bake', { profile: 'web-css' }, 'bake', ['--profile', 'web-css']),
+    command('bake', ['--profile', 'web-css']),
     ...(scope && !scope.targetDir
       ? []
       : [
           command(
-            'export_urhox_sprite',
-            { asset_dir: 'assets/sprites/ASSET' },
             'export-urhox-sprite',
             ['--to', 'assets/sprites/ASSET'],
             '确认绑定游戏项目与 assets 下目标目录后执行。'
@@ -141,16 +115,14 @@ export function buildArtboardWorkflowHint(
         ]),
   ];
   const hasTracks = Boolean(node.spec?.timeline?.tracks?.length);
-  const exportActions = ['bake(web-css)', 'export_urhox_sprite'];
+  const exportActions = ['bake --profile web-css', 'export-urhox-sprite'];
   if (node.generationPending) {
     return {
       stage: 'reserved',
       summary: '首稿按参考图制作标准 SVG，照 nextAction 填回此占位，验收后再拆分动效。',
-      recommendedActions: ['push(generation=complete)'],
+      recommendedActions: ['update --complete-placeholder'],
       nextCommands: [
         command(
-          'push',
-          { generation: 'complete', file_path: 'SVG_PATH' },
           'update',
           ['--complete-placeholder', '--file', 'SVG_PATH'],
           '将 SVG_PATH 替换为首稿路径。'
@@ -164,18 +136,16 @@ export function buildArtboardWorkflowHint(
       summary:
         '源 SVG 相对冻结底稿已有变化。渲染静止帧和极限帧核对后，经用户确认再同步冻结底稿，动效仍用 spec-only 更新。',
       recommendedActions: [
-        'inspect(include_geometry=true)',
+        'inspect --geometry=true',
         'render rest and extreme frames',
-        'push(freeze_base=true)',
+        'update --freeze-base=true',
         ...(hasTracks ? exportActions : []),
       ],
       nextCommands: [
         command(
           'render',
-          { time_ms: 0, out_path: 'FRAME.png' },
-          'render',
           ['--time-ms', '0', '--out', 'FRAME.png'],
-          '换用绝对输出路径，再以极限姿态的 time_ms 重跑。'
+          '换用绝对输出路径，再以极限姿态的 --time-ms 重跑。'
         ),
         freeze,
         ...(hasTracks ? outputs() : []),
@@ -186,8 +156,8 @@ export function buildArtboardWorkflowHint(
     return {
       stage: 'frozen',
       summary:
-        '底稿已冻结。迭代动效只更新 spec.timeline.tracks，局部修图用 patch_layer。Web 用 bake(web-css)，UrhoX 游戏用 export_urhox_sprite。',
-      recommendedActions: ['push(spec only)', 'patch_layer', ...exportActions],
+        '底稿已冻结。迭代动效只更新 spec.timeline.tracks，局部修图用 patch-layer。Web 用 bake --profile web-css，UrhoX 游戏用 export-urhox-sprite。',
+      recommendedActions: ['update --spec', 'patch-layer', ...exportActions],
       nextCommands: [specOnly, ...outputs()],
     };
   }
@@ -196,7 +166,7 @@ export function buildArtboardWorkflowHint(
       stage: 'animated',
       summary:
         '画板已有声明式轨道。动效增量写入 spec，交付前核对起始和极限帧，Web 和 UrhoX 分别使用对应出口。',
-      recommendedActions: ['push(spec only)', ...exportActions],
+      recommendedActions: ['update --spec', ...exportActions],
       nextCommands: [specOnly, ...outputs()],
     };
   }
@@ -207,20 +177,18 @@ export function buildArtboardWorkflowHint(
     stage: 'foundation',
     summary: needsPivots
       ? '首稿验收后先检查几何锚点，给需要旋转或缩放的图层设置枢轴。冻结底稿后用 spec.timeline.tracks 添加动效。'
-      : '首稿验收后冻结底稿。新动效通过 spec.timeline.tracks 添加，局部修图用 patch_layer。',
+      : '首稿验收后冻结底稿。新动效通过 spec.timeline.tracks 添加，局部修图用 patch-layer。',
     recommendedActions: [
-      'inspect(include_geometry=true)',
-      ...(needsPivots ? ['set_pivots'] : []),
-      'push(freeze_base=true)',
-      'push(spec only)',
+      'inspect --geometry=true',
+      ...(needsPivots ? ['set-pivots'] : []),
+      'update --freeze-base=true',
+      'update --spec',
     ],
     nextCommands: [
       inspect,
       ...(needsPivots
         ? [
             command(
-              'set_pivots',
-              { edits: 'PIVOT_EDITS' },
               'set-pivots',
               ['--edits', 'EDITS.json'],
               '按 inspect 的坐标填写 [{ layerId, space, point }]。'

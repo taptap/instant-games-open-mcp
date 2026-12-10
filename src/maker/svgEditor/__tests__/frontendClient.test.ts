@@ -3065,18 +3065,15 @@ test('qaPromptBuilder produces human-friendly diagnostics and complete AI repair
     issues: node.qa!.issues,
   });
 
-  // Uses exact snake_case MCP args, project target_dir, millisecond timeline fields, 48-control limit, and ALL 12 hidden IDs
-  expect(prompt).toContain('canvas_id: "canvas-123"');
-  expect(prompt).toContain('node_id: "node-sample-character"');
-  expect(prompt).toContain('include_svg: true');
-  expect(prompt).toContain('target_dir');
-  expect(prompt).not.toContain('includeSvg:');
-  expect(prompt).toContain('maker_svg_canvas');
+  expect(prompt).toContain('--canvas-id "canvas-123"');
+  expect(prompt).toContain('--node-id node-sample-character');
+  expect(prompt).toContain('--include-svg=true');
+  expect(prompt).toContain('--target-dir');
   expect(prompt).toContain('taptap-maker svg capabilities --json');
   expect(prompt).toContain('docs/MAKER_SVG_EDITOR.md');
   expect(prompt).toContain('taptap-maker svg guides --id svg-character-rig-studio --json');
   expect(prompt).toContain('同一画板的 `SvgAssetSpec` 与右侧「验收」');
-  expect(prompt).toContain('repair: "begin"');
+  expect(prompt).toContain('--repair begin');
   for (const id of hiddenIds) {
     expect(prompt).toContain(`\`${id}\``);
   }

@@ -39,4 +39,4 @@
 
 - 前端入口或服务端页面模板从 `designSystem/index.ts` 导入 `buildDesignSystemCss()`，将生成的 CSS 放入页面的样式资源。沿用 `<html data-theme="light">` 切换浅色，其他情况用深色。TS 代码可直接读取 `MAKER_DESIGN_TOKENS`。
 - 使用 `.mk-btn` 或 `.mk-btn.mk-btn-primary`、`.mk-icon-btn`、`.mk-pill`、`.mk-badge`、`.mk-panel`、`.mk-popover`、`.mk-splitter`、`.mk-empty`。标签可用 `data-tone="blue"` 等选择配色。浮层位置、显隐、键盘行为与分隔条拖动由调用方管理。
-- 后端工具可调用 `getDesignSystemManifest()` 获取源码与文档路径、主题、色系和图标清单。MCP `maker_svg_canvas` 的 `action="capabilities"` 在 `designSystem` 字段公开该摘要。
+- 后端工具可调用 `getDesignSystemManifest()` 获取源码与文档路径、主题、色系和图标清单。CLI `taptap-maker svg capabilities --json` 在 `designSystem` 字段公开该摘要。

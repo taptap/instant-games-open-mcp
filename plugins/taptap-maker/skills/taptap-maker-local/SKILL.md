@@ -1,6 +1,6 @@
 ---
 name: taptap-maker-local
-description: Initialize, clone, inspect, preview, sync or submit a TapTap Maker game; open its local workbench ("制造工作台", formerly Maker console), integrate selected LuaTween UI effects (UI 动效、选用交给 AI), create/edit canvas workflows, draw or repair a board or create a linked comparison in Maker SVG Editor / SG 编辑器 / SVG 画布, or diagnose Maker MCP. Not for unrelated code edits or maintenance of the Maker MCP repository itself.
+description: Initialize, clone, inspect, preview, sync or submit a TapTap Maker game; open its local workbench ("制造工作台", formerly Maker console), integrate selected LuaTween UI effects (UI 动效、选用交给 AI), create/edit canvas workflows, or diagnose Maker MCP. Not for unrelated code edits or maintenance of the Maker MCP repository itself.
 ---
 
 # TapTap Maker Local Workflow
@@ -36,7 +36,6 @@ workflow then. Do not preload other Maker or ai-dev-kit Skills just because they
 
 | Current task                                             | Read / use                                                                                                                                                                |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SVG Editor / SG 编辑器 / 生成 SVG / 修这张画板 / 再做一版         | [SVG canvas collaboration](references/svg-editor.md). Confirm the live canvas with `svg context`. Reserve before creating, repair in place, and branch only for an explicit comparison. |
 | initialize / clone / create / login recovery             | [Initialization Workflow](references/initialize.md); taptap-maker init, --create only for explicit new-project intent.                                                    |
 | status / workspace selection / resume after upgrade      | [Project Context](references/project.md); maker://status or maker_status_lite.                                                                                            |
 | missing/outdated AI dev kit                              | [AI Dev Kit Preparation](references/dev-kit.md); existing dev-kit update workflow.                                                                                        |

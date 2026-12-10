@@ -13,7 +13,7 @@ import {
   transformRect,
 } from '../affine2d.js';
 import { SvgCanvasFiles } from '../files.js';
-import { handleMakerSvgCanvasTool } from '../mcpTools.js';
+import { runSvgCliForTest as cli } from '../cliTestHelper.js';
 import { handleStandaloneSvgEditorRoute } from '../routes.js';
 import { canvasHandbook } from '../guideDocsContent.js';
 import {
@@ -300,101 +300,50 @@ describe('geometry micro-edit transactions', () => {
     expect((await update({ freezeBase: false })).node.baseFrozenHash).toBeNull();
   });
 
-  test('MCP replies guide reserve, completion, frozen inspect and micro-edits', async () => {
+  test('CLI replies guide reserve, completion, frozen inspect and micro-edits', async () => {
     const canvas = await store.create();
-    const canvas_id = canvas.id;
-    const reserved = await handleMakerSvgCanvasTool({
-      action: 'push',
-      canvas_id,
-      generation: 'reserve',
-    });
+    const scope = ['--standalone', '--canvas-id', canvas.id, '--json'];
+    const reserved = await cli(['svg', 'push', ...scope, '--placeholder']);
     expect(reserved).toMatchObject({
-      success: true,
+      ok: true,
       workflowHint: { stage: 'reserved' },
       nextAction: expect.any(Object),
     });
-    const node_id = (await store.get(canvas.id)).nodes[0].id;
-    const args = { canvas_id, node_id };
-    const push = (options: Record<string, unknown>) =>
-      handleMakerSvgCanvasTool({ ...args, action: 'push', ...options });
-    await expect(
-      push({
-        generation: 'complete',
-        svg_content: fixture,
-        spec: { schema: 1, controls: [] },
-      })
-    ).resolves.toMatchObject({
-      success: true,
+    const target = [...scope, '--node-id', reserved.node.id];
+    const update = (...args: string[]) => cli(['svg', 'update', ...target, ...args]);
+    expect(
+      await update(
+        '--complete-placeholder',
+        '--svg-content',
+        fixture,
+        '--spec',
+        '{"schema":1,"controls":[]}'
+      )
+    ).toMatchObject({
+      ok: true,
       verifyAction: expect.any(Object),
-      workflowHint: { stage: 'foundation', summary: expect.any(String) },
+      workflowHint: { stage: 'foundation' },
     });
-    const frozen = await push({ freeze_base: true });
-    expect(frozen).toMatchObject({
-      success: true,
-      workflowHint: {
-        stage: 'frozen',
-        recommendedActions: expect.arrayContaining(['patch_layer']),
-      },
+    expect(await update('--freeze-base=true')).toMatchObject({
+      ok: true,
+      workflowHint: { stage: 'frozen' },
     });
-    await expect(push({ svg_content: fixture + '\n' })).resolves.toMatchObject({
-      success: false,
-      code: 'BASE_FROZEN',
-      details: { recommendedActions: expect.arrayContaining(['set_pivots']) },
-    });
-    await expect(push({ svg_content: fixture })).resolves.toMatchObject({ success: true });
-    await expect(
-      handleMakerSvgCanvasTool({ ...args, action: 'inspect', include_geometry: true })
-    ).resolves.toMatchObject({
-      success: true,
+    expect(
+      await update('--svg-content', fixture.replace('gear-child', 'changed-child'))
+    ).toMatchObject({ ok: false, code: 'BASE_FROZEN' });
+    expect(await update('--svg-content', fixture)).toMatchObject({ ok: true });
+    expect(await cli(['svg', 'inspect', ...target, '--geometry=true'])).toMatchObject({
+      ok: true,
       workflowHint: {
         stage: 'frozen',
         nextCommands: expect.arrayContaining([
-          expect.objectContaining({
-            mcp: {
-              tool: 'maker_svg_canvas',
-              arguments: { action: 'bake', profile: 'web-css', ...args },
-            },
-          }),
+          { cli: { args: expect.arrayContaining(['bake', '--profile', 'web-css']) } },
         ]),
       },
     });
-    await expect(
-      handleMakerSvgCanvasTool({
-        ...args,
-        action: 'patch_layer',
-        layer_id: 'gear-child',
-        label: 'Gear',
-      })
-    ).resolves.toMatchObject({
-      success: true,
-      baseFrozenDrift: true,
-      workflowHint: { stage: 'drifted' },
-    });
-    await expect(
-      handleMakerSvgCanvasTool({
-        ...args,
-        action: 'set_pivots',
-        edits: [{ layerId: 'gear-child', point: [2, 3] }],
-      })
-    ).resolves.toMatchObject({
-      success: true,
-      baseFrozenDrift: true,
-      workflowHint: { stage: 'drifted' },
-    });
-    await expect(
-      handleMakerSvgCanvasTool({
-        ...args,
-        action: 'reparent_layer',
-        layer_id: 'gear-child',
-        parent_id: 'torso',
-        dry_run: true,
-      })
-    ).resolves.toMatchObject({
-      success: true,
-      dryRun: true,
-      baseFrozenDrift: true,
-      workflowHint: { stage: 'drifted' },
-    });
+    expect(
+      await cli(['svg', 'patch-layer', ...target, '--layer-id', 'gear-child', '--label', 'Gear'])
+    ).toMatchObject({ ok: true, baseFrozenDrift: true, workflowHint: { stage: 'drifted' } });
   });
 
   test('root XML replacement cannot bypass frozen-base protection through layer patches', async () => {
@@ -507,20 +456,20 @@ describe('geometry micro-edit transactions', () => {
 
   test('handbook and agent skill describe the V2 editing and delivery paths', () => {
     const skill = fs.readFileSync(
-      path.resolve('.agents/skills/taptap-maker-svg-canvas/SKILL.md'),
+      path.resolve('skills/taptap-maker-local/references/svg-editor.md'),
       'utf8'
     );
     for (const term of [
       'BASE_FROZEN',
-      'include_geometry=true',
-      'set_pivots',
-      'reparent_layer',
-      'patch_layer',
+      'inspect --geometry=true',
+      'set-pivots',
+      'reparent-layer',
+      'patch-layer',
       'timeline.tracks',
-      'freeze_base',
-      'allow_frozen_base_overwrite',
+      '--freeze-base=true',
+      '--allow-frozen-base-overwrite=true',
       'web-css',
-      'export_urhox_sprite',
+      'export-urhox-sprite',
       'workflowHint',
     ]) {
       expect(canvasHandbook).toContain(term);
@@ -678,7 +627,7 @@ describe('geometry micro-edit transactions', () => {
     });
   });
 
-  test('MCP edits preserve the bound repair and return compact geometry', async () => {
+  test('CLI edits preserve the bound repair and return compact geometry', async () => {
     const initial = await createFixture();
     const { node } = initial;
     const canvas = initial.document.id;
@@ -703,17 +652,21 @@ describe('geometry micro-edit transactions', () => {
       expectedRevision: opened.revision,
       repair: { phase: 'begin', baseContentHash: node.contentHash, reviewId: 'stamp_repair' },
     });
-    const args = { canvas_id: canvas, node_id: node.id };
-    const edited = await handleMakerSvgCanvasTool({
+    const args = ['--standalone', '--canvas-id', canvas, '--node-id', node.id, '--json'];
+    const edited = await cli([
+      'svg',
+      'patch-layer',
       ...args,
-      action: 'patch_layer',
-      layer_id: 'gear-child',
-      label: 'Gear',
-      geometry: true,
-      base_content_hash: node.contentHash,
-    });
+      '--layer-id',
+      'gear-child',
+      '--label',
+      'Gear',
+      '--geometry=true',
+      '--base-content-hash',
+      node.contentHash,
+    ]);
     expect(edited).toMatchObject({
-      success: true,
+      ok: true,
       geometry: [{ id: 'gear-child' }],
       node: {
         workStatus: 'repairing',
@@ -726,29 +679,20 @@ describe('geometry micro-edit transactions', () => {
       },
     });
     expect((await store.get(canvas)).items?.[0]).toMatchObject({ review: { status: 'open' } });
-    const inspected = await handleMakerSvgCanvasTool({
-      ...args,
-      action: 'inspect',
-      layer_ids: ['gear-child'],
-    });
-    expect(inspected).toMatchObject({ success: true, geometry: [{ id: 'gear-child' }] });
+    const inspected = await cli(['svg', 'inspect', ...args, '--layer-ids', 'gear-child']);
+    expect(inspected).toMatchObject({ ok: true, geometry: [{ id: 'gear-child' }] });
     expect(inspected).not.toHaveProperty('svg');
-    await expect(
-      handleMakerSvgCanvasTool({
-        ...args,
-        action: 'set_pivots',
-        edits: [{ layerId: 'gear-child', point: [2, 3] }],
-      })
-    ).resolves.toMatchObject({ success: true, changes: [{ nextLocal: [2, 3] }] });
-    await expect(
-      handleMakerSvgCanvasTool({
-        ...args,
-        action: 'reparent_layer',
-        layer_id: 'gear-child',
-        parent_id: 'torso',
-        dry_run: true,
-      })
-    ).resolves.toMatchObject({ success: true, dryRun: true, nextParentId: 'torso' });
+    const edits = path.join(home, 'edits.json');
+    fs.writeFileSync(edits, JSON.stringify([{ layerId: 'gear-child', point: [2, 3] }]));
+    expect(await cli(['svg', 'set-pivots', ...args, '--edits', edits])).toMatchObject({
+      ok: true,
+      changes: [{ nextLocal: [2, 3] }],
+    });
+    const request = path.join(home, 'request.json');
+    fs.writeFileSync(request, JSON.stringify({ layerId: 'gear-child', parentId: 'torso' }));
+    expect(
+      await cli(['svg', 'reparent-layer', ...args, '--request', request, '--preview=true'])
+    ).toMatchObject({ ok: true, dryRun: true, nextParentId: 'torso' });
   });
 
   test('CLI and HTTP route serialize geometry and support non-writing previews', async () => {

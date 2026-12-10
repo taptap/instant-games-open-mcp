@@ -513,9 +513,9 @@ browserTest(
   30_000
 );
 
-test('the Canvas authoring skill names the timeline animation array', () => {
+test('the SVG CLI workflow guide names the timeline animation array', () => {
   const skills = fs.readFileSync(
-    path.join(process.cwd(), '.agents/skills/taptap-maker-svg-canvas/SKILL.md'),
+    path.join(process.cwd(), 'skills/taptap-maker-local/references/svg-editor.md'),
     'utf8'
   );
   expect(skills).toContain('spec.timeline.animations[]');

@@ -2,10 +2,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { runMakerCli } from '../../cli/commands.js';
 import * as consoleCli from '../../console/cli.js';
 import { SvgCanvasFiles } from '../files.js';
-import { handleMakerSvgCanvasTool } from '../mcpTools.js';
+import { runSvgCliForTest as cli } from '../cliTestHelper.js';
 import type { SvgStampItem } from '../model.js';
 import { isArtboardReviewApproved } from '../reviews.js';
 import { handleStandaloneSvgEditorRoute } from '../routes.js';
@@ -14,22 +13,6 @@ import { UNIVERSAL_SVG_INVARIANTS } from '../workflowGuidance.js';
 const svg =
   '<svg viewBox="-50 -50 100 100"><g id="focus"><rect x="-30" y="-30" width="20" height="20"/></g><g id="far" data-label="远景"><rect x="20" y="20" width="20" height="20"/></g></svg>';
 const changedSvg = svg.replace('width="20"', 'width="22"');
-
-async function cli(args: string[]) {
-  const exitCode = process.exitCode;
-  const out = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
-  try {
-    await runMakerCli(args);
-    return JSON.parse(out.mock.calls.map(([value]) => String(value)).join(''));
-  } finally {
-    out.mockRestore();
-    process.exitCode = exitCode;
-  }
-}
-
-function argumentsOf(receipt: unknown) {
-  return (receipt as { arguments: Record<string, unknown> }).arguments;
-}
 
 describe('SVG artboard review workflow', () => {
   let home: string;
@@ -140,17 +123,22 @@ describe('SVG artboard review workflow', () => {
       expect(review).not.toHaveProperty(field);
     await store.deleteArtboard(canvas.id, node.id);
     await expect(
-      handleMakerSvgCanvasTool({
-        action: 'push',
-        canvas_id: canvas.id,
-        generation: 'reserve',
-        review_id: 'large_stamp',
-      })
-    ).resolves.toMatchObject({ success: false, code: 'REVIEW_TARGET_NOT_FOUND' });
+      cli([
+        'svg',
+        'push',
+        '--standalone',
+        '--canvas-id',
+        canvas.id,
+        '--placeholder',
+        '--review-id',
+        'large_stamp',
+        '--json',
+      ])
+    ).resolves.toMatchObject({ ok: false, code: 'REVIEW_TARGET_NOT_FOUND' });
     expect((await store.get(canvas.id)).items).toHaveLength(3);
   });
 
-  test('MCP context and inspect expose a branch receipt, geometry, and layer hits; completion is atomic', async () => {
+  test('CLI context and inspect expose a branch receipt, geometry, and layer hits; completion is atomic', async () => {
     const { canvas, node, stamp, saved } = await fixture('branch');
     const resolveContext = jest
       .spyOn(consoleCli, 'svgEditorContext')
@@ -158,7 +146,7 @@ describe('SVG artboard review workflow', () => {
         const context = { status: 'active', canvasId: canvas.id, selectedNodeIds: [node.id] };
         return context as unknown as Awaited<ReturnType<typeof consoleCli.svgEditorContext>>;
       });
-    const context = await handleMakerSvgCanvasTool({ action: 'context' });
+    const context = await cli(['svg', 'context', '--standalone', '--json']);
     expect(context).toMatchObject({
       pendingReviewCount: 1,
       pendingReviews: [
@@ -168,11 +156,8 @@ describe('SVG artboard review workflow', () => {
     expect((context.pendingReviews as object[])[0]).not.toHaveProperty('annotations');
     expect(resolveContext).toHaveBeenCalledWith(undefined);
 
-    const inspected = await handleMakerSvgCanvasTool({
-      action: 'inspect',
-      canvas_id: canvas.id,
-      node_id: node.id,
-    });
+    const scope = ['--standalone', '--canvas-id', canvas.id, '--json'];
+    const inspected = await cli(['svg', 'inspect', ...scope, '--node-id', node.id]);
     expect(inspected).toMatchObject({
       pendingReviews: [
         {
@@ -189,21 +174,26 @@ describe('SVG artboard review workflow', () => {
             },
           ],
           nextAction: {
-            arguments: {
-              generation: 'reserve',
-              review_id: stamp.id,
-              link_from: { from_id: node.id, label: 'v2 · 返修' },
-            },
+            args: expect.arrayContaining([
+              'push',
+              '--placeholder',
+              '--review-id',
+              stamp.id,
+              '--link-from',
+              node.id,
+            ]),
           },
         },
       ],
     });
-    const [review] = inspected.pendingReviews as Array<{ nextAction: unknown }>;
-    const { link_from: _link, ...reserve } = argumentsOf(review.nextAction);
-    const reserved = await handleMakerSvgCanvasTool({ ...reserve, asset_kind: 'character' });
+    const reserved = await cli([
+      ...inspected.pendingReviews[0].nextAction.args,
+      '--asset-kind',
+      'character',
+    ]);
     const branch = reserved.node as typeof node;
     expect(reserved).toMatchObject({
-      success: true,
+      ok: true,
       revision: saved.revision + 1,
       node: {
         x: node.x + node.width + 56,
@@ -226,22 +216,26 @@ describe('SVG artboard review workflow', () => {
       ),
       items: fromDisk.items,
     });
-    const completed = await handleMakerSvgCanvasTool({
-      ...argumentsOf(reserved.nextAction),
-      svg_content: changedSvg,
-      summary: '补全关节轮廓',
-    });
+    const file = path.join(home, 'review.svg');
+    fs.writeFileSync(file, changedSvg);
+    const completed = await cli([
+      ...reserved.nextAction.args.map((arg: string) => (arg === 'PATH' ? file : arg)),
+      '--summary',
+      '补全关节轮廓',
+    ]);
     expect(completed).toMatchObject({
-      success: true,
+      ok: true,
       node: { x: 450, assetKind: 'character' },
       verifyAction: {
-        tool: 'maker_svg_canvas',
-        arguments: {
-          action: 'render',
-          node_id: branch.id,
-          canvas_id: canvas.id,
-          time_ms: 0,
-        },
+        args: expect.arrayContaining([
+          'render',
+          '--node-id',
+          branch.id,
+          '--canvas-id',
+          canvas.id,
+          '--time-ms',
+          '0',
+        ]),
       },
       qualityHints: expect.arrayContaining([expect.stringContaining('data-label')]),
       deliveryReportHint: expect.stringContaining('验收'),
@@ -268,7 +262,7 @@ describe('SVG artboard review workflow', () => {
       label: '待复审',
       review: { status: 'revised' },
     });
-    const waiting = await handleMakerSvgCanvasTool({ action: 'inspect', canvas_id: canvas.id });
+    const waiting = await cli(['svg', 'inspect', ...scope]);
     expect((waiting.pendingReviews as object[])[0]).not.toHaveProperty('nextAction');
     await store.save(canvas.id, {
       revision: moved.revision,
@@ -282,10 +276,11 @@ describe('SVG artboard review workflow', () => {
     expect(approved.items?.[0]).toMatchObject({
       review: { status: 'approved', resolvedByNodeId: branch.id },
     });
-    await expect(
-      handleMakerSvgCanvasTool({ action: 'inspect', canvas_id: canvas.id })
-    ).resolves.toMatchObject({ pendingReviewCount: 0, pendingReviews: [] });
-    await expect(handleMakerSvgCanvasTool(reserve)).resolves.toMatchObject({
+    await expect(cli(['svg', 'inspect', ...scope])).resolves.toMatchObject({
+      pendingReviewCount: 0,
+      pendingReviews: [],
+    });
+    await expect(cli(inspected.pendingReviews[0].nextAction.args)).resolves.toMatchObject({
       code: 'REVIEW_CONFLICT',
     });
   });
@@ -349,12 +344,17 @@ describe('SVG artboard review workflow', () => {
 
   test('new review rounds reject stale branch work; cancellation keeps the new round open', async () => {
     const { canvas, node, stamp } = await fixture('branch');
-    const missing = await handleMakerSvgCanvasTool({
-      action: 'push',
-      canvas_id: canvas.id,
-      generation: 'reserve',
-      review_id: 'absent_stamp',
-    });
+    const missing = await cli([
+      'svg',
+      'push',
+      '--standalone',
+      '--canvas-id',
+      canvas.id,
+      '--placeholder',
+      '--review-id',
+      'absent_stamp',
+      '--json',
+    ]);
     expect(missing).toMatchObject({ code: 'REVIEW_NOT_FOUND' });
     const reserved = await store.createSvgArtboard(canvas.id, {
       generationPending: true,

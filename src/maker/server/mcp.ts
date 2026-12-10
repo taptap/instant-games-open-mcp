@@ -145,7 +145,6 @@ import {
   extractMakerClientModelRequest,
 } from '../clientModel/index.js';
 import { generateResourceMeta, RESOURCE_META_TOOL } from '../resourceMeta.js';
-import { handleMakerSvgCanvasTool, MAKER_SVG_CANVAS_TOOL } from '../svgEditor/mcpTools.js';
 import {
   MAKER_ADS_INTEGRATION_GUIDE_URI,
   formatMakerAdsIntegrationGuide,
@@ -381,7 +380,7 @@ export const tools = [
           type: 'string',
           enum: [...WORKBENCH_PAGES],
           description:
-            'Optional fixed workbench view to open or navigate to: overview, canvas, ui-editor, build, git, documents, settings, other, or projects.',
+            'Optional fixed workbench view to open or navigate to: overview, canvas, ui-editor, svg-editor, build, git, documents, settings, other, or projects.',
         },
         template_category: {
           type: 'string',
@@ -421,7 +420,6 @@ export const tools = [
       },
     },
   },
-  MAKER_SVG_CANVAS_TOOL,
 ];
 
 export const resources = [
@@ -1010,23 +1008,6 @@ export async function startMakerMcpServer(): Promise<void> {
           requestId: extra.requestId,
           durationMs: Date.now() - startedAt,
           success: result.success,
-        });
-        return {
-          isError: !result.success,
-          content: [{ type: 'text', text: JSON.stringify(result) }],
-          structuredContent: result,
-        };
-      }
-
-      if (name === MAKER_SVG_CANVAS_TOOL.name) {
-        const result = await handleMakerSvgCanvasTool(rawArgs);
-        void reportMakerMcpActivityFromPromise(contextPromise, {
-          toolName: name,
-          requestId: extra.requestId,
-          durationMs: Date.now() - startedAt,
-          success: result.success,
-          errorCode: result.code,
-          errorMessage: result.error,
         });
         return {
           isError: !result.success,

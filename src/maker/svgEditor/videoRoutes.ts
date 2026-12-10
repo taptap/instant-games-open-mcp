@@ -3,7 +3,7 @@
  *
  * Supports:
  *  - Maker built-in video (`create_video_task` / `query_video_task`, Seedance 2.0 & 2.5)
- *  - External MCP video (e.g. Mivo / any external Agent via `maker_svg_canvas` `reserve_video` + `push_video`)
+ *  - External MCP video (e.g. Mivo / any external Agent via `taptap-maker svg video reserve|push`)
  *  - Local MP4 / WebM / MOV upload & playback
  */
 

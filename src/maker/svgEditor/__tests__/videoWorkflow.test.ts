@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SvgCanvasFiles } from '../files.js';
-import { handleMakerSvgCanvasTool } from '../mcpTools.js';
+import * as videoMedia from '../videoMedia.js';
+import { runSvgCliForTest as cli } from '../cliTestHelper.js';
 import { getSvgEditorPageHtml } from '../page.js';
 import { validateVideoBytes } from '../videoMedia.js';
 import { generateSvgCanvasVideo, svgVideoProviders } from '../videoRoutes.js';
@@ -142,77 +143,104 @@ describe('SVG Canvas Video Workflow (Maker + External MCP / Mivo + Local)', () =
     expect(livePaid?.type === 'video' && livePaid.generation?.taskId).toBe('vid-task-12345');
   });
 
-  test('maker_svg_canvas MCP actions reserve_video, push_video (file_path & base64), fail_video and cancel_video', async () => {
+  test('CLI video receipts support file, Base64, HTTPS, failure and cancellation', async () => {
     const store = new SvgCanvasFiles({
       mode: 'standalone',
       baseDir: path.join(homeDir, 'svg-canvases'),
     });
-    const created = await store.create('MCP 视频联动画布');
-    const canvasId = created.id;
-
-    // Reserve for external MCP (Mivo)
-    const reserved = (await handleMakerSvgCanvasTool({
-      action: 'reserve_video',
-      canvas_id: canvasId,
-      name: 'Mivo 过场动画',
-      prompt: '角色拔剑特写镜头',
-      mode: 'text_to_video',
-      duration_sec: 4,
-      aspect_ratio: '16:9',
-      external_source: 'mivo',
-    })) as unknown as {
-      success: boolean;
-      item: { id: string; generation?: { attemptId?: string } };
-    };
-    expect(reserved.success).toBe(true);
-
-    // Push via local file_path
-    const tmpMp4 = path.join(homeDir, 'mivo-out.mp4');
-    fs.writeFileSync(tmpMp4, makeMinimalMp4Bytes());
-    const pushed = (await handleMakerSvgCanvasTool({
-      action: 'push_video',
-      canvas_id: canvasId,
-      item_id: reserved.item.id,
-      attempt_id: reserved.item.generation?.attemptId,
-      file_path: tmpMp4,
-      duration_sec: 4.2,
-      width: 640,
-      height: 360,
-      external_source: 'mivo',
-    })) as unknown as { success: boolean; item: { status?: string; videoPath?: string } };
-    expect(pushed.success).toBe(true);
-    expect(pushed.item.status).toBe('ready');
-    expect(pushed.item.videoPath).toMatch(/\.mp4$/);
-
-    // Fail and cancel flow
-    const reserved2 = (await handleMakerSvgCanvasTool({
-      action: 'reserve_video',
-      canvas_id: canvasId,
-      name: '失败测试',
-      mode: 'text_to_video',
-    })) as unknown as { item: { id: string; generation?: { attemptId?: string } } };
-    const failed = (await handleMakerSvgCanvasTool({
-      action: 'fail_video',
-      canvas_id: canvasId,
-      item_id: reserved2.item.id,
-      attempt_id: reserved2.item.generation?.attemptId,
-      error: '外部服务超时',
-    })) as unknown as {
-      success: boolean;
-      item: { status?: string; generation?: { error?: string } };
-    };
-    expect(failed.success).toBe(true);
-    expect(failed.item.status).toBe('failed');
-    expect(failed.item.generation?.error).toContain('超时');
-
-    const canceled = (await handleMakerSvgCanvasTool({
-      action: 'cancel_video',
-      canvas_id: canvasId,
-      item_id: reserved2.item.id,
-      attempt_id: reserved2.item.generation?.attemptId,
-    })) as { success: boolean; removedItemId?: string };
-    expect(canceled.success).toBe(true);
-    expect(canceled.removedItemId).toBe(reserved2.item.id);
+    const { id } = await store.create();
+    const scope = ['--standalone', '--canvas-id', id, '--json'];
+    const reserve = () =>
+      cli([
+        'svg',
+        'video',
+        'reserve',
+        ...scope,
+        '--mode',
+        'text_to_video',
+        '--external-source',
+        'mivo',
+        '--duration-sec',
+        '4',
+        '--aspect-ratio',
+        '16:9',
+      ]);
+    const reserved = await reserve();
+    expect(reserved).toMatchObject({
+      ok: true,
+      item: {
+        status: 'generating',
+        generation: { externalSource: 'mivo', durationSec: 4, ratio: '16:9' },
+      },
+    });
+    expect(await cli(['svg', 'inspect', ...scope])).toMatchObject({
+      pendingVideoJobs: [{ itemId: reserved.item.id, externalSource: 'mivo' }],
+    });
+    const file = path.join(homeDir, 'mivo-out.mp4');
+    fs.writeFileSync(file, makeMinimalMp4Bytes());
+    expect(
+      await cli(reserved.nextAction.args.map((arg: string) => (arg === 'PATH' ? file : arg)))
+    ).toMatchObject({
+      ok: true,
+      item: { id: reserved.item.id, status: 'ready', videoPath: expect.stringMatching(/\.mp4$/) },
+    });
+    expect(
+      await cli([
+        'svg',
+        'video',
+        'push',
+        ...scope,
+        '--data-base64',
+        makeMinimalWebmBytes().toString('base64'),
+        '--mime-type',
+        'video/webm',
+      ])
+    ).toMatchObject({
+      ok: true,
+      item: { status: 'ready', videoPath: expect.stringMatching(/\.webm$/) },
+    });
+    expect(
+      await cli([
+        'svg',
+        'video',
+        'push',
+        ...scope,
+        '--source-url',
+        'http://example.invalid/video.mp4',
+      ])
+    ).toMatchObject({ ok: false, code: 'INVALID_VIDEO_URL' });
+    const download = jest
+      .spyOn(videoMedia, 'downloadRemoteVideo')
+      .mockResolvedValueOnce(validateVideoBytes(makeMinimalMp4Bytes()));
+    try {
+      expect(
+        await cli([
+          'svg',
+          'video',
+          'push',
+          ...scope,
+          '--source-url',
+          'https://example.invalid/video.mp4',
+        ])
+      ).toMatchObject({ ok: true, item: { status: 'ready' } });
+      expect(download).toHaveBeenCalledWith('https://example.invalid/video.mp4');
+    } finally {
+      download.mockRestore();
+    }
+    const failed = await reserve();
+    expect(
+      await cli(
+        failed.failAction.args.map((arg: string) => (arg === 'MESSAGE' ? '外部服务超时' : arg))
+      )
+    ).toMatchObject({
+      ok: true,
+      item: { id: failed.item.id, status: 'failed', generation: { error: '外部服务超时' } },
+    });
+    const canceled = await reserve();
+    expect(await cli(canceled.cancelAction.args)).toMatchObject({
+      ok: true,
+      removedItemId: canceled.item.id,
+    });
   });
 
   test('generateSvgCanvasVideo enforces Maker mode & paid confirmation and creates MCP todo slots', async () => {

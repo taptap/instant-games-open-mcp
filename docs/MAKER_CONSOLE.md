@@ -17,7 +17,7 @@
   保证同项目共享 1 个活跃标签页，绝不重复弹窗；不同项目各自独立标签页互不劫持。
 - 客户端具备内置浏览器时，优先传 `no_open=true` 获取本机 URL 并在内置浏览器打开。
 - 支持 `?page=canvas`（含可选 `category` / `template_q` 自动打开画布模板库）直达自由画布。
-- 通过 `page="svg-editor"` 或 `console open --page svg-editor` 可直达 SVG 编辑器。
+- 用 `maker_open_workbench(page="svg-editor")` 或 `taptap-maker console open --page svg-editor` 打开 SVG 编辑器。画布操作从 `taptap-maker svg context SCOPE --json` 开始，命令清单见 `taptap-maker svg capabilities --json`。
 - 识别 `--no-open`、`TAPTAP_MAKER_NO_BROWSER=1`、`CI`、`SSH` 与 Linux 无桌面环境，无头时仅启服务返回 URL。
 
 侧边栏的齿轮「设置」同时提供识图方式（Server API、自定义 API）与生图方式
@@ -268,6 +268,7 @@ JSON/TOML 仅基础识别，不解析完整客户端继承、覆盖或实际生�
 以及将选中画板交付到 `assets/svg/`（或指定的 `assets/` 子目录）或下载 `.svg`。
 
 画布右侧检查器采用**通用声明式控件引擎**（`controls.ts`），核心画布不硬编码任何具体游戏的角色、表情或服装规则：
+
 - 任意游戏资产（炮台、宝箱、UI、道具、角色等）可通过配套 `*.spec.json` 或 CLI `--spec` 声明自定义控件（`select` / `toggle` / `slider`）、视角预设（`viewPresets`）与 5 类通用绑定原语（`visibility`、`transform`、`affine-clip`、`pivot-sway`、`auto-pulse`）；
 - 支持多 SVG **组合装配**（`compose.ts`、`svg compose`）：将多个独立画板按 Z 序和变换合成为可交付纯矢量 SVG，源部件更新时自动同步重新合成；
 - 画布交互底座提供多选框选、智能对齐吸附、多选对齐/等距/网格整理、撤销重做、可折叠搜索图层树，以及**分区、文本、便签、画笔、箭头、印章**六类人机批注协作对象（随 `svg inspect` 暴露给 AI）；

@@ -3,7 +3,7 @@
  *
  * Supports BOTH:
  *  - Maker built-in video (`create_video_task` / `query_video_task`, Seedance 2.0 & 2.5)
- *  - External MCP video (e.g. Mivo / external Agent via `maker_svg_canvas` `reserve_video` + `push_video`)
+ *  - External MCP video (e.g. Mivo / external Agent via `svg video reserve` and `svg video push`)
  */
 
 import type { SvgCanvasDocument, SvgImageItem, SvgVideoItem } from '../model.js';
@@ -15,7 +15,7 @@ import type {
 import { apiJson, showToast } from './api.js';
 import { mergeServerCanvasResponse } from './canvasPersistence.js';
 import { canvas } from './editorDom.js';
-import { apiBase, setSingleSelection, state } from './editorState.js';
+import { apiBase, projectKey, setSingleSelection, state } from './editorState.js';
 import { renderAll, syncSelectionDom } from './editorView.js';
 import { canvasImageUrl } from './imageCard.js';
 import { createStableRequestId } from './imageJobsClient.js';
@@ -53,14 +53,20 @@ function formatShortImgName(img: SvgImageItem): string {
 export function buildExternalVideoAgentPrompt(
   canvasId: string,
   item: SvgVideoItem,
-  refs: SvgImageItem[]
+  refs: SvgImageItem[],
+  projectKey?: string,
+  revision?: number
 ): string {
   const gen = item.generation;
   const mode =
     gen?.mode ??
     (refs.length === 0 ? 'text_to_video' : refs.length === 2 ? 'first_last_frame' : 'first_frame');
+  const scope = projectKey ? '--target-dir "<当前项目绝对路径>"' : '--standalone';
+  const attempt = gen?.attemptId ? ` --attempt-id ${gen.attemptId}` : '';
+  const version = revision === undefined ? '' : ` --expected-revision ${revision}`;
+  const target = `${scope} --canvas-id ${canvasId} --item-id ${item.id}${attempt}${version}`;
   const lines = [
-    `请使用外部视频生成工具（如 Mivo / mivo_run）生成视频，完成后调用 maker_svg_canvas(action="push_video") 回填到当前画布：`,
+    '请使用外部视频生成工具（如 Mivo / mivo_run）生成视频，完成后回填到当前画布。',
     `- canvas_id: ${canvasId}`,
     `- item_id: ${item.id}`,
     gen?.attemptId ? `- attempt_id: ${gen.attemptId}` : '',
@@ -69,7 +75,8 @@ export function buildExternalVideoAgentPrompt(
     refs.length > 0
       ? `- 参考图片: ${refs.map((r, i) => `${mode === 'first_last_frame' ? (i === 0 ? '首帧' : '尾帧') : `图${i + 1}`}=${r.id}(${formatShortImgName(r)}, path=${r.imagePath})`).join(' ; ')}`
       : '',
-    `回填参数示例: maker_svg_canvas({ action: "push_video", canvas_id: "${canvasId}", item_id: "${item.id}", ${gen?.attemptId ? `attempt_id: "${gen.attemptId}", ` : ''}external_source: "mivo", source_url: "<生成的HTTPS视频链接或改为file_path本地路径>" })`,
+    `回填命令：taptap-maker svg video push ${target} --external-source mivo --source-url "<生成的 HTTPS 视频链接>" --json`,
+    '本地结果用 --file PATH 替换 --source-url。失败用 svg video fail，停止本地等待用 svg video cancel。',
   ];
   return lines.filter(Boolean).join('\n');
 }
@@ -726,7 +733,13 @@ export function openVideoGenModal(options?: {
           const refs = refIds
             .map((id) => readyById.get(id))
             .filter((x): x is SvgImageItem => Boolean(x));
-          const cmd = buildExternalVideoAgentPrompt(originCanvasId, res.item, refs);
+          const cmd = buildExternalVideoAgentPrompt(
+            originCanvasId,
+            res.item,
+            refs,
+            projectKey,
+            res.canvas.revision
+          );
           void navigator.clipboard?.writeText(cmd).catch(() => {});
           showToast('已创建视频待办并复制 Mivo / Agent 回填指令');
         }

@@ -11,12 +11,12 @@ export const canvasHandbook = `# 技术规范 · Maker SVG Canvas 基座工作�
 ## 1. 标准操作闭环
 
 1. **获取实时能力契约**：先执行 \`taptap-maker svg capabilities --json\`，获取全部子命令参数、SVG 模板、运行时协议与 QA 检查规则。
-2. **定位当前画布**：已确认项目用 \`svg context --target-dir PATH --json\`，独立画布用 \`--standalone\`。自动复用唯一实时目标和单选画板。当前会话若缺少 \`maker_svg_canvas\`，使用同一 Maker 数据目录的本地 CLI。已知目标但没有打开时用 \`svg open SCOPE --canvas-id ID\`。活动目标冲突时先确认，历史 \`activeCanvasId\` / \`svg selection\` 不代表当前页面。
+2. **定位当前画布**：已确认项目用 \`svg context --target-dir PATH --json\`，独立画布用 \`--standalone\`。自动复用唯一实时目标和单选画板。用 \`maker_open_workbench(page="svg-editor")\` 打开编辑器，使用同一 Maker 数据目录的 CLI。已知目标但没有打开时用 \`svg open SCOPE --canvas-id ID\`。活动目标冲突时先确认，历史 \`activeCanvasId\` / \`svg selection\` 不代表当前页面。
 3. **按意图在开工前落板**：
-   - 「生成 SVG」「用 SG 编辑器画一个」先 \`svg push SCOPE --canvas-id ID --placeholder --title TITLE --json\`，再制作、校验并根据 \`nextAction\` 原地填入，失败或取消用 \`cancelAction\`。直接提交新 SVG 会返回 \`PLACEHOLDER_REQUIRED\` 与开工命令。已有 SVG 可用 \`svg push --file PATH --source import\`、MCP \`source="import"\` 或项目 \`assets/\` 资源路径导入。
-   - 「修一下这张」按意图微创处理。调动效或验收参数时，在同板仅更新 Spec。改一处造型用 \`patch_layer\`，骨骼调整看第 4 节。确需整板替换且用户确认原地更新时，先读取原 SVG 和内容哈希，再用 \`svg update SCOPE --canvas-id ID --node-id NODE --repair begin --base-content-hash HASH --summary TEXT --json\` 原地标记返修；随后使用 \`nextAction\`、\`failAction\` 或 \`cancelAction\`。直接替换未冻结正文会返回 \`REPAIR_BEGIN_REQUIRED\`，冻结底稿的整板替换默认返回 \`BASE_FROZEN\`。
+   - 「生成 SVG」「用 SG 编辑器画一个」先 \`svg push SCOPE --canvas-id ID --placeholder --title TITLE --json\`，再制作、校验并根据 \`nextAction\` 原地填入，失败或取消用 \`cancelAction\`。直接提交新 SVG 会返回 \`PLACEHOLDER_REQUIRED\` 与开工命令。已有 SVG 可用 \`svg push --file PATH --source import\` 或项目 \`assets/\` 资源路径导入。
+   - 「修一下这张」按意图微创处理。调动效或验收参数时，在同板仅更新 Spec。改一处造型用 \`svg patch-layer\`，骨骼调整看第 4 节。确需整板替换且用户确认原地更新时，先读取原 SVG 和内容哈希，再用 \`svg update SCOPE --canvas-id ID --node-id NODE --repair begin --base-content-hash HASH --summary TEXT --json\` 原地标记返修；随后使用 \`nextAction\`、\`failAction\` 或 \`cancelAction\`。直接替换未冻结正文会返回 \`REPAIR_BEGIN_REQUIRED\`，冻结底稿的整板替换默认返回 \`BASE_FROZEN\`。
    - 「基于这张再做一版对比」才新建，\`svg push SCOPE --canvas-id ID --placeholder --link-from SOURCE --title TITLE\` 一次预留相邻画板并创建原版 → 新稿连线。沿用新画板 ID 提交。
-   - MCP 对应 \`action="context"\`，活动画布使用 \`recommendedScope\`；写入走 \`action="push"\` 的 \`generation\`、\`repair\`、\`link_from\`，照用回执的 \`arguments\`。所有新稿使用可编辑的纯矢量 SVG，带显式 \`viewBox\`，提交前用 \`svg validate --file PATH --json\` 检查。
+   - 活动画布回执的 \`recommendedScope\` 提供 CLI 作用域参数，工作流回执提供 \`command\` 与 \`args\`。新稿使用带 \`viewBox\` 的纯矢量 SVG，提交前用 \`svg validate --file PATH --json\` 检查。
 4. **跟进画板评审**。\`context\` 提供 \`pendingReviews\` 摘要，\`inspect\` 提供批注坐标与命中图层。带 \`timelineTarget\` 的待办按第 4 节在原画板仅提交 Spec，附上 \`review_id\`。其他 \`open\` 评审照用 \`nextAction\` 开始原地返修或衍生占位。衍生占位自动从原画板连线。完成后流转为 \`revised\` 待复审，终审 \`approved\` 由用户在界面确认。
 5. **先做原生验收**：单画板的显隐、预设、头发轻摆、眼球位置、眨眼和短片段，把带可读标签的 \`SvgAssetSpec\` 提交到同一个 \`nodeId\`。选中画板 → 打开右侧「验收与图层面板」→ 在「验收」操作具体开关、滑块或片段，回报操作与所见效果。可用 \`svg render --file PATH --out frame.png --time-ms 500 --set arm=25\` 抽查实际渲染帧。
 6. **组合与交付**：多个部件能组合成一个声明式画板时，用 \`svg compose\` 保留源更新联动，并在组合画板的原生「验收」面板联调。验收通过后用 \`svg deliver\` 交付到目标目录。
@@ -30,7 +30,7 @@ export const canvasHandbook = `# 技术规范 · Maker SVG Canvas 基座工作�
 
 ${UNIVERSAL_SVG_INVARIANTS.map((rule, index) => index + 1 + '. ' + rule).join('\n')}
 
-占位时用 \`asset_kind\` 或 CLI \`--asset-kind\` 选择 \`general\`、\`character\`、\`prop\`、\`ui\`、\`scene\`、\`vfx\`、\`icon\`。按 \`qualityChecklist\` 制作，提交后看 \`qualityHints\`，按 \`verifyAction\` 抽查静止及极限帧，再向用户说明画板、验收控件和所见变化。
+占位时用 \`--asset-kind\` 选择 \`general\`、\`character\`、\`prop\`、\`ui\`、\`scene\`、\`vfx\`、\`icon\`。按 \`qualityChecklist\` 制作，提交后看 \`qualityHints\`，按 \`verifyAction\` 抽查静止及极限帧，再向用户说明画板、验收控件和所见变化。
 
 - **纯矢量与安全底线**：禁止嵌入 \`<image>\` 位图，禁止 \`<script>\` / \`<foreignObject>\` / \`on*\` 事件属性，节点 \`id\` 唯一且**严禁包含 \`--\`**（保留给 \`group--part\` 组合显隐键）。
 - **常用元数据属性**：
@@ -46,7 +46,7 @@ ${UNIVERSAL_SVG_INVARIANTS.map((rule, index) => index + 1 + '. ' + rule).join('\
 
 | 分类 | 规范 ID | 适用场景 |
 | :--- | :--- | :--- |
-| **技术规范** | \`canvas-handbook\` | CLI/MCP 闭环、元数据与 Spec 技术总契约（本篇） |
+| **技术规范** | \`canvas-handbook\` | CLI 闭环、元数据与 Spec 技术总契约（本篇） |
 | **技术规范** | \`iframe-plugin-sdk\` | 画布级 iframe 验收台安装、握手与消息协议 |
 | **资产制作** | \`svg-asset-foundation\` | 跨品类通用高质量 SVG 制作、提示词骨架、V2 动效与视觉验收母规范 |
 | **资产制作** | \`svg-character-rig-studio\` | 2D 分层角色 8 阶段制作、头身比、表情眨眼、服装、物理与步态 |
@@ -59,9 +59,9 @@ ${UNIVERSAL_SVG_INVARIANTS.map((rule, index) => index + 1 + '. ' + rule).join('\
 
 ## 4. V2 底稿、骨骼与动效
 
-**首稿到迭代**。0→1 先占板，再按参考图自由制作标准 SVG。已有画板的 1→N 迭代按 \`workflowHint\` 选择工具。先 \`inspect(include_geometry=true)\` 检查局部与根坐标、累计变换和邻层锚点。需要旋转或缩放时用 \`set_pivots\` 批量补 \`data-pivot\`，用 \`reparent_layer(dry_run=true)\` 预演父级调整，确认静止姿态和绘制顺序后提交。单一元素的遮挡、路径或属性用 \`patch_layer\` 调整。透视、风格或拓扑大改用 \`generation=reserve\` + \`link_from: { from_id: NODE }\` 在原板旁建对照稿。
+**首稿到迭代**。0→1 先占板，再按参考图自由制作标准 SVG。已有画板的 1→N 迭代按 \`workflowHint\` 选择工具。先 \`svg inspect --geometry=true\` 检查局部与根坐标、累计变换和邻层锚点。需要旋转或缩放时用 \`svg set-pivots\` 批量补 \`data-pivot\`，用 \`svg reparent-layer --preview=true\` 预演父级调整，确认静止姿态和绘制顺序后提交。单一元素的遮挡、路径或属性用 \`svg patch-layer\` 调整。透视、风格或拓扑大改用 \`svg push --placeholder --link-from NODE\` 在原板旁建对照稿。
 
-**冻结护栏**。用户确认定版后，\`push\` 传 \`node_id\` 与 \`freeze_base: true\` 将当前 SHA-256 保存到 \`baseFrozenHash\`。解冻传 \`freeze_base: false\`。冻结后的整板正文变化返回 \`409 BASE_FROZEN\` 和 \`recommendedActions\`。相同字节、仅改标题、封面、冻结状态或仅改 Spec 均可继续提交。微创保留原冻结哈希，\`baseFrozenDrift: true\` 时先渲染静止和极限帧，用户确认后再同步冻结基线。只有用户明确同意原地整板重画时才在正常返修完成请求中使用 \`allow_frozen_base_overwrite: true\`。CLI 对应 \`--allow-frozen-base-overwrite=true\`。
+**冻结护栏**。用户确认定版后，用 \`svg update --freeze-base=true\` 保存冻结哈希，用 \`--unfreeze-base=true\` 解冻。冻结后的正文变化返回 \`BASE_FROZEN\`。若微创返回 \`baseFrozenDrift: true\`，先核对静止和极限帧。用户明确同意整板重画后，先开始返修，并在完成时使用 \`--allow-frozen-base-overwrite=true\`。
 
 以下命令中的 SCOPE 用已确认的 \`--target-dir PATH\` 或 \`--standalone\` 替换。每次写入可携带最新 \`--expected-revision N\`；微创还可带 \`--base-content-hash HASH\`。
 
@@ -90,19 +90,19 @@ taptap-maker svg update SCOPE --canvas-id ID --node-id NODE --spec motion.spec.j
 {"schema":1,"controls":[],"timeline":{"durationMs":600,"segments":[{"id":"sway","label":"摆动","startMs":0,"endMs":600,"loop":true}],"tracks":[{"id":"arm-sway","kind":"transform","property":"pose","targetId":"arm","keys":[{"atMs":0,"value":{"rotateDeg":0}},{"atMs":300,"value":{"rotateDeg":8}},{"atMs":600,"value":{"rotateDeg":0}}]}]}}
 \`\`\`
 
-动效更新用 MCP \`action="push", node_id, spec\` 或 CLI \`update --spec\`，省略 SVG 内容。保留 CSS/SMIL 作者动画。同一元素的同一属性仅保留一个驱动来源，若出现 \`TRACK_PROPERTY_CONFLICT\`，按诊断更换目标或驱动属性。
+动效更新用 \`svg update --spec\`，省略 SVG 内容。保留 CSS/SMIL 作者动画。同一元素的同一属性仅保留一个驱动来源，若出现 \`TRACK_PROPERTY_CONFLICT\`，按诊断更换目标或驱动属性。
 
-**时间轴待办**。\`context\` 和 \`inspect\` 的 \`pendingReviews\` 会带上 \`timelineTarget\`（\`trackIds\`、可选 \`atMs\` / \`rangeMs\`、\`segmentId\` 和 \`intent\`）。先用 \`inspect(include_geometry=true)\` 读同一画板的几何和当前 Spec，按用户选的轨道和时间修改 \`spec.timeline.tracks\`。调用 \`push(node_id, spec, review_id)\` 并用 \`summary\` 简述调整，省略 SVG 内容。CLI 可用 \`svg update SCOPE --canvas-id ID --node-id NODE --spec SPEC.json --review-id REVIEW --summary TEXT --json\`。该提交直接将待办置为 \`revised\`，包括已冻结底稿。\`approved\` 由用户终审。
+**时间轴待办**。\`context\` 和 \`inspect\` 的 \`pendingReviews\` 会带上 \`timelineTarget\`（\`trackIds\`、可选 \`atMs\` / \`rangeMs\`、\`segmentId\` 和 \`intent\`）。先用 \`svg inspect --geometry=true\` 读同一画板的几何和当前 Spec，按用户选的轨道和时间修改 \`spec.timeline.tracks\`。调用 \`push(node_id, spec, review_id)\` 并用 \`summary\` 简述调整，省略 SVG 内容。CLI 可用 \`svg update SCOPE --canvas-id ID --node-id NODE --spec SPEC.json --review-id REVIEW --summary TEXT --json\`。该提交直接将待办置为 \`revised\`，包括已冻结底稿。\`approved\` 由用户终审。
 
-**交付**。先用 \`svg render --time-ms\` 核对静止和极限帧。Web 独立预览用 \`svg bake SCOPE --canvas-id ID --node-id NODE --profile web-css --segment-id sway --json\`，读取返回的单文件 \`svg\` 和 \`diagnostics\`。UrhoX 游戏用 \`svg export-urhox-sprite --target-dir PATH --canvas-id ID --node-id NODE --to assets/sprites/asset --segment-ids sway --fps 30 --json\`，交付 PNG、动画索引与资源元数据。MCP 对应 \`bake\`（\`profile: "web-css"\`）和 \`export_urhox_sprite\`（\`asset_dir\`、可选 \`segment_ids\` 和 \`fps\`）。
+**交付**。先用 \`svg render --time-ms\` 核对静止和极限帧。Web 独立预览用 \`svg bake SCOPE --canvas-id ID --node-id NODE --profile web-css --segment-id sway --json\`，读取返回的单文件 \`svg\` 和 \`diagnostics\`。UrhoX 游戏用 \`svg export-urhox-sprite --target-dir PATH --canvas-id ID --node-id NODE --to assets/sprites/asset --segment-ids sway --fps 30 --json\`，交付 PNG、动画索引与资源元数据。
 
 ## 5. 图片卡占位、外部回传与多 Agent 并发
 
 **发现待回填图片任务**。\`context\` 与 \`inspect\` 返回 \`activeAgents\` 与 \`pendingImageJobs\`，可读取用户在画布内新建或画圈圈选（含 \`maskBbox\` / \`prompt\` / \`sourceItemId\`）的待回填图片待办。
 
-**占位与原位回传**。外部生图/修图 Agent 通过 MCP \`maker_svg_canvas\` 的 \`reserve_image\` 先占位（可附 \`agent_id\`、\`prompt\`、\`operation\`、\`source_item_id\`、\`aspect_ratio\`、\`mask_bbox\`、\`link_from\`），拿到 \`item_id\`、\`attempt_id\` 与回执建议后执行外部生图，再用 \`push_image\` 传 \`item_id\`、\`attempt_id\`、\`expected_revision\` 及本地 \`file_path\`（或 \`data_base64\` + \`mime_type\`，支持 PNG/JPEG/WebP/GIF，≤12 MiB）原位回填。失败调 \`fail_image\`，仅停止本地等待调 \`cancel_image\`。
+**占位与原位回传**。用 \`taptap-maker svg image reserve\` 或 \`svg video reserve\` 创建外部卡槽。使用 \`nextAction\` 原位提交文件或 Base64，视频也支持 HTTPS \`--source-url\`。用 \`failAction\` 记录失败，用 \`cancelAction\` 停止本地等待。外部付费任务在提供方单独确认。
 
-**安全与并发边界**。MCP 图片卡槽操作只写本机画布、不自动触发付费生图；HTTP 直调 \`POST /canvases/:id/images/generate\` 需显式传 \`confirmed: true\`，响应返回 \`remoteStatus: "unknown"\` 或网络中断时严禁盲目重放。多 Agent 并行操作不同画板或图片卡时，后端自动执行无冲突合并并保留 \`attempt_id\` 与版本保护。
+**安全与并发边界**。CLI 卡槽操作只写本机画布、不自动触发付费生图；HTTP 直调 \`POST /canvases/:id/images/generate\` 需显式传 \`confirmed: true\`，响应返回 \`remoteStatus: "unknown"\` 或网络中断时严禁盲目重放。多 Agent 并行操作不同画板或图片卡时，后端自动执行无冲突合并并保留 \`--attempt-id\` 与版本保护。
 `;
 
 export const iframeStageAuthoringSteps = [
@@ -311,8 +311,8 @@ ${SVG_BOARD_CONTRACT_GUIDANCE.map((rule) => '- ' + rule).join('\n')}
 
 1. **读现场与同系列范本**：\`taptap-maker svg inspect --canvas-id <id> --json\`（项目画布传 \`--target-dir <路径>\`，独立画布传 \`--standalone\`），确认已有画板、参考图、批注，并优先读取同画布已有高分同系列画板作为画风与 Spec 范本。
 2. **硬校验（零错零警）**：动效资产运行 \`taptap-maker svg validate --file <asset.svg> --spec <asset.spec.json> --profile animated --json\`，要求 \`ok: true\`、\`errorCount === 0\` 且 \`warnCount === 0\`（清零 \`DISLOCATED_PIVOT\`、\`HEAVY_SVG_EFFECT\`、\`UNREACHABLE_HIDDEN_LAYER\`、\`TRACK_PROPERTY_CONFLICT\`、\`DEAD_ANIMATION_ZERO_MOTION\`、\`ANIMATED_SVG_NO_TIMELINE\` 等）。
-3. **写画布与串联**：新建先 \`svg push --placeholder\` 占位再用 \`svg update --node-id <nodeId> --complete-placeholder\` 原地填入；修改既有画板走 \`--repair begin\` / \`--repair complete\`（或微创 \`patch_layer\` / \`set_pivots\`）原地更新，不制造重复副本；多阶形态或演化关系用 \`svg link --from <idA> --to <idB> --from-side right --to-side left --label "<关系>"\` 串联。
-4. **看实图与多时刻对比**：多帧验收或改前/改后对比优先使用原生 \`taptap-maker svg snapshot-diff\` 或 MCP \`maker_svg_canvas(action="snapshot_diff")\`（最多 8 个时间戳、支持归一化 \`crop\` 局部放大与 \`--push-as-image-card=true\` 直接落画布图片卡），至少核对「静止 \`0ms\` / 待机波峰 / 动作极限 / 爆发或交互态」，并**亲自查看渲染图**；发现轴心偏离、露缝或裁切时立即原地返修。单帧精查可用 \`svg render --time-ms <ms> --set <param>=<val>\`；插件迭代可用 \`svg plugin watch --dir <源码目录>\`。
+3. **写画布与串联**：新建先 \`svg push --placeholder\` 占位再用 \`svg update --node-id <nodeId> --complete-placeholder\` 原地填入；修改既有画板走 \`--repair begin\` / \`--repair complete\`（或微创 \`svg patch-layer\` / \`svg set-pivots\`）原地更新，不制造重复副本；多阶形态或演化关系用 \`svg link --from <idA> --to <idB> --from-side right --to-side left --label "<关系>"\` 串联。
+4. **看实图与多时刻对比**：多帧验收或改前/改后对比优先使用原生 \`taptap-maker svg snapshot-diff\`（最多 8 个时间戳、支持归一化 \`crop\` 局部放大与 \`--push-as-image-card=true\` 直接落画布图片卡），至少核对「静止 \`0ms\` / 待机波峰 / 动作极限 / 爆发或交互态」，并**亲自查看渲染图**；发现轴心偏离、露缝或裁切时立即原地返修。单帧精查可用 \`svg render --time-ms <ms> --set <param>=<val>\`；插件迭代可用 \`svg plugin watch --dir <源码目录>\`。
 5. **诚实汇报**：交付时汇报画板 ID、校验统计（\`errorCount / warnCount\`）、渲染对比图路径、视觉自检结论与未覆盖边界。
 
 ---
@@ -485,11 +485,11 @@ export const propWeaponStudio = `# 制作规范 · 道具与武器纯矢量 SVG 
    - 已有画板修改走 \`--repair begin\` / \`--repair complete\` 原地返修；
    - 多阶形态、升级线或演变关系用 \`svg link --from <idA> --to <idB> --from-side right --to-side left --label "<阶位/关系>"\` 串联。
 3. **\`snapshot-diff\` 多时刻实图自检（必看图）**：
-   - 使用原生 \`taptap-maker svg snapshot-diff\`（或 MCP \`snapshot_diff\`）一次性渲染 4 个关键时刻对比图（如「静止 \`0ms\` / 待机波峰 / 触发或攻击极限 / 蓄力或展开极限」），**必须亲自查看渲染图**核对：
+   - 使用原生 \`taptap-maker svg snapshot-diff\`一次性渲染 4 个关键时刻对比图（如「静止 \`0ms\` / 待机波峰 / 触发或攻击极限 / 蓄力或展开极限」），**必须亲自查看渲染图**核对：
      - 大剪影、比例与材质层次是否忠实还原参考图与同系列范本；
      - 活动部件合拢/展开/旋转是否围绕正确 \`data-pivot\` 且极限角度无露缝、无裁切；
      - 隐藏 \`prop-shadow\` 与 \`prop-fx\` 后主体结构依然完整，深浅画布背景下剪影清晰。
-   - 发现任何问题立刻原地 \`--repair begin\` / \`--repair complete\`（或微创 \`patch_layer\` / \`set_pivots\`）修复并重跑对比图直到达标；多部件组合道具可用 \`svg compose\` 联调。`;
+   - 发现任何问题立刻原地 \`--repair begin\` / \`--repair complete\`（或微创 \`svg patch-layer\` / \`svg set-pivots\`）修复并重跑对比图直到达标；多部件组合道具可用 \`svg compose\` 联调。`;
 
 export const sceneEnvironmentStudio = `# 制作规范 · 场景与分层背景纯矢量 SVG 制作
 

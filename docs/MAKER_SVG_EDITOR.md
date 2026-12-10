@@ -33,46 +33,46 @@ SVG 编辑器是 Maker 控制台内置的**通用纯矢量无限画布 + 活体�
 
 画布命令必须明确选择 `--target-dir PATH` 或 `--standalone`。独立模式须与打开画布的控制台使用相同的 `TAPTAP_MAKER_HOME`。执行写入前用 `svg list SCOPE --json` 查看画布，再传入 `--canvas-id ID`。返回的 `activeCanvasId` 是最近保存相机的画布，可用来核对用户正在操作的画布。`inspect` 在只有一张画布时可以省略 ID。`push --create-canvas` 仅在空存储中新建画布。写命令可带 `--expected-revision N`，使旧版本写入返回 `REVISION_CONFLICT`。相机保存不占用内容版本。
 
-| 命令                                            | 参数与用途                                                                                                                     |
-| :---------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
-| `list` / `create`                               | 列出当前范围内画布 / 新建空白画布，可传 `--title`                                                                              |
-| `inspect`                                       | 查询画布，可加 `--node-id ID` 查看指定画板的验收摘要                                                                           |
-| `validate`                                      | `--file PATH [--spec JSON_PATH_OR_OBJECT]` 离线检查，发现错误时退出码为 1                                                      |
-| `push`                                          | `--placeholder` 预留新稿画板；`--file PATH --source import` 导入已有 SVG，项目 `assets/` 路径也可直接导入                      |
-| `update`                                        | `--node-id ID` 更新画板，可传 `--file`、`--spec`、`--clear-spec` 或 `--title`                                                  |
-| `delete` / `duplicate`                          | `--node-id ID` 永久删除 / 复制画板                                                                                             |
-| `compose`                                       | `--parts JSON_PATH` 创建组合，附 `--node-id ID` 更新已有组合                                                                   |
-| `stage`                                         | `--stage-id ID` 定位舞台，`--config JSON_PATH` 写入配置，`--export JSON_PATH` 导出配置                                         |
-| `plugin list` / `plugin push` / `plugin remove` | 列表、`--dir FOLDER` 安装、`--plugin-id ID` 移除。安装时可加 `--bind-stage`，并用 `--stage-id`、`--stage-title` 定位或命名舞台 |
-| `image list` / `image add`                      | 查看参考图路径与尺寸，或用 `--file IMAGE_PATH` 添加 PNG、JPG、WebP、GIF                                                        |
-| `group` / `ungroup`                             | `--ids ID,ID` 打组，或 `--group-id ID` 解组                                                                                    |
-| `render`                                        | `--file PATH` 或 `SCOPE --canvas-id ID --node-id ID`，加 `--out IMAGE.png` 导出静帧                                            |
-| `deliver`                                       | 项目模式下加 `--node-id ID [--to assets/svg/name.svg]`，将通过验收的画板交付到项目资源目录                                     |
+| 命令                                            | 参数与用途                                                                                                                              |
+| :---------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------- |
+| `list` / `create`                               | 列出当前范围内画布 / 新建空白画布，可传 `--title`                                                                                       |
+| `inspect`                                       | 查询画布，可加 `--node-id ID` 查看指定画板的验收摘要                                                                                    |
+| `validate`                                      | `--file PATH [--spec JSON_PATH_OR_OBJECT]` 离线检查，发现错误时退出码为 1                                                               |
+| `push`                                          | `--placeholder` 预留新稿画板；`--file PATH --source import` 导入已有 SVG，项目 `assets/` 路径也可直接导入                               |
+| `update`                                        | `--node-id ID` 更新画板，可传 `--file`、`--spec`、`--clear-spec` 或 `--title`                                                           |
+| `delete` / `duplicate`                          | `--node-id ID` 永久删除 / 复制画板                                                                                                      |
+| `compose`                                       | `--parts JSON_PATH` 创建组合，附 `--node-id ID` 更新已有组合                                                                            |
+| `stage`                                         | `--stage-id ID` 定位舞台，`--config JSON_PATH` 写入配置，`--export JSON_PATH` 导出配置                                                  |
+| `plugin list` / `plugin push` / `plugin remove` | 列表、`--dir FOLDER` 安装、`--plugin-id ID` 移除。安装时可加 `--bind-stage`，并用 `--stage-id`、`--stage-title` 定位或命名舞台          |
+| `image list` / `image add`                      | 查看参考图路径与尺寸，或用 `--file IMAGE_PATH` 添加 PNG、JPG、WebP、GIF                                                                 |
+| `group` / `ungroup`                             | `--ids ID,ID` 打组，或 `--group-id ID` 解组                                                                                             |
+| `render`                                        | `--file PATH` 或 `SCOPE --canvas-id ID --node-id ID`，加 `--out IMAGE.png` 导出静帧                                                     |
+| `deliver`                                       | 项目模式下加 `--node-id ID [--to assets/svg/name.svg]`，将通过验收的画板交付到项目资源目录                                              |
 | `export-particle`                               | 项目模式下加 `--node-id ID --out assets/particles/name` 导出粒子资源。已有共享 Shader 时可加 `--include-shaders=false` 跳过 Shader 写入 |
 
 `validate`、`push`、`update` 和 `inspect` 返回 `specSummary`、`uncontrolledWarnings`、`nextSteps` 与 `linkedAnnotations`。多画板的 `inspect` 在各节点内给出独立的 `specSummary`，可用 `--node-id` 选出一个节点作为顶层摘要。近邻批注以箭头指向点或批注外接框距离吸附到最近画板，最大间距 260px。画笔默认返回点数与包围盒，`--raw-items=true` 返回原始点。图片项的 `filePath` 是绝对路径，`byteSize` 是磁盘文件大小。
 
-**AI 生成新 SVG 时先占位，再制作和提交。** 在已确认项目运行 `taptap-maker svg context --target-dir PATH --json`，或对独立画布使用 `--standalone`。MCP 对应 `action="context"`。`status="active"` 提供当前在线编辑器、画布 ID、可用的实时选中 SVG ID 与直达网址。优先依据焦点，在没有焦点时允许同一作用域唯一可见的目标。多个目标、跨项目或选中冲突时，若已有明确画板、画布 ID 或已核验网址则按明确目标，否则先确认。历史 `activeCanvasId` 与 `svg selection` 仅供回看。已明确目标但尚未打开时，调用 `taptap-maker svg open SCOPE --canvas-id ID --json`，或加 `--no-open` 获取直达网址。以下示例使用独立画布，项目模式将 `--standalone` 换成 `--target-dir PATH`。
+**AI 生成新 SVG 时先占位，再制作和提交。** 在已确认项目运行 `taptap-maker svg context --target-dir PATH --json`，或对独立画布使用 `--standalone`。`status="active"` 提供当前在线编辑器、画布 ID、可用的实时选中 SVG ID 与直达网址。优先依据焦点，在没有焦点时允许同一作用域唯一可见的目标。多个目标、跨项目或选中冲突时，若已有明确画板、画布 ID 或已核验网址则按明确目标，否则先确认。历史 `activeCanvasId` 与 `svg selection` 仅供回看。已明确目标但尚未打开时，调用 `taptap-maker svg open SCOPE --canvas-id ID --json`，或加 `--no-open` 获取直达网址。以下示例使用独立画布，项目模式将 `--standalone` 换成 `--target-dir PATH`。
 
 1. `taptap-maker svg push --standalone --canvas-id CANVAS_ID --placeholder --title "待生成的资产" --width 640 --height 360 --json`。记录返回的 `node.id`。画板显示「生成中」和标题。可用一对 `--x`、`--y` 明确放置，否则优先放在已保存的视口。占位只更新本地画布。
 2. 制作 SVG 后执行 `taptap-maker svg update --standalone --canvas-id CANVAS_ID --node-id NODE_ID --complete-placeholder --file PATH --json`。成品沿用该画板 ID 与最新位置、尺寸和分组。
 3. 生成失败或取消时运行相同范围的 `svg update --cancel-placeholder`，传入 `--canvas-id` 和 `--node-id`。占位退出「生成中」，留作普通空白画板。
 
-MCP 用 `maker_svg_canvas` 的 `action="push"`。首次传 `generation="reserve"` 与明确的 `canvas_id`。完成时照用 `nextAction.arguments`，补入 `svg_content` 或 `file_path`。失败或取消照用 `cancelAction`。活动画布的 `context` 回执提供 `recommendedScope`，项目模式包含已核验的 `target_dir`。
+活动画布的 `context` 回执提供 `recommendedScope` 参数数组，包括已核验的 `--target-dir PATH` 或 `--standalone`，以及画布 ID。
 
-CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，其中的 `nextAction` 可直接开工。已有本地 SVG 用 CLI `--source import`、MCP `source="import"` 或前端导入，也可传项目 `assets/` 中的已有文件。CLI 回执提供 `command` 与参数数组 `args`，MCP 回执提供 `tool` 与 `arguments`。
+CLI 拦截直接提交新稿并返回 `PLACEHOLDER_REQUIRED`。用回执 `nextAction.command` 或 `args` 开工。已有本地 SVG 用 `--source import` 或前端导入，也可传项目 `assets/` 中的已有文件。
 
 保护性完成和取消只接受仍在生成中的未锁定画板。若传入 `expected_revision`（CLI 为 `--expected-revision`），布局变更也会导致版本冲突。收到冲突或结果未知时先 `inspect` 原画布和节点，再确认是否重试。若节点已删除、锁定、取消或填入内容，停止写入并保留用户操作。
 
-**「这张画板有问题，修一下」默认修改原画板。** 先 `inspect` 原画板和内容哈希，运行 `svg update SCOPE --canvas-id ID --node-id NODE --repair begin --base-content-hash HASH --json`，记录返回的 `node.repairTask.id`，画板进入 `workStatus="repairing"` 并继续显示原 SVG。完成在同一板运行 `--repair complete --task-id TASK --file PATH`，画板转为 `review`。失败用 `--repair fail --task-id TASK`，取消用 `--repair cancel --task-id TASK`，两者保留有效旧图。返修根据原内容哈希和任务 ID 保护，同一板被移动不会使返修失效。MCP 在 `action="push"` 下用 `repair`、`base_content_hash` 和 `task_id`。
+**「这张画板有问题，修一下」默认修改原画板。** 先 `inspect` 原画板和内容哈希，运行 `svg update SCOPE --canvas-id ID --node-id NODE --repair begin --base-content-hash HASH --json`，记录返回的 `node.repairTask.id`，画板进入 `workStatus="repairing"` 并继续显示原 SVG。完成在同一板运行 `--repair complete --task-id TASK --file PATH`，画板转为 `review`。失败用 `--repair fail --task-id TASK`，取消用 `--repair cancel --task-id TASK`，两者保留有效旧图。返修根据原内容哈希和任务 ID 保护，同一板被移动不会使返修失效。
 
-原地替换 SVG 正文前必须开始返修。直接替换会返回 `REPAIR_BEGIN_REQUIRED`、当前 `base_content_hash` 和开始返修的 `nextAction`。开始时可加 `--summary TEXT` 或 MCP `summary`（最多 80 字符）。照用开工回执的 `nextAction`、`failAction` 或 `cancelAction`。标题、锁定与单独更新 Spec 可直接保存。若局部图层补丁在返修期间改变了正文，重读 SVG、合并补丁，并在完成返修时传入最新的 `--base-content-hash` 或 `base_content_hash`。最近一次生成、返修、补丁、验收参数更新、组合、交付或导入结果可在画板的 `lastActivity` 中读取，包含操作时间和画布版本。
+原地替换 SVG 正文前必须开始返修。直接替换会返回 `REPAIR_BEGIN_REQUIRED`、当前 `base_content_hash` 和开始返修的 `nextAction`。开始时可加 `--summary TEXT`（最多 80 字符）。照用开工回执的 `nextAction`、`failAction` 或 `cancelAction`。标题、锁定与单独更新 Spec 可直接保存。若局部图层补丁在返修期间改变了正文，重读 SVG、合并补丁，并在完成返修时传入最新的 `--base-content-hash`。最近一次生成、返修、补丁、验收参数更新、组合、交付或导入结果可在画板的 `lastActivity` 中读取，包含操作时间和画布版本。
 
-**「基于这张再做一版对比」才新建衍生稿。** 用 `svg push SCOPE --canvas-id ID --placeholder --link-from SOURCE --title TITLE --json` 将占位与原版 → 新稿连线写入同一版本。MCP 用 `generation="reserve"` 和 `link_from={"from_id":"SOURCE","label":"衍生"}`。没指定坐标时尽量在原板附近找可用位置。后续填入新画板，保留原版。
+**「基于这张再做一版对比」才新建衍生稿。** 用 `svg push SCOPE --canvas-id ID --placeholder --link-from SOURCE --title TITLE --json` 将占位与原版 → 新稿连线写入同一版本。没指定坐标时尽量在原板附近找可用位置。后续填入新画板，保留原版。
 
-在线上下文保存在当次控制台进程里，页面定时上报可见性、焦点和选区，过期记录自动淘汰。当前对话未暴露 `maker_svg_canvas` 时，可以使用与运行中的控制台匹配的本地 CLI。现有会话是否能看到新工具取决于其宿主连接。
+在线上下文保存在当前控制台进程里，页面定时上报可见性、焦点和选区，过期记录自动淘汰。用 `maker_open_workbench(page="svg-editor")` 打开编辑器，使用匹配的 CLI 和 Maker 数据目录执行画布操作。
 
-`svg render` 使用本机 Edge、Chrome 或 Chromium。`--background` 支持 `transparent`、`dark`、`light`、`checker`。例如 `taptap-maker svg render --file demo.svg --out frame.png --time-ms 500 --set arm=25 --zoom 2 --json`。`--set` 也接受 JSON 对象。可传 `--width`、`--height`，只传一边时保持视口比例。`--time-ms` 将 CSS 和 SMIL 暂停在对应毫秒帧。浏览器可执行文件可通过 `TAPTAP_MAKER_SVG_BROWSER` 指定。 已有 PNG 需要显式传入 CLI 的 `--overwrite` 或 MCP 的 `overwrite: true`。
+`svg render` 使用本机 Edge、Chrome 或 Chromium。`--background` 支持 `transparent`、`dark`、`light`、`checker`。例如 `taptap-maker svg render --file demo.svg --out frame.png --time-ms 500 --set arm=25 --zoom 2 --json`。`--set` 也接受 JSON 对象。可传 `--width`、`--height`，只传一边时保持视口比例。`--time-ms` 将 CSS 和 SMIL 暂停在对应毫秒帧。浏览器可执行文件可通过 `TAPTAP_MAKER_SVG_BROWSER` 指定。 已有 PNG 需要显式传入 `--overwrite`。
 
 打开 iframe 验收台后，点标题栏「设置」旁的「日志」，可以查看并复制当前舞台的启动、握手和 SVG 读取诊断。已安装的插件还会显示自身的控制台消息、脚本异常、Promise 拒绝和资源加载错误。自定义地址只提供宿主侧诊断。日志保留在编辑器会话中，点击验收台「刷新」可以对照上一次启动记录。
 
@@ -88,9 +88,9 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 
 当前活动画布的 `context` 给出 `pendingReviewCount` 和 `pendingReviews`。`inspect` 另外返回评审附近的红框、箭头、文本、便利贴和笔迹。批注 `relBounds` 使用相对画板的比例，画板外的坐标可小于 0 或大于 1。箭头以终点定位，`hitLayerIds` 是与批注相交的 SVG 图层。
 
-- `open` 评审返回开工 `nextAction`。原地返修用 `svg update --repair begin --review-id ID`，MCP 用 `repair="begin"` 与 `review_id`。衍生用 `svg push --placeholder --review-id ID`，MCP 用 `generation="reserve"` 与 `review_id`。衍生占位会和原画板原子连线，默认线名为 `v{round + 1} · 返修`。
+- `open` 评审返回开工 `nextAction`。原地返修用 `svg update --repair begin --review-id ID`。衍生用 `svg push --placeholder --review-id ID`。衍生占位会和原画板原子连线，默认线名为 `v{round + 1} · 返修`。
 - 完成后评审进入 `revised`（待复审），记录完成画板、版本与说明。失败或取消时评审维持原状态。用户在界面终审后进入 `approved`。更高轮次可重新发起评审，旧轮次的成稿回执会提示重新读取。
-- 占位时用 `--asset-kind` 或 `asset_kind` 标明 `general`、`character`、`prop`、`ui`、`scene`、`vfx`、`icon`。回执的 `qualityChecklist` 按类别给出制作和验收要点。提交后读取 `qualityHints`，按 `verifyAction` 抽查静止和极限帧，向用户说明画板、右侧「验收」控件与所见变化。
+- 占位时用 `--asset-kind` 标明 `general`、`character`、`prop`、`ui`、`scene`、`vfx`、`icon`。回执的 `qualityChecklist` 按类别给出制作和验收要点。提交后读取 `qualityHints`，按 `verifyAction` 抽查静止和极限帧，向用户说明画板、右侧「验收」控件与所见变化。
 
 五条通用矢量工程底线
 
@@ -113,17 +113,17 @@ CLI 与 MCP 拦截直接提交新稿的操作并返回 `PLACEHOLDER_REQUIRED`，
 
 ### 2.2 图片卡、视频卡槽与并行协作
 
-MCP `maker_svg_canvas` 的 `reserve_image` 先在当前画布创建空卡。可附 `agent_id`、`prompt`、`operation`、`source_item_id`、`aspect_ratio`、`mask_bbox` 和 `link_from`。外部工具完成后，用回执的 `item_id`、`attempt_id` 和 `expected_revision` 调 `push_image`，提交本地 `file_path` 或 `data_base64` 与 `mime_type`。可直接导入已有图片。支持 PNG、JPEG、WebP 和 GIF，单张不超过 12 MiB。
+用 `taptap-maker svg image reserve SCOPE --canvas-id ID --json` 创建外部图片卡槽。支持 `--agent-id`、`--prompt`、`--operation`、`--source-item-id`、`--aspect-ratio`、`--mask-bbox` 与 `--link-from`。按 `nextAction` 执行 `svg image push`，提交 `--file PATH` 或 `--data-base64 DATA --mime-type TYPE`。PNG、JPEG、WebP、GIF 单张不超过 12 MiB。导入已有图片可直接执行 `svg image push`。
 
-视频卡同步支持 **Maker 内置视频（Seedance 2.0 / 2.5）**、**外部 MCP（如 Mivo）** 及本地 `.mp4`/`.webm`/`.mov`（≤120 MiB）拖拽与上传播放（HTTP `206 Partial Content` Range 流式拖动）。外部视频协作使用 `reserve_video` 占位，完成后调 `push_video` 提交 `file_path`、HTTPS `source_url` 或 `data_base64`，失败/停等调用 `fail_video` / `cancel_video`（已产生远端付费 `taskId` 的 Maker 卡槽停止本地等待时保留卡槽，不删除且不取消远端任务）。HTTP `GET /canvases/:id/video-providers` 发现视频能力，`POST /canvases/:id/videos/generate` 提交 Maker 付费任务前必须显式确认扣费。
+视频卡支持 Maker Seedance、外部工具（如 Mivo）和本地 MP4、WebM、MOV（≤120 MiB）。外部视频用 `svg video reserve` 占位，按 `nextAction` 调用 `svg video push`，提交 `--file PATH`、`--source-url HTTPS_URL` 或 `--data-base64 DATA --mime-type TYPE`。可用 `--mode`、`--duration-sec` 和 `--reference-item-ids` 描述生成需求。HTTP `GET /canvases/:id/video-providers` 发现视频能力，`POST /canvases/:id/videos/generate` 提交 Maker 付费任务前必须明确确认扣费。
 
-`context` 与 `inspect` 返回 `activeAgents`、`pendingImageJobs`、`pendingVideoJobs` 以及 `pluginVersions`（各插件包的 12 位 SHA-256 版本号）。MCP 卡槽操作只写本机画布。外部渠道的任务确认在该渠道完成。`fail_image` / `fail_video` 记录失败，`cancel_image` / `cancel_video` 停止本地等待。
+`context` 与 `inspect` 返回 `activeAgents`、`pendingImageJobs`、`pendingVideoJobs` 和 `pluginVersions`。占位回执携带卡槽、尝试和版本参数。用 `failAction` 记录失败，用 `cancelAction` 停止本地等待。已付费的远端任务保留，外部付费生成在提供方单独确认。结果未知时先核实原任务。
 
 ### 2.2.1 高速多帧对比（`snapshot-diff`）、插件热推（`plugin watch`）与原生动画调试
 
-- **高速多帧/前后对比**：CLI `taptap-maker svg snapshot-diff` / MCP `maker_svg_canvas(action="snapshot_diff")` 支持对同一画板（或双行对比 `compare_node_id`）按最多 8 个时间戳（`times_ms`）与归一化局部裁剪（`crop: { x, y, width, height }`）在本地直接合成 PNG 对比拼图，支持 `--push-as-image-card=true` 直接落为画布图片卡；插卡失败时自动清理残留输出文件。
+- **高速多帧/前后对比**：CLI `taptap-maker svg snapshot-diff` 支持对同一画板（或双行对比 `--compare-node-id`）按最多 8 个时间戳（`--times-ms`）与归一化局部裁剪（`crop: { x, y, width, height }`）在本地直接合成 PNG 对比拼图，支持 `--push-as-image-card=true` 直接落为画布图片卡；插卡失败时自动清理残留输出文件。
 - **插件目录热监听与保帧 HMR**：`taptap-maker svg plugin watch --dir PATH --canvas-id ID [--plugin-id ID] [--bind-stage]` 监听源码目录（80ms 防抖，自动适配目录原子替换）按最新 revision 串行推包；画布与 `?renderStageCover=<stageId>` 独立验收台自动通过 SSE 保帧热重载。
-- **指哪打哪与工作台原生调试**：画布评审打点按真实视觉 `zOrder` 选板、结合瞬时 SVG 绘制命中提取真实图层与祖先链，默认走「原地微创热改」并在多 Clip 动画下携带 `animationId`；右栏「动画」页内置 `0.25×`～`2×` 倍速（LOD 往返保留）、枢轴标记、±120ms 洋葱皮残影与水平镜像预览，右侧「验收」页支持「锁定当前参数给 AI」仅导出已改参数快照并自动携带项目 `target_dir` 作用域。
+- **指哪打哪与工作台原生调试**：画布评审打点按真实视觉 `zOrder` 选板、结合瞬时 SVG 绘制命中提取真实图层与祖先链，默认走「原地微创热改」并在多 Clip 动画下携带 `animationId`；右栏「动画」页内置 `0.25×`～`2×` 倍速（LOD 往返保留）、枢轴标记、±120ms 洋葱皮残影与水平镜像预览，右侧「验收」页支持「锁定当前参数给 AI」仅导出已改参数快照并标注项目作用域。
 
 单目标写入可在目标自提交基线以来未变时合并，回执含 `mergedFromRevision`。无关联的新增卡槽也可合并。同一目标变更、评审绑定和整板保存按版本冲突返回 `REVISION_CONFLICT`。
 
@@ -346,30 +346,30 @@ HTTP `GET /canvases/:id/image-providers` 只读发现渠道与模型。`POST /ca
 
 画布支持无限点阵平移缩放、多选框选（空白拖曳 / `Shift+点击`）、智能对齐吸附线、多选对齐/等距分布/网格整理、撤销重做与通用协作批注。拖动对象或拉角调整尺寸时，边缘可吸附到其他对象的边缘或中心线。图片和 SVG 画板等比缩放时，吸附会保留原比例。
 
-| 快捷键                          | 功能                                                                                                                       |
-| :------------------------------ | :------------------------------------------------------------------------------------------------------------------------- |
-| `V` / `H`                       | 切换选择工具 / 抓手工具                                                                                                    |
-| `Space`（按住）                 | 临时平移画布                                                                                                               |
-| `F` / `T` / `S`                 | 分区（拖曳框出分组，移动分区自动带走内部对象）/ 文本 / 便签                                                                |
-| `R`                             | 矩形框（仅做批注，不带动框内对象）                                                                                         |
-| `P` / `A` / `E`                 | 画笔（自由矢量笔迹）/ 箭头 / 审核印章（`✓ 通过` `✕ 返修` 等）                                                              |
-| `Shift+拖拽`                    | 箭头按 45° 吸附（含横竖）；画笔拉直；矩形框、分区画正方形；移动对象锁水平或垂直轴                                          |
-| `Shift+拖缩放点`                | 批注保持比例；SVG 和图片默认等比，按住 Shift 临时解除                                                                      |
-| `Alt+拖拽`                      | 矩形框、分区从中心画；拖缩放点从中心改尺寸；移动时关闭对齐吸附                                                             |
-| `N` / `C` / `G`                 | 新建空白 SVG / 打开组合装配面板 / 新建试玩沙盒舞台                                                                         |
-| `I` / `L`                       | 开关右侧详情面板 / 跳转到可折叠图层树                                                                                      |
-| `[` / `]`                       | 将选中对象置于底层 / 置于顶层                                                                                              |
-| `Shift+H` / `O`                 | 选中画板左右镜像 / 开关 Pivot·Seal 标尺叠加                                                                                |
-| `↑↓←→` / `Shift+方向键`         | 选中对象微移 1px / 10px（操控沙盒舞台时自动切换为角色移动键）                                                              |
-| `Cmd/Ctrl + Z` / `Shift+Z`      | 撤销 / 重做                                                                                                                |
-| `Cmd/Ctrl + C` / `Cmd/Ctrl + V` | 复制或粘贴单个及多个画布对象。可在同一项目的不同画布和页面间粘贴，也支持粘贴系统剪贴板中的图片、SVG 文件和 SVG 原文 |
-| `Cmd/Ctrl + D`                  | 原地创建选中 SVG 画板或画布元素的独立副本                                                                                  |
-| `Cmd/Ctrl + G` / `Shift+G`      | 画布对象打组（整组迁移、按 `Alt` 点选组内单个元素）/ 取消打组                                                              |
+| 快捷键                          | 功能                                                                                                                                                                |
+| :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `V` / `H`                       | 切换选择工具 / 抓手工具                                                                                                                                             |
+| `Space`（按住）                 | 临时平移画布                                                                                                                                                        |
+| `F` / `T` / `S`                 | 分区（拖曳框出分组，移动分区自动带走内部对象）/ 文本 / 便签                                                                                                         |
+| `R`                             | 矩形框（仅做批注，不带动框内对象）                                                                                                                                  |
+| `P` / `A` / `E`                 | 画笔（自由矢量笔迹）/ 箭头 / 审核印章（`✓ 通过` `✕ 返修` 等）                                                                                                       |
+| `Shift+拖拽`                    | 箭头按 45° 吸附（含横竖）；画笔拉直；矩形框、分区画正方形；移动对象锁水平或垂直轴                                                                                   |
+| `Shift+拖缩放点`                | 批注保持比例；SVG 和图片默认等比，按住 Shift 临时解除                                                                                                               |
+| `Alt+拖拽`                      | 矩形框、分区从中心画；拖缩放点从中心改尺寸；移动时关闭对齐吸附                                                                                                      |
+| `N` / `C` / `G`                 | 新建空白 SVG / 打开组合装配面板 / 新建试玩沙盒舞台                                                                                                                  |
+| `I` / `L`                       | 开关右侧详情面板 / 跳转到可折叠图层树                                                                                                                               |
+| `[` / `]`                       | 将选中对象置于底层 / 置于顶层                                                                                                                                       |
+| `Shift+H` / `O`                 | 选中画板左右镜像 / 开关 Pivot·Seal 标尺叠加                                                                                                                         |
+| `↑↓←→` / `Shift+方向键`         | 选中对象微移 1px / 10px（操控沙盒舞台时自动切换为角色移动键）                                                                                                       |
+| `Cmd/Ctrl + Z` / `Shift+Z`      | 撤销 / 重做                                                                                                                                                         |
+| `Cmd/Ctrl + C` / `Cmd/Ctrl + V` | 复制或粘贴单个及多个画布对象。可在同一项目的不同画布和页面间粘贴，也支持粘贴系统剪贴板中的图片、SVG 文件和 SVG 原文                                                 |
+| `Cmd/Ctrl + D`                  | 原地创建选中 SVG 画板或画布元素的独立副本                                                                                                                           |
+| `Cmd/Ctrl + G` / `Shift+G`      | 画布对象打组（整组迁移、按 `Alt` 点选组内单个元素）/ 取消打组                                                                                                       |
 | 鼠标右键菜单                    | 「复制画布对象」复制选中对象，「粘贴上次复制的画布对象」从当前作用域取回。另有复制图片到系统剪贴板、复制透明 PNG、复制验收台 ID，以及 Windows 上的「复制 SVG 文件」 |
-| 拖放文件到画布                  | 支持同时拖入 `.svg` 与 `PNG/JPG/WebP/GIF` 参考图片到鼠标落点                                                               |
-| `Cmd/Ctrl + 0` / `1` / `±`      | 平滑适应画布 / 重置 100% / 放大缩小                                                                                        |
-| `Delete` / `Backspace`          | 删除全部选中对象                                                                                                           |
-| `Esc` / `?`                     | 退出沙盒操控 / 逐级关闭弹层 / 取消选中 / 打开快捷键速查                                                                    |
+| 拖放文件到画布                  | 支持同时拖入 `.svg` 与 `PNG/JPG/WebP/GIF` 参考图片到鼠标落点                                                                                                        |
+| `Cmd/Ctrl + 0` / `1` / `±`      | 平滑适应画布 / 重置 100% / 放大缩小                                                                                                                                 |
+| `Delete` / `Backspace`          | 删除全部选中对象                                                                                                                                                    |
+| `Esc` / `?`                     | 退出沙盒操控 / 逐级关闭弹层 / 取消选中 / 打开快捷键速查                                                                                                             |
 
 箭头工具和选中箭头后的浮动工具条都可切换开口、实心、双向、虚线和无箭头直线。旧箭头未设置样式时仍显示为开口箭头。矩形框支持颜色和绘制线宽；点击边缘选中矩形框，点击框内仍可选中下方的图片或其他对象。矩形框和箭头样式都随画布保存和导出。
 
@@ -402,12 +402,12 @@ HTTP `GET /canvases/:id/image-providers` 只读发现渠道与模型。`POST /ca
 
 新板建议统一采用 `viewBox="0 0 512 512"`、`ground=448`。这两个值是对齐参考，原画板尺寸和骨架由其自身契约决定。图层按绘制顺序分组，`data-pivot` 和 `data-anchor-<name>` 使用所属图层的局部坐标。按适用档位执行 `svg validate` 并抽查动画的静止与极限帧。
 
-| 分类 | 语义层 | 锚点示例 | 标准片段 | 控件 |
-| --- | --- | --- | --- | --- |
-| `character` | back / root / body / front | origin、ground、attach | idle、active | variant、intensity |
-| `prop` | back / root / body / moving / front | origin、ground、attach | idle、activate | state、amount |
-| `vfx` | back / root / core / front | origin、ground、extent | enter、sustain、exit | intensity、scale |
-| `interactive-object` | back / root / surface / feedback / front | origin、ground、focus | idle、activate、reset | state、progress |
+| 分类                 | 语义层                                   | 锚点示例               | 标准片段              | 控件               |
+| -------------------- | ---------------------------------------- | ---------------------- | --------------------- | ------------------ |
+| `character`          | back / root / body / front               | origin、ground、attach | idle、active          | variant、intensity |
+| `prop`               | back / root / body / moving / front      | origin、ground、attach | idle、activate        | state、amount      |
+| `vfx`                | back / root / core / front               | origin、ground、extent | enter、sustain、exit  | intensity、scale   |
+| `interactive-object` | back / root / surface / feedback / front | origin、ground、focus  | idle、activate、reset | state、progress    |
 
 - **零副本**。插件从绑定画板读取 SVG 和 Spec，禁止内联美术或手绘回退。
 - **缺则明报**。缺板、缺片段或缺宿主能力时，在舞台明确显示缺项。
@@ -441,16 +441,16 @@ V2 保持 `SvgAssetSpec.schema: 1` 并通过能力位 `timelineTracksV1` 公告�
 ### 8.1 0→1 自由创稿与皮骨分离工作流
 
 - **0→1 首稿零束缚**：首次照参考图只生成标准 SVG，不强制预拆骨骼或写轨道；画板验收通过后可独立于整板锁定（`node.locked`）冻结底稿（`node.baseFrozenHash`），在卡片顶眉显示「底稿已冻结」（源字节变化时提示「底稿有新版本」），右侧「验收」支持无闪烁切换「底稿 / 动效」。
-- **1→N 动效与局部迭代**。读取 `inspect` 和 `workflowHint`，改动效只传保留原字段的完整 `spec`（编辑 `timeline.tracks` 或 `controls`，省略 `svg_content` / `file_path`），改局部外观用 `patch_layer`。透视、风格或拓扑大改用带 `link_from` 的占位创建对照稿。
+- **1→N 动效与局部迭代**。读取 `inspect` 和 `workflowHint`，改动效用 `svg update --spec` 提交保留原字段的完整 Spec。用 `svg patch-layer` 改局部外观。用户明确要求对比透视、风格或拓扑时，用 `svg push --placeholder --link-from` 创建对照稿。
 - **6 分量 2D 仿射几何与微创事务**：
   - `inspect` 支持 `include_geometry` / `layer_ids` / `neighbors` / `max_depth`，返回精确 6 分量 `localToParent/parentToRoot/localToRoot`、`bboxLocal/bboxRoot`、`pivotLocal/pivotRoot` 与邻层锚点；
   - `set_pivots`（CLI `svg set-pivots` / HTTP `POST /layers/set-pivots`）批量写入 `local`/`root` 空间 `data-pivot`；
   - `reparent_layer`（CLI `svg reparent-layer` / HTTP `POST /layers/reparent`）支持 `dryRun` 预演、默认静止姿态矩阵补偿 $A' = P_{\text{new}}^{-1} P_{\text{old}} A$，对不可逆/近似矩阵、环嵌套、跨 `<defs>/mask/clip` 或未授权破坏遮挡序返回 `REPARENT_UNSAFE`；
   - 所有微创写入共用画布锁 + `expectedRevision` + `baseContentHash` 校验与可验证撤销记录，且保留进行中的 `repairTask` 与 `reviewRound`。
 
-冻结操作使用 MCP `action="push"`、`node_id` 和 `freeze_base: true`，或 HTTP `PUT /canvases/:id/artboards/:nodeId` 的 `{ "freezeBase": true }`。CLI 为 `svg update SCOPE --canvas-id ID --node-id NODE --freeze-base=true --json`，解冻用 `--unfreeze-base=true`，MCP/HTTP 布尔值用 `false`。冻结写入画板当前内容哈希。已冻结画板的整份 SVG 字节变化会返回 `409 BASE_FROZEN`（含 `baseFrozenHash`、`contentHash`、`recommendedActions`、`hint`）；相同字节及 Spec、标题等更新正常放行，`force` 仅处理画板锁。若用户明确同意覆盖，则在返修完成请求中传 MCP `allow_frozen_base_overwrite: true`、CLI `--allow-frozen-base-overwrite=true` 或 HTTP `allowFrozenBaseOverwrite: true`。修改冻结状态与正文的同一请求仍按修改前的冻结状态校验。
+用户确认定版后执行 `svg update SCOPE --canvas-id ID --node-id NODE --freeze-base=true --json` 保存当前内容哈希，解冻用 `--unfreeze-base=true`。冻结画板的 SVG 字节变化会返回 `409 BASE_FROZEN`。若已获用户批准，开始返修后在完成请求中加 `--allow-frozen-base-overwrite=true`。冻结状态和正文同次修改时按操作前的冻结状态校验。
 
-微创工具保留原冻结哈希，回执 `baseFrozenDrift` 表示当前源 SVG 是否偏离该哈希。漂移时先渲染静止与运动极限帧，用户确认后用 `freeze_base: true` 同步底稿。MCP 和 CLI 的单板检视、占位、提交、返修及微创回执返回 `workflowHint`，含 `stage`（`reserved`、`foundation`、`frozen`、`drifted`、`animated`）、`summary`、`recommendedActions`、`nextCommands`（各项含当前画布作用域下的 `mcp.tool` / `mcp.arguments`、`cli.args`，以及适用的 `requires` 参数说明）。独立画布需先确认绑定的项目目标才能交付 UrhoX。
+微创回执 `baseFrozenDrift` 表示当前 SVG 是否偏离冻结哈希。漂移时先核对静止与极限帧，用户确认后用 `--freeze-base=true` 同步底稿。单板检视、占位、提交、返修及微创回执的 `workflowHint` 提供 `stage`、`summary`、`recommendedActions` 和 `nextCommands`。后续命令包含作用域、`cli.args` 及适用的 `requires`。独立画布须先确认绑定项目才可交付 UrhoX.
 
 ### 8.2 五通道声明式轨道与统一采样
 
@@ -458,13 +458,13 @@ V2 保持 `SvgAssetSpec.schema: 1` 并通过能力位 `timelineTracksV1` 公告�
 - 首批 AI 动效提示优先刚性姿态 + 显隐/透明度（建议单板 ≤6 个动层、2–4 键/段），同一元素同物理属性与既有 CSS/SMIL 冲突时显式报 `TRACK_PROPERTY_CONFLICT`；
 - 空闲、暂停、隐藏页及真实视口外热卡零新增采样，枢轴与骨骼父子连线 QA Overlay 默认关闭且零子 DOM。
 
-时间轴精修待办由评审贴的 `review.timelineTarget` 保存。字段为最多 32 个 `trackIds`、可选帧时间 `atMs`、区间 `rangeMs`、`segmentId` 和 `intent`。时间使用非负毫秒，倒序区间会归为升序。MCP 与 CLI 的 `context` / `inspect` 在 `pendingReviews` 中返回选区。
+时间轴精修待办由评审贴的 `review.timelineTarget` 保存。字段为最多 32 个 `trackIds`、可选帧时间 `atMs`、区间 `rangeMs`、`segmentId` 和 `intent`。时间使用非负毫秒，倒序区间会归为升序。CLI 的 `context` / `inspect` 在 `pendingReviews` 中返回选区。
 
-按 `nextAction` 先调用 `inspect(include_geometry=true)`，再保留现有 Spec 的其他字段并编辑选中的 `timeline.tracks`。MCP 用 `push` 携带 `node_id`、`review_id`、完整 `spec` 和可选 `summary`。HTTP 在原画板 `PUT` 提交 `{ "reviewId": "STAMP_ID", "spec": { ... }, "summary": "调整说明" }`。CLI 用 `svg update SCOPE --canvas-id ID --node-id NODE --spec SPEC.json --review-id STAMP_ID --summary TEXT --json`。均须省略 SVG 正文和返修阶段。成功后同事务将对应评审推进到 `revised`，原画板 SVG 与冻结哈希保持不变。已终审的评审不能再次提交。
+按 `nextAction` 先调用 `svg inspect --geometry=true`，再保留现有 Spec 的其他字段并编辑选中的 `timeline.tracks`。HTTP 在原画板 `PUT` 提交 `{ "reviewId": "STAMP_ID", "spec": { ... }, "summary": "调整说明" }`。CLI 用 `svg update SCOPE --canvas-id ID --node-id NODE --spec SPEC.json --review-id STAMP_ID --summary TEXT --json`。均须省略 SVG 正文和返修阶段。成功后同事务将对应评审推进到 `revised`，原画板 SVG 与冻结哈希保持不变。已终审的评审不能再次提交。
 
 ### 8.3 三档导出与 UrhoX 优先交付
 
-- **UrhoX `UI.Sprite` 多动画精灵表**（CLI `svg export-urhox-sprite` / MCP `export_urhox_sprite` / HTTP `POST /export-urhox-sprite`）：直接复用无头透明 PNG 帧缓冲（不裁剪 `--strip` 验收图），按半开区间 `[start, end)` 与累计取整毫秒 `duration` 打包 `spritesheet.{json,png}`（多片段含 `sprite.json`），经 staging 原子发布并调用官方 `generate_resource_meta` 补齐 `.meta`（覆盖时保留已有合法 UUID）；
-- **标准单文件动画 SVG（Web CSS 烘焙）**（CLI `svg bake` / MCP `bake` / HTTP `POST /bake`，`profile: "web-css"`）：生成零 `<script>` 纯标准 CSS `@keyframes` 单文件 `.svg`，内联 `baked.compiledTrackIds` 防止重开双重动画；
+- **UrhoX `UI.Sprite` 多动画精灵表**（CLI `svg export-urhox-sprite` / HTTP `POST /export-urhox-sprite`）：直接复用无头透明 PNG 帧缓冲（不裁剪 `--strip` 验收图），按半开区间 `[start, end)` 与累计取整毫秒 `duration` 打包 `spritesheet.{json,png}`（多片段含 `sprite.json`），经 staging 原子发布并调用官方 `generate_resource_meta` 补齐 `.meta`（覆盖时保留已有合法 UUID）；
+- **标准单文件动画 SVG（Web CSS 烘焙）**（CLI `svg bake` / HTTP `POST /bake`，`profile: "web-css"`）：生成零 `<script>` 纯标准 CSS `@keyframes` 单文件 `.svg`，内联 `baked.compiledTrackIds` 防止重开双重动画；
 - **UrhoX 静态矢量预检（`profile: "urhox-svg"`）**：保守核对 UrhoX `UI.Svg` 边界（不支持浏览器 CSS 动画、`filter`/`mask`），命中不支持特性时诚实诊断并引导切换 `UI.Sprite` 精灵表；
 - **分层源稿包（`.maker-svg-pack.json`）**：前端支持一键导出并在画布拖放/文件选择双向回读恢复 SVG、`spec` 与 `baseFrozenHash`。

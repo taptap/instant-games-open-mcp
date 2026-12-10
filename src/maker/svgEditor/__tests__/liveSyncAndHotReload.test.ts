@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runMakerCli } from '../../cli/commands.js';
 import { runSvgCli } from '../cli.js';
 import { SvgCanvasFiles } from '../files.js';
-import { handleMakerSvgCanvasTool } from '../mcpTools.js';
+import { runSvgCliForTest as cli } from '../cliTestHelper.js';
 import {
   emptySvgCanvas,
   type SvgArtboardNode,
@@ -1041,19 +1041,26 @@ test.each([true, false])(
       expect((await store.get(canvas.id)).items![0]).toMatchObject({
         review: { timelineTarget: { animationId: 'run', animationLabel: '奔'.repeat(80) } },
       });
-    const args = {
-      action: 'push',
-      canvas_id: canvas.id,
-      node_id: node.id,
-      review_id: reviewId,
-      expected_revision: saved.revision,
-    };
+    const args = [
+      'svg',
+      'update',
+      '--standalone',
+      '--canvas-id',
+      canvas.id,
+      '--node-id',
+      node.id,
+      '--review-id',
+      reviewId,
+      '--expected-revision',
+      String(saved.revision),
+      '--json',
+    ];
     await expect(
-      handleMakerSvgCanvasTool({ ...args, spec: spec(explicit ? 0.25 : 0.5, 0.5) })
-    ).resolves.toMatchObject({ success: false, code: 'TIMELINE_REVIEW_TRACKS_UNCHANGED' });
-    await expect(
-      handleMakerSvgCanvasTool({ ...args, spec: spec(0.5, 0.25) })
-    ).resolves.toMatchObject({ success: true });
+      cli([...args, '--spec', JSON.stringify(spec(explicit ? 0.25 : 0.5, 0.5))])
+    ).resolves.toMatchObject({ ok: false, code: 'TIMELINE_REVIEW_TRACKS_UNCHANGED' });
+    await expect(cli([...args, '--spec', JSON.stringify(spec(0.5, 0.25))])).resolves.toMatchObject({
+      ok: true,
+    });
   }
 );
 
@@ -1082,7 +1089,7 @@ browserTest(
 );
 
 browserTest(
-  'snapshot_diff samples SVG motion, crops both rows and persists an image card',
+  'snapshot-diff samples SVG motion, crops both rows and persists an image card',
   async () => {
     const { root, store } = fixtureStore();
     const canvas = await store.create('Snapshots');
@@ -1094,20 +1101,28 @@ browserTest(
       content: '<svg viewBox="0 0 40 40"><rect width="40" height="40" fill="blue"/></svg>',
     });
     const output = path.join(root, 'comparison.png');
-    const args = {
-      action: 'snapshot_diff',
-      canvas_id: canvas.id,
-      node_id: first.id,
-      compare_node_id: second.id,
-      times_ms: [0, 1000],
-      crop: { x: 0.5, y: 0, width: 0.5, height: 1 },
-      width: 20,
-      output_path: output,
-      push_as_image_card: true,
-    };
-    const result = await handleMakerSvgCanvasTool(args);
+    const args = [
+      'svg',
+      'snapshot-diff',
+      '--standalone',
+      '--canvas-id',
+      canvas.id,
+      '--node-id',
+      first.id,
+      '--compare-node-id',
+      second.id,
+      '--crop',
+      '{"x":0.5,"y":0,"width":0.5,"height":1}',
+      '--width',
+      '20',
+      '--output-path',
+      output,
+      '--push-as-image-card=true',
+      '--json',
+    ];
+    const result = await cli([...args, '--times-ms', '0,1000']);
     expect(result).toMatchObject({
-      success: true,
+      ok: true,
       width: 40,
       height: 80,
       outputPath: output,
@@ -1121,13 +1136,13 @@ browserTest(
     expect(rgba(30, 20)).toEqual([255, 0, 0, 255]);
     expect(rgba(10, 60)).toEqual([0, 0, 255, 255]);
     expect((await store.get(canvas.id)).items).toHaveLength(1);
-    await expect(handleMakerSvgCanvasTool(args)).resolves.toMatchObject({
-      success: false,
+    await expect(cli([...args, '--times-ms', '0,1000'])).resolves.toMatchObject({
+      ok: false,
       code: 'OUTPUT_EXISTS',
     });
     await expect(
-      handleMakerSvgCanvasTool({ ...args, times_ms: Array(9).fill(0) })
-    ).resolves.toMatchObject({ success: false, code: 'INVALID_ARGS' });
+      cli([...args, '--times-ms', JSON.stringify(Array(9).fill(0))])
+    ).resolves.toMatchObject({ ok: false, code: 'INVALID_ARGS' });
 
     const cliOutput = path.join(root, 'single-row.png');
     const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
