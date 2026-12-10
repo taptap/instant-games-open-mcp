@@ -17,7 +17,7 @@ import type {
 import type { SvgSandboxSpec } from './sandbox.js';
 
 export const SVG_CANVAS_SCHEMA = 1;
-export const SVG_CANVAS_JSON_LIMIT = 8 * 1024 * 1024;
+export const SVG_CANVAS_JSON_LIMIT = 32 * 1024 * 1024;
 export const MAX_SVG_CANVAS_NODES = 240;
 export const MAX_SVG_CANVAS_ITEMS = 500;
 export const MAX_SVG_CANVAS_EDGES = 400;

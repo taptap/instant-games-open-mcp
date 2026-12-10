@@ -18,9 +18,10 @@ Maker 控制台提供独立的 H5 播放器 `/urhox-wasm/player`。播放器加�
 
 ### 画板实时注入（`mountBoards`）与草稿覆盖（`extraFiles`）
 
-- **`mountBoards`（推荐用于画布实时资产）**：`project-entry` 模式可传 `canvasId` 与 `mountBoards: [{ nodeId, fsPathPrefix }]`（最多 16 张画板）。服务端逐张从项目画布读取已保存的 SVG 与 `spec` 快照，挂载到虚拟包的 `<fsPathPrefix>.svg` 与 `<fsPathPrefix>.spec.json`，无需通过前端 `postMessage` 搬运大体积文本，也不修改磁盘项目文件。响应中的 `mountedBoards` 返回每张画板的 `{ nodeId, fsPathPrefix, title, contentHash, files, bytes }` 供校验版本一致性。
+- **`mountBoards`（推荐用于画布实时资产）**：`project-entry` 模式可传 `canvasId` 与 `mountBoards: [{ nodeId, fsPathPrefix, particleDir? }]`（最多 32 张画板）。服务端读取同一已保存画布版本的 SVG 与 `spec`，挂载到虚拟包的 `<fsPathPrefix>.svg` 与 `<fsPathPrefix>.spec.json`。响应中的 `mountedBoards` 返回每张画板的 `{ nodeId, fsPathPrefix, title, contentHash, files, bytes }`。
+- **粒子资源**：带 `spec.particle` 的画板会生成 `.effect`、材质和 PNG 到虚拟包的 `<fsPathPrefix>/particles/`。可传 `particleDir` 指定包内目录。若 Lua 已读取 `assets/Effects/Example` 下的导出资源，挂载时传 `particleDir: "Effects/Example"` 即可覆盖同名资源。预览保留包内已有的 Shader，并补齐缺失的默认粒子 Shader。生成结果只用于当前会话，项目目录无需写入。画板重新保存后，创建新会话即可读取最新结果。含粒子的画板回执附有 `particle: { dir, effects, files, bytes }`，`effects` 每项包含 `id`、`label` 和包内 `path`。
 - **`extraFiles`（用于动态合成或非画板文本覆盖）**：`project-entry` 支持 `extraFiles: [{ fsPath, content }]`。同名 `fsPath` 替换虚拟包中的文本，其余条目作为新增资源。`fsPath` 使用包内相对路径，例如 `Drafts/panel.svg` 或 `Drafts/panel.spec.json`。
-- **共享预算与路径约束**：`mountBoards` 产出的文件与 `extraFiles` 共享 32 文件、UTF-8 总量 10 MiB 的草稿上限，且路径不可冲突或重复。`extraFiles` 仅接受 `.lua`、`.json`、`.svg`、`.xml`、`.effect`、`.material`、`.shader`、`.glsl`、`.sc`、`.fnt`、`.txt`；`mountBoards` 的 `fsPathPrefix` 使用相对路径前缀（例如 `Drafts/panel`），禁止 `.svg` / `.json` 后缀、`..`、驱动器前缀和隐藏段。整个序列化 HTTP 请求体上限为 12 MiB。
+- **共享预算与路径约束**：画板的 SVG、spec 与 `extraFiles` 共享 64 文件、UTF-8 总量 10 MiB 的草稿上限。编译出的粒子文件计入 1,500 文件、64 MiB 的虚拟包总量。挂载和草稿路径不可冲突或重复。`extraFiles` 仅接受 `.lua`、`.json`、`.svg`、`.xml`、`.effect`、`.material`、`.shader`、`.glsl`、`.sc`、`.fnt`、`.txt`。`fsPathPrefix` 和 `particleDir` 都使用包内相对路径，禁止 `.svg`、`.json` 后缀、`..`、驱动器前缀和隐藏段。整个序列化 HTTP 请求体上限为 12 MiB。
 - **快照一致性**：实时画板缺少 spec 时，虚拟包省略同名磁盘 spec。挂载画板保留两个配套路径，显式草稿不能占用它们。包内路径不能同时指向文件和目录。
 
 ## 内置 Lua 桥接模块（`maker/wasm-bridge`）

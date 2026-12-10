@@ -22,6 +22,7 @@ import {
   MAKER_SVG_PLUGIN_PROTOCOL,
   MAKER_WASM_MOUNT_BOARDS_MAX,
   MAKER_WASM_PLAYER_PROTOCOL,
+  normalizeWasmMountPath,
   type SvgCanvasPluginManifest,
   type SvgPluginSyncFile,
   type SvgWasmEffectEntry,
@@ -197,7 +198,7 @@ export function validateWasmMountBoards(
       return { error: 'mountBoards 条目格式无效。' };
     }
     const rawNodeId = (item as Record<string, unknown>).nodeId;
-    const rawPrefix = (item as Record<string, unknown>).fsPathPrefix;
+    const { fsPathPrefix: rawPrefix, particleDir: rawParticleDir } = item as Record<string, unknown>;
     if (typeof rawNodeId !== 'string' || !rawNodeId.trim() || rawNodeId.length > 64) {
       return { error: 'mountBoards 缺少有效的 nodeId。' };
     }
@@ -205,25 +206,17 @@ export function validateWasmMountBoards(
     if (!allowedNodeIds.has(nodeId)) {
       return { error: `画板 ${nodeId} 未绑定到当前验收台，无法挂载到 WASM 会话。` };
     }
-    if (typeof rawPrefix !== 'string' || !rawPrefix.trim() || rawPrefix.length > 240) {
-      return { error: 'mountBoards 缺少有效的 fsPathPrefix。' };
-    }
-    const fsPathPrefix = rawPrefix.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    if (
-      !fsPathPrefix ||
-      fsPathPrefix.includes('..') ||
-      /^[A-Za-z]:/.test(fsPathPrefix) ||
-      hasControlChar(fsPathPrefix) ||
-      /\.(?:svg|json)$/i.test(fsPathPrefix) ||
-      fsPathPrefix.split('/').some((seg) => !seg || seg.startsWith('.'))
-    ) {
-      return { error: `无效的画板挂载路径前缀：${rawPrefix}` };
+    const fsPathPrefix = normalizeWasmMountPath(rawPrefix);
+    if (!fsPathPrefix) return { error: 'mountBoards 缺少有效的 fsPathPrefix。' };
+    const particleDir = normalizeWasmMountPath(rawParticleDir);
+    if (rawParticleDir !== undefined && !particleDir) {
+      return { error: 'mountBoards 缺少有效的 particleDir。' };
     }
     if (seenPrefixes.has(fsPathPrefix)) {
       return { error: `重复的画板挂载路径前缀：${fsPathPrefix}` };
     }
     seenPrefixes.add(fsPathPrefix);
-    boards.push({ nodeId, fsPathPrefix });
+    boards.push({ nodeId, fsPathPrefix, ...(particleDir ? { particleDir } : {}) });
   }
   return { boards };
 }

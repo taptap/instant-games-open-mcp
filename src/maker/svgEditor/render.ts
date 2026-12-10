@@ -828,7 +828,7 @@ function scheduleCaptureIdleClose() {
   captureIdleTimer.unref();
 }
 
-export function configureCaptureBrowserKeepAlive(ttlMs: number): void {
+export function configureCaptureBrowserKeepAlive(ttlMs = 25_000): void {
   const next = Number.isFinite(ttlMs) ? Math.max(0, ttlMs) : 0;
   if (keepAliveTtlMs === next) return;
   keepAliveTtlMs = next;

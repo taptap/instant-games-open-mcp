@@ -5,10 +5,41 @@ export const MAKER_SVG_PLUGIN_PROTOCOL = 'maker-svg-canvas-v1';
 export const MAKER_WASM_PLAYER_PROTOCOL = 'maker-wasm-player-v1';
 export const MAKER_PLUGIN_SYNC_MAX_FILES = 16;
 export const MAKER_PLUGIN_SYNC_MAX_BYTES = 4 * 1024 * 1024;
-export const MAKER_WASM_MOUNT_BOARDS_MAX = 16;
+export const MAKER_WASM_MOUNT_BOARDS_MAX = 32;
 
 export interface SvgWasmSlotRect { left: number; top: number; width: number; height: number }
-export interface SvgWasmMountBoard { nodeId: string; fsPathPrefix: string }
+export interface SvgWasmMountBoard {
+  nodeId: string;
+  fsPathPrefix: string;
+  particleDir?: string;
+}
+
+export function normalizeWasmMountPath(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 240 || /[<>:"|?*\p{Cc}]/u.test(value)) return;
+  const normalized = value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (
+    !normalized ||
+    normalized.includes('..') ||
+    /\.(?:svg|json)$/i.test(normalized) ||
+    normalized.split('/').some(
+      (segment) =>
+        !segment ||
+        segment.startsWith('.') ||
+        /[ .]$/.test(segment) ||
+        /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(segment)
+    )
+  ) {
+    return;
+  }
+  return normalized;
+}
+
+export interface SvgWasmMountedParticleReceipt {
+  dir: string;
+  effects: SvgWasmEffectEntry[];
+  files: string[];
+  bytes: number;
+}
 export interface SvgWasmMountedBoardReceipt {
   nodeId: string;
   fsPathPrefix: string;
@@ -16,6 +47,7 @@ export interface SvgWasmMountedBoardReceipt {
   contentHash?: string;
   files: string[];
   bytes: number;
+  particle?: SvgWasmMountedParticleReceipt;
 }
 export interface SvgWasmEffectEntry { id: string; label: string; path: string }
 export interface SvgPluginSyncFile { path: string; content: string }

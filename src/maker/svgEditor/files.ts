@@ -7546,15 +7546,39 @@ export class SvgCanvasFiles {
 
   async readNodeSvgSnapshot(canvasId: string, nodeId: string) {
     const canonicalNodeId = normalizeUuid(nodeId, '画板标识');
+    const { document, nodes } = await this.readNodeSvgSnapshots(canvasId, [canonicalNodeId]);
+    const snapshot = nodes.get(canonicalNodeId);
+    if (!snapshot) throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
+    return { document, ...snapshot };
+  }
+
+  /** Read the requested boards from one committed canvas revision. */
+  async readNodeSvgSnapshots(canvasId: string, nodeIds: readonly string[], maxSvgBytes?: number) {
+    const ids = new Set(nodeIds.map((id) => id.toLowerCase()));
     return this.withDocumentSnapshot(
       canvasId,
       (document) => {
-        const node = document.nodes.find((item) => item.id === canonicalNodeId);
-        if (!node) {
-          throw new SvgStoreError('SVG 画板不存在。', 404, 'NOT_FOUND');
+        const selected = document.nodes.filter((node) => ids.has(node.id));
+        if (
+          maxSvgBytes !== undefined &&
+          selected.reduce((sum, node) => sum + node.byteSize, 0) > maxSvgBytes
+        ) {
+          throw new SvgStoreError(
+            '画板与 extraFiles 的文本总量不能超过 10 MiB。',
+            413,
+            'STORAGE_LIMIT'
+          );
         }
-        const { file, content } = this.readVerifiedSvg(node.svgPath, node.contentHash, node.byteSize);
-        return { document, node, content, file };
+        const nodes = new Map<string, { node: SvgArtboardNode; content: Buffer; file: string }>();
+        for (const node of selected) {
+          const { file, content } = this.readVerifiedSvg(
+            node.svgPath,
+            node.contentHash,
+            node.byteSize
+          );
+          nodes.set(node.id, { node, content, file });
+        }
+        return { document, nodes };
       },
       false,
       true

@@ -146,7 +146,7 @@ const commands = {
     '--target-dir PATH --canvas-id ID --node-id ID --to assets/sprites/name [--segment-ids ID,ID] [--fps N] [--width N] [--height N] [--padding N] [--pivot X,Y] [--write-meta=false] [--overwrite]' +
     revision,
   'export-particle':
-    '--target-dir PATH --canvas-id ID --node-id ID --out assets/particles/name [--effect-ids ID,ID] [--overwrite] [--no-meta=true]' +
+    '--target-dir PATH --canvas-id ID --node-id ID --out assets/particles/name [--effect-ids ID,ID] [--overwrite] [--no-meta=true] [--include-shaders=false]' +
     revision,
   'snapshot-diff':
     node +
@@ -2038,10 +2038,15 @@ export async function runSvgCli(
       if (noMeta !== undefined && ![true, false, 'true', 'false'].includes(noMeta)) {
         throw new SvgStoreError('--no-meta 只接受 true 或 false。', 400, 'INVALID_ARGS');
       }
+      const includeShaders = options.include_shaders;
+      if (includeShaders !== undefined && ![true, false, 'true', 'false'].includes(includeShaders)) {
+        throw new SvgStoreError('--include-shaders 只接受 true 或 false。', 400, 'INVALID_ARGS');
+      }
       const result = await exportArtboardParticlePackage(store, id, requireOption('node_id'), {
         targetDir: requireOption('out'),
         overwrite: options.overwrite === true,
         writeMeta: noMeta !== true && noMeta !== 'true',
+        includeShaders: includeShaders !== false && includeShaders !== 'false',
         effectIds: str('effect_ids')?.split(',').map((value) => value.trim()),
         expectedRevision,
       });

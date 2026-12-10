@@ -19,11 +19,11 @@ SVG 编辑器是 Maker 控制台内置的**通用纯矢量无限画布 + 活体�
 
 未指定画布链接时，空白存储首次打开编辑器会自动导入随包内置的「教程画布」。教程包含离线 SVG、参考图和验收插件，不需要 CDN。也可从画布菜单或空态手动打开；已有教程原样复用，缺失时才导入。「新建空白画布」始终不带入教程或任何项目资产。
 
-目录隔离不限制分享：用 `.smc` 在独立模式与项目模式之间导入、导出画布。项目专属验收逻辑走[画布级 iframe SDK](MAKER_SVG_CANVAS_PLUGIN_SDK.md)，不固化在新建流程。
+单张项目或独立 SVG 画布文档最多 32 MiB，画板的内联 spec 计入文档体积。用 `.smc` 在独立模式与项目模式之间导入、导出画布，分享包有独立的 24 MiB 上限。项目专属验收逻辑走[画布级 iframe SDK](MAKER_SVG_CANVAS_PLUGIN_SDK.md)，不固化在新建流程。
 
 画布菜单的「复制整张画布」记录当前已保存版本。在同一作用域按 Ctrl/Cmd+V，或从空白处右键选择「粘贴为新画布」，会新建独立副本。源画布版本变化时需要重新复制。
 
-`.smc` 分享包包含视频文件和视频封面（如有），单包仍限 24 MiB。更早的分享包如果只保存了视频卡资料，导入后会保留空视频卡。同作用域粘贴整张画布时直接复制视频文件，可保留超过便携分享包上限的视频。
+`.smc` 分享包包含视频文件和视频封面（如有）。更早的分享包如果只保存了视频卡资料，导入后会保留空视频卡。同作用域粘贴整张画布时直接复制视频文件，可保留超过便携分享包上限的视频。
 
 ---
 
@@ -48,6 +48,7 @@ SVG 编辑器是 Maker 控制台内置的**通用纯矢量无限画布 + 活体�
 | `group` / `ungroup`                             | `--ids ID,ID` 打组，或 `--group-id ID` 解组                                                                                    |
 | `render`                                        | `--file PATH` 或 `SCOPE --canvas-id ID --node-id ID`，加 `--out IMAGE.png` 导出静帧                                            |
 | `deliver`                                       | 项目模式下加 `--node-id ID [--to assets/svg/name.svg]`，将通过验收的画板交付到项目资源目录                                     |
+| `export-particle`                               | 项目模式下加 `--node-id ID --out assets/particles/name` 导出粒子资源。已有共享 Shader 时可加 `--include-shaders=false` 跳过 Shader 写入 |
 
 `validate`、`push`、`update` 和 `inspect` 返回 `specSummary`、`uncontrolledWarnings`、`nextSteps` 与 `linkedAnnotations`。多画板的 `inspect` 在各节点内给出独立的 `specSummary`，可用 `--node-id` 选出一个节点作为顶层摘要。近邻批注以箭头指向点或批注外接框距离吸附到最近画板，最大间距 260px。画笔默认返回点数与包围盒，`--raw-items=true` 返回原始点。图片项的 `filePath` 是绝对路径，`byteSize` 是磁盘文件大小。
 

@@ -332,6 +332,45 @@ describe('svgEditor storage, sanitization, capabilities and QA audit', () => {
     }
   });
 
+  test('persists and updates an SVG canvas above the former 8 MiB document limit', async () => {
+    const baseDir = makeTempDir('svg-large-canvas-');
+    dirs.push(baseDir);
+    const store = new SvgCanvasFiles({ mode: 'standalone', baseDir });
+    const canvas = await store.create();
+    const xml =
+      '<ParticleSystem version="2"><!--' +
+      'x'.repeat(224 * 1024) +
+      '--><Emitter emitterName="Sample"><Required material="sample.material"/></Emitter></ParticleSystem>';
+    const spec = {
+      schema: 1,
+      particle: {
+        schema: 'urhox-cascade-v2',
+        textures: [{ material: 'sample.material', source: { kind: 'layer', layerId: 'body' } }],
+        effects: Array.from({ length: 16 }, (_, index) => ({
+          id: 'sample_' + index,
+          label: 'Sample ' + index,
+          xml,
+        })),
+      },
+    };
+    const content =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect id="body" width="10" height="10"/></svg>';
+    const ids: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const { node } = await store.importSvgContent(canvas.id, { content, spec });
+      ids.push(node.id);
+    }
+    expect(fs.statSync(path.join(baseDir, canvas.id + '.json')).size).toBeGreaterThan(
+      8 * 1024 * 1024
+    );
+    const reopened = new SvgCanvasFiles({ mode: 'standalone', baseDir });
+    await reopened.updateArtboardSvg(canvas.id, ids[0], { title: 'Updated' });
+    const { document, nodes } = await reopened.readNodeSvgSnapshots(canvas.id, ids);
+    expect(document.nodes).toHaveLength(3);
+    expect(nodes.get(ids[0])?.node.title).toBe('Updated');
+    expect(nodes.get(ids[2])?.node.spec?.particle?.effects[15].xml).toBe(xml);
+  }, 20_000);
+
   test('normalizes group colors and removes only dangling group edges after deletion', async () => {
     const baseDir = makeTempDir('svg-group-edges-');
     dirs.push(baseDir);

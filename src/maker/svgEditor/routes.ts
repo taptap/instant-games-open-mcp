@@ -93,7 +93,6 @@ const coverCache = new Map<string, CachedCover>();
 const pendingCoverRequests = new Map<string, Promise<CachedCover>>();
 const COVER_CACHE_LIMIT = 24 * 1024 * 1024;
 const SVG_COVER_RENDER_VERSION = 2;
-const HTTP_CAPTURE_IDLE_MS = 25_000;
 let coverCacheBytes = 0;
 
 function readCover(key: string, generate: () => Promise<CachedCover>): Promise<CachedCover> {
@@ -105,7 +104,7 @@ function readCover(key: string, generate: () => Promise<CachedCover>): Promise<C
   }
   const pending = pendingCoverRequests.get(key);
   if (pending) return pending;
-  configureCaptureBrowserKeepAlive(HTTP_CAPTURE_IDLE_MS);
+  configureCaptureBrowserKeepAlive();
   const rendering = generate()
     .then((cover) => {
       coverCache.set(key, cover);
@@ -299,7 +298,7 @@ function pluginSyncFiles(input: unknown) {
     const parts = relative.split('/');
     if (parts[0] !== 'assets' || parts.length < 2 || relative.length > 1024 ||
       parts.some((part) => !part || part.length > 240 || /^\.{1,2}$/.test(part) || /[. ]$/.test(part) ||
-        /[<>:"|?*\x00-\x1f\x7f]/.test(part) || /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part)) ||
+        /[<>:"|?*\p{Cc}]/u.test(part) || /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part)) ||
       !pluginSyncExtensions.has(path.extname(relative).toLowerCase())) unsafePluginSyncPath();
     const key = relative.toLowerCase();
     if (paths.has(key)) throw new SvgStoreError('插件写回包含重复路径。', 400, 'INVALID_ARGS');
@@ -1673,7 +1672,7 @@ async function dispatchSvgEditorRoute(
     if (method === 'POST' && particleExportMatch) {
       const [, rawCanvas, rawNode] = particleExportMatch;
       const body = await readJsonBody(request, MAX_JSON_BODY_BYTES);
-      configureCaptureBrowserKeepAlive(HTTP_CAPTURE_IDLE_MS);
+      configureCaptureBrowserKeepAlive();
       const pending = exportArtboardParticlePackage(
         store,
         decodeRouteValue(rawCanvas),
@@ -1701,7 +1700,7 @@ async function dispatchSvgEditorRoute(
         return true;
       }
       const { expectedRevision, ...spriteOptions } = body;
-      configureCaptureBrowserKeepAlive(HTTP_CAPTURE_IDLE_MS);
+      configureCaptureBrowserKeepAlive();
       const result = await store.exportArtboardUrhoXSprite(canvasId, nodeId, {
         ...(spriteOptions as unknown as UrhoXSpriteExportOptions & {
           targetDir: string;

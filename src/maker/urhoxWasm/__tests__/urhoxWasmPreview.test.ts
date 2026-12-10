@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { ConsoleProjects } from '../../console/projects.js';
 import { startConsoleServer } from '../../console/server.js';
 import { SvgCanvasFiles } from '../../svgEditor/files.js';
+import { MAKER_WASM_MOUNT_BOARDS_MAX } from '../../svgEditor/pluginProtocol.js';
+import { closeCaptureBrowser, configureCaptureBrowserKeepAlive } from '../../svgEditor/render.js';
 import { sanitizeCdnRelPath } from '../cdnProxy.js';
 import { renderUrhoXWasmPlayerHtml } from '../playerPage.js';
 import { computeCrc32Hex, UrhoXWasmSessionManager } from '../virtualPackage.js';
@@ -289,9 +291,9 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
       );
 
       const tenMiB = 10 * 1024 * 1024;
-      const files = Array.from({ length: 32 }, (_, index) => ({
+      const files = Array.from({ length: 64 }, (_, index) => ({
         fsPath: 'Drafts/' + index + '.svg',
-        content: 'a'.repeat(tenMiB / 32),
+        content: 'a'.repeat(tenMiB / 64),
       }));
       const fullDraft = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
         ...request,
@@ -319,7 +321,7 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
       };
       await reject(
         { extraFiles: [...files, { fsPath: 'Drafts/overflow.txt', content: '' }] },
-        '32'
+        '64'
       );
       await reject(
         { extraFiles: [{ fsPath: 'Drafts/overflow.txt', content: 'a'.repeat(tenMiB + 1) }] },
@@ -550,6 +552,7 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect id="sample" width="10" height="10"/></svg>';
   const liveSvg = initialSvg
     .replace('width="10"', 'width="15"')
+    .replace('id="sample"', 'id="sample" fill="#00ff00"')
     .replace('</svg>', '<title>更新</title></svg>');
   const spec = {
     schema: 1,
@@ -590,6 +593,10 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
     fs.mkdirSync(path.join(projectRoot, 'assets/Drafts'), { recursive: true });
     fs.writeFileSync(path.join(projectRoot, 'assets/Drafts/panel.svg'), initialSvg);
     fs.writeFileSync(path.join(projectRoot, 'assets/Drafts/panel.spec.json'), '{}');
+    fs.mkdirSync(path.join(projectRoot, 'assets/Effects/Panel'), { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, 'assets/Effects/Panel/sample.effect'), 'old effect');
+    fs.mkdirSync(path.join(projectRoot, 'assets/Shaders/BLGL'), { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, 'assets/Shaders/BLGL/ParticleAlpha.shader'), 'custom shader');
 
     const projectStore = new SvgCanvasFiles({ mode: 'project', projectRoot });
     canvasId = (await projectStore.create('Preview')).id;
@@ -625,6 +632,8 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
 
   afterAll(async () => {
     await consoleServer?.close();
+    configureCaptureBrowserKeepAlive(0);
+    await closeCaptureBrowser();
     if (previousHome === undefined) delete process.env.TAPTAP_MAKER_HOME;
     else process.env.TAPTAP_MAKER_HOME = previousHome;
     if (root) fs.rmSync(root, { recursive: true, force: true });
@@ -646,7 +655,7 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
     const extraFile = { fsPath: 'Drafts/extra.txt', content: 'draft' };
     const response = await createSession({
       ...projectEntry(),
-      mountBoards: [{ nodeId, fsPathPrefix: '/Drafts\\panel/' }],
+      mountBoards: [{ nodeId, fsPathPrefix: '/Drafts\\panel/', particleDir: 'Effects/Panel' }],
       extraFiles: [extraFile],
     });
     expect(response.status).toBe(200);
@@ -663,6 +672,10 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
           contentHash,
           files: [svgPath, specPath],
           bytes: Buffer.byteLength(liveSvg) + Buffer.byteLength(storedSpec),
+          particle: {
+            dir: 'Effects/Panel',
+            effects: [{ id: 'sample', path: 'Effects/Panel/sample.effect' }],
+          },
         },
       ],
     });
@@ -677,19 +690,38 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
     const { files } = (await manifestResponse.json()) as {
       files: Array<{ uuid: string; ext: string; hash: string; fs_path: string; size: number }>;
     };
+    const fetchAsset = async (fsPath: string) => {
+      const entries = files.filter(({ fs_path }) => fs_path === fsPath);
+      expect(entries).toHaveLength(1);
+      const [{ uuid, hash, ext, size }] = entries;
+      const asset = await fetch(created.gameUrl + 'assets/' + uuid + '-' + hash + ext);
+      expect(asset.status).toBe(200);
+      const content = Buffer.from(await asset.arrayBuffer());
+      expect(content.length).toBe(size);
+      return content;
+    };
     for (const [fsPath, content] of [
       [svgPath, liveSvg],
       [specPath, storedSpec],
       [extraFile.fsPath, extraFile.content],
     ]) {
-      const entries = files.filter(({ fs_path }) => fs_path === fsPath);
-      expect(entries).toHaveLength(1);
-      const [{ uuid, hash, ext, size }] = entries;
-      expect(size).toBe(Buffer.byteLength(content));
-      const asset = await fetch(created.gameUrl + 'assets/' + uuid + '-' + hash + ext);
-      expect(asset.status).toBe(200);
-      expect(await asset.text()).toBe(content);
+      expect((await fetchAsset(fsPath)).toString()).toBe(content);
     }
+    expect((await fetchAsset('Effects/Panel/sample.effect')).toString()).toContain(
+      'material="Effects/Panel/materials/sample.material"'
+    );
+    expect((await fetchAsset('Effects/Panel/materials/sample.material')).toString()).toContain(
+      'Effects/Panel/textures/sample.png'
+    );
+    const { PNG } = require('pngjs');
+    const image = PNG.sync.read(await fetchAsset('Effects/Panel/textures/sample.png'));
+    expect([image.width, image.height]).toEqual([19, 14]);
+    const center = (7 * image.width + 9) * 4;
+    expect([...image.data.subarray(center, center + 4)]).toEqual([0, 255, 0, 255]);
+    expect((await fetchAsset('Shaders/BLGL/ParticleAlpha.shader')).toString()).toBe('custom shader');
+    expect((await fetchAsset('Shaders/BLGL/ParticleAdd.shader')).toString()).toContain('blend_add');
+    expect(fs.existsSync(path.join(projectRoot, 'assets/Shaders/BLGL/ParticleAdd.shader'))).toBe(false);
+    expect(fs.readFileSync(path.join(projectRoot, 'assets/Effects/Panel/sample.effect'), 'utf8')).toBe('old effect');
     expect(fs.readFileSync(path.join(projectRoot, 'assets', svgPath), 'utf8')).toBe(initialSvg);
     expect(fs.readFileSync(path.join(projectRoot, 'assets', specPath), 'utf8')).toBe('{}');
   });
@@ -762,7 +794,7 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
 
   test('rejects invalid mount requests and applies the combined extraFiles budget', async () => {
     const request = projectEntry();
-    const extraFiles = Array.from({ length: 31 }, (_, index) => ({
+    const extraFiles = Array.from({ length: 63 }, (_, index) => ({
       fsPath: 'Drafts/' + index + '.txt',
       content: '',
     }));
@@ -777,18 +809,28 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
       ],
       [
         {
-          mountBoards: Array.from({ length: 17 }, (_, index) => ({
+          mountBoards: Array.from({ length: MAKER_WASM_MOUNT_BOARDS_MAX + 1 }, (_, index) => ({
             nodeId,
             fsPathPrefix: 'Drafts/' + index,
           })),
         },
-        '16',
+        '32',
       ],
       [
         { extraFiles: [{ fsPath: 'Drafts\\panel.spec.json', content: '{}' }] },
         '与 extraFiles 冲突',
       ],
-      [{ extraFiles }, '32'],
+      [{ extraFiles }, '64'],
+      [
+        { mountBoards: [{ nodeId, fsPathPrefix, particleDir: '../outside' }] },
+        'particleDir',
+      ],
+      [{ mountBoards: [{ nodeId, fsPathPrefix, particleDir: 'Effects/CON' }] }, 'particleDir'],
+      [{ mountBoards: [{ nodeId, fsPathPrefix: 'Drafts:/panel' }] }, 'fsPathPrefix'],
+      [
+        { extraFiles: [{ fsPath: fsPathPrefix + '/particles/sample.effect', content: '' }] },
+        '粒子挂载路径冲突',
+      ],
       [
         { mountBoards: [...request.mountBoards, { nodeId, fsPathPrefix: 'Drafts/panel.svg/child' }] },
         '文件与目录路径冲突',
@@ -811,6 +853,33 @@ describe('UrhoX WASM sessions from live canvas artboards', () => {
       });
     }
   });
+
+  test('mounts 32 particle boards and 64 draft text files in one session', async () => {
+    const store = new SvgCanvasFiles({ mode: 'project', projectRoot });
+    const boardIds = [nodeId];
+    for (let index = 1; index < 32; index += 1) {
+      const { node } = await store.importSvgContent(canvasId, { content: liveSvg, spec });
+      boardIds.push(node.id);
+    }
+    const response = await createSession({
+      ...projectEntry(),
+      mountBoards: boardIds.map((id, index) => ({
+        nodeId: id,
+        fsPathPrefix: 'Drafts/' + index,
+      })),
+    });
+    const session = await response.json();
+    expect(session).toMatchObject({ ok: true });
+    expect(response.status).toBe(200);
+    expect(session.mountedBoards).toHaveLength(32);
+    expect(session.mountedBoards.flatMap(({ files }: { files: string[] }) => files)).toHaveLength(64);
+    expect(
+      session.mountedBoards.flatMap(
+        ({ particle }: { particle: { files: string[] } }) => particle.files
+      )
+    ).toHaveLength(96);
+    expect(session.mountedBoards[0].particle.dir).toBe('Drafts/0/particles');
+  }, 30_000);
 
   test('creates svg-board sessions from project and standalone canvas IDs', async () => {
     for (const board of [{ projectKey, canvasId, nodeId }, standaloneBoard]) {

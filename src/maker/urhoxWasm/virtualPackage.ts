@@ -4,6 +4,8 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import * as zlib from 'node:zlib';
 import type { SvgAssetSpec } from '../svgEditor/controls.js';
+import type { SvgWasmMountedParticleReceipt } from '../svgEditor/pluginProtocol.js';
+import { configureCaptureBrowserKeepAlive } from '../svgEditor/render.js';
 import { exportUrhoXParticlePackage } from '../svgEditor/urhoxParticleExport.js';
 import { buildMakerWasmBridgeLua, MAKER_WASM_BRIDGE_FS_PATH } from './bridgeLua.js';
 import {
@@ -39,7 +41,7 @@ export interface VirtualWasmSession {
   engineJson: string;
   manifestJson: string;
   assetsByKey: Map<string, { buffer?: Buffer; filePath?: string; contentType: string }>;
-  tempDir?: string;
+  mountedParticles?: ReadonlyMap<string, SvgWasmMountedParticleReceipt>;
 }
 
 export interface CreateSvgBoardWasmSessionInput {
@@ -75,6 +77,7 @@ export interface CreateProjectEntryWasmSessionInput {
   params?: Record<string, string | number | boolean>;
   extraFiles?: Array<{ fsPath: string; content: string }>;
   excludedBoardSpecs?: ReadonlySet<string>;
+  boardParticles?: Array<{ fsPathPrefix: string; dir: string; svg: string; spec: SvgAssetSpec }>;
 }
 
 export type CreateWasmSessionInput =
@@ -85,8 +88,8 @@ export type CreateWasmSessionInput =
 const MAX_SESSIONS = 12;
 const MAX_VIRTUAL_FILES = 1500;
 const MAX_VIRTUAL_BYTES = 64 * 1024 * 1024;
-const MAX_EXTRA_FILES = 32;
-const MAX_EXTRA_BYTES = 10 * 1024 * 1024;
+const MAX_EXTRA_FILES = 64;
+export const MAX_WASM_DRAFT_BYTES = 10 * 1024 * 1024;
 const ALLOWED_ASSET_EXTS = new Set([
   '.lua',
   '.effect',
@@ -270,7 +273,7 @@ export function readWasmExtraFiles(
 ): Map<string, string> {
   if (input === undefined) return extras;
   if (!Array.isArray(input) || input.length + extras.size > MAX_EXTRA_FILES)
-    throw new Error('extraFiles 最多包含 32 个文件。');
+    throw new Error(`extraFiles 最多包含 ${MAX_EXTRA_FILES} 个文件。`);
   let bytes = 0;
   for (const content of extras.values()) bytes += Buffer.byteLength(content);
   for (const item of input) {
@@ -282,10 +285,54 @@ export function readWasmExtraFiles(
       throw new Error('extraFiles 必须使用唯一的文本资源路径。');
     }
     bytes += Buffer.byteLength(item.content);
-    if (bytes > MAX_EXTRA_BYTES) throw new Error('extraFiles 的文本总量不能超过 10 MiB。');
+    if (bytes > MAX_WASM_DRAFT_BYTES) throw new Error('extraFiles 的文本总量不能超过 10 MiB。');
     extras.set(fsPath, item.content);
   }
   return extras;
+}
+
+/** Use the regular particle exporter in a disposable project, then package its outputs. */
+async function buildBoardParticles(
+  svg: string,
+  spec: SvgAssetSpec | undefined,
+  dir: string,
+  addFile: (fsPath: string, buffer: Buffer, fallbackShader: boolean) => void
+): Promise<SvgWasmMountedParticleReceipt> {
+  configureCaptureBrowserKeepAlive();
+  const tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-wasm-svg-')));
+  try {
+    const exported = await exportUrhoXParticlePackage(svg, spec, {
+      projectRoot: tempDir,
+      targetDir: 'assets/' + dir,
+      writeMeta: false,
+      skipProjectLock: true,
+    });
+    const shaders = new Set(exported.shaders);
+    const files: string[] = [];
+    let bytes = 0;
+    for (const file of exported.files) {
+      const fsPath = safeRelativePath(file.slice('assets/'.length));
+      const buffer = fs.readFileSync(path.join(tempDir, file));
+      const fallbackShader = shaders.has(file);
+      addFile(fsPath, buffer, fallbackShader);
+      if (!fallbackShader) {
+        files.push(fsPath);
+        bytes += buffer.length;
+      }
+    }
+    return {
+      dir,
+      files,
+      bytes,
+      effects: exported.effects.map(({ id, path }) => ({
+        id,
+        label: spec?.particle?.effects.find((effect) => effect.id === id)?.label ?? id,
+        path: path.slice('assets/'.length),
+      })),
+    };
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 function buildLuaParamsPrelude(params: Record<string, string | number | boolean>): string {
@@ -316,16 +363,7 @@ export class UrhoXWasmSessionManager {
   }
 
   delete(id: string): void {
-    const session = this.sessions.get(id);
-    if (!session) return;
     this.sessions.delete(id);
-    if (session.tempDir) {
-      try {
-        fs.rmSync(session.tempDir, { recursive: true, force: true });
-      } catch {
-        // Best-effort cleanup of isolated preview staging directory.
-      }
-    }
   }
 
   disposeAll(): void {
@@ -344,7 +382,7 @@ export class UrhoXWasmSessionManager {
       string,
       { buffer?: Buffer; filePath?: string; contentType: string }
     >();
-    let tempDir: string | undefined;
+    let mountedParticles: Map<string, SvgWasmMountedParticleReceipt> | undefined;
     let entryLuaPath = 'MakerParticleStage.lua';
     let effects: Array<{ id: string; label: string; path: string }> = [];
     const title = input.title || 'UrhoX WASM 预览';
@@ -385,26 +423,10 @@ export class UrhoXWasmSessionManager {
     if (input.mode === 'svg-board') {
       cameraMode = input.cameraMode ?? '2d';
       orbitMotion = input.orbitMotion ?? false;
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-wasm-svg-'));
-      fs.mkdirSync(path.join(tempDir, 'assets'), { recursive: true });
-      const exported = await exportUrhoXParticlePackage(input.svg, input.spec, {
-        projectRoot: tempDir,
-        targetDir: 'assets/Effects/Preview',
-        overwrite: true,
-        writeMeta: false,
-        includeShaders: true,
-        skipProjectLock: true,
-      });
-      const collected: Array<{ fsPath: string; filePath: string }> = [];
-      collectProjectFiles(tempDir, ['assets/Effects/Preview', 'assets/Shaders'], collected);
-      for (const item of collected) {
-        addDiskFile(item.fsPath, item.filePath);
-      }
-      effects = exported.effects.map((e) => ({
-        id: e.id,
-        label: input.spec?.particle?.effects.find((item) => item.id === e.id)?.label ?? e.id,
-        path: normalizeRelFsPath(e.path.replace(/^assets\//, '')),
-      }));
+      const particle = await buildBoardParticles(input.svg, input.spec, 'Effects/Preview',
+        (fsPath, buffer) => addBufferFile(fsPath, buffer)
+      );
+      effects = particle.effects;
       const stageLua = buildParticleStageLua({
         title,
         effects,
@@ -453,28 +475,54 @@ export class UrhoXWasmSessionManager {
         throw new Error(`找不到入口脚本：scripts/${cleanEntry}`);
       }
       entryLuaPath = cleanEntry;
-      const extras = readWasmExtraFiles(input.extraFiles);
+      const extras = new Map<string, Buffer>(
+        Array.from(readWasmExtraFiles(input.extraFiles), ([fsPath, content]) => [
+          fsPath,
+          Buffer.from(content),
+        ])
+      );
       const includePaths = input.includeDirs ?? input.includePaths ?? ['scripts', 'assets'];
       const collected: Array<{ fsPath: string; filePath: string }> = [];
       collectProjectFiles(root, includePaths, collected);
       const entryIndex = collected.findIndex((item) => item.fsPath === cleanEntry);
       if (entryIndex < 0) collected.unshift({ fsPath: cleanEntry, filePath: entryResource.file });
       else collected[entryIndex].filePath = entryResource.file;
+      if (input.boardParticles?.length) {
+        const diskPaths = new Set(collected.map(({ fsPath }) => fsPath));
+        let draftBytes = 0;
+        for (const buffer of extras.values()) draftBytes += buffer.length;
+        mountedParticles = new Map();
+        for (const { fsPathPrefix, dir, svg, spec } of input.boardParticles) {
+          const receipt = await buildBoardParticles(svg, spec, dir, (fsPath, buffer, shader) => {
+            if (extras.has(fsPath) || input.excludedBoardSpecs?.has(fsPath)) {
+              if (shader) return;
+              throw new Error(`画板粒子挂载路径冲突：${fsPath}`);
+            }
+            if (shader && diskPaths.has(fsPath)) return;
+            draftBytes += buffer.length;
+            if (extras.size >= MAX_VIRTUAL_FILES || draftBytes > MAX_VIRTUAL_BYTES) {
+              throw new Error('虚拟资源包超过 1500 个文件或 64 MiB。请缩小包含范围。');
+            }
+            extras.set(fsPath, buffer);
+          });
+          mountedParticles.set(fsPathPrefix, receipt);
+        }
+      }
       for (const item of collected) {
         if (input.excludedBoardSpecs?.has(item.fsPath)) continue;
         const draft = extras.get(item.fsPath);
         extras.delete(item.fsPath);
         if (item.fsPath === cleanEntry && input.params && Object.keys(input.params).length > 0) {
-          const orig = draft ?? fs.readFileSync(item.filePath, 'utf8');
+          const orig = draft?.toString('utf8') ?? fs.readFileSync(item.filePath, 'utf8');
           const injected = Buffer.from(buildLuaParamsPrelude(input.params) + orig, 'utf8');
           addBufferFile(item.fsPath, injected, tryReadMetaUuid(item.filePath));
         } else if (draft !== undefined) {
-          addBufferFile(item.fsPath, Buffer.from(draft), tryReadMetaUuid(item.filePath));
+          addBufferFile(item.fsPath, draft, tryReadMetaUuid(item.filePath));
         } else {
           addDiskFile(item.fsPath, item.filePath);
         }
       }
-      for (const [fsPath, content] of extras) addBufferFile(fsPath, Buffer.from(content));
+      for (const [fsPath, content] of extras) addBufferFile(fsPath, content);
       if (!fileEntries.some((file) => file.fs_path === MAKER_WASM_BRIDGE_FS_PATH)) {
         addBufferFile(MAKER_WASM_BRIDGE_FS_PATH, Buffer.from(buildMakerWasmBridgeLua(), 'utf8'));
       }
@@ -545,7 +593,7 @@ export class UrhoXWasmSessionManager {
       engineJson,
       manifestJson,
       assetsByKey,
-      tempDir,
+      mountedParticles,
     };
     this.evictIfNeeded();
     this.sessions.set(id, session);

@@ -321,10 +321,10 @@ export async function startConsoleServer(options: {
           origin,
           sessions: urhoxWasmSessions,
           resolveProjectRoot,
-          readCanvasArtboard: async ({ projectKey, canvasId, nodeId }) => {
+          readCanvasArtboards: async ({ projectKey, canvasId, nodeIds, maxSvgBytes }) => {
             const projectRoot =
               projectKey === undefined ? undefined : resolveProjectRoot(projectKey);
-            if (projectKey !== undefined && !projectRoot) return undefined;
+            if (projectKey !== undefined && !projectRoot) return new Map();
             const store = projectRoot
               ? new SvgCanvasFiles({ mode: 'project', projectRoot })
               : new SvgCanvasFiles({
@@ -332,19 +332,24 @@ export async function startConsoleServer(options: {
                   baseDir: path.join(getMakerHome(), 'svg-canvases'),
                 });
             try {
-              const { node, content } = await store.readNodeSvgSnapshot(canvasId, nodeId);
-              return {
-                title: node.title,
-                svg: content.toString('utf8'),
-                spec: node.spec,
-                contentHash: node.contentHash,
-              };
+              const { nodes } = await store.readNodeSvgSnapshots(canvasId, nodeIds, maxSvgBytes);
+              return new Map(
+                Array.from(nodes, ([id, { node, content }]) => [
+                  id,
+                  {
+                    title: node.title,
+                    svg: content.toString('utf8'),
+                    spec: node.spec,
+                    contentHash: node.contentHash,
+                  },
+                ])
+              );
             } catch (error) {
               if (
                 error instanceof SvgStoreError &&
                 (error.code === 'NOT_FOUND' || error.code === 'INVALID_ID')
               ) {
-                return undefined;
+                return new Map();
               }
               throw error;
             }

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { runMakerCli } from '../../cli/commands.js';
 import { ConsoleProjects } from '../../console/projects.js';
 import { startConsoleServer } from '../../console/server.js';
 import { checkMakerPythonEnvironmentAsync } from '../../system/python.js';
@@ -409,6 +410,23 @@ describe('particle delivery', () => {
       });
       expect(alias.status).toBe(409);
       expect(await alias.json()).toMatchObject({ code: 'TARGET_EXISTS' });
+      const stdout = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+      const cliTarget = 'assets/particles/cli';
+      try {
+        await runMakerCli([
+          'svg', 'export-particle', '--target-dir', root, '--canvas-id', projectCanvas.id,
+          '--node-id', projectNode.id, '--out', cliTarget, '--no-meta=true',
+          '--include-shaders=false', '--json',
+        ]);
+        expect(JSON.parse(stdout.mock.calls.map(([chunk]) => String(chunk)).join(''))).toMatchObject({
+          ok: true,
+          shaders: [],
+        });
+      } finally {
+        stdout.mockRestore();
+      }
+      expect(fs.existsSync(path.join(root, cliTarget, 'sample.effect'))).toBe(true);
+      expect(fs.existsSync(path.join(root, 'assets/Shaders'))).toBe(false);
     } finally {
       await consoleServer.close();
     }

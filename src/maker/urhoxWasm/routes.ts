@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SvgAssetSpec } from '../svgEditor/controls.js';
 import {
   MAKER_WASM_MOUNT_BOARDS_MAX,
+  normalizeWasmMountPath,
   type SvgWasmMountBoard,
   type SvgWasmMountedBoardReceipt,
 } from '../svgEditor/pluginProtocol.js';
@@ -9,7 +10,9 @@ import { MAKER_WASM_BRIDGE_MODULE } from './bridgeLua.js';
 import { LOCAL_WASM_CDN_ROUTE_PREFIX, serveWasmCdnProxy } from './cdnProxy.js';
 import { renderUrhoXWasmPlayerHtml } from './playerPage.js';
 import {
+  MAX_WASM_DRAFT_BYTES,
   readWasmExtraFiles,
+  type CreateProjectEntryWasmSessionInput,
   type CreateWasmSessionInput,
   type UrhoXWasmSessionManager,
 } from './virtualPackage.js';
@@ -17,15 +20,23 @@ import {
 export const URHOX_WASM_PLAYER_PATH = '/urhox-wasm/player';
 export const URHOX_WASM_SESSIONS_PREFIX = '/api/urhox-wasm/sessions';
 
+type SavedCanvasArtboard = {
+  title: string;
+  svg: string;
+  spec?: SvgAssetSpec;
+  contentHash?: string;
+};
+
 export interface UrhoXWasmRouteContext {
   origin: string;
   sessions: UrhoXWasmSessionManager;
   resolveProjectRoot: (projectKey: string) => string | undefined;
-  readCanvasArtboard?: (options: {
+  readCanvasArtboards?: (options: {
     projectKey?: string;
     canvasId: string;
-    nodeId: string;
-  }) => Promise<{ title: string; svg: string; spec?: SvgAssetSpec; contentHash?: string } | undefined>;
+    nodeIds: readonly string[];
+    maxSvgBytes?: number;
+  }) => Promise<ReadonlyMap<string, SavedCanvasArtboard>>;
 }
 
 const MAX_SESSION_BODY_BYTES = 12 * 1024 * 1024;
@@ -54,28 +65,26 @@ function mountBoardList(input: unknown): SvgWasmMountBoard[] {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       throw new Error('mountBoards 条目格式无效。');
     }
-    const { nodeId, fsPathPrefix: rawPrefix } = item as Record<string, unknown>;
+    const { nodeId, fsPathPrefix: rawPrefix, particleDir: rawParticleDir } = item as Record<
+      string,
+      unknown
+    >;
     if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > 64) {
       throw new Error('mountBoards 缺少有效的 nodeId。');
     }
-    if (typeof rawPrefix !== 'string' || rawPrefix.length > 240 || /\p{Cc}/u.test(rawPrefix)) {
+    const fsPathPrefix = normalizeWasmMountPath(rawPrefix);
+    if (!fsPathPrefix) {
       throw new Error('mountBoards 缺少有效的 fsPathPrefix。');
     }
-    const fsPathPrefix = rawPrefix.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    if (
-      !fsPathPrefix ||
-      fsPathPrefix.includes('..') ||
-      /^[A-Za-z]:/.test(fsPathPrefix) ||
-      /\.(?:svg|json)$/i.test(fsPathPrefix) ||
-      fsPathPrefix.split('/').some((segment) => !segment || segment.startsWith('.'))
-    ) {
-      throw new Error('mountBoards 的 fsPathPrefix 必须是有效的相对路径前缀。');
+    const particleDir = normalizeWasmMountPath(rawParticleDir);
+    if (rawParticleDir !== undefined && !particleDir) {
+      throw new Error('mountBoards 缺少有效的 particleDir。');
     }
     if (prefixes.has(fsPathPrefix)) {
       throw new Error(`重复的画板挂载路径前缀：${fsPathPrefix}`);
     }
     prefixes.add(fsPathPrefix);
-    return { nodeId: nodeId.trim(), fsPathPrefix };
+    return { nodeId: nodeId.trim(), fsPathPrefix, particleDir };
   });
 }
 
@@ -183,11 +192,12 @@ export async function handleUrhoXWasmRoute(
           if (body.projectKey !== undefined && typeof body.projectKey !== 'string') {
             throw new Error('projectKey 必须是字符串。');
           }
-          const loaded = await context.readCanvasArtboard?.({
+          const snapshots = await context.readCanvasArtboards?.({
             projectKey: body.projectKey,
             canvasId: body.canvasId,
-            nodeId: body.nodeId,
+            nodeIds: [body.nodeId],
           });
+          const loaded = snapshots?.get(body.nodeId.toLowerCase());
           if (!loaded) {
             sendJson(response, 404, { ok: false, error: '找不到指定的画板。' });
             return true;
@@ -263,20 +273,29 @@ export async function handleUrhoXWasmRoute(
         const boards = mountBoardList(body.mountBoards);
         const extras = readWasmExtraFiles(body.extraFiles);
         const excludedBoardSpecs = new Set<string>();
+        const boardParticles: NonNullable<CreateProjectEntryWasmSessionInput['boardParticles']> = [];
         if (boards.length > 0) {
           const { canvasId } = body;
-          const { readCanvasArtboard } = context;
+          const { readCanvasArtboards } = context;
           if (typeof canvasId !== 'string' || !canvasId.trim()) {
             throw new Error('挂载画板时必须提供非空 canvasId。');
           }
-          if (!readCanvasArtboard) throw new Error('当前控制台不支持读取画板（mountBoards）。');
-          for (const { nodeId, fsPathPrefix } of boards) {
+          if (!readCanvasArtboards) throw new Error('当前控制台不支持读取画板（mountBoards）。');
+          let maxSvgBytes = MAX_WASM_DRAFT_BYTES;
+          for (const content of extras.values()) maxSvgBytes -= Buffer.byteLength(content);
+          const snapshots = await readCanvasArtboards({
+            projectKey,
+            canvasId,
+            nodeIds: boards.map(({ nodeId }) => nodeId),
+            maxSvgBytes,
+          });
+          for (const { nodeId, fsPathPrefix, particleDir } of boards) {
             const svgPath = `${fsPathPrefix}.svg`;
             const specPath = `${fsPathPrefix}.spec.json`;
             for (const fsPath of [svgPath, specPath]) {
               if (extras.has(fsPath)) throw new Error(`画板挂载文件与 extraFiles 冲突：${fsPath}`);
             }
-            const loaded = await readCanvasArtboard({ projectKey, canvasId, nodeId });
+            const loaded = snapshots.get(nodeId.toLowerCase());
             if (!loaded) {
               sendJson(response, 404, { ok: false, error: `找不到指定的画板：${nodeId}` });
               return true;
@@ -291,6 +310,14 @@ export async function handleUrhoXWasmRoute(
               excludedBoardSpecs.add(specPath);
             }
             readWasmExtraFiles(files, extras);
+            if (loaded.spec?.particle) {
+              boardParticles.push({
+                fsPathPrefix,
+                dir: particleDir ?? fsPathPrefix + '/particles',
+                svg: loaded.svg,
+                spec: loaded.spec,
+              });
+            }
             mountedBoards.push({
               nodeId,
               fsPathPrefix,
@@ -312,6 +339,7 @@ export async function handleUrhoXWasmRoute(
           params,
           extraFiles: Array.from(extras, ([fsPath, content]) => ({ fsPath, content })),
           excludedBoardSpecs,
+          boardParticles,
         };
       } else {
         sendJson(response, 400, { ok: false, error: `不支持的预览模式：${mode}` });
@@ -319,6 +347,10 @@ export async function handleUrhoXWasmRoute(
       }
 
       const session = await context.sessions.create(input);
+      for (const receipt of mountedBoards) {
+        const particle = session.mountedParticles?.get(receipt.fsPathPrefix);
+        if (particle) receipt.particle = particle;
+      }
       const gameUrl = `${origin}${URHOX_WASM_SESSIONS_PREFIX}/${session.id}/`;
       const baseQuery = `session=${encodeURIComponent(session.id)}&game_url=${encodeURIComponent(gameUrl)}&skip_login`;
       sendJson(response, 200, {
