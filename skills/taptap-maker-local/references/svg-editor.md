@@ -11,6 +11,8 @@ Use this workflow when the user says “生成 SVG”, “用 SVG 编辑器 / SG
 
 ## Choose by the user's intent
 
+Reserve before creating, repair the original artboard in place, and reserve a linked branch when the user explicitly asks for a comparison.
+
 - **“画一个” / “生成 SVG”**. Run `svg push SCOPE --canvas-id ID --placeholder --title TITLE --json` **before** drafting the SVG. Keep `node.id`, author and validate the SVG, then `svg update SCOPE --canvas-id ID --node-id NODE --complete-placeholder --file PATH --json`. If creation fails or stops, use `--cancel-placeholder` on that board.
 - **“这张有问题，修一下”**. Inspect the exact existing artboard and read its SVG from `svg inspect --include-svg=true` or the verified local canvas path. Start on the original with `svg update SCOPE --canvas-id ID --node-id NODE --repair begin --base-content-hash HASH --json`. Use the inspected `node.contentHash`. Preserve the effective spec, layers, unchanged visuals and internal animations. Submit `--repair complete --task-id TASK --file PATH` with the returned `node.repairTask.id`. Stop with `--repair fail --task-id TASK` for failed work or `--repair cancel --task-id TASK` for cancellation. Both leave the valid SVG visible.
 - **“再做一版给我对比” / explicit branch**. Read the source. Before authoring, use `svg push SCOPE --canvas-id ID --placeholder --link-from SOURCE --title TITLE --json`. This reserves a separate card in the same canvas and creates the source → draft wire atomically. Prefer automatic adjacent placement. Submit with the new node ID and normal placeholder completion.

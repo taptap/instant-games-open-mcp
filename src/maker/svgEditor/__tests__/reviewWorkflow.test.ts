@@ -40,7 +40,7 @@ function makeStamp(review: SvgStampReview, overrides: Partial<SvgStampItem> = {}
 }
 
 describe('SVG review workflow prompts & UI polish contracts', () => {
-  test('buildReviewPrompt in branch mode enforces review_id, link_from, annotations, and 5 universal rules', () => {
+  test('buildReviewPrompt reserves a linked branch with the review ID, annotations, and 5 universal rules', () => {
     const node = makeNode();
     const review: SvgStampReview = {
       targetNodeId: node.id,
@@ -71,20 +71,22 @@ describe('SVG review workflow prompts & UI polish contracts', () => {
       ],
     });
 
+    expect(prompt).toContain(
+      '`taptap-maker svg push --standalone --canvas-id "22222222-2222-4222-8222-222222222222" ' +
+        `--placeholder --review-id "${stamp.id}" --title "角色立绘 · v2 · 返修" --link-from "${node.id}" --json\``
+    );
+    expect(prompt).toContain('按回执 nextAction 在占位板交稿');
     expect(prompt).toContain('抬腿的时候鞋子只画了一半');
     expect(prompt).toContain('部件不全 / 层级遮挡');
     expect(prompt).toContain('左鞋（`left-shoe`）');
     expect(prompt).toContain('`left-shoe`、`left-leg`');
-    expect(prompt).toContain(`review_id: "${stamp.id}"`);
-    expect(prompt).toContain(`link_from: { from_id: "${node.id}", label: "v2 · 返修" }`);
-    expect(prompt).toContain('generation: "reserve"');
     expect(UNIVERSAL_SVG_INTEGRITY_RULES).toHaveLength(5);
     for (const rule of UNIVERSAL_SVG_INTEGRITY_RULES) {
       expect(prompt).toContain(rule);
     }
   });
 
-  test('buildReviewPrompt in in-place mode emits repair begin with base_content_hash and review_id', () => {
+  test('buildReviewPrompt includes a project-scoped repair command with the content hash and review ID', () => {
     const node = makeNode();
     const review: SvgStampReview = {
       targetNodeId: node.id,
@@ -102,10 +104,13 @@ describe('SVG review workflow prompts & UI polish contracts', () => {
       review,
     });
 
-    expect(prompt).toContain('repair: "begin"');
-    expect(prompt).toContain(`base_content_hash: "${node.contentHash}"`);
-    expect(prompt).toContain(`review_id: "${stamp.id}"`);
-    expect(prompt).toContain('target_dir');
+    expect(prompt).toContain(
+      '只有需要整份 SVG 替换时才用 `taptap-maker svg update --target-dir "<对应项目根目录>" ' +
+        '--canvas-id "22222222-2222-4222-8222-222222222222" ' +
+        `--node-id "${node.id}" --repair begin --base-content-hash ${node.contentHash} ` +
+        `--review-id "${stamp.id}" --json\``
+    );
+    expect(prompt).not.toContain('--placeholder');
     expect(prompt).toContain('导弹发射时尾部缺失');
   });
 
@@ -137,9 +142,12 @@ describe('SVG review workflow prompts & UI polish contracts', () => {
     expect(prompt).toContain('2 条待返修评审');
     expect(prompt).toContain('按钮A');
     expect(prompt).toContain('宝箱B');
-    expect(prompt).toContain('stamp-a');
-    expect(prompt).toContain('stamp-b');
-    expect(prompt).toContain('link_from');
+    expect(prompt).toContain(
+      `--node-id "${n1.id}" --repair begin --base-content-hash ${n1.contentHash} --review-id "stamp-a"`
+    );
+    expect(prompt).toContain(
+      `--placeholder --review-id "stamp-b" --title "宝箱B · v2 · 返修" --link-from "${n2.id}"`
+    );
   });
 
   test('editor page & styles include review surfaces, docked options bar fix, and stage glass pill', () => {

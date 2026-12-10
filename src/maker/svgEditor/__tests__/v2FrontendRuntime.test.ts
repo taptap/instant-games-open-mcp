@@ -825,7 +825,7 @@ describe('SVG V2 frontend NativeTimelinePlayer runtime', () => {
     adapter.dispose();
   });
 
-  test('qaPromptBuilder emits valid ease/svg/out_path and mutually exclusive frozen-board review paths (S6 #1 & #6)', () => {
+  test('qaPromptBuilder emits easing, Spec-only CLI updates, and the frozen-board repair guard', () => {
     const track: SvgTimelineTrack = {
       id: 'arm-recoil',
       kind: 'transform',
@@ -866,9 +866,14 @@ describe('SVG V2 frontend NativeTimelinePlayer runtime', () => {
     });
     expect(kfPrompt).toContain('ease: {"cubicBezier":[0,0,0.2,1]}');
     expect(kfPrompt).not.toContain('easing:');
-    expect(kfPrompt).toContain('不要传 `svg`');
-    expect(kfPrompt).not.toContain('不要传 `content`');
-    expect(kfPrompt).toContain('out_path:');
+    const target = '--standalone --canvas-id "canvas-1" --node-id node-frozen';
+    expect(kfPrompt).toContain(`\`taptap-maker svg inspect ${target} --geometry=true --json\``);
+    expect(kfPrompt).toContain('只编辑轨道 `spec.timeline.tracks`');
+    expect(kfPrompt).toContain(`\`taptap-maker svg update ${target} --spec SPEC.json --json\``);
+    expect(kfPrompt).toContain(
+      `\`taptap-maker svg render ${target} --out FRAME.png --time-ms 0 --json\``
+    );
+    expect(kfPrompt).not.toContain('--file');
 
     const reviewPrompt = buildReviewPrompt({
       canvasId: 'canvas-1',
@@ -892,10 +897,11 @@ describe('SVG V2 frontend NativeTimelinePlayer runtime', () => {
         comment: '抬手节奏太慢',
       },
     });
-    expect(reviewPrompt).toContain('路径 A');
-    expect(reviewPrompt).toContain('路径 B');
-    expect(reviewPrompt).toContain('不要调用整板 `repair: "begin"`');
-    expect(reviewPrompt).not.toContain('2. **先在原板启动返修**');
+    expect(reviewPrompt).toContain('`svg patch-layer` 改命中层、`svg set-pivots` 调枢轴');
+    expect(reviewPrompt).toContain('`svg update --spec` 改动效或控件，原板热同步');
+    expect(reviewPrompt).toContain('底稿已冻结，整板返修须经用户确认。');
+    expect(reviewPrompt).not.toContain('--repair begin');
+    expect(reviewPrompt).not.toContain('--placeholder');
   });
 
   test('batch shift, proportional time stretch, reverse, seamless loop, and interpolated sampling work accurately (Pro Workbench)', () => {
@@ -1070,7 +1076,7 @@ describe('SVG V2 frontend NativeTimelinePlayer runtime', () => {
     expect(kStart?.value).toBeCloseTo(0.25, 3);
     expect(kEnd?.value).toBeCloseTo(0.25, 3);
 
-    // 4. qaPromptBuilder routes timelineTarget reviews to spec-only push (no repair:begin / svg)
+    // 4. Timeline-targeted reviews update the Spec on the original artboard.
     const node: SvgArtboardNode = {
       id: 'node-tt',
       type: 'svg',
@@ -1110,19 +1116,23 @@ describe('SVG V2 frontend NativeTimelinePlayer runtime', () => {
       stamp,
       review,
     });
-    expect(singlePrompt).toContain('Spec-only');
-    expect(singlePrompt).toContain('expected_revision: 7');
-    expect(singlePrompt).toContain('review_id: "st-tt"');
-    expect(singlePrompt).not.toContain('repair: "begin", base_content_hash');
-
     const batchPrompt = buildBatchReviewPrompt({
       canvasId: 'c1',
       canvasRevision: 7,
       entries: [{ node, stamp, review }],
     });
-    expect(batchPrompt).toContain('Spec-only');
-    expect(batchPrompt).toContain('expected_revision: 7');
-    expect(batchPrompt).toContain('`arm-pose`');
+    for (const prompt of [singlePrompt, batchPrompt]) {
+      expect(prompt).toContain(
+        '`taptap-maker svg update --standalone --canvas-id "c1" --node-id "node-tt" ' +
+          '--review-id "st-tt" --expected-revision 7 --spec SPEC.json --summary "<轨道调整>" --json`'
+      );
+      expect(prompt).toContain('提交完整 Spec，仅改 `spec.timeline.tracks`，原板热同步');
+      expect(prompt).toContain('时间轴 `arm-pose` · 150–450ms');
+      expect(prompt).not.toContain('--repair begin');
+      expect(prompt).not.toContain('--base-content-hash');
+      expect(prompt).not.toContain('--placeholder');
+      expect(prompt).not.toContain('--file');
+    }
   });
 
   test('4-side edge geometry selects nearest port side and routes vertical/horizontal Bezier paths cleanly', () => {

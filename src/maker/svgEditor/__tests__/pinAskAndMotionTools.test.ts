@@ -98,10 +98,10 @@ describe('SVG pin and parameter prompts', () => {
     expect(prompt).toContain('figure → arm → lower-arm');
     expect(prompt).toContain('走路 (walk) · 240ms · 0.25×');
     expect(prompt).toContain('{"amplitude":12,"sway":false}');
-    expect(prompt).toContain('patch_layer');
-    expect(prompt).toContain('set_pivots');
+    expect(prompt).toContain('svg patch-layer');
+    expect(prompt).toContain('svg set-pivots');
     expect(prompt).toContain('svg update --spec');
-    expect(prompt).not.toContain('generation: "reserve"');
+    expect(prompt).not.toContain('--placeholder');
   });
 
   test('only branch mode reserves a linked board and the output title has one suffix', () => {
@@ -113,9 +113,10 @@ describe('SVG pin and parameter prompts', () => {
     expect(reviewBranchTitle('示例 · v3 · 返修 · 返修', 3)).toBe('示例 · v4 · 返修');
     expect(reviewBranchTitle('示例 · 返修说明', 3)).toBe('示例 · 返修说明 · v4 · 返修');
     for (const prompt of [single, batch]) {
-      expect(prompt).toContain('generation: "reserve"');
-      expect(prompt).toContain('link_from: { from_id: "board-1", label: "v4 · 返修" }');
-      expect(prompt).toContain('title: "示例 · v4 · 返修"');
+      expect(prompt).toContain(
+        'taptap-maker svg push --standalone --canvas-id "<画布ID>" --placeholder ' +
+          '--review-id "review-1" --title "示例 · v4 · 返修" --link-from "board-1" --json'
+      );
     }
   });
 
@@ -279,7 +280,7 @@ describe('SVG workbench review fixes', () => {
     );
   });
 
-  test('only overrides are copied and project-scoped prompts include the current canvas and target_dir', () => {
+  test('only overrides are copied and project-scoped prompts include the current canvas and --target-dir', () => {
     const controlled: SvgArtboardNode = {
       ...node,
       spec: {
@@ -307,11 +308,15 @@ describe('SVG workbench review fixes', () => {
       const pins = buildStagePinPrompt({ ...scope, stageId: 'stage-1', params: controls });
       const knobs = buildLiveKnobsCommitPrompt({ ...scope, nodeId: node.id, controls });
       for (const prompt of [pins, knobs]) {
-        expect(prompt).toContain('参数画布 · 项目画布 project-1');
-        expect(prompt).toContain('target_dir');
+        expect(prompt).toContain('canvas_id: canvas-1');
+        expect(prompt).toContain(
+          '参数画布 · 项目画布 project-1（使用 --target-dir 指定对应项目根目录）'
+        );
         expect(prompt).not.toContain('"pan"');
       }
-      expect(buildStagePinPrompt({ stageId: 'stage-1' })).toContain('独立画布（省略 target_dir）');
+      const standalone = buildStagePinPrompt({ stageId: 'stage-1' });
+      expect(standalone).toContain('独立画布（使用 --standalone）');
+      expect(standalone).not.toContain('--target-dir');
       expect(readClientSource('inspector.ts')).toContain('snapshotControlValues(current, true)');
     } finally {
       qaStates.delete(node.id);
