@@ -6,11 +6,11 @@ Maker 控制台提供独立的 H5 播放器 `/urhox-wasm/player`。播放器加�
 
 向 `POST /api/urhox-wasm/sessions` 发送同源 `application/json` 请求。响应包含 `sessionId`、`gameUrl`、`playerUrl`、`embedPlayerUrl`、`effects`、`entry`，在 `project-entry` 模式下额外返回 `bridgeModule`（默认 `"maker/wasm-bridge"`）及可选的 `mountedBoards` 回执数组。直接打开 `playerUrl` 可单独预览。`minimalChrome: true` 会给 `embedPlayerUrl` 加上 `chrome=0`，隐藏播放器顶部工具栏。
 
-| `mode` | 输入和用途 |
-| --- | --- |
-| `svg-board` | 传入 `svg` 和粒子 `spec`（或传入 `canvasId` + `nodeId` 由服务端读取已保存的画板。项目画布同时传入 `projectKey`），将画板的粒子及其贴图源导出到预览包。 |
-| `project-effects` | 使用已登记的 `projectKey`，扫描 `effectDirs` 并加载粒子资源及默认 Shader 目录。省略 `effectDirs` 时扫描 `assets/Effects`。 |
-| `project-entry` | 使用已登记的 `projectKey` 和 Lua `entry`。默认收集 `scripts/` 与 `assets/`，可用 `includeDirs` 限定范围。`params` 可把字符串、有限数值和布尔值传给入口脚本。 |
+| `mode`            | 输入和用途                                                                                                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `svg-board`       | 传入 `svg` 和粒子 `spec`（或传入 `canvasId` + `nodeId` 由服务端读取已保存的画板。项目画布同时传入 `projectKey`），将画板的粒子及其贴图源导出到预览包。       |
+| `project-effects` | 使用已登记的 `projectKey`，扫描 `effectDirs` 并加载粒子资源及默认 Shader 目录。省略 `effectDirs` 时扫描 `assets/Effects`。                                   |
+| `project-entry`   | 使用已登记的 `projectKey` 和 Lua `entry`。默认收集 `scripts/` 与 `assets/`，可用 `includeDirs` 限定范围。`params` 可把字符串、有限数值和布尔值传给入口脚本。 |
 
 画板粒子导出和 `svg-board` 模式读取显式的 `spec.particle`。SVG 卡片仅显示 SVG 本身。图层贴图的 `source.viewBox` 可指定裁切区域 `[x, y, width, height]`，按 SVG 坐标系解释。`source.width` 和 `source.height` 可指定输出像素尺寸。已有独立 `.effect`、材质与贴图的项目可以用 `project-effects` 或 `project-entry` 模式直接预览项目资源。
 
@@ -30,32 +30,34 @@ Maker 控制台提供独立的 H5 播放器 `/urhox-wasm/player`。播放器加�
 
 `project-entry` 会话会自动在虚拟包内注入 `maker/wasm-bridge.lua`（如果 `includeDirs` 已收集项目自带的 `maker/wasm-bridge.lua`，或 `extraFiles` 提供该包内路径，则使用已有版本）。入口脚本直接 `local Bridge = require("maker/wasm-bridge")` 即可完成参数读取、命令轮询与事件回传，无需手写 MEMFS 路径探测或 NDJSON 解析：
 
-| API | 行为与返回值 |
-| --- | --- |
-| `Bridge.params()` | 返回由 `params` 注入的 `_G.MAKER_WASM_PARAMS` 表（无参数时返回 `{}`）。 |
-| `Bridge.poll()` | 按引擎 `File`、可用的 `io`、UrhoX 资源缓存的顺序读取命令文件，支持 `io == nil` 的沙箱。解析 NDJSON 最后一条非空记录并按原始行与 `seq` 去重。有新命令时返回 `{ seq, payload }`，否则返回 `nil`。 |
-| `Bridge.pollPayload()` | `Bridge.poll()` 的便捷封装，有新命令时直接返回 `payload, seq`，否则返回 `nil`。 |
-| `Bridge.emit(event)` | 将 Lua 值编码为 JSON 并以 `__MAKER_WASM_EVENT__:<json>` 写出到标准输出；成功返回 `true`，失败返回 `false, err`。 |
-| `Bridge.readText(path)` | 严格单参封装 `cache:GetFile(path)` -> `ReadString()` -> `Close()`，找不到或失败返回 `nil`。 |
-| `Bridge.reset()` | 重置本地去重游标（用于舞台重载或单元测试）。 |
+| API                     | 行为与返回值                                                                                                                                                                                    |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Bridge.params()`       | 返回由 `params` 注入的 `_G.MAKER_WASM_PARAMS` 表（无参数时返回 `{}`）。                                                                                                                         |
+| `Bridge.poll()`         | 按引擎 `File`、可用的 `io`、UrhoX 资源缓存的顺序读取命令文件，支持 `io == nil` 的沙箱。解析 NDJSON 最后一条非空记录并按原始行与 `seq` 去重。有新命令时返回 `{ seq, payload }`，否则返回 `nil`。 |
+| `Bridge.pollPayload()`  | `Bridge.poll()` 的便捷封装，有新命令时直接返回 `payload, seq`，否则返回 `nil`。                                                                                                                 |
+| `Bridge.emit(event)`    | 将 Lua 值编码为 JSON 并以 `__MAKER_WASM_EVENT__:<json>` 写出到标准输出；成功返回 `true`，失败返回 `false, err`。                                                                                |
+| `Bridge.readText(path)` | 严格单参封装 `cache:GetFile(path)` -> `ReadString()` -> `Close()`，找不到或失败返回 `nil`。                                                                                                     |
+| `Bridge.reset()`        | 重置本地去重游标（用于舞台重载或单元测试）。                                                                                                                                                    |
 
 ## 验收台 WASM 视口槽
 
 插件通过握手后的 `MessagePort` 使用 `maker-svg-canvas-v1`。`maker:init` 和 `maker:canvas-updated` 的 `hostCapabilities` 包含 `urhox-wasm-mount-boards` 与 `urhox-wasm-bridge-v1`，`capabilities` 包含 `urhoxWasmSlot`、`urhoxWasmMountBoards`、`urhoxWasmViewportInput`、`projectSync` 和 `projectBound`。视口槽只在展开的模态验收台可用。Host 为项目模式自动补入当前绑定项目的 `projectKey`，并在传入 `mountBoards` 或 `nodeId` 时自动补入当前 `canvasId` 并校验每个 `nodeId` 必须属于当前验收台已授权的 `boundNodeIds`。
 
-| 消息 | 方向 | 参数与回传契约 |
-| --- | --- | --- |
-| `maker:wasm-mount` | Plugin → Host | 传 `requestId`、`mode`、`rect`、可选 `visible`、`params`、`minimalChrome`、`mountBoards`、`extraFiles`、`nodeId` 等会话参数。已存在的视口槽会被卸载。 |
-| `maker:wasm-rect` | Plugin → Host | 更新 `rect: { left, top, width, height }` 及可选 `visible`（省略时保持当前显隐）。支持 `urhoxWasmViewportInput` 的宿主可接收 `cutout`，为下拉菜单裁去播放器的重叠区域，传 `null` 清除。传 `captureWheel: true` 接收舞台滚轮。坐标使用插件文档视口的 CSS 像素。 |
-| `maker:wasm-command` | Plugin → Host | 传入可 JSON 序列化的 `payload` 与可选 `commandId`，供当前会话实时接收。 |
-| `maker:wasm-unmount` | Plugin → Host | 卸载当前视口槽。关闭模态窗和插件热重载也会清理视口与监听。 |
-| `maker:wasm-status` | Host → Plugin | 返回 `ready`、`error` 或 `unmounted`。`ready` 回传 `sessionId`、`playerUrl`，并透传 `entry`、`effects`、`bridgeModule`、`mountedBoards`、`params`。 |
-| `maker:wasm-command-ack` | Host → Plugin | 带 `commandId` 的命令返回 `{ commandId, sessionId?, ok, delivered, queued?, error? }`。就绪前 `queued: true` 表示暂存。主 MEMFS 路径写入成功后才回传 `delivered: true`。写入失败、无视口或暂存命令被覆盖时回传错误。 |
-| `maker:wasm-event` | Host → Plugin | Host 转发同一 `sessionId` 的引擎事件。启用滚轮后，宿主回传 `{ type: 'viewport-wheel', direction: 'in' | 'out' }`。若视口留出了菜单区域，点击舞台其余区域时回传 `{ type: 'viewport-dismiss-popup' }`，供插件关闭菜单。 |
+| 消息                     | 方向          | 参数与回传契约                                                                                                                                                                                                                                                 |
+| ------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `maker:wasm-mount`       | Plugin → Host | 传 `requestId`、`mode`、`rect`、可选 `visible`、`params`、`minimalChrome`、`mountBoards`、`extraFiles`、`nodeId` 等会话参数。已存在的视口槽会被卸载。                                                                                                          |
+| `maker:wasm-rect`        | Plugin → Host | 更新 `rect: { left, top, width, height }` 及可选 `visible`（省略时保持当前显隐）。支持 `urhoxWasmViewportInput` 的宿主可接收 `cutout`，为下拉菜单裁去播放器的重叠区域，传 `null` 清除。传 `captureWheel: true` 接收舞台滚轮。坐标使用插件文档视口的 CSS 像素。 |
+| `maker:wasm-command`     | Plugin → Host | 传入可 JSON 序列化的 `payload` 与可选 `commandId`，供当前会话实时接收。                                                                                                                                                                                        |
+| `maker:wasm-unmount`     | Plugin → Host | 卸载当前视口槽。关闭模态窗和插件热重载也会清理视口与监听。                                                                                                                                                                                                     |
+| `maker:wasm-status`      | Host → Plugin | 返回 `ready`、`error` 或 `unmounted`。`ready` 回传 `sessionId`、`playerUrl`，并透传 `entry`、`effects`、`bridgeModule`、`mountedBoards`、`params`。                                                                                                            |
+| `maker:wasm-command-ack` | Host → Plugin | 带 `commandId` 的命令返回 `{ commandId, sessionId?, ok, delivered, queued?, error? }`。就绪前 `queued: true` 表示暂存。主 MEMFS 路径写入成功后才回传 `delivered: true`。写入失败、无视口或暂存命令被覆盖时回传错误。                                           |
+| `maker:wasm-event`       | Host → Plugin | Host 转发同一 `sessionId` 的引擎事件。启用滚轮后，宿主回传 `{ type: 'viewport-wheel', direction: 'in'                                                                                                                                                          | 'out' }`。若视口留出了菜单区域，点击舞台其余区域时回传 `{ type: 'viewport-dismiss-popup' }`，供插件关闭菜单。 |
 
 Host 将播放器投射到 `#stage-modal-web` 下的同源 sibling iframe，按插件 iframe 的偏移与缩放换算坐标。打开插件内确认框等覆盖层时，可发送 `visible: false`。Host 在视口仍有布局时用 `visibility: hidden`、`opacity: 0` 和 `pointer-events: none` 隐藏投射，使插件能接收点击，播放器保留布局和动画机会。
 
-多线程依赖 `SharedArrayBuffer`。SVG 编辑器和播放器使用 `Cross-Origin-Opener-Policy: same-origin` 及 `Cross-Origin-Embedder-Policy: credentialless`。播放器 iframe 设置 `allow="cross-origin-isolated"`。插件 iframe 仍受 `sandbox allow-scripts` 约束，通过 Host 转发消息。
+多线程依赖 `SharedArrayBuffer`。制造工作台外壳、独立 SVG 编辑器和播放器使用 `Cross-Origin-Opener-Policy: same-origin` 及 `Cross-Origin-Embedder-Policy: credentialless`。工作台内的 SVG 编辑器 iframe 和播放器 iframe 都设置 `allow="cross-origin-isolated"`。插件 iframe 仍受 `sandbox allow-scripts` 约束，通过 Host 转发消息。
+
+播放器在加载官方脚本前检测共享 WASM 内存。浏览器无法使用共享内存且 URL 未指定 `single_thread` 时，播放器自动补上 `single_thread=true` 并显示单线程徽章。显式指定的值优先。
 
 ## 播放器与引擎的实时桥
 

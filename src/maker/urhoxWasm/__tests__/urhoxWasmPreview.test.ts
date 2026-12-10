@@ -138,6 +138,61 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
     });
   });
 
+  test.each([
+    { capability: 'missing', requested: '', expected: 'true', rewrites: true },
+    { capability: 'rejected', requested: '', expected: 'true', rewrites: true },
+    { capability: 'supported', requested: '', expected: null, rewrites: false },
+    { capability: 'missing', requested: 'false', expected: 'false', rewrites: false },
+    { capability: 'supported', requested: 'true', expected: 'true', rewrites: false },
+  ])(
+    'selects WASM threads before loading the engine ($capability, requested=$requested)',
+    ({ capability, requested, expected, rewrites }) => {
+      const html = renderUrhoXWasmPlayerHtml({ title: 'Preview' });
+      const bootstrap = html.match(/<script>([\s\S]*?)<\/script>/)!;
+      const loader = html.indexOf('<script src="/api/urhox-wasm/cdn/web/src/index.min.js">');
+      expect(loader).toBeGreaterThan(bootstrap.index! + bootstrap[0].length);
+
+      const location = new URL(
+        'http://127.0.0.1:9000/urhox-wasm/player?chrome=0&game_url=test#preview'
+      );
+      if (requested) location.searchParams.set('single_thread', requested);
+      const pill = { textContent: '' };
+      const state = { retained: true };
+      const replaceState = jest.fn((_state: unknown, _title: string, url: URL) => {
+        location.href = url.href;
+      });
+      const memory = jest.fn(function () {
+        if (capability === 'rejected') throw new TypeError('Shared memory is unavailable');
+      });
+      vm.runInNewContext(bootstrap[1], {
+        window: { parent: {}, fetch: jest.fn(), addEventListener: jest.fn() },
+        location,
+        history: { state, replaceState },
+        URL,
+        URLSearchParams,
+        SharedArrayBuffer: capability === 'missing' ? undefined : SharedArrayBuffer,
+        WebAssembly: { Memory: memory },
+        document: { getElementById: (id: string) => (id === 'wasm-mode-pill' ? pill : null) },
+        XMLHttpRequest: class {},
+      });
+
+      expect(location.searchParams.get('single_thread')).toBe(expected);
+      expect(pill.textContent).toBe('UrhoX WASM · ' + (expected === 'true' ? '单线程' : '多线程'));
+      expect(replaceState).toHaveBeenCalledTimes(rewrites ? 1 : 0);
+      if (rewrites) {
+        expect(replaceState).toHaveBeenCalledWith(state, '', location);
+        expect(location.pathname + location.search + location.hash).toBe(
+          '/urhox-wasm/player?chrome=0&game_url=test&single_thread=true#preview'
+        );
+      }
+      if (capability === 'rejected' || (capability === 'supported' && !requested)) {
+        expect(memory).toHaveBeenCalledWith({ initial: 1, maximum: 1, shared: true });
+      } else {
+        expect(memory).not.toHaveBeenCalled();
+      }
+    }
+  );
+
   test('builds a dynamic virtual manifest from project effects and serves all UrhoX boot endpoints', async () => {
     const tmpProject = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-wasm-proj-')));
     const sessions = new UrhoXWasmSessionManager();

@@ -1475,6 +1475,7 @@ async function startPlugin(session) {
     frame.title = session.plugin.title + ' · ' + session.projectName;
     frame.referrerPolicy = 'origin';
     frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-downloads allow-modals');
+    frame.setAttribute('credentialless','');
     session.iframe = frame;
     frame.addEventListener('load',() => {
       if (session.iframe !== frame) return;
@@ -3893,6 +3894,7 @@ function renderSvgEditor() {
   svgEditorFrame?.contentDocument?.dispatchEvent(new Event('maker-svg-editor-detach'));
   const frame = node('iframe', undefined, 'canvas-frame');
   frame.title = 'SVG 编辑器';
+  frame.allow = 'cross-origin-isolated';
   frame.referrerPolicy = 'origin';
   frame.src = activeKey ? '/svg-editor/?project=' + encodeURIComponent(activeKey) : '/svg-editor/';
   svgEditorFrame = frame;

@@ -411,9 +411,23 @@ export function renderUrhoXWasmPlayerHtml(options: WasmPlayerPageOptions): strin
 
   var pill = document.getElementById('wasm-mode-pill');
   var params = new URLSearchParams(location.search);
+  function hasSharedWasmMemory() {
+    if (typeof SharedArrayBuffer === 'undefined') return false;
+    try {
+      new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+      return true;
+    } catch (_) { return false; }
+  }
+  // The official loader does not fall back to single-threaded WASM inside an iframe.
+  if (!params.has('single_thread') && !hasSharedWasmMemory()) {
+    params.set('single_thread', 'true');
+    var playerUrl = new URL(location.href);
+    playerUrl.search = params.toString();
+    history.replaceState(history.state, '', playerUrl);
+  }
   var hud = document.getElementById('wasm-hud');
   if (hud && params.get('chrome') === '0') hud.hidden = true;
-  var isSingle = params.get('single_thread') === 'true' || typeof SharedArrayBuffer === 'undefined';
+  var isSingle = params.get('single_thread') === 'true';
   if (pill) {
     pill.textContent = isSingle ? 'UrhoX WASM · 单线程' : 'UrhoX WASM · 多线程';
   }

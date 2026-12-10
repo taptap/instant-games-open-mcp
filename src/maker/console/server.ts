@@ -395,10 +395,12 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/ui-motion/vector-sample') {
+        response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
         serveUiMotionSample(response);
         return;
       }
       if (request.method === 'GET' && url.pathname === '/ui-motion/motion-lab') {
+        response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
         serveUiMotionSample(response, 'lab');
         return;
       }
@@ -409,6 +411,7 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname.startsWith('/ui-motion/original/')) {
+        response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
         await serveOriginalMotion(url, response);
         return;
       }
@@ -456,6 +459,7 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname.startsWith('/ui-editor/')) {
+        response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
         await read(() => serveUiEditor(url, response), false);
         return;
       }
@@ -465,7 +469,11 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/') {
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'credentialless',
+        });
         response.end(options.html);
         return;
       }
@@ -510,12 +518,12 @@ export async function startConsoleServer(options: {
         );
         const pageHeaders: Record<string, string> = {
           'Content-Type': 'text/html; charset=utf-8',
+          // Embedded documents need this policy to load inside the isolated workbench.
+          'Cross-Origin-Embedder-Policy': 'credentialless',
         };
-        // Enable cross-origin isolation on /svg-editor/ so embedded official UrhoX WASM
-        // preview modals can use multithreaded SharedArrayBuffer directly inside the iframe.
+        // The SVG editor also hosts multithreaded WASM when opened as a top-level page.
         if (url.pathname === '/svg-editor/') {
           pageHeaders['Cross-Origin-Opener-Policy'] = 'same-origin';
-          pageHeaders['Cross-Origin-Embedder-Policy'] = 'credentialless';
         }
         response.writeHead(200, pageHeaders);
         response.end(html);
