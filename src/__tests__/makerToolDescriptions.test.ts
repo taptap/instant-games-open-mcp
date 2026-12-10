@@ -56,6 +56,9 @@ describe('Maker non-audio tool descriptions', () => {
     expect(buildDescription).toMatch(/tests?.{0,40}lint.{0,100}do not trigger/iu);
     expect(buildDescription).toContain('Local window preview uses taptap-maker preview CLI');
     expect(buildDescription).toContain('Clarify ambiguous preview/run requests');
+    expect(buildDescription).toContain(
+      'push a named Git branch, use Git without calling this tool'
+    );
     expect(buildDescription).toMatch(/commits?.{0,80}pushes?.{0,100}remote build/iu);
     expect(buildDescription).toMatch(/only behind.{0,100}automatically fast-forwards/iu);
     expect(buildDescription).toMatch(/Diverged history.{0,180}stops before commit/iu);

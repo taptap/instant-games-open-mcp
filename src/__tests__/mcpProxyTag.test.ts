@@ -4,9 +4,9 @@ import {
   hasPrivateParams,
   mergePrivateParams,
   stripPrivateParams,
-} from '../core/types/privateParams';
+} from '../../legacy/open-api-mcp/core/types/privateParams';
 import type { ProxyConfig } from '../mcp-proxy/types';
-import { ResolvedContext } from '../core/types/context';
+import { ResolvedContext } from '../../legacy/open-api-mcp/core/types/context';
 
 function createProxyConfig(): ProxyConfig {
   return {

@@ -1,8 +1,16 @@
 {
   "name": "@taptap/maker-canvas",
-  "version": "0.0.0",
+  "version": "0.2.7",
+  "license": "MIT",
   "private": true,
   "type": "module",
+  "files": [
+    "dist/",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md",
+    "CHANGELOG.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/types/browser.d.ts",
@@ -19,6 +27,22 @@
     "./contracts": {
       "types": "./dist/types/contracts.d.ts",
       "import": "./dist/contracts.mjs"
+    },
+    "./contracts/platform": {
+      "types": "./dist/types/contracts-platform.d.ts",
+      "import": "./dist/contracts-platform.mjs"
+    },
+    "./presets": {
+      "types": "./dist/types/presets.d.ts",
+      "import": "./dist/presets.mjs"
+    },
+    "./model-preview": {
+      "types": "./dist/types/modelPreview.d.ts",
+      "import": "./dist/model-preview.mjs"
+    },
+    "./template-cover": {
+      "types": "./dist/types/templateCover.d.ts",
+      "import": "./dist/template-cover.mjs"
     }
   },
   "scripts": {

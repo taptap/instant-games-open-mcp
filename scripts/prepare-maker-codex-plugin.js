@@ -39,8 +39,8 @@ const REQUIRED_SKILLS = [
 const CODEX_PLUGIN_SKILLS = ['update-taptap-mcp'];
 const CODEX_PLUGIN_SKILLS_ROOT = join(
   projectRoot,
-  'plugin-sources',
-  'taptap-maker',
+  'plugins',
+  'sources',
   'codex',
   'skills'
 );

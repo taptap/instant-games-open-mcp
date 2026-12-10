@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import type { ProxyConfig, PendingRequest, ProxyRuntimeOptions } from './types.js';
 import { CookieJar, createCookieFetch } from './cookieJar.js';
-import { LogWriter, type LogLevel } from '../core/utils/logWriter.js';
+import { LogWriter, type LogLevel } from '../shared/logWriter.js';
 import { DEFAULT_TOOL_CALL_TIMEOUT_MS } from './config.js';
 
 // Version placeholder - replaced at build time by esbuild

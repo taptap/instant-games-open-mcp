@@ -355,6 +355,8 @@ npx commitlint --from HEAD~1 --to HEAD
 
 ### 5.4 Maker 独立包发布工作流
 
+> 日常发版快速操作与一图看懂见 [MAKER_RELEASE_GUIDE.md](./MAKER_RELEASE_GUIDE.md)。
+
 **文件**：`.github/workflows/publish-maker.yml`
 
 **包名**：`@taptap/maker`
@@ -369,35 +371,25 @@ npx commitlint --from HEAD~1 --to HEAD
 
 **执行步骤**：
 
-1. 运行 `npm ci`、`npm run lint`、`npm test`
-2. 解析并校验目标版本号
-3. 构建 Maker-only bundle
-4. 组装 `packages/maker`
-5. `npm pack --dry-run`
-6. 用 tarball 验证 `taptap-maker help`
-7. `npm publish` 前再次查询目标版本，避免审批等待期间同版本被抢先发布。
-8. 使用 `npm publish --provenance` 发布到指定 dist-tag。
-9. 发布成功后，推送指向本次打包提交（`GITHUB_SHA`）的 Git tag `maker-v<version>`，再更新 Maker 版本策略。
-   同一提交发布多个版本时，每个版本各有一个 tag。若推送失败，核对已发布版本对应的提交，再补 tag 并更新版本策略。
+1. 在 `resolve-version` 阶段检查当前分支 HEAD 与 `origin/main` 关系、示例资源有无变更（`scripts/resolve-maker-source-ref.js`），并按 npm 线上版本自动解析目标版本号（`scripts/resolve-maker-version.js`）。
+2. 检出本次 `target_sha`，启用 npm cache 后执行 `npm ci`、`npm run lint`、`npm run maker:canvas:check`、`npm test`。
+3. 示例资源校验：始终执行本地 `maker-demo-resources.mjs check --release`；仅当相对上一个 `maker-v*` tag 改动了示例资源、预设清单或动效资源映射表时才执行远端校验（未合入 `main` 的分支跳过指向 `main` 的 GitHub raw 校验，避免新文件 404，保留本地与 CDN 校验）。
+4. 构建 Maker-only bundle（安全压缩空白与语法并保留标识符，注入构建短 commit）并组装 `packages/maker`。
+5. `npm pack --dry-run`、生成 tarball 并验证 `taptap-maker help`。
+6. `npm publish` 前再次查询目标版本，避免等待期间同版本被抢先发布。
+7. 使用 `npm publish --provenance` 发布到指定 dist-tag。
+8. 发布成功后，幂等推送指向本次构建节点 `target_sha` 的 Git tag `maker-v<version>`，并自动创建带 `--generate-notes` 的 GitHub Release（`--latest=false`，prerelease 带 `--prerelease`）。
+9. 单独在隔离目录检出最新 `main`，只更新 `config/maker-version-policy.json` 并提 PR 到 `main`，同时自动尝试开启 `auto-merge`。
 
 **设计约束**：
 
 - 不走旧包的 semantic-release。
-- 主包和 Maker 包都必须手动发版；PR 检查不再按 Maker/main 路径做发布范围拦截。
-- 主包 release workflow 不会由 Maker PR 合并自动触发。
-- 旧包 semantic-release 分析、CHANGELOG 和 GitHub Release notes 会过滤 Maker-only commits。
-- workflow 默认使用 `auto-last-number`，通常只需要选择分支和 dist-tag 后直接运行。
-- 手动版本号只在需要指定版本时填写。
-- Maker 包沿用 `beta` 或 `main` 发布；`develop` 只允许发布 prerelease；`fix/*` 分支只用于
-  提交 PR，不作为发版来源。
-- 自动版本号允许在 `beta` 或 `main` 运行；`develop` 只允许使用 `beta`、`alpha` 或 `next` tag。
-- `tag=latest` 自动递增稳定 patch，例如 `0.0.16` → `0.0.17`。
-- `tag=beta`、`tag=alpha` 和 `tag=next` 自动发布 prerelease，例如最高稳定版本为
-  `0.0.16` 时发布 `0.0.17-beta.1`，后续同一条线发布 `0.0.17-beta.2`。
-- 手动发布如果修改三段版本号里的前两段，CI 会先在 Actions Summary 显示当前
-  线上 dist-tag 版本和目标版本，再由人工点击 protected environment 审批按钮继续。
+- 主包和 Maker 包都必须手动发版；workflow 配置了 `concurrency` 防止多人并发发版撞版本号。
+- 不限制触发分支且全程无文本输入框：弹窗仅保留 1 个 `Release channel` 下拉框（`beta` / `latest`），顶部选择任意自定义分支（如 `dev/0.0.43-beta.3`）或 `main` 即可直接发布。
+- `tag=latest` 自动递增稳定 patch，例如 `0.0.42` → `0.0.43`。
+- `tag=beta` 自动发布 prerelease，例如最高稳定版本为 `0.0.42` 时发布 `0.0.43-beta.1`，后续同一条线递增为 `0.0.43-beta.2`。
+- 如果当前分支尚未合入 `main`，CI 会在 Actions Summary 提醒发版后及时通过 PR 合回 `main`。
 - 发布 job 在实际 `npm publish` 前会再次检查目标版本是否仍未发布。
-- 如果带 provenance 和不带 provenance 的发布都失败，workflow 必须失败并停止。
 
 ### 5.5 主包与 Maker 包发布隔离
 
@@ -411,18 +403,15 @@ npx commitlint --from HEAD~1 --to HEAD
   `fix(maker): repair local build`，便于审查和日报周报追踪。
 - PR 可以同时整理 root `README.md` 中的 Maker 对外使用说明；这不会自动触发主包发布。
 - 发布边界由手动 workflow 控制：主包只能从 `main` 运行
-  `.github/workflows/release.yml`；Maker 包可从 `main` 或 `beta` 发布，从 `develop` 运行
-  `.github/workflows/publish-maker.yml` 时只允许发布 prerelease。
+  `.github/workflows/release.yml`；Maker 包可从任意自定义分支或 `main` 运行
+  `.github/workflows/publish-maker.yml`。
 - `package.json`、`.releaserc.cjs` 和 release workflow 等共享发布配置仍建议单独 PR，
   但该限制作为团队流程要求，不再由 PR Check 自动拦截。
 
-Maker 包版本号使用 semver。CI 自动递增沿用 `main` 和 `beta` 的发布策略，`develop` 只能使用
-prerelease tag。`auto-last-number` 的 `tag=latest` 发布稳定三段版本；`tag=beta`、`tag=alpha` 和
-`tag=next` 发布 prerelease 版本。如果最高稳定版本为 `0.0.16`，下一次 beta 自动发布
-`0.0.17-beta.1`，后续同一条线递增为 `0.0.17-beta.2`；正式发布再使用稳定三段版本
-`0.0.17` 和 `tag=latest`。手动发布如果要改变 major 或 minor，CI 会在预检 job 的
-Actions Summary 展示当前线上 dist-tag 版本和目标版本，人工核对后点击 protected
-environment 审批按钮继续发布。
+Maker 包版本号使用 semver，由 CI 按 npm 线上版本自动递增：`tag=latest` 发布稳定三段版本，
+`tag=beta` 发布 prerelease 版本。例如最高稳定版本为 `0.0.42` 时，下一次 beta 自动发布
+`0.0.43-beta.1`，后续同一条线递增为 `0.0.43-beta.2`；测完后在对应自定义分支或 `main` 上选
+`Release channel = latest` 即可自动发布稳定版 `0.0.43`。
 
 ### 5.6 Maker 客户端插件发布工作流
 
@@ -447,6 +436,32 @@ PR 合入 `main`，再走稳定版准备流程。
 
 插件发布只创建 GitHub Release，不执行 `npm publish`，也不修改 Maker MCP 或主包的 npm 发布规则。
 重复运行同一提交时允许更新同一 Release 的附件；同名 tag 指向其它提交时必须失败。
+
+### 5.7 Maker 共享包发布与 Tag 体系
+
+`@taptap/maker-canvas` 与 `@taptap/maker-ui-editor` 保持 `private: true`，不发布公网 npm，由 `.github/workflows/publish-maker-shared.yml` 以 GitHub Release 附件（`.tgz`）的方式发布。
+
+仓库使用互相独立的 tag 前缀，每类 Release 只由对应 workflow 创建：
+
+| Tag                          | 对象                                                       | 创建方                         |
+| ---------------------------- | ---------------------------------------------------------- | ------------------------------ |
+| `v<version>`                 | 主包 `@taptap/instant-games-open-mcp`（含旧 Open API MCP） | `release.yml`                  |
+| `maker-v<version>`           | `@taptap/maker` npm 包                                     | `publish-maker.yml`            |
+| `maker-plugin-v<version>`    | Codex / WorkBuddy 客户端插件 ZIP                           | `publish-maker-plugin.yml`     |
+| `dsh-maker-v<version>`       | DSH Maker 插件                                             | `publish-dsh-maker-plugin.yml` |
+| `maker-canvas-v<version>`    | `@taptap/maker-canvas` tgz                                 | `publish-maker-shared.yml`     |
+| `maker-ui-editor-v<version>` | `@taptap/maker-ui-editor` tgz                              | `publish-maker-shared.yml`     |
+
+共享包发版步骤：
+
+1. 在 PR 中升级 `packages/<包名>/package.json` 的 version，并在同目录 `CHANGELOG.md` 新增对应 `## <version>` 段；公开导出有变化时运行 `npm run maker:api-surface:update` 并提交快照。
+2. PR 合入 `main` 后，手动运行 `Publish Maker Shared Package`，只选择 `package`（`maker-canvas` 或 `maker-ui-editor`）。版本号读取自 package.json，不在 workflow 输入里指定。
+3. workflow 只允许从 `main` 运行；版本不能是 `0.0.0` 且必须是 semver；已发布 Release 或 tag 已存在时直接失败（需要先升版本）；若是上次上传中断遗留的同版草稿，会单独提示核对后恢复（见下方中断恢复说明）。
+4. 依次执行 `npm ci`、`npm run maker:shared:build`、`npx jest src/__tests__/makerSharedPackages.test.ts --runInBand`，在包目录 `npm pack`，再用 `gh release create <tag> --target <提交> --latest=false` 一步创建 tag、Release 并上传 `.tgz`（不抢占仓库级 Latest Release）；版本含 `-` 时标记为 prerelease。
+
+Release 说明取自 CHANGELOG 对应版本段，并写明确切的 `.tgz` 文件名（如 `taptap-maker-canvas-0.1.1.tgz`）。该 workflow 属于 Maker-only 范围，不触发主包发布。
+
+中断恢复说明：`gh release create` 附带资产时分为创建草稿、上传附件、发布三步。若上传中途失败并留下同名草稿，下次重跑会在预检阶段报草稿冲突而非静默覆盖；此时先核对草稿的目标 SHA 与已上传 `.tgz` 摘要，确认无误后在 GitHub 补传/发布该草稿，或删除无效草稿后再重新触发 workflow。
 
 ---
 
@@ -498,6 +513,7 @@ module.exports = {
 
 **PR 检查**：`.github/workflows/pr.yml`
 **主包手动发布**：`.github/workflows/release.yml`
+**共享包发布**：`.github/workflows/publish-maker-shared.yml`
 
 ---
 
@@ -655,7 +671,7 @@ git push origin 1.x
 ## 相关文档
 
 - [CONTRIBUTING.md](../CONTRIBUTING.md) - 贡献指南
-- [ARCHITECTURE.md](ARCHITECTURE.md) - 架构文档
+- [ARCHITECTURE.md](../legacy/docs/ARCHITECTURE.md) - 架构文档
 - [RELEASE_PR_GUARDS.md](RELEASE_PR_GUARDS.md) - Release PR 门禁说明
 - [Conventional Commits 规范](https://www.conventionalcommits.org/)
 - [Semantic Versioning 规范](https://semver.org/)

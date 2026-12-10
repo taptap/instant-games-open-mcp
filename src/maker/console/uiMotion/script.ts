@@ -28,7 +28,7 @@ function luaTweenHandoff() {
     '接入实际控件事件和项目统一 LuaTween.Update(dt)；重触发与关闭只清理该组件的句柄，不用 KillAll/Clear，不覆盖 main.lua。',
     '在目标游戏实际操作：触发、连点、动画中关闭、重新打开；检查布局、命中、暂停和其它动效。联网项目沿用联网预览，不能只靠单元测试或截图宣称通过。',
     '最后告诉我效果接到了哪里、怎样触发、LuaTween 和接入代码的位置及验证结果；不要让我手动安装库。不要发布、提交、远端构建或调用付费生成。',
-    '若控制台链接失效，用当前 Maker CLI console status/open --no-open --json 找到新地址并核对库版本；跨电脑 AI 使用下载的接入参考包，素材使用包内稳定地址并校验 SHA-256。',
+    '若制造工作台链接失效，用当前 Maker CLI console status/open --no-open --json 找到新地址并核对库版本；跨电脑 AI 使用下载的接入参考包，素材使用包内稳定地址并校验 SHA-256。',
   ];
 }
 function renderTimeline() {
@@ -671,7 +671,7 @@ $('use-original').onclick = () => {
   $('prompt').value = [
     '请接入图片 UI「' + item.id + ' ' + item.name + '」的 LuaTween 动效。',
     '演示当前选择：角色 '+snapshot.focused+'，章节 '+snapshot.chapter+(snapshot.effect ? '，反馈 '+snapshot.effect : '')+'；仅作表现参考，不导入演示游戏业务。',
-    '先读取本机 Maker 控制台图片 UI 参考包：' + location.origin + '/ui-motion/original-reference?id=' + item.id,
+    '先读取本机制造工作台图片 UI 参考包：' + location.origin + '/ui-motion/original-reference?id=' + item.id,
     '仅使用动效时保留游戏现有 UI；明确复用示例界面时才导入其独立 PNG、布局与文字，保留已选设计。',
     '先读 manifest 与所选场景的共享 Lua 配方；完整界面才需要 UI.json、对应场景脚本及独立 PNG，不要导入无关文件。',
     '必须使用原版 LuaTween.lua；Motion.lua、ClipPlayer.lua 仅在所选配方需要时引入。完整实际源码：'+location.origin+'/ui-motion/runtime-reference。',
@@ -690,7 +690,7 @@ $('use').onclick = () => {
   const lines = [
     '请将 NanoVG 绘制示例「' + current.id + ' ' + current.name + '」的所选动效接入现有 UI。',
     online
-      ? '先读取本机 Maker 控制台参考包：' +
+      ? '先读取本机制造工作台参考包：' +
         location.origin +
         '/ui-motion/reference?id=' +
         current.id

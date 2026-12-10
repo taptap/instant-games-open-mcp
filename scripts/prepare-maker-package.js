@@ -134,6 +134,8 @@ function createPackageJson(version) {
       'skills/update-taptap-mcp/',
       'docs/',
       'docs/MAKER_MCP_CONNECTION_TROUBLESHOOTING.md',
+      'LICENSE',
+      'THIRD_PARTY_NOTICES.md',
       'README.md',
     ],
     keywords: ['taptap', 'maker', 'mcp', 'cli', 'game-development'],
@@ -276,6 +278,28 @@ function main() {
     join(packageRoot, 'docs', 'MAKER_CONSOLE.md'),
     'Maker local console guide'
   );
+  copyRequiredFile(join(projectRoot, 'LICENSE'), join(packageRoot, 'LICENSE'), 'MIT LICENSE');
+
+  const readNoticeSections = (relativePath) => {
+    const filePath = join(projectRoot, relativePath);
+    if (!existsSync(filePath)) {
+      throw new Error(`Missing third-party notices file: ${filePath}`);
+    }
+    const content = readFileSync(filePath, 'utf8');
+    const sectionStart = content.indexOf('\n## ');
+    return (sectionStart === -1 ? content : content.slice(sectionStart + 1)).trim();
+  };
+  const thirdPartyNotices = [
+    '# Third-Party Notices',
+    '',
+    'This package bundles the following third-party software in its built `dist/maker.js` artifact.',
+    '',
+    readNoticeSections('packages/maker-canvas/THIRD_PARTY_NOTICES.md'),
+    '',
+    readNoticeSections('packages/maker-ui-editor/THIRD_PARTY_NOTICES.md'),
+    '',
+  ].join('\n');
+  writeFileSync(join(packageRoot, 'THIRD_PARTY_NOTICES.md'), thirdPartyNotices, 'utf8');
 
   writeFileSync(
     join(packageRoot, 'package.json'),
@@ -287,7 +311,7 @@ function main() {
   const packageJson = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
   console.log(`Prepared ${packageJson.name}@${packageJson.version} at ${packageRoot}`);
   console.log(
-    'Included: bin/taptap-maker, dist/maker.js, Maker skills, troubleshooting guide, README.md'
+    'Included: bin/taptap-maker, dist/maker.js, Maker skills, troubleshooting guide, LICENSE, THIRD_PARTY_NOTICES.md, README.md'
   );
 }
 

@@ -194,13 +194,13 @@ Maker 发包走独立的 `Publish Maker Package` workflow：
 
 ### 6.2 恢复 release PR 的 review check
 
-保持 `Claude Code Review` workflow 不变，另新增 `Release PR Review Guard` workflow：
+保持 `Release PR Review Guard` workflow 不变：
 
-- 普通 PR 继续由现有 Claude review 产出 `review` required check。
+- 普通 PR 由 PR 审核流程产出 `review` required check。
 - release PR 由确定性的 release guard 产出同名 `review` job。
 - release guard 只在 `release/*` 来源分支上运行，并校验 PR 标题、允许变更文件和版本一致性。
 
-这样避免在同一个 PR 中修改 `claude-review.yml` 时触发 Anthropic action 的 workflow 校验失败，同时保证 release PR 当前 head commit 上仍有 `review` 结果。
+这条 guard 同时保证 release PR 当前 head commit 上仍有 `review` 结果。
 
 ### 6.3 保持主包 release workflow 的基本结构
 

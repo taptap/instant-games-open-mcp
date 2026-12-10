@@ -73,6 +73,7 @@ node "$DSH_TAPTAP_MAKER_BIN" <subcommand>
   明确选择远端流程。
 - 本地窗口预览不要求 Git clean；联网项目只复用已有 Maker 登录和远端测试版本，不自动上传
   Server 代码。Server 改动必须显式执行远端构建后才生效。
+- 用户明确只要求创建或推送指定 Git 分支时，按该分支执行 Git 操作。
 - 不要为 Maker 提交/构建建 feature 分支、task 分支或 PR/MR，不要用通用 git commit/push 作为替代。
 - `maker_build_current_directory` 拥有安全门：提交前校验 remote sync，本地落后/分叉/不在 main/无法验证时会阻止。
 - 根 `.gitignore` 是必需文件；绑定后若有变化，随游戏改动一起提交并在摘要中说明。

@@ -1,8 +1,13 @@
 import { build, transform } from 'esbuild';
 import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 const root = fileURLToPath(new URL('../', import.meta.url));
+const packageRoot = path.join(root, 'packages/maker-canvas');
+// A stale dist must never mask a failed or partial build.
+rmSync(path.join(packageRoot, 'dist'), { recursive: true, force: true });
 // Oldest WebView the Web host supports; also applied to the assembled inline page script.
 export const MAKER_CANVAS_BROWSER_TARGET = 'chrome74';
 const HOST_SLOT = '__MAKER_CANVAS_HOST_SLOT__();';
@@ -13,6 +18,26 @@ execFileSync(
   ['node_modules/typescript/bin/tsc', '-p', 'packages/maker-canvas/tsconfig.build.json'],
   { cwd: root, stdio: 'inherit' }
 );
+
+function modelPreviewInlinePlugin(previewInline) {
+  return {
+    name: 'maker-canvas-inline-model-preview',
+    setup(context) {
+      context.onLoad({ filter: /modelPreviewPage\.ts$/ }, async (args) => {
+        const source = await readFile(args.path, 'utf8');
+        return {
+          contents: source.replace(
+            /declare const __MAKER_MODEL_PREVIEW_SCRIPT__: string;/,
+            () => `const __MAKER_MODEL_PREVIEW_SCRIPT__: string = ${previewInline};`
+          ),
+          loader: 'ts',
+          resolveDir: path.dirname(args.path),
+        };
+      });
+    },
+  };
+}
+
 function bundle(plugins = []) {
   return build({
     absWorkingDir: root,
@@ -20,6 +45,11 @@ function bundle(plugins = []) {
       'packages/maker-canvas/src/browser.ts',
       'packages/maker-canvas/src/domain.ts',
       'packages/maker-canvas/src/contracts.ts',
+      'packages/maker-canvas/src/contracts-platform.ts',
+      'packages/maker-canvas/src/presets.ts',
+      // Entry keys pin the public file names; the sources use camelCase.
+      { in: 'packages/maker-canvas/src/modelPreview.ts', out: 'model-preview' },
+      { in: 'packages/maker-canvas/src/templateCover.ts', out: 'template-cover' },
     ],
     outdir: 'packages/maker-canvas/dist',
     outExtension: { '.js': '.mjs' },
@@ -34,7 +64,23 @@ function bundle(plugins = []) {
     plugins,
   });
 }
-await bundle();
+// The 3D preview page ships its browser script inline so the built module needs no extra file.
+const previewScript = await build({
+  absWorkingDir: root,
+  entryPoints: ['packages/maker-canvas/src/modelPreview/modelPreviewClient.ts'],
+  bundle: true,
+  platform: 'browser',
+  target: MAKER_CANVAS_BROWSER_TARGET,
+  format: 'iife',
+  write: false,
+  minify: true,
+  legalComments: 'none',
+  define: { 'process.env.NODE_ENV': '"production"' },
+});
+const previewInline = JSON.stringify(previewScript.outputFiles[0].text);
+
+const inlinePreview = modelPreviewInlinePlugin(previewInline);
+await bundle([inlinePreview]);
 // The page is assembled from source strings esbuild never sees; lower the finished script instead.
 const { getCanvasPageHtml } = await import(
   pathToFileURL(path.join(root, 'packages/maker-canvas/dist/browser.mjs')).href +
@@ -63,6 +109,7 @@ if (extraTheme.length || extraHost.length || afterTheme === undefined || afterHo
 const precompiled = JSON.stringify([beforeTheme, beforeHost, afterHost]);
 // Rebuild so dist serves the lowered page; source imports (local console) stay unchanged.
 await bundle([
+  inlinePreview,
   {
     name: 'maker-canvas-lowered-page',
     setup(context) {

@@ -112,7 +112,7 @@ export function createBrowserCanvasDocumentStore(
         '/api/settings/models?project=' + encodeURIComponent(projectKey)
       );
       const body = await response.json();
-      if (!response.ok) throw new Error('模型设置读取失败，请检查控制台设置。');
+      if (!response.ok) throw new Error('模型设置读取失败，请检查制造工作台设置。');
       return body as CanvasModelSettings;
     },
     imageModels: (tool) => request('/canvases/image-models?tool=' + encodeURIComponent(tool)),

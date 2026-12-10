@@ -8,16 +8,45 @@ const MAKER_MARKER_PATTERN = /\(maker\)/i;
 
 const MAKER_PATH_PREFIXES = [
   'packages/maker-canvas/',
+  'packages/maker-ui-editor/',
   'packages/maker/',
   'packages/dsh-maker/',
-  'plugin-sources/taptap-maker/',
+  'plugins/sources/',
   'plugins/taptap-maker/',
   'plugins/workbuddy/taptap-maker/',
+  'scripts/tests/',
+  'src/assets/',
+  'src/auth/',
+  'src/canvas/',
+  'src/cli/',
+  'src/clientModel/',
+  'src/console/',
+  'src/git/',
+  'src/image/',
   'src/maker/',
-  'skills/taptap-maker-local/',
+  'src/preview/',
+  'src/projectCheck/',
+  'src/server/',
+  'src/system/',
+  'src/uiEditor/',
+  'skills/lua-ui-to-json/',
+  'skills/maker-project-check/',
+  'skills/maker-scene-furniture-workflow/',
+  'skills/maker-ui-bbox-workflow/',
+  'skills/maker-ui-workflow/',
+  'skills/seedream-ui-workflow/',
   'skills/taptap-maker-dev-kit-guide/',
+  'skills/taptap-maker-local/',
+  'skills/taptap-maker-plugin-lifecycle/',
+  'skills/ui-split/',
   'skills/update-taptap-mcp/',
 ];
+
+// Top-level src files belong to the main package unless they are Maker-only.
+const NON_MAKER_SRC_FILES = new Set(['src/server.ts', 'src/version.ts']);
+
+// Shared and legacy code is released by the main package, never by Maker alone.
+const NON_MAKER_PATH_PREFIXES = ['legacy/', 'src/shared/', 'src/mcp-proxy/'];
 
 const MAKER_EXACT_PATHS = new Set([
   '.agents/plugins/marketplace.json',
@@ -26,10 +55,13 @@ const MAKER_EXACT_PATHS = new Set([
   '.github/workflows/publish-maker-plugin.yml',
   '.github/workflows/publish-dsh-maker-plugin.yml',
   '.github/workflows/publish-maker.yml',
+  '.github/workflows/publish-maker-shared.yml',
   'bin/taptap-maker',
   'config/maker-plugin-version.json',
   'config/maker-version-policy.json',
   'docs/MAKER.md',
+  'docs/MAKER_RELEASE_GUIDE.md',
+  'docs/images/maker-release-flow.png',
   'docs/MAKER_CLI_MCP_SKILL_REWORK_OVERVIEW.md',
   'docs/DSH_PLUGIN.md',
   'scripts/bundle-maker.js',
@@ -40,13 +72,13 @@ const MAKER_EXACT_PATHS = new Set([
   'scripts/prepare-maker-workbuddy-plugin.js',
   'scripts/resolve-dsh-maker-version.js',
   'scripts/resolve-maker-plugin-version.js',
+  'scripts/resolve-maker-source-ref.js',
   'scripts/resolve-maker-version.js',
   'scripts/update-maker-plugin-version.js',
   'scripts/update-maker-version-policy.cjs',
 ]);
 
 const RELEASE_INFRA_EXACT_PATHS = new Set([
-  '.github/workflows/claude-review.yml',
   '.github/workflows/codeql.yml',
   '.github/workflows/pr.yml',
   '.github/workflows/release.yml',
@@ -66,6 +98,7 @@ const RELEASE_INFRA_EXACT_PATHS = new Set([
   'scripts/generate-main-release-notes.cjs',
   'scripts/release-scope.cjs',
   'scripts/resolve-main-release-version.js',
+  'scripts/resolve-maker-source-ref.js',
   'scripts/resolve-maker-version.js',
   'scripts/update-maker-version-policy.cjs',
   'scripts/semantic-release-main-analyzer.cjs',
@@ -97,7 +130,16 @@ function isMakerOwnedPath(filePath) {
   if (MAKER_EXACT_PATHS.has(normalized)) {
     return true;
   }
+  if (NON_MAKER_SRC_FILES.has(normalized)) {
+    return false;
+  }
+  if (NON_MAKER_PATH_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
+    return false;
+  }
   if (normalized.startsWith('src/__tests__/maker') && normalized.endsWith('.ts')) {
+    return true;
+  }
+  if (normalized.startsWith('src/') && /^src\/[^/]+\.(ts|json)$/.test(normalized)) {
     return true;
   }
   return MAKER_PATH_PREFIXES.some((prefix) => normalized.startsWith(prefix));

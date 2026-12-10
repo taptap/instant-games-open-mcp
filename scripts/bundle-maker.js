@@ -35,7 +35,13 @@ console.log('🚀 Bundling TapTap Maker...');
 console.log('📁 Project root:', projectRoot);
 
 const VERSION = process.env.MAKER_PACKAGE_VERSION || 'dev';
+// Only embed commit metadata when explicitly provided by release workflows so
+// deterministic checked-in plugin bundles do not drift across merge commits.
+const BUILD_COMMIT = (process.env.MAKER_BUILD_COMMIT || '').trim().slice(0, 12);
 console.log('📦 Version:', VERSION);
+if (BUILD_COMMIT) {
+  console.log('🔖 Commit:', BUILD_COMMIT);
+}
 
 const outfile = process.env.MAKER_BUNDLE_OUTFILE
   ? resolve(process.env.MAKER_BUNDLE_OUTFILE)
@@ -48,7 +54,7 @@ if (!existsSync(distDir)) {
 try {
   checkDemoResources(projectRoot, { requireCdn: true });
   const preview = await esbuild.build({
-    entryPoints: [join(projectRoot, 'src/maker/canvas/modelPreviewClient.ts')],
+    entryPoints: [join(projectRoot, 'packages/maker-canvas/src/modelPreview/modelPreviewClient.ts')],
     bundle: true,
     platform: 'browser',
     target: 'es2020',
@@ -87,7 +93,7 @@ try {
     entryPoints: [join(projectRoot, 'src/maker/index.ts')],
     bundle: true,
     platform: 'node',
-    target: 'node16',
+    target: 'node18',
     format: 'esm',
     outfile,
     plugins: [
@@ -96,8 +102,7 @@ try {
         setup(build) {
           build.onLoad(
             {
-              filter:
-                /[\\/](?:canvas[\\/](?:presetData|assetPresetData|modelPresetData|templateModelData)|svgEditor[\\/]tutorialCanvasBundle)\.json$/,
+              filter: /(?:presetData|assetPresetData|modelPresetData|templateModelData|tutorialCanvasBundle)\.json$/,
             },
             ({ path }) => {
               // Keep template JSON compact even when the surrounding bundle is not minified.
@@ -136,7 +141,7 @@ try {
     banner: {
       js: `#!/usr/bin/env node
 // TapTap Maker MCP - Standalone Bundle
-// TapTap Maker MCP version: ${VERSION}
+// TapTap Maker MCP version: ${VERSION}${BUILD_COMMIT ? `\n// TapTap Maker MCP commit: ${BUILD_COMMIT}` : ''}
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const __MAKER_BUNDLE_URL__ = import.meta.url;
@@ -152,7 +157,9 @@ const __MAKER_BUNDLE_URL__ = import.meta.url;
       __MAKER_UI_MOTION_ASSETS__: JSON.stringify(motionAssets(projectRoot)),
       __MAKER_VERSION__: `"${VERSION}"`,
     },
-    minify: false,
+    minifyWhitespace: true,
+    minifySyntax: true,
+    minifyIdentifiers: false,
     sourcemap: false,
     treeShaking: true,
     preserveSymlinks: true,

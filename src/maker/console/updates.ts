@@ -88,7 +88,7 @@ export function runConsoleUpgrade(version: string): Promise<void> {
         child.unref();
         reject(
           new ConsoleUpgradeUnknownError(
-            '更新超过 10 分钟，已停止本地等待，更新结果未确认。请先检查客户端配置及升级进程，再重新打开控制台。'
+            '更新超过 10 分钟，已停止本地等待，更新结果未确认。请先检查客户端配置及升级进程，再重新打开制造工作台。'
           )
         );
       };
@@ -302,7 +302,7 @@ export class ConsoleUpdates {
     if (this.managed) throw new ConsoleError('此版本由插件管理，请通过插件市场更新。', 409);
     if (this.job.status === 'unknown')
       throw new ConsoleError(
-        '上次更新结果未确认，请先检查客户端配置及升级进程，再重新打开控制台。',
+        '上次更新结果未确认，请先检查客户端配置及升级进程，再重新打开制造工作台。',
         409
       );
     if (isUpdateRunning(this.job)) throw new ConsoleError('正在更新，请勿重复操作。', 409);
@@ -319,7 +319,7 @@ export class ConsoleUpdates {
         this.job = {
           status: 'succeeded',
           version,
-          message: `已安装 ${version}，请重新连接 AI 客户端的 MCP 后生效。当前控制台仍运行 ${this.current}。`,
+          message: `已安装 ${version}，请重新连接 AI 客户端的 MCP 后生效。当前制造工作台仍运行 ${this.current}。`,
         };
       })
       .catch((error: Error) => {

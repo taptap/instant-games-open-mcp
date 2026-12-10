@@ -3,6 +3,7 @@ import { consoleStyles } from './webStyles.js';
 import { consoleIconLicense } from './webIcons.js';
 import { MAKER_QR_CATEGORIES } from '../qrcodePreflight.js';
 import { MAKER_BRAND_SVG } from './brandIcon.js';
+import { MAKER_WORKBENCH_FULL_NAME, MAKER_WORKBENCH_NAME } from './workbenchState.js';
 
 const categoryLabels: Record<(typeof MAKER_QR_CATEGORIES)[number], string> = {
   rpg: '角色扮演',
@@ -28,13 +29,13 @@ export function getConsoleHtml(): string {
 <html lang="zh-CN" data-theme="dark">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Maker 本地控制台</title><style>${consoleStyles}</style></head>
+<title>${MAKER_WORKBENCH_FULL_NAME}</title><style>${consoleStyles}</style></head>
 <body class="compact-chrome">
 <div class="app-shell">
-  <aside class="sidebar" id="console-sidebar" aria-label="控制台侧边栏">
+  <aside class="sidebar" id="console-sidebar" aria-label="${MAKER_WORKBENCH_NAME}侧边栏">
     <header class="top">
       <div class="brand">
-        <button class="mark" id="maker-mark" type="button" aria-label="TapTap 制造控制台品牌标记">${MAKER_BRAND_SVG}</button>
+        <button class="mark" id="maker-mark" type="button" aria-label="${MAKER_WORKBENCH_FULL_NAME}品牌标记">${MAKER_BRAND_SVG}</button>
         <div class="brand-meta">
           <select id="maker-version-picker" aria-label="Maker MCP 版本" disabled><option>版本加载中</option></select>
         </div>
@@ -82,10 +83,10 @@ export function getConsoleHtml(): string {
       <div class="context">
         <span id="context">正在连接本地服务</span><span id="connection" role="status">连接中</span>
         <button id="close-canvas" type="button" class="dialog-close-icon" aria-label="关闭当前项目画布" title="关闭当前项目画布" hidden>×</button>
-        <button id="console-shutdown" type="button" class="console-shutdown" disabled>关闭控制台</button>
+        <button id="console-shutdown" type="button" class="console-shutdown" disabled>关闭${MAKER_WORKBENCH_NAME}</button>
       </div>
     </div>
-    <div id="feedback" class="feedback" role="alert" hidden><p id="feedback-text"></p><button id="dismiss" class="dialog-close-icon" aria-label="关闭提示" title="关闭提示">×</button></div>
+    <div id="feedback" class="feedback" role="alert" hidden><p id="feedback-text"></p><button id="feedback-action" type="button" hidden></button><button id="dismiss" class="dialog-close-icon" aria-label="关闭提示" title="关闭提示">×</button></div>
     <div class="stage-scroll">
       <main id="view" aria-busy="true"><p class="empty">正在读取本地项目</p></main>
       <section id="other-view" class="other-workspace" aria-label="其他工具" hidden>
@@ -112,10 +113,21 @@ export function getConsoleHtml(): string {
 <div id="fortune-panel" hidden>
   <iframe id="fortune-frame" title="gDEV日签 · 独立游戏开发者老黄历" sandbox="allow-scripts allow-same-origin" loading="eager" referrerpolicy="no-referrer"></iframe>
 </div>
-<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-message">
-  <form method="dialog">
-    <h2 id="confirm-title"></h2><p id="confirm-message"></p>
-    <div class="actions"><button value="cancel" autofocus>取消</button><button id="confirm-accept" class="primary" value="accept">确认</button></div>
+<dialog id="confirm" class="console-modal" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <form method="dialog" class="console-modal-form">
+    <header class="dialog-title-row console-modal-head">
+      <h2 id="confirm-title"></h2>
+      <button type="submit" value="cancel" class="dialog-close-icon" aria-label="关闭" formnovalidate>×</button>
+    </header>
+    <p id="confirm-message"></p>
+    <div id="confirm-extra" class="console-modal-extra" hidden></div>
+    <footer class="console-modal-footer">
+      <label id="confirm-dont-ask-wrap" class="console-modal-dont-ask" hidden>
+        <input id="confirm-dont-ask" type="checkbox">
+        <span id="confirm-dont-ask-label">不再提示</span>
+      </label>
+      <div class="actions"><button id="confirm-cancel" value="cancel" formnovalidate autofocus>取消</button><button id="confirm-accept" class="primary" value="accept">确认</button></div>
+    </footer>
   </form>
 </dialog>
 <dialog id="selection-dialog" aria-labelledby="selection-title" aria-describedby="selection-message">
@@ -165,7 +177,7 @@ export function getConsoleHtml(): string {
     <a id="qrcode-result-original" class="preview-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">打开原图</a>
   </div>
 </dialog>
-<noscript>此控制台需要启用 JavaScript。</noscript>
+<noscript>此${MAKER_WORKBENCH_NAME}需要启用 JavaScript。</noscript>
 <!-- ${consoleIconLicense} -->
 <script>${consoleScript}</script>
 </body></html>`;

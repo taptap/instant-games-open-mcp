@@ -8,8 +8,16 @@ Maker CLI/bundle, not an unversioned package or another installation's documenta
 1. Read `canvas capabilities` for the installed version's actions, inputs, parameter schema
    and limits. `actions` lists page automation actions; CLI queries also include `list`,
    `pages`, `sessions`, `templates`, `model-settings`, `status`, `wait` and `models`.
-2. Use the verified project path. Follow [Local Console](console.md) for opening the page and
+2. Use the verified project path. Follow [Local Workbench (制造工作台)](console.md) for opening the page and
    session coordination. `canvas pages --target-dir <PROJECT>` identifies this project's pages.
+   When no canvas page is connected yet for UI splitting/assembly, batch image/prop/character design,
+   video/first-last-frame animation, sprite sequences, or 3D workflows, proactively wake 制造工作台
+   via `maker_open_workbench(target_dir, page="canvas", template_category=..., wait_canvas=true, auto=true)`
+   (or `console open --target-dir <PROJECT> --page canvas --category <CATEGORY> --wait-canvas --json`),
+   preferring the AI client built-in browser (`no_open=true` + open URL) when available, and guide
+   the user to the matching template. Headless queries (`list`, `templates`, `model-settings`,
+   `ui-archives`, `archive-ui`, `ui-delivery`, `assemble-ui`, `sessions`, `models`, `inspect --saved`)
+   do not require opening a browser page.
 3. Use live `inspect` (optionally `--id <NODE_OR_GROUP>`) to recover current IDs, revision,
    inputs, tasks and blockers. `inspect --saved` is not live task status. Keep the page open
    for editing and execution; never directly edit `.maker` files.

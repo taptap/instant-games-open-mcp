@@ -1,14 +1,11 @@
 import type { Readable } from 'node:stream';
 import { appendMakerCrashLog } from './crashLog.js';
 import type { TapTapMCPProxy } from '../mcp-proxy/proxy.js';
-export {
-  isDisconnectedStdioError,
-  shouldExitForParentDeath,
-} from '../core/utils/processLifecycle.js';
+export { isDisconnectedStdioError, shouldExitForParentDeath } from '../shared/processLifecycle.js';
 import {
   installParentDeathWatchdog as installSharedParentDeathWatchdog,
   installStdinExitHandler,
-} from '../core/utils/processLifecycle.js';
+} from '../shared/processLifecycle.js';
 
 export function installProxyStdinExitHandler(
   proxy: Pick<TapTapMCPProxy, 'cleanup'>,

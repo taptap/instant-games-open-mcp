@@ -2,7 +2,14 @@ import {
   canvasSupportsPlatform,
   validateCanvasPlatforms,
 } from '../../../../packages/maker-canvas/src/contracts/platform.js';
-import { canvasCapabilityReason } from '../../../../packages/maker-canvas/src/browser/capabilities.js';
+import {
+  CANVAS_FEATURE_PLATFORMS,
+  canvasCapabilityReason,
+  canvasFeatureEnabled,
+} from '../../../../packages/maker-canvas/src/browser/capabilities.js';
+import { cloneDocument } from '../../../../packages/maker-canvas/src/browser/document.js';
+import { layoutKey, removeNodes } from '../../../../packages/maker-canvas/src/core/edit.js';
+import type { CanvasDocument } from '../../../../packages/maker-canvas/src/contracts.js';
 
 test('legacy templates support both hosts; explicit scopes do not leak', () => {
   expect(canvasSupportsPlatform({}, 'local')).toBe(true);
@@ -39,4 +46,82 @@ test('platform and availability are independent checks', () => {
       'imageGeneration'
     )
   ).toBe('未接通');
+});
+
+test('web-only page features declared in CANVAS_FEATURE_PLATFORMS are blocked on local hosts', () => {
+  expect(CANVAS_FEATURE_PLATFORMS.uiSplit).toEqual({ platforms: ['web'] });
+  expect(CANVAS_FEATURE_PLATFORMS.spriteGen).toEqual({ platforms: ['web'] });
+  expect(CANVAS_FEATURE_PLATFORMS.imageTools).toEqual({ platforms: ['web'] });
+
+  const localHost = {
+    store: { platform: 'local' as const },
+    features: { uiSplit: true, spriteGen: true, imageTools: true, connectors: true },
+  };
+  expect(canvasFeatureEnabled(localHost, 'uiSplit')).toBe(false);
+  expect(canvasFeatureEnabled(localHost, 'spriteGen')).toBe(false);
+  expect(canvasFeatureEnabled(localHost, 'imageTools')).toBe(false);
+  expect(canvasFeatureEnabled(localHost, 'connectors')).toBe(true);
+  expect(canvasFeatureEnabled(localHost, 'templates')).toBe(true);
+
+  const webHost = { store: { platform: 'web' as const }, features: {} };
+  expect(canvasFeatureEnabled(webHost, 'uiSplit')).toBe(true);
+  expect(canvasFeatureEnabled({ ...webHost, features: { uiSplit: false } }, 'uiSplit')).toBe(false);
+  expect(canvasFeatureEnabled(webHost, 'spriteGen')).toBe(false);
+  expect(canvasFeatureEnabled({ ...webHost, features: { spriteGen: true } }, 'spriteGen')).toBe(
+    true
+  );
+  expect(canvasFeatureEnabled({ ...webHost, features: { imageTools: true } }, 'imageTools')).toBe(
+    true
+  );
+});
+
+test('shared document helpers preserve peer-platform nodes and unknown custom fields', () => {
+  const peerAudioNode = {
+    id: 'audio-1',
+    type: 'audio',
+    x: 24,
+    y: 48,
+    width: 220,
+    height: 120,
+    title: '背景音乐',
+    audioMeta: { durationSec: 18, loop: true },
+  };
+  const webSplitSection = {
+    id: 'sec-1',
+    type: 'section',
+    x: 300,
+    y: 48,
+    width: 360,
+    height: 420,
+    title: 'UI 切分：主界面',
+    uiSplit: { name: 'hud', sourcePath: 'assets/hud.png', phase: '已完成', chatId: 'c-1' },
+  };
+  const noteNode = {
+    id: 'note-1',
+    type: 'note',
+    x: 700,
+    y: 48,
+    width: 180,
+    height: 120,
+    title: '临时便签',
+    text: '待删除',
+  };
+  const doc = {
+    id: 'canvas-forward-compat',
+    title: '双端兼容测试',
+    revision: 3,
+    viewport: { x: 0, y: 0, scale: 1 },
+    nodes: [peerAudioNode, webSplitSection, noteNode],
+    edges: [],
+  } as unknown as CanvasDocument;
+
+  const cloned = cloneDocument(doc);
+  expect(cloned.nodes[0]).toEqual(peerAudioNode);
+  expect(cloned.nodes[1]).toEqual(webSplitSection);
+  expect(layoutKey(cloned)).toBe(layoutKey(doc));
+
+  const afterRemove = removeNodes(doc, ['note-1']);
+  expect(afterRemove.nodes).toHaveLength(2);
+  expect(afterRemove.nodes[0]).toEqual(peerAudioNode);
+  expect(afterRemove.nodes[1]).toEqual(webSplitSection);
 });

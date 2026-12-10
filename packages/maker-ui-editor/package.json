@@ -1,0 +1,48 @@
+{
+  "name": "@taptap/maker-ui-editor",
+  "version": "0.2.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "Maker UI editor page and UI assembly and validation tools for Chrome 74 and Node.",
+  "files": [
+    "dist/",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/types/page.d.ts",
+      "import": "./dist/page/index.mjs"
+    },
+    "./page": {
+      "types": "./dist/types/page.d.ts",
+      "import": "./dist/page/index.mjs"
+    },
+    "./ui-assembly": {
+      "types": "./dist/types/ui-assembly.d.mts",
+      "import": "./dist/node/ui-assembly.mjs"
+    },
+    "./ui-assembly/browser": {
+      "types": "./dist/types/ui-assembly-browser.d.ts",
+      "import": "./dist/browser/ui-assembly.mjs"
+    },
+    "./ui-json-check": {
+      "require": "./dist/node/ui-json-check.cjs",
+      "default": "./dist/node/ui-json-check.cjs"
+    }
+  },
+  "peerDependencies": {
+    "pngjs": "^7.0.0"
+  },
+  "peerDependenciesMeta": {
+    "pngjs": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-maker-ui-editor.mjs"
+  }
+}

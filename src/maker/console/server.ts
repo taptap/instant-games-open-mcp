@@ -69,6 +69,11 @@ import {
   createMakerRemoteProxyManager,
   type MakerRemoteProxyManager,
 } from '../server/remoteProxyManager.js';
+import {
+  WorkbenchPresenceTracker,
+  isValidWorkbenchSessionId,
+  isWorkbenchPage,
+} from './workbenchState.js';
 
 interface ConsolePreferences {
   selectedProjectKey: string | null;
@@ -127,6 +132,8 @@ export async function startConsoleServer(options: {
   packageRoot?: string;
   historyFile?: string;
   preferencesFile?: string;
+  workbenchSettingsFile?: string;
+  openGuardFile?: string;
   instanceId?: string;
   isIsolatedHome?: boolean;
   readPrimarySession?: () => { origin: string; instanceId: string; pid: number } | undefined;
@@ -151,7 +158,12 @@ export async function startConsoleServer(options: {
   const plugins = new ConsolePlugins(options.registry, options.plugins);
   const updates = new ConsoleUpdates(options.version, options.distribution);
   const documents = new ConsoleDocuments(options.packageRoot || '');
-  const canvasAutomation = new CanvasAutomationBridge();
+  const canvasAutomation = new CanvasAutomationBridge(now);
+  const workbenchPresence = new WorkbenchPresenceTracker({
+    now,
+    settingsFile: options.workbenchSettingsFile,
+    openGuardFile: options.openGuardFile,
+  });
   const uiRender = new UiRenderBridge();
   const urhoxWasmSessions = new UrhoXWasmSessionManager();
   const resolveProjectRoot = (key: string): string | undefined => {
@@ -504,7 +516,110 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/health') {
-        json(200, { instanceId: options.instanceId, draining, shutdownError });
+        const presence = workbenchPresence.snapshot();
+        json(200, {
+          instanceId: options.instanceId,
+          draining,
+          shutdownError,
+          tabsCount: presence.tabsCount,
+          autoOpenWorkbench: presence.autoOpenWorkbench,
+        });
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/api/presence') {
+        // Strictly read-only: never call touch() so status probes cannot prevent idle shutdown.
+        const projectKey = url.searchParams.get('project') || undefined;
+        const snapshot = workbenchPresence.snapshot(projectKey);
+        const canvasPages = projectKey ? canvasAutomation.list(projectKey) : [];
+        json(200, {
+          instanceId: options.instanceId,
+          ...snapshot,
+          canvasPageReady: canvasPages.length > 0,
+          ...(canvasPages[0]
+            ? { canvasPageId: canvasPages[0].id, canvasId: canvasPages[0].canvasId }
+            : {}),
+        });
+        return;
+      }
+      if (url.pathname === '/api/settings/workbench') {
+        if (request.method === 'GET') {
+          json(200, workbenchPresence.getSettings());
+        } else if (request.method === 'PUT') {
+          const saved = workbenchPresence.updateSettings(await bodyForMutation());
+          touch();
+          json(200, saved);
+        } else {
+          throw new ConsoleError('制造工作台设置接口不支持此操作。', 405);
+        }
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/workbench/open-intent') {
+        const body = await bodyForMutation();
+        const projectKey =
+          typeof body.projectKey === 'string' && body.projectKey.length > 0
+            ? body.projectKey
+            : undefined;
+        if (projectKey && projectKey.length > 128) {
+          throw new ConsoleError('Invalid projectKey.', 400);
+        }
+        let targetPage: ReturnType<typeof isWorkbenchPage> extends boolean
+          ? Parameters<WorkbenchPresenceTracker['evaluateOpenIntent']>[0]['page']
+          : never;
+        if (body.page !== undefined) {
+          if (!isWorkbenchPage(body.page)) {
+            throw new ConsoleError('Invalid workbench page.', 400);
+          }
+          targetPage = body.page;
+        }
+        const sessionId =
+          body.sessionId !== undefined && body.sessionId !== null
+            ? isValidWorkbenchSessionId(body.sessionId)
+              ? body.sessionId
+              : (() => {
+                  throw new ConsoleError('sessionId 格式无效。', 400);
+                })()
+            : undefined;
+        const templateCategory =
+          typeof body.templateCategory === 'string' && body.templateCategory.trim()
+            ? body.templateCategory.trim().slice(0, 64)
+            : undefined;
+        const templateQ =
+          typeof body.templateQ === 'string' && body.templateQ.trim()
+            ? body.templateQ.trim().slice(0, 120)
+            : undefined;
+        const uiFile =
+          typeof body.uiFile === 'string' && body.uiFile.trim()
+            ? body.uiFile.trim().slice(0, 512)
+            : undefined;
+        const headlessReason =
+          typeof body.headlessReason === 'string' && body.headlessReason.trim()
+            ? body.headlessReason.trim().slice(0, 64)
+            : undefined;
+        const canvasPages = projectKey ? canvasAutomation.list(projectKey) : [];
+        const intent = workbenchPresence.evaluateOpenIntent({
+          projectKey,
+          page: targetPage,
+          templateCategory,
+          templateQ,
+          uiFile,
+          sessionId,
+          auto: body.auto === true,
+          forceOpen: body.forceOpen === true,
+          noOpen: body.noOpen === true,
+          headlessReason,
+          canvasReady: canvasPages.length > 0,
+          canvasPageId: canvasPages[0]?.id,
+        });
+        if (intent.shouldOpen || intent.shouldOpenUrl || intent.navigationQueued) {
+          touch();
+        }
+        json(200, intent);
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/workbench/open-failed') {
+        const body = await readBody(request);
+        workbenchPresence.recordOpenFailed(body.projectKey);
+        json(200, { ok: true });
         return;
       }
       if (url.pathname.startsWith('/api/svg-editor/')) {
@@ -596,12 +711,29 @@ export async function startConsoleServer(options: {
         }
       }
       if (request.method === 'POST' && url.pathname === '/api/activity') {
-        await bodyForMutation();
+        const body = await bodyForMutation();
+        const heartbeat = workbenchPresence.recordHeartbeat({
+          tabId: body.tabId,
+          projectKey: body.projectKey,
+          page: body.page,
+          visible: body.visible,
+        });
         touch();
+        json(200, { ok: true, ...(heartbeat.command ? { command: heartbeat.command } : {}) });
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/activity/leave') {
+        const body = await readBody(request);
+        workbenchPresence.recordLeave(body.tabId);
         json(200, { ok: true });
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/state') {
+        const headerTabId = request.headers['x-maker-tab-id'];
+        const tabId =
+          url.searchParams.get('tabId') ||
+          (typeof headerTabId === 'string' ? headerTabId : undefined);
+        const pendingCommand = tabId ? workbenchPresence.consumeCommand(tabId) : undefined;
         json(200, {
           version: options.version,
           distribution: options.distribution || 'standalone',
@@ -612,6 +744,7 @@ export async function startConsoleServer(options: {
           plugins: plugins.list(),
           luaLsp: luaLspStatus(),
           update: updates.job,
+          ...(pendingCommand ? { pendingCommand } : {}),
         });
         return;
       }
@@ -869,15 +1002,24 @@ export async function startConsoleServer(options: {
             json(200, await readValidationRun(directory, id));
           }
         });
-      } else if (request.method === 'POST' && suffix === 'git/pull') {
-        await bodyForMutation();
+      } else if (request.method === 'POST' && (suffix === 'git/pull' || suffix === 'git/branch')) {
+        const body = await bodyForMutation();
         const release = tasks.occupy(key);
         request.setTimeout(150000);
         touch();
         try {
           // 不把关闭信号传给快进。中途取消会留下 index.lock。
           // 占用期间关闭请求会被拒绝；已开始的拉取由 readers 等到自然结束。
-          json(200, sanitizeDiagnosticValue(await read(() => options.registry.pullGit(key))));
+          json(
+            200,
+            sanitizeDiagnosticValue(
+              await read(async () =>
+                suffix === 'git/branch'
+                  ? options.registry.changeBranch(key, body)
+                  : options.registry.pullGit(key)
+              )
+            )
+          );
           touch();
         } finally {
           release();

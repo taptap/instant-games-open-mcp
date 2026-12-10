@@ -43,7 +43,7 @@ export function canvasAutomationCapabilities() {
     actions: [...CANVAS_COMMAND_ACTIONS],
     limits: { updateNodesPerCommand: 100 },
     templateDiscovery: {
-      search: 'canvas templates --target-dir PATH --q "keyword" [--page N]',
+      search: 'canvas templates --target-dir PATH --q "keyword" [--page N] [--category CATEGORY]',
       import: 'canvas import-template --target-dir PATH --file ABSOLUTE_TEMPLATE_ZIP',
       importPolicy:
         'Imports a ZIP as a new template through the existing archive validation service, without a browser or file picker. Returns templateId for add-template; does not create a canvas, install Skills or generate media. Never overwrites an existing template. On interrupted response, inspect templates before retrying to avoid duplicate imports.',

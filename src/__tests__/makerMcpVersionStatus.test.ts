@@ -405,8 +405,8 @@ describe('maker MCP version status integration', () => {
     expect(handler).toBeDefined();
     const firstList = await listHandler({}, {});
     const secondList = await listHandler({}, {});
-    expect(firstList.tools).toHaveLength(19);
-    expect(secondList.tools).toHaveLength(19);
+    expect(firstList.tools).toHaveLength(21);
+    expect(secondList.tools).toHaveLength(21);
 
     const result = await handler(
       {
@@ -707,11 +707,13 @@ describe('maker MCP version status integration', () => {
     const result = await listHandler({}, {});
     const names = result.tools.map((tool: { name: string }) => tool.name);
 
-    expect(names).toHaveLength(19);
+    expect(names).toHaveLength(21);
     expect(names).toEqual(
       expect.arrayContaining([
         'maker_status_lite',
         'maker_build_current_directory',
+        'maker_open_workbench',
+        'maker_svg_canvas',
         'generate_image',
       ])
     );

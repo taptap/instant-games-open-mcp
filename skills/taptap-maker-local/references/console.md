@@ -1,17 +1,39 @@
-# Local Console
+# Local Workbench (制造工作台)
 
-Read only when opening, stopping or troubleshooting the console.
+Read only when opening, stopping or troubleshooting the local workbench ("制造工作台", formerly Maker local console).
 For canvas authoring and supported operations, use the [Canvas Capability Guide](canvas.md);
 for video modes and ordered image references, read [Canvas Video](canvas-video.md).
 
-## Local Web Console
+## Opening & Deduplication
 
-Use the active Maker CLI/bundle for `console open`, not an unversioned npm package.
-Opening the console only starts/reuses a loopback service, registers the explicit project
-directory and opens its page. It does not authorize build, push, Runtime installation or preview.
-Do not call init, build or preview just to open it. A missing/invalid directory is a selection
-problem, not permission to clone a game. Without a known game directory, omit `--target-dir` so
-the console shows the project list for the user to choose; never guess or choose the first project.
+Prefer calling the MCP tool `maker_open_workbench` (or fallback to the active Maker CLI/bundle
+`console open --target-dir <PROJECT> --json`; never use an unversioned npm package).
+When the AI client provides a built-in browser, pass `no_open=true` to start/reuse the loopback
+service and open the returned URL inside the built-in browser; otherwise omit `no_open` so the
+tool opens the system browser.
+
+Opening the workbench works even before Maker login. It only starts/reuses a loopback service,
+registers the explicit project directory and opens or reuses its page. It does not authorize
+build, push, Runtime installation or preview. Do not call init, build or preview just to open it.
+A missing/invalid directory is a selection problem, not permission to clone a game. Without a
+known game directory, omit `target_dir` / `--target-dir` so the workbench shows the project list
+for the user to choose; never guess or choose the first project.
+
+The service tracks live browser tabs per project and deduplicates opens automatically:
+
+- Same project already open in a browser tab: reuses the existing tab instead of spawning a new
+  one (and queues a gentle in-page navigation hint when a different `page` such as `canvas` or
+  `ui-editor` with a target UI file is requested; `ui open` also shares this workbench shell and
+  deduplication path). Pass `force_open=true` / `--force-open` only if the user explicitly asks
+  for a new tab.
+- Proactive/onboarding opens must pass `auto=true` / `--auto` so the user setting
+  "自动开启 制造工作台" (Settings page, default on) and per-session deduplication are respected.
+  If the user disables that toggle, `auto=true` stays silent and only explicit user requests
+  (`auto=false`) open the browser.
+- Headless / CI / SSH / `TAPTAP_MAKER_NO_BROWSER=1` environments start the service and return the
+  loopback URL without launching a browser.
+- If another Maker version owns the running service (HTTP 409 `version_conflict`), never kill it
+  automatically: ask the user to save work in the existing workbench, run `console stop`, and reopen.
 
 Different projects share one compatible console service and use their own canvases. For canvas
 work, query `canvas pages --target-dir <PROJECT>` and use that project's URL/page ID; do not
@@ -29,8 +51,8 @@ paths do not overlap. Uncommitted edits on other files stay in place. If local c
 the same files changed on both sides, the console does not rewrite history. Overlapping files open
 a copyable prompt. Follow that prompt: explain both sides in plain language and wait for
 confirmation before editing. Do not run pull, rebase, stash, reset, or checkout from that prompt,
-and do not create a branch. If the page says the branch is not `main`, only tell the user Maker
-uses `main`; do not switch branches unless the user asks.
+and do not create a branch. If the page says the branch is not `main`, explain that the console pull action requires
+`main`; do not switch branches unless the user asks.
 
 The user selects the operation in the console. Each operation passes the selected project's
 absolute target directory to the CLI. `console status --json` inspects the service;

@@ -1,0 +1,70 @@
+# CHANGELOG
+
+版本遵循 semver。包保持 `private: true`，不发布到公网 npm registry，通过 GitHub Release 的 `.tgz` 或 Git tag 自构建接入。
+
+0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.canvas.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
+
+## 0.2.7
+
+- 抠图期间来源图片被同路径覆盖、标记待处理或图集阶段变更时，放弃提交旧图结果。
+
+## 0.2.6
+
+- 抠图与调整抠图期间收到实时同步或其他端写入时，继续生成抠图结果；仅在来源卡删除、换图或切换画布时放弃。
+
+## 0.2.5
+
+- 刷新参考图的素材版本后收到本次同步确认时，继续提交图片生成。
+
+## 0.2.4
+
+- 修复实时更新打断图片提交，以及远端提示词和生成积分未及时显示的问题。
+- Web 画布支持 Enter 提交、Shift+Enter 换行。空图卡可刷新已生成的原结果。
+
+## 0.2.3
+
+- 拖动已打开生图面板的卡片时，保留模型下拉和已选参数。
+- 生图请求开始等待后立即显示「停止等待」。
+- 旧版 Chromium 关闭文件选择器后恢复 Agent 命令、宿主编辑和连线。
+
+## 0.2.2
+
+- 修复旧版 Chromium 取消文件选择后，画布无法拖入或粘贴素材的问题。
+
+## 0.2.1
+
+- 修复 Release 内联 three 客户端时替换字符串被误解析导致的 3D 预览脚本语法错误。
+
+## 0.2.0
+
+- Web 生图的「素材规范」改名为「单体模式」。新建生图默认在 1:1 比例开启，显式开关优先。启用时显示效果标签，修改画布约束文案后立即更新标签。
+- `getCanvasModelPreviewHtml` 支持传入 `{ hostScript, script }`，将宿主脚本放在预览客户端之前。字符串参数继续覆盖客户端脚本。
+- `CanvasPageHost` 声明 `loadFailed`、`downloadUiSplit` 和 `openUiSplitEditor` 三个可选钩子，接入文档补充相关宿主契约。
+
+## 0.1.2
+
+- 补齐 `LICENSE`（MIT）与 `THIRD_PARTY_NOTICES.md`（收录 `dist/model-preview.mjs` 内联的 `three@0.180.0` MIT 许可文本），并在 `package.json` 声明 `license: "MIT"` 且打入发布 `.tgz`。
+
+## 0.1.1
+
+- 修复 `dist/types/presets.d.ts` 中对未随包发布的 5 份相对 `.json` 路径引用导致严格 TypeScript 消费方报 `TS2307` 的问题；改为自包含类型声明。
+- 新增基于真实 `npm pack` 产物在隔离空目录运行 `tsc --strict --skipLibCheck false` 的回归校验，覆盖全部 8 个公开入口。
+
+## 0.1.0
+
+首个正式版本，由 Maker 本地控制台与 Maker Web 共用。
+
+公开入口：
+
+- `.` / `./browser`：页面、控制器、编码与宿主契约，`getCanvasPageHtml({ hostScript, themeScript })`。
+- `./domain`：纯规则与 `executeDocumentCommand`，可在无 DOM 的 Node 中执行。
+- `./contracts`、`./contracts/platform`：文档、媒体、模板、命令契约与平台适用性判断。
+- `./presets`：内置模板、示例资源清单与 `demoResources` 纯函数（`demoResourceReference`、`demoResourceInfo` 等）。
+- `./model-preview`：3D 预览页，构建期已内联 three 与 OrbitControls，消费方无需安装 three。
+- `./template-cover`：模板封面与模板模型构建函数。
+
+宿主契约：
+
+- 页面通过 `hostScript` 提供 `createCanvasHost()`，主题通过可选 `themeScript` 注入；`getCanvasPageHtml` 没有 `themeStyles` 槽位。
+- 宿主选项与钩子的默认行为见 `docs/本地与Web接入.md` 的速查表。
+- 产物以 Chrome 74 为目标，保留函数名且不压缩。

@@ -29,7 +29,7 @@ describe('release PR required workflow guards', () => {
     const workflow = readWorkflow('release.yml');
     const step = getStepBody(workflow, 'Verify standalone proxy release');
     expect(step).toContain('git diff --exit-code "${{ github.sha }}" HEAD --');
-    expect(step).toContain('src/ scripts/ bin/ config/ native/');
+    expect(step).toContain('src/ legacy/ scripts/ bin/ config/ native/');
     expect(step).toContain('npm test -- --runInBand');
     for (const suite of [
       'mcpProxyCompatibility',
@@ -123,13 +123,6 @@ describe('release PR required workflow guards', () => {
     expect(workflow).toContain('pull_request:');
     expect(workflow).toContain('branches: [main]');
     expect(workflow).not.toContain("startsWith(github.head_ref || '', 'release/')");
-  });
-
-  it('keeps Claude review workflow identical to main to satisfy action validation', () => {
-    const workflow = readWorkflow('claude-review.yml');
-
-    expect(workflow).toContain("contains(github.event.pull_request.title, '(release)')");
-    expect(workflow).toContain("startsWith(github.event.pull_request.title, 'ci(release):')");
   });
 
   it('provides a deterministic review guard for generated release PRs', () => {
@@ -304,20 +297,40 @@ describe('release PR required workflow guards', () => {
 
   it('creates a reviewable Maker version policy PR after Maker package publish', () => {
     const workflow = readWorkflow('publish-maker.yml');
+    const parsed = parse(workflow);
+    const dispatchInputs = parsed.on.workflow_dispatch.inputs as Record<
+      string,
+      { type: string; options?: string[] }
+    >;
 
+    expect(Object.keys(dispatchInputs)).toEqual(['tag']);
+    expect(dispatchInputs.tag.type).toBe('choice');
+    expect(dispatchInputs.tag.options).toEqual(['beta', 'latest']);
     expect(workflow).toContain('contents: write');
     expect(workflow).toContain('pull-requests: write');
+    expect(workflow).toContain('group: publish-maker-package');
+    expect(workflow).toContain('node scripts/resolve-maker-source-ref.js');
+    expect(workflow).toContain('ref: ${{ needs.resolve-version.outputs.target_sha }}');
+    expect(workflow).toContain('npm run maker:canvas:check');
+    expect(workflow).toContain('cache: npm');
+    expect(workflow).toContain('if [ "$ON_MAIN" = "true" ]; then');
+    expect(workflow).toContain('git push origin "${TARGET_SHA}:refs/tags/${tag_name}"');
+    expect(workflow).toContain('gh release create "$tag_name"');
+    expect(workflow).toContain('path: .policy-pr-workspace');
     expect(workflow).toContain('node scripts/update-maker-version-policy.cjs');
+    expect(workflow).toContain('--file .policy-pr-workspace/config/maker-version-policy.json');
     expect(workflow).toContain('--tag "$NPM_TAG"');
     expect(workflow).toContain('--version "$MAKER_PACKAGE_VERSION"');
     expect(workflow).toContain('uses: actions/create-github-app-token@v2');
     expect(workflow).toContain('id: version-policy-token');
     expect(workflow).toContain('uses: peter-evans/create-pull-request@v6');
     expect(workflow).toContain('token: ${{ steps.version-policy-token.outputs.token }}');
+    expect(workflow).toContain('base: main');
     expect(workflow).toContain(
       'chore/update-maker-version-policy-${{ needs.resolve-version.outputs.version }}'
     );
     expect(workflow).toContain('Preserve minimum_supported, blacklist, and message policy fields');
+    expect(workflow).toContain('gh pr merge "$PR_NUMBER" --auto --squash');
   });
 
   it('refreshes the release app token after waiting for PR merge', () => {

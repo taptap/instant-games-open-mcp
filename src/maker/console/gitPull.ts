@@ -45,7 +45,7 @@ class GitCommandError extends Error {
 
 /**
  * 在已校验的 Maker 项目目录执行控制台拉取。
- * 只允许 main 上、且文件不相交时的快进。有本地提交时不改写历史。
+ * 只允许同名分支、且文件不相交时的快进。有本地提交时不改写历史。
  */
 export async function pullConsoleGit(
   options: PullConsoleGitOptions
@@ -56,7 +56,7 @@ export async function pullConsoleGit(
     if (!(error instanceof GitCommandError)) throw error;
     return {
       outcome: 'unavailable',
-      message: '暂时无法完成拉取。控制台没有修改游戏文件，也没有改用其它合并方式。',
+      message: '暂时无法完成拉取。制造工作台没有修改游戏文件，也没有改用其它合并方式。',
       detail: gitDetail(error),
       dialog: false,
       aheadCount: 0,
@@ -86,20 +86,20 @@ async function pullConsoleGitUnsafe(options: PullConsoleGitOptions): Promise<Con
 
   options.ensureProject?.();
   const branch = (await run(['branch', '--show-current'], INSPECT_TIMEOUT_MS)).trim();
-  if (branch !== 'main') {
-    return blocked('当前不在 main，Maker 只使用 main。');
+  if (!branch) {
+    return blocked('当前未检出分支，请先回到本地分支。');
   }
   if (await gitOperationInProgress(root, run)) {
-    return blocked('已有未完成的 Git 操作。控制台没有继续拉取，请让 AI 检查。');
+    return blocked('已有未完成的 Git 操作。制造工作台没有继续拉取，请让 AI 检查。');
   }
-  const previewBlocks = options.previewBlocks ?? defaultPreviewBlocks;
+  const previewBlocks = options.previewBlocks ?? consolePreviewBlocksGit;
   if (await previewBlocks(root)) {
     return blocked('本地预览仍在运行或无法确认已停止。请先停止预览后再拉取。');
   }
 
   options.ensureProject?.();
   try {
-    await run(['fetch', 'origin'], FETCH_TIMEOUT_MS);
+    await run(['fetch', '--prune', 'origin'], FETCH_TIMEOUT_MS);
   } catch (error) {
     return {
       outcome: 'unavailable',
@@ -113,10 +113,11 @@ async function pullConsoleGitUnsafe(options: PullConsoleGitOptions): Promise<Con
     };
   }
 
-  if (!(await refExists(root, run, 'origin/main'))) {
-    return blocked('未找到远端 main。请确认这是完整的 Maker 项目。');
+  const remote = 'refs/remotes/origin/' + branch;
+  if (!(await refExists(root, run, remote))) {
+    return blocked('远端尚无同名分支。请先推送当前分支。');
   }
-  const counts = await aheadBehind(root, run);
+  const counts = await aheadBehind(root, run, remote);
   const localChanges = await localChangePaths(root, run);
   const base = {
     aheadCount: counts.aheadCount,
@@ -131,32 +132,32 @@ async function pullConsoleGitUnsafe(options: PullConsoleGitOptions): Promise<Con
   if (counts.behindCount === 0) {
     return {
       outcome: 'ahead',
-      message: `本地有 ${counts.aheadCount} 个未推送提交。提交或构建请继续使用 Maker 提交流程。`,
+      message: `本地有 ${counts.aheadCount} 个未推送提交。提交或推送请继续交给本地 AI 处理。`,
       ...base,
     };
   }
 
-  const incoming = await changedPaths(root, run, 'HEAD', 'origin/main');
+  const incoming = await changedPaths(root, run, 'HEAD', remote);
   const dirtyOverlap = overlappingPaths(localChanges.paths, incoming);
   if (counts.aheadCount === 0) {
     if (dirtyOverlap.length > 0) {
-      return conflictResult(root, counts, localChanges.count, dirtyOverlap);
+      return conflictResult(root, branch, counts, localChanges.count, dirtyOverlap);
     }
-    return updateByFastForward(root, run, options, counts, localChanges.count);
+    return updateByFastForward(root, run, options, branch, counts, localChanges.count);
   }
 
-  const remoteCommitPaths = await changedPaths(root, run, 'HEAD...origin/main');
-  const localCommitPaths = await changedPaths(root, run, 'origin/main...HEAD');
+  const remoteCommitPaths = await changedPaths(root, run, 'HEAD...' + remote);
+  const localCommitPaths = await changedPaths(root, run, remote + '...HEAD');
   const overlap = uniquePaths([
     ...overlappingPaths(localCommitPaths, remoteCommitPaths),
     ...dirtyOverlap,
   ]);
   if (overlap.length > 0) {
-    return conflictResult(root, counts, localChanges.count, overlap);
+    return conflictResult(root, branch, counts, localChanges.count, overlap);
   }
   return {
     outcome: 'blocked',
-    message: '本地有未推送提交，远端也有新提交。控制台不会改写历史，请让 AI 处理。',
+    message: '本地有未推送提交，远端也有新提交。制造工作台不会改写历史，请让 AI 处理。',
     ...base,
   };
 }
@@ -164,6 +165,7 @@ async function pullConsoleGitUnsafe(options: PullConsoleGitOptions): Promise<Con
 /** 组装交给 AI 的固定提示词。不包含差异、命令或凭证。 */
 export function buildConflictPrompt(input: {
   projectPath: string;
+  branch?: string;
   aheadCount: number;
   behindCount: number;
   localChangeCount: number;
@@ -173,21 +175,21 @@ export function buildConflictPrompt(input: {
   const hidden = input.conflictFiles.length - shown.length;
   const files = shown.join('\n') + (hidden > 0 ? `\n其余 ${hidden} 个文件未列出。` : '');
   return [
-    'Maker 控制台无法安全拉取，因为下面的文件在本地和远端都有改动。控制台没有修改这些文件，没有合并，也没有 stash。',
+    '制造工作台无法安全拉取，因为下面的文件在本地和远端都有改动。制造工作台没有修改这些文件，没有合并，也没有 stash。',
     '',
     `项目：${input.projectPath}`,
-    '分支：main',
+    '分支：' + (input.branch || 'main'),
     `本地未推送提交：${input.aheadCount}`,
     `远端新提交：${input.behindCount}`,
     `本地未提交修改：${input.localChangeCount} 个`,
     '冲突文件：',
     files,
     '',
-    '请先读取这些文件的本地内容和远端 main 的对应版本，用普通话说明两边分别改了什么。不要执行 pull、rebase、stash、reset 或 checkout。给出保留方案后，等我确认再改文件。Maker 只使用 main，不要新建分支。',
+    '请先读取这些文件的本地内容和远端同名分支的对应版本，用普通话说明两边分别改了什么。不要执行 pull、rebase、stash、reset 或 checkout。给出保留方案后，等我确认再改文件。',
   ].join('\n');
 }
 
-async function defaultPreviewBlocks(projectPath: string): Promise<boolean> {
+export async function consolePreviewBlocksGit(projectPath: string): Promise<boolean> {
   try {
     const status = await previewStatus(projectPath);
     return status.process_alive !== false;
@@ -200,13 +202,35 @@ async function updateByFastForward(
   root: string,
   run: (args: string[], timeout: number) => Promise<string>,
   options: PullConsoleGitOptions,
+  branch: string,
   counts: { aheadCount: number; behindCount: number },
   localChangeCount: number
 ): Promise<ConsoleGitPullResult> {
   options.ensureProject?.();
   try {
+    if ((await run(['branch', '--show-current'], INSPECT_TIMEOUT_MS)).trim() !== branch) {
+      return {
+        outcome: 'blocked',
+        message: '拉取期间分支已变化，请刷新后再操作。',
+        dialog: false,
+        ...counts,
+        localChangeCount,
+        conflictFiles: [],
+      };
+    }
     // 快进不设杀进程超时。中途杀掉 Git 会留下 index.lock，之后按钮会一直拒绝。
-    await run(['-c', 'merge.ff=only', 'merge', '--ff-only', 'origin/main'], 0);
+    await run(
+      [
+        '-c',
+        'merge.ff=only',
+        'merge',
+        '--no-autostash',
+        '--no-overwrite-ignore',
+        '--ff-only',
+        'refs/remotes/origin/' + branch,
+      ],
+      0
+    );
   } catch (error) {
     if (await pathExists(root, run, 'MERGE_HEAD')) {
       await abortOwnOperation(run, ['merge', '--abort']);
@@ -224,10 +248,10 @@ async function updateByFastForward(
       };
     }
     const files = overwrittenFiles(error instanceof GitCommandError ? error.stderr : '');
-    if (files.length > 0) return conflictResult(root, counts, localChangeCount, files);
+    if (files.length > 0) return conflictResult(root, branch, counts, localChangeCount, files);
     return {
       outcome: 'blocked',
-      message: '这次不能安全更新代码。请让 AI 检查当前 Git 状态。控制台没有改用其它合并方式。',
+      message: '这次不能安全更新代码。请让 AI 检查当前 Git 状态。制造工作台没有改用其它合并方式。',
       detail: gitDetail(error),
       dialog: false,
       aheadCount: counts.aheadCount,
@@ -250,6 +274,7 @@ async function updateByFastForward(
 
 function conflictResult(
   root: string,
+  branch: string,
   counts: { aheadCount: number; behindCount: number },
   localChangeCount: number,
   conflictFiles: string[]
@@ -257,11 +282,12 @@ function conflictResult(
   const files = uniquePaths(conflictFiles);
   return {
     outcome: 'conflict',
-    message: '这些文件两边都改过，控制台没有更新代码。请把提示词复制给 AI。',
+    message: '这些文件两边都改过，制造工作台没有更新代码。请把提示词复制给 AI。',
     prompt: String(
       sanitizeDiagnosticValue(
         buildConflictPrompt({
           projectPath: root,
+          branch,
           aheadCount: counts.aheadCount,
           behindCount: counts.behindCount,
           localChangeCount,
@@ -375,10 +401,11 @@ async function refExists(
 
 async function aheadBehind(
   root: string,
-  run: (args: string[], timeout: number) => Promise<string>
+  run: (args: string[], timeout: number) => Promise<string>,
+  remote: string
 ): Promise<{ aheadCount: number; behindCount: number }> {
   const text = await run(
-    ['rev-list', '--left-right', '--count', 'HEAD...origin/main'],
+    ['rev-list', '--left-right', '--count', 'HEAD...' + remote],
     INSPECT_TIMEOUT_MS
   );
   const [ahead, behind] = text.trim().split(/\s+/);

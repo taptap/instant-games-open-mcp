@@ -1,0 +1,500 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ConsoleProjects } from '../maker/console/projects';
+import { startConsoleServer } from '../maker/console/server';
+import { getConsoleHtml } from '../maker/console/web';
+import {
+  MAKER_WORKBENCH_FULL_NAME,
+  MAKER_WORKBENCH_NAME,
+  WORKBENCH_OPEN_COOLDOWN_MS,
+  WORKBENCH_TAB_TTL_MS,
+  WorkbenchPresenceTracker,
+  readWorkbenchSettings,
+} from '../maker/console/workbenchState';
+import { detectHeadlessBrowserReason, openBrowser } from '../maker/console/cli';
+import { CanvasAutomationBridge } from '../maker/canvas/automationBridge';
+import { getCanvasPageHtml } from '../maker/canvas/page';
+
+function createTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function createFakeMakerProject(dir: string, projectId = 'proj-alpha'): string {
+  fs.mkdirSync(path.join(dir, '.maker-mcp'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, '.maker-mcp', 'config.json'),
+    JSON.stringify({ project_id: projectId, user_id: 'user-1' }),
+    'utf8'
+  );
+  return fs.realpathSync(dir);
+}
+
+describe('Maker workbench presence, open-guard, settings and routing', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('detects headless environments consistently across platforms', () => {
+    expect(detectHeadlessBrowserReason({ noOpen: true, env: { CI: 'true' } })).toBeUndefined();
+    expect(detectHeadlessBrowserReason({ env: { TAPTAP_MAKER_NO_BROWSER: '1' } })).toBe(
+      'TAPTAP_MAKER_NO_BROWSER'
+    );
+    expect(detectHeadlessBrowserReason({ env: { CI: 'true' } })).toBe('CI');
+    expect(detectHeadlessBrowserReason({ env: { SSH_CONNECTION: '1.2.3.4 1 2 3' } })).toBe('SSH');
+    expect(detectHeadlessBrowserReason({ env: {}, platform: 'linux' })).toBe('NO_DISPLAY');
+    expect(
+      detectHeadlessBrowserReason({ env: { DISPLAY: ':0' }, platform: 'linux' })
+    ).toBeUndefined();
+    expect(detectHeadlessBrowserReason({ env: {}, platform: 'darwin' })).toBeUndefined();
+  });
+
+  test('atomic open-intent prevents concurrent duplicate opens, clears cooldown on leave, and honors auto-open toggle', () => {
+    const dir = createTempDir('maker-wb-guard-');
+    dirs.push(dir);
+    const settingsFile = path.join(dir, 'workbench-settings.json');
+    const openGuardFile = path.join(dir, 'open-guard.json');
+    let now = 1_000_000;
+
+    const tracker = new WorkbenchPresenceTracker({
+      now: () => now,
+      settingsFile,
+      openGuardFile,
+    });
+
+    // Default autoOpenWorkbench is true
+    expect(readWorkbenchSettings(settingsFile)).toEqual({ autoOpenWorkbench: true });
+
+    // Concurrent open for same project -> only first gets shouldOpen=true
+    const first = tracker.evaluateOpenIntent({
+      projectKey: 'proj-a',
+      page: 'canvas',
+      sessionId: 'conv-1',
+      auto: true,
+    });
+    const second = tracker.evaluateOpenIntent({
+      projectKey: 'proj-a',
+      page: 'canvas',
+      sessionId: 'conv-2',
+      auto: false,
+    });
+    expect(first.shouldOpen).toBe(true);
+    expect(first.action).toBe('open_browser');
+    expect(second.shouldOpen).toBe(false);
+    expect(second.action).toBe('cooldown_reused');
+
+    // Different project is independent and allowed to open its own tab
+    const otherProj = tracker.evaluateOpenIntent({
+      projectKey: 'proj-b',
+      page: 'overview',
+      sessionId: 'conv-2',
+      auto: false,
+    });
+    expect(otherProj.shouldOpen).toBe(true);
+
+    // Tab registers heartbeat -> subsequent open reuses tab and queues navigation command
+    tracker.recordHeartbeat({
+      tabId: 'tab-a1',
+      projectKey: 'proj-a',
+      page: 'overview',
+      visible: true,
+    });
+    const reused = tracker.evaluateOpenIntent({
+      projectKey: 'proj-a',
+      page: 'canvas',
+      templateCategory: 'UI 设计',
+      templateQ: 'UI拆分',
+      auto: false,
+    });
+    expect(reused.shouldOpen).toBe(false);
+    expect(reused.action).toBe('reused_tab');
+    expect(reused.navigationQueued).toBe(true);
+    const cmd = tracker.consumeCommand('tab-a1');
+    expect(cmd).toMatchObject({
+      type: 'navigate',
+      page: 'canvas',
+      templateCategory: 'UI 设计',
+      templateQ: 'UI拆分',
+    });
+    // Consumed once
+    expect(tracker.consumeCommand('tab-a1')).toBeUndefined();
+
+    // User closes tab -> leave removes presence AND clears cooldown so immediate manual reopen succeeds
+    tracker.recordLeave('tab-a1');
+    const reopen = tracker.evaluateOpenIntent({
+      projectKey: 'proj-a',
+      page: 'canvas',
+      auto: false,
+    });
+    expect(reopen.shouldOpen).toBe(true);
+
+    // Reloaded tracker from disk still suppresses same auto sessionId within 12h
+    now += WORKBENCH_OPEN_COOLDOWN_MS + 1000;
+    const reloaded = new WorkbenchPresenceTracker({
+      now: () => now,
+      settingsFile,
+      openGuardFile,
+    });
+    const suppressed = reloaded.evaluateOpenIntent({
+      projectKey: 'proj-a',
+      sessionId: 'conv-1',
+      auto: true,
+    });
+    expect(suppressed.shouldOpen).toBe(false);
+    expect(suppressed.action).toBe('auto_suppressed');
+
+    // Disabling "自动开启 制造工作台" blocks auto=true even for new session, but allows explicit auto=false
+    reloaded.updateSettings({ autoOpenWorkbench: false });
+    const blockedAuto = reloaded.evaluateOpenIntent({
+      projectKey: 'proj-a',
+      sessionId: 'conv-new',
+      auto: true,
+    });
+    expect(blockedAuto.shouldOpen).toBe(false);
+    expect(blockedAuto.action).toBe('auto_open_disabled');
+    const allowedManual = reloaded.evaluateOpenIntent({
+      projectKey: 'proj-a',
+      sessionId: 'conv-new',
+      auto: false,
+    });
+    expect(allowedManual.shouldOpen).toBe(true);
+
+    // Presence expires after 90s TTL
+    reloaded.recordHeartbeat({
+      tabId: 'tab-ttl',
+      projectKey: 'proj-c',
+      page: 'overview',
+      visible: false,
+    });
+    expect(reloaded.snapshot('proj-c').projectTabActive).toBe(true);
+    now += WORKBENCH_TAB_TTL_MS + 1;
+    expect(reloaded.snapshot('proj-c').projectTabActive).toBe(false);
+  });
+
+  test('server endpoints preserve open-guard.json when preferences.json is overwritten, enforce page enum, and keep presence read-only', async () => {
+    const dir = createTempDir('maker-wb-srv-');
+    dirs.push(dir);
+    const projDir = createFakeMakerProject(path.join(dir, 'game-alpha'), 'alpha-1');
+    const registry = new ConsoleProjects(path.join(dir, 'projects.json'));
+    const project = registry.add(projDir);
+    const preferencesFile = path.join(dir, 'preferences.json');
+    const workbenchSettingsFile = path.join(dir, 'workbench-settings.json');
+    const openGuardFile = path.join(dir, 'open-guard.json');
+    const now = 2_000_000;
+
+    const server = await startConsoleServer({
+      registry,
+      execute: async () => ({ ok: true }),
+      html: getConsoleHtml(),
+      version: '0.0.43',
+      instanceId: '11111111-1111-4111-8111-111111111111',
+      preferencesFile,
+      workbenchSettingsFile,
+      openGuardFile,
+      now: () => now,
+      idleMs: 10_000,
+    });
+    try {
+      const post = async (route: string, body: unknown) =>
+        fetch(server.origin + route, {
+          method: 'POST',
+          headers: { Origin: server.origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      const put = async (route: string, body: unknown) =>
+        fetch(server.origin + route, {
+          method: 'PUT',
+          headers: { Origin: server.origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+
+      // Invalid page enum is rejected (security boundary: never accepts arbitrary URLs)
+      const badPage = await post('/api/workbench/open-intent', {
+        projectKey: project.key,
+        page: 'https://evil.example',
+      });
+      expect(badPage.status).toBe(400);
+
+      // Record auto open in open-guard.json
+      const openIntent = await post('/api/workbench/open-intent', {
+        projectKey: project.key,
+        page: 'canvas',
+        sessionId: 'conv-persist',
+        auto: true,
+      });
+      expect(openIntent.status).toBe(200);
+      expect(await openIntent.json()).toMatchObject({ shouldOpen: true, action: 'open_browser' });
+      expect(fs.existsSync(openGuardFile)).toBe(true);
+
+      // Overwrite preferences.json by switching project -> open-guard.json & workbench-settings.json remain intact
+      const savePref = await put('/api/console-preferences', { selectedProjectKey: project.key });
+      expect(savePref.status).toBe(200);
+      const saveSettings = await put('/api/settings/workbench', { autoOpenWorkbench: false });
+      expect(saveSettings.status).toBe(200);
+      expect(await saveSettings.json()).toEqual({ autoOpenWorkbench: false });
+      await put('/api/console-preferences', { selectedProjectKey: null });
+
+      expect(JSON.parse(fs.readFileSync(openGuardFile, 'utf8')).autoOpenedSessions).toHaveLength(1);
+      expect(readWorkbenchSettings(workbenchSettingsFile)).toEqual({ autoOpenWorkbench: false });
+
+      // Heartbeat + queued command via X-Maker-Tab-Id on /api/state
+      await put('/api/settings/workbench', { autoOpenWorkbench: true });
+      await post('/api/activity', {
+        tabId: 'tab-live-1',
+        projectKey: project.key,
+        page: 'overview',
+        visible: true,
+      });
+      const presenceRes = await fetch(
+        server.origin + '/api/presence?project=' + encodeURIComponent(project.key)
+      );
+      expect(presenceRes.status).toBe(200);
+      expect(await presenceRes.json()).toMatchObject({
+        tabsCount: 1,
+        projectTabActive: true,
+        hasVisibleTab: true,
+        autoOpenWorkbench: true,
+      });
+
+      const reuseIntent = await post('/api/workbench/open-intent', {
+        projectKey: project.key,
+        page: 'canvas',
+        templateCategory: 'UI 设计',
+        auto: false,
+      });
+      expect(await reuseIntent.json()).toMatchObject({
+        shouldOpen: false,
+        action: 'reused_tab',
+        navigationQueued: true,
+      });
+
+      const stateRes = await fetch(server.origin + '/api/state', {
+        headers: { 'X-Maker-Tab-Id': 'tab-live-1' },
+      });
+      const stateJson = (await stateRes.json()) as { pendingCommand?: Record<string, unknown> };
+      expect(stateJson.pendingCommand).toMatchObject({
+        type: 'navigate',
+        page: 'canvas',
+        templateCategory: 'UI 设计',
+      });
+
+      // Reused tab with uiFile queues navigate command carrying uiFile
+      const uiReuseIntent = await post('/api/workbench/open-intent', {
+        projectKey: project.key,
+        page: 'ui-editor',
+        uiFile: 'assets/ui/hud.ui.json',
+        auto: false,
+      });
+      expect(await uiReuseIntent.json()).toMatchObject({
+        shouldOpen: false,
+        action: 'reused_tab',
+        navigationQueued: true,
+      });
+      const uiStateRes = await fetch(server.origin + '/api/state', {
+        headers: { 'X-Maker-Tab-Id': 'tab-live-1' },
+      });
+      expect(
+        ((await uiStateRes.json()) as { pendingCommand?: unknown }).pendingCommand
+      ).toMatchObject({
+        type: 'navigate',
+        page: 'ui-editor',
+        uiFile: 'assets/ui/hud.ui.json',
+      });
+
+      const svgReuseIntent = await post('/api/workbench/open-intent', {
+        projectKey: project.key,
+        page: 'svg-editor',
+      });
+      expect(svgReuseIntent.status).toBe(200);
+      expect(await svgReuseIntent.json()).toMatchObject({
+        action: 'reused_tab',
+        navigationQueued: true,
+      });
+      const svgState = await fetch(server.origin + '/api/state', {
+        headers: { 'X-Maker-Tab-Id': 'tab-live-1' },
+      });
+      expect(await svgState.json()).toMatchObject({
+        pendingCommand: { type: 'navigate', page: 'svg-editor' },
+      });
+
+      // Leave removes tab immediately
+      await post('/api/activity/leave', { tabId: 'tab-live-1' });
+      const afterLeave = await (
+        await fetch(server.origin + '/api/presence?project=' + encodeURIComponent(project.key))
+      ).json();
+      expect(afterLeave).toMatchObject({ tabsCount: 0, projectTabActive: false });
+
+      // Failed browser launch clears cooldown via /api/workbench/open-failed so immediate retry is not blocked
+      const openAgain = await post('/api/workbench/open-intent', {
+        projectKey: project.key,
+        page: 'overview',
+        auto: false,
+      });
+      expect(await openAgain.json()).toMatchObject({ shouldOpen: true, action: 'open_browser' });
+      await post('/api/workbench/open-failed', { projectKey: project.key });
+      const retryAfterFail = await post('/api/workbench/open-intent', {
+        projectKey: project.key,
+        page: 'overview',
+        auto: false,
+      });
+      expect(await retryAfterFail.json()).toMatchObject({
+        shouldOpen: true,
+        action: 'open_browser',
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('HTML shell and canvas page expose 制造工作台 name, auto-open toggle, bfcache recovery, ?page=canvas|projects routing and uiFile switching', () => {
+    const html = getConsoleHtml();
+    expect(html).toContain(`<title>${MAKER_WORKBENCH_FULL_NAME}</title>`);
+    expect(html).toContain(`关闭${MAKER_WORKBENCH_NAME}`);
+    expect(html).toContain('自动开启 制造工作台');
+    expect(html).toContain("initialQuery.get('page') === 'canvas'");
+    expect(html).toContain("initialQuery.get('page') === 'projects'");
+    expect(html).toContain("initialQuery.get('page') === 'svg-editor'");
+    expect(html).toContain(
+      "['canvas', 'build', 'git', 'ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page)"
+    );
+    expect(html).toContain('openUiPath');
+    expect(html).toContain('editor.refreshFiles');
+    expect(html).toContain("window.addEventListener('pageshow'");
+    expect(html).toContain("'/api/activity/leave'");
+
+    const canvasHtml = getCanvasPageHtml();
+    expect(canvasHtml).toContain('openRequestedTemplates');
+    expect(canvasHtml).toContain('maker:open-templates');
+    expect(canvasHtml).not.toContain('skipPendingAssets: true');
+  });
+
+  test('noOpen built-in browser path deduplicates active tabs, cooldown, session, and root open navigates to projects', () => {
+    const dir = createTempDir('maker-workbench-noopen-');
+    dirs.push(dir);
+    let clock = 5_000_000;
+    const tracker = new WorkbenchPresenceTracker({
+      settingsFile: path.join(dir, 'workbench-settings.json'),
+      openGuardFile: path.join(dir, 'open-guard.json'),
+      now: () => clock,
+    });
+
+    // First built-in browser auto open reserves cooldown & session and signals shouldOpenUrl=true.
+    const first = tracker.evaluateOpenIntent({
+      projectKey: 'proj-builtin',
+      page: 'canvas',
+      sessionId: 'sess-builtin',
+      auto: true,
+      noOpen: true,
+    });
+    expect(first.action).toBe('url_only');
+    expect(first.shouldOpen).toBe(false);
+    expect(first.shouldOpenUrl).toBe(true);
+
+    // Concurrent noOpen call within cooldown is suppressed so built-in browser does not double-open.
+    clock += 1000;
+    const concurrent = tracker.evaluateOpenIntent({
+      projectKey: 'proj-builtin',
+      page: 'canvas',
+      noOpen: true,
+    });
+    expect(concurrent.action).toBe('cooldown_reused');
+    expect(concurrent.shouldOpenUrl).toBe(false);
+
+    // Once built-in browser tab heartbeats in, auto noOpen reuses tab and queues canvas navigation.
+    tracker.recordHeartbeat({
+      tabId: 'tab-builtin-1',
+      projectKey: 'proj-builtin',
+      page: 'overview',
+      visible: true,
+    });
+    const reused = tracker.evaluateOpenIntent({
+      projectKey: 'proj-builtin',
+      page: 'canvas',
+      templateCategory: 'UI 设计',
+      sessionId: 'sess-builtin',
+      auto: true,
+      noOpen: true,
+    });
+    expect(reused.action).toBe('reused_tab');
+    expect(reused.shouldOpenUrl).toBe(false);
+    expect(reused.navigationQueued).toBe(true);
+    expect(tracker.consumeCommand('tab-builtin-1')).toMatchObject({
+      type: 'navigate',
+      page: 'canvas',
+      templateCategory: 'UI 设计',
+    });
+
+    // Root open without projectKey navigates an existing project tab to the project selector list.
+    const rootOpen = tracker.evaluateOpenIntent({});
+    expect(rootOpen.action).toBe('reused_tab');
+    expect(rootOpen.shouldOpenUrl).toBe(false);
+    expect(rootOpen.navigationQueued).toBe(true);
+    expect(tracker.consumeCommand('tab-builtin-1')).toMatchObject({
+      type: 'navigate',
+      page: 'projects',
+    });
+
+    // After closing the tab, repeating auto=true with noOpen=true in the same session stays suppressed.
+    tracker.recordLeave('tab-builtin-1');
+    const suppressed = tracker.evaluateOpenIntent({
+      projectKey: 'proj-builtin',
+      sessionId: 'sess-builtin',
+      auto: true,
+      noOpen: true,
+    });
+    expect(suppressed.action).toBe('auto_suppressed');
+    expect(suppressed.shouldOpenUrl).toBe(false);
+  });
+
+  test('CanvasAutomationBridge missing-page error guides opening 制造工作台 canvas instead of legacy 序列帧动画', () => {
+    const bridge = new CanvasAutomationBridge();
+    expect(() =>
+      bridge.submit('proj-a', {
+        requestId: '11111111-1111-4111-8111-111111111111',
+        pageId: '22222222-2222-4222-8222-222222222222',
+        canvasId: '33333333-3333-4333-8333-333333333333',
+        action: 'inspect',
+        input: {},
+      })
+    ).toThrow(/maker_open_workbench.*自由画布/);
+  });
+
+  test('openBrowser awaits spawn/error reliably when launcher binary is missing', async () => {
+    // Driving this through PATH is not portable evidence: execvp falls back to its own search
+    // path, and a spawn that hangs past the 2s fallback timer resolves as ok:true. Inject the
+    // launcher failure instead so the error path is asserted deterministically.
+    const childProcess = require('node:child_process') as typeof import('node:child_process');
+    const originalSpawn = childProcess.spawn;
+    childProcess.spawn = (() => {
+      const child = new EventEmitter() as EventEmitter & { unref: () => void };
+      child.unref = () => undefined;
+      setImmediate(() => {
+        child.emit('error', Object.assign(new Error('spawn xdg-open ENOENT'), { code: 'ENOENT' }));
+      });
+      return child;
+    }) as typeof originalSpawn;
+    const stderrWrite = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const result = await openBrowser('http://127.0.0.1:1/', 'linux');
+      expect(result.ok).toBe(false);
+      expect(result).toMatchObject({ code: 'ENOENT' });
+    } finally {
+      childProcess.spawn = originalSpawn;
+      stderrWrite.mockRestore();
+    }
+  });
+
+  test('CLI top-level and console help document 制造工作台 and console compatibility', () => {
+    const entryHelp = fs.readFileSync(path.resolve('src/maker/index.ts'), 'utf8');
+    const commandsHelp = fs.readFileSync(path.resolve('src/maker/cli/commands.ts'), 'utf8');
+    for (const source of [entryHelp, commandsHelp]) {
+      expect(source).toContain('TapTap 制造工作台，保留 console 子命令兼容');
+      expect(source).toContain('--page overview|canvas|ui-editor|svg-editor|build');
+      expect(source).toContain('[--open-workbench] [--no-open]');
+    }
+  });
+});

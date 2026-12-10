@@ -115,7 +115,7 @@ let nativeBinding = null`
 
 try {
   await esbuild.build({
-    entryPoints: [join(projectRoot, 'src/server.ts')],
+    entryPoints: [join(projectRoot, 'legacy/open-api-mcp/server.ts')],
     bundle: true,
     platform: 'node',
     target: 'node16',

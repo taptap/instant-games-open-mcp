@@ -89,8 +89,9 @@ fill-slot、replace-image 和 inspect，返回新文档，不使用 DOM 或浏�
 
 ## 平台与能力开关
 
-三者职责不同，组合使用，不互相替代：
+各项配置分别描述外观、适用平台、页面入口和服务状态：
 
+- `host.appearance`：选择默认或 Web 外观及其交互适配。
 - `store.platform` / 模板 `platforms`：能力或模板适用于哪一端；本地为 `'local'`，Web 宿主
   消费本包时应显式声明 `'web'`，否则带平台限制的模板会被过滤。
 - `host.features`：只决定页面显示哪些入口（按钮、菜单）；隐藏入口不是权限控制，
@@ -118,21 +119,22 @@ available/reason。平台适用性、服务是否接通与浏览器 API 支持�
 `host.features`（`CanvasPageFeatures`）只控制页面入口显示，不过滤自动化命令；
 开放 `execute` 的宿主须自行做动作白名单。以下是入口说明，默认值以[功能开关类型](../src/browser/capabilities.ts)为准：
 
-| 键             | 设为 false 时隐藏                                                                    |
-| -------------- | ------------------------------------------------------------------------------------ |
-| templates      | 添加模板、模板右键菜单（保存/替换模板、分组重命名）；015 等流程入口                  |
-| uiRecognition  | 导入 UI 设计稿、识别 UI / 查看标注                                                   |
-| video          | 导入视频、视频输入卡、视频历史、右键新建视频卡、视频生成、拖线建视频卡               |
-| sequence       | 拆序列帧                                                                             |
-| model3d        | 模型卡片上的预览与操作（创建入口本就只在模板/CLI）                                   |
-| uiEditor       | 导出后「组装游戏 UI」交接                                                            |
-| resourceExport | 分组/资源包的导出与汇总资源；图片 PNG/JPG 下载保留                                   |
-| sections       | 新建分区                                                                             |
-| imageEditing   | 快速编辑、扩展画面、去纯色背景、本地编辑                                             |
-| cutout         | 选中菜单「去纯色背景」（Web 为一键「抠图」+「调整抠图」）；未声明时跟随 imageEditing |
-| connectors     | 默认关闭；设为 true 才显示图片左右连接点并允许选中连线删除                           |
-| spriteGen      | 默认关闭；设为 true（仅 Web 外观）且宿主提供 `startSpriteGen` 才显示「生成精灵」     |
-| imageTools     | Web 外观的裁剪、旋转与翻转；默认关闭                                                 |
+| 键             | 设为 false 时隐藏                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| templates      | 添加模板、模板右键菜单（保存/替换模板、分组重命名）；015 等流程入口                                                            |
+| uiRecognition  | 导入 UI 设计稿、识别 UI / 查看标注                                                                                             |
+| video          | 导入视频、视频输入卡、视频历史、右键新建视频卡、视频生成、拖线建视频卡                                                         |
+| sequence       | 拆序列帧                                                                                                                       |
+| model3d        | 模型卡片上的预览与操作（创建入口本就只在模板/CLI）                                                                             |
+| uiEditor       | 导出后「组装游戏 UI」交接                                                                                                      |
+| resourceExport | 分组/资源包的导出与汇总资源；图片 PNG/JPG 下载保留                                                                             |
+| sections       | 新建分区                                                                                                                       |
+| imageEditing   | 快速编辑、扩展画面、去纯色背景、本地编辑                                                                                       |
+| cutout         | 选中菜单「去纯色背景」（Web 为一键「抠图」+「调整抠图」）；未声明时跟随 imageEditing                                           |
+| connectors     | 默认关闭；设为 true 才显示图片左右连接点并允许选中连线删除                                                                     |
+| spriteGen      | 默认关闭；`CANVAS_FEATURE_PLATFORMS` 声明为 Web 专属（本地自动屏蔽），设为 true 且宿主提供 `startSpriteGen` 才显示「生成精灵」 |
+| imageTools     | 默认关闭；`CANVAS_FEATURE_PLATFORMS` 声明为 Web 专属（本地自动屏蔽），控制裁剪、旋转与翻转                                     |
+| uiSplit        | `CANVAS_FEATURE_PLATFORMS` 声明为 Web 专属（本地自动屏蔽），控制「UI 切分」、切图 ZIP 下载及切分结果打开编辑器入口             |
 
 开关按当前接入能力配置；关闭某功能是接入状态，不是后续开发的永久限制。
 `uiEditor` 只控制导出后的组装交接，不会自动引入独立 UI 编辑器。
@@ -140,6 +142,79 @@ available/reason。平台适用性、服务是否接通与浏览器 API 支持�
 可选服务使用现有 Store/组件可选字段与不可用提示，
 不能暗中创建本地 Store，也不能绕过确认门来模拟能力。生成、识图、模型服务及其任务
 持久化恢复、认证、项目隔离、预览允许来源、目录和下载策略始终属于宿主。
+
+## 宿主选项与钩子速查表
+
+下表列出宿主会用到的公开选项与钩子。宿主不提供时页面保持原有行为；签名以 [pageHost.ts](../src/browser/pageHost.ts) 为准。
+
+| 名称                              | 位置        | 宿主不提供时的默认行为                                                                                                               |
+| --------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `features.*`                      | host        | 保留全部现有入口；`connectors`、`spriteGen`、`imageTools` 默认关闭；`cutout` 未声明时跟随 `imageEditing`；只控制入口显示，不过滤命令 |
+| `appearance`                      | host        | 缺省或 `default` 为本地控制台外观；`web` 切换为 Web 外观与交互适配                                                                   |
+| `readOnly`                        | host        | 缺省可编辑。为 `true` 时页面拒绝编辑并提示当前画布为只读，禁用复制粘贴，隐藏 3D 模型生成与 UI 切分入口；平移缩放不标记未保存         |
+| `persistViewport`                 | host        | 缺省或 `true`：视角随保存写入。`false`：保存保留打开时的视角，平移缩放不标记未保存                                                   |
+| `onDocumentChange`                | host        | 不通知。提供后每次修改收到文档副本（同轮合并，拖动在松手后一次，内容未变不重复）                                                     |
+| `nodeIdFor`                       | host        | 新生成结果卡使用 `crypto.randomUUID()`；提供后使用返回的 ID，已占用时回退随机 ID                                                     |
+| `history`                         | host        | 页面使用自带的整文档快照撤销栈；提供后页面不再保留自己的栈，由宿主 `record` / `undo` / `redo`                                        |
+| `executeWithDocumentCommit`       | editor 方法 | 不调用则命令走页面普通保存流程；协作宿主调用后在保存前同步接收命令前后的文档副本，执行期间暂停普通文档通知（文档提交边界）           |
+| `onSelectionChange`               | host        | 不回调；提供后打开画布和选中集合变化时回调 ID 副本，空数组表示未选中                                                                 |
+| `onBusyNodesChange`               | host        | 不回调；提供后回调被本地任务或草稿占用的卡片 ID 副本，同轮变化合并                                                                   |
+| `onViewportChange`                | host        | 不回调；提供后在平移、缩放、切换画布时回调当前视角                                                                                   |
+| `worldToScreen` / `screenToWorld` | editor 方法 | 无需宿主提供，由编辑器句柄给出；旧版页面可能缺失，宿主使用前先判空                                                                   |
+
+### 对话、UI 切分与页面状态
+
+- `dragImagesToChat(items, point, phase)` 把选中素材的拖拽交给宿主。每项含 `nodeId` 和 `assetPath`，也可能引用视频源或已完成的 3D 模型。`point` 是 iframe 内的 client 坐标，`phase` 为 `move`、`drop` 或 `cancel`。同步返回 `true` 表示宿主接管移动或接收放下。未提供或返回 `false` 时走画布内拖拽。
+- `startUiSplit({ canvasId, nodeId, name, sourcePath })` 在画布保存切分组后启动切分对话。返回 `Promise<{ chatId?: string }>`，页面将返回的对话 ID 写入组。拒绝时页面显示报错。未提供时隐藏图片卡上的「UI 切分」入口。
+- `downloadUiSplit(name, sourcePath, { canvasId, groupId, title })` 下载已完成组的 UI 资源 ZIP，返回 `Promise<CanvasExportResult>`。拒绝时页面显示报错，未提供时隐藏下载按钮。
+- `openUiSplitEditor(name, sourcePath)` 打开已完成组的 UI 编辑器，返回 `void` 或 `Promise<void>`。失败时页面显示报错，未提供时隐藏打开编辑器的入口。以上切分钩子中的 `name` 是切分名称，`sourcePath` 是源图的项目相对路径，`title` 是画布标题。
+- `openSpriteChat(chatId)` 切换到已存在的精灵生成或 UI 切分对话，返回 `void` 或 `Promise<void>`。未提供时组头不显示打开对话按钮。若提供 `startUiSplit` 且会返回 `chatId`，也应提供此钩子，供用户用相同切分名称重开已有对话。
+- `getWheelMode()` 返回 Web 画布的滚轮模式 `'auto' | 'mouse' | 'trackpad'`，缺省为 `'auto'`。`setWheelMode(mode)` 接收用户选中的模式，返回 `void`。未提供 setter 时，本页仍应用选择，宿主不接收变化。
+- `readLogs(canvasId)` 同步返回该画布的 `CanvasLogEntry[]`，未提供时首次进入从空日志开始。`writeLogs(canvasId, entries)` 接收更新后的日志列表，返回 `void`，未提供时日志只保存在当前页面内存中。
+- `loadFailed(message)` 在页面的初始化流程失败时接收报错文本，返回 `void`。未提供时只显示页面自身的错误。
+
+`readOnly` 只改变页面行为，不替代宿主的授权：只读宿主仍须自行拒绝写入请求。
+
+## 页面注入槽位对照表
+
+两个包的页面入口槽位不同，接入时不要照搬：
+
+| 入口                                                 | `hostScript` | `themeStyles`  | `themeScript` |
+| ---------------------------------------------------- | ------------ | -------------- | ------------- |
+| `getCanvasPageHtml`（`@taptap/maker-canvas`）        | 必填         | **没有此槽位** | 可选          |
+| `buildUiEditorPageHtml`（`@taptap/maker-ui-editor`） | 必填         | **必填**       | 可选          |
+
+画布的主题样式通过 `themeScript` 注入；UI 编辑器缺少 `themeStyles` 会直接抛错。
+
+## 旧路径对应的包入口
+
+- `src/maker/canvas/templates.ts` 的等价导出：`./presets`（`builtinCanvasTemplates`）与 `./template-cover`（`templateCoverNode` 等）。不新增 `./templates` 重复入口。
+- `src/maker/demoResources.ts` 的纯函数与清单：`./presets`（`demoResources`、`demoResourceReference`、`demoResourceIdFromReference`、`isDemoResourceReference`、`demoResourceInfo`、`demoResourcesManifest`）。资源字节的下载与缓存仍由宿主实现。
+
+## Web 按版本接入
+
+包保持 `private: true`，不发布公网 npm。按版本号接入，两种方式任选其一：
+
+1. GitHub Release：tag 为 `maker-canvas-v0.1.1`，附件文件名 `taptap-maker-canvas-0.1.1.tgz`。
+
+```bash
+npm install https://github.com/taptap/instant-games-open-mcp/releases/download/maker-canvas-v0.1.1/taptap-maker-canvas-0.1.1.tgz
+```
+
+2. 按 tag 自构建：检出 `maker-canvas-v0.1.1`，执行 `npm ci`、`npm run maker:shared:build`，再进入 `packages/maker-canvas` 执行 `npm pack`。
+
+升级时换成新版本的 tag 与文件名，并对照 `CHANGELOG.md` 与 `api-surface.canvas.txt` 的变化。
+
+## 功能迭代与验收
+
+- Web 专用改动沿用现有外观作用域及适用的宿主开关或回调。新增入口默认关闭，检查按钮、右键菜单、
+  快捷键、拖放和样式是否都遵守同一适用范围。保留默认外观既有行为，尤其注意共享页面上的全局事件。
+- 本地接入时核对素材读取、保存及所需服务，再开放对应入口。有下游依赖的入口需验证输入齐全时可完成操作，
+  以及缺少输入或服务时能隐藏、禁用或明确说明原因。
+- CLI 单独核对。已有命令能完成同一操作时复用命令，纯页面交互可仅在页面支持。需要更改命令时，
+  同步核对帮助、能力说明、参数校验和实际执行；宿主仍按命令权限和服务能力校验。
+- 修改共享页面的入口、事件或样式时，用目标宿主验证新增操作，并用另一端验证该入口的预期状态及相邻操作。
+  修改共享数据或命令契约时，核对两端直接调用方及已有画布。验证范围按实际受影响的链路确定。
 
 ## 素材读取与交付
 
@@ -176,6 +251,10 @@ referenceEntryName 返回包内相对路径；映射后同步 Bbox 路径和 bin
 本地薄适配仍可复用，Web 不需要依赖本地私有 helper。
 
 ### 素材引用和宿主交互
+
+3D 预览宿主从 `@taptap/maker-canvas/model-preview` 导入 `getCanvasModelPreviewHtml` 后，可传入
+`{ hostScript }`。宿主脚本先于内置客户端执行，两段脚本中的 `</script` 都会被转义。
+对象中的可选 `script` 和原有字符串参数都可用来覆盖内置客户端。
 
 文档保存素材引用，访问时由宿主转换成授权 URL 或 Blob。临时 Blob URL、带凭证的访问地址
 不作为持久化素材身份；本地路径不能直接当作远端素材地址。引用结构合法不代表允许读取。
@@ -293,7 +372,7 @@ Blob.arrayBuffer/text、AbortSignal.timeout。`body.inert` 在旧内核上不生
 两者都是 strict / noEmit，不引入 Node 类型；纯规则层不允许 DOM 类型。
 构建由现有脚本生成产物，类型检查不输出运行代码。
 
-需要浏览器兼容验证时，构建后可运行源码仓库的 `node scripts/test-maker-canvas-web-basics.mjs`。
+需要浏览器兼容验证时，构建后可运行源码仓库的 `node scripts/tests/test-maker-canvas-web-basics.mjs`。
 它检查降级语法，并在移除相关原生 API 的 Chromium 中跑 Web 形态宿主链路，
 不等于真实 Chrome 74 设备验收，也不能替代 Web 项目自身的适配验证。
 

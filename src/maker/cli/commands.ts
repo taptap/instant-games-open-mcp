@@ -37,7 +37,7 @@ import {
 import { MAKER_TOOL_CALL_TIMEOUT_MS } from '../proxyPolicy.js';
 import { DEFAULT_RUNTIME_LOG_TOPICS, watchRuntimeLogs } from '../server/runtimeLogs.js';
 import { runPreviewCli } from './preview.js';
-import { runConsoleCli } from '../console/cli.js';
+import { openWorkbench, runConsoleCli } from '../console/cli.js';
 import { runCanvasCli } from '../canvas/cli.js';
 import { runProjectCheckCli } from '../projectCheck/cli.js';
 import { runUiCli } from '../uiEditor/cli.js';
@@ -188,6 +188,10 @@ const BOOLEAN_OPTIONS = new Set([
   'new_version',
   'no_meta',
   'no_open',
+  'auto',
+  'force_open',
+  'wait_canvas',
+  'open_workbench',
   'json',
   'skip_confirm',
   'skip_mcp_install',
@@ -733,9 +737,38 @@ async function runInit(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
   });
   const registryWarning = registerMakerProject(targetDir);
   if (registryWarning) emit(ctx, 'project_registry_warning', registryWarning);
+
+  const explicitOpenWorkbench = booleanOption(parsed, 'open_workbench');
+  const skipOpenWorkbench = booleanOption(parsed, 'no_open');
+  let workbenchResult: Record<string, unknown> | undefined;
+  if (explicitOpenWorkbench || (!skipOpenWorkbench && Boolean(process.stdout.isTTY))) {
+    try {
+      const opened = await openWorkbench({
+        targetDir,
+        auto: !explicitOpenWorkbench,
+      });
+      workbenchResult = {
+        ok: opened.ok,
+        action: opened.action,
+        opened: opened.opened,
+        ...(opened.url ? { url: opened.url } : {}),
+        ...(opened.hint ? { hint: opened.hint } : {}),
+      };
+    } catch (error) {
+      emit(
+        ctx,
+        'workbench_warning',
+        `制造工作台未能自动打开（初始化已完成，不受影响）：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  }
+
   emit(ctx, 'done', 'TapTap Maker initialization completed', {
     target_dir: targetDir,
     app_id: selected.id,
+    ...(workbenchResult ? { workbench: workbenchResult } : {}),
     next_step:
       'Restart or reload the AI client MCP session when you want MCP tools/resources to appear.',
   });
@@ -3307,9 +3340,10 @@ function printHelp(): void {
   process.stdout.write(
     [
       'Usage:',
-      '  taptap-maker console serve  # launch from outside the AI IDE on Windows',
-      '  taptap-maker console open [--target-dir PROJECT_ABSOLUTE_PATH] [--no-open] [--json]',
-      '  taptap-maker console status|stop [--json]',
+      '  # 制造工作台（TapTap 制造工作台，保留 console 子命令兼容）',
+      '  taptap-maker console serve  # launch 制造工作台 from outside the AI IDE on Windows',
+      '  taptap-maker console open [--target-dir PROJECT_ABSOLUTE_PATH] [--page overview|canvas|ui-editor|svg-editor|build|git|documents|settings|other] [--category CATEGORY] [--template-q KEYWORD] [--session-id ID] [--auto] [--force-open] [--wait-canvas] [--no-open] [--json]  # 打开制造工作台',
+      '  taptap-maker console status|stop [--json]  # 查看或停止制造工作台',
       '  taptap-maker project-check capabilities [--json]',
       '  taptap-maker project-check collect|show --target-dir PATH [--json]',
       '  taptap-maker project-check publish --target-dir PATH --input-file ANALYSIS.json [--json]',
@@ -3336,6 +3370,7 @@ function printHelp(): void {
       '  taptap-maker canvas archive-ui --target-dir PATH --canvas-id ID',
       '  taptap-maker canvas ui-delivery|assemble-ui --target-dir PATH --canvas-id ID --id BUNDLE_ID [--new-version] [--design-png assets/...png]',
       '  taptap-maker canvas <action> --target-dir PATH --page-id ID --canvas-id ID --revision N --input-file FILE',
+      '  taptap-maker canvas templates --target-dir PATH [--q KEYWORD] [--category CATEGORY] [--page N]',
       '  taptap-maker canvas status|wait --target-dir PATH --operation-id ID',
       '  taptap-maker canvas import --target-dir PATH --page-id ID --canvas-id ID --revision N --file ABSOLUTE_FILE',
       '  taptap-maker canvas replace-image|fill-slot --target-dir PATH --page-id ID --canvas-id ID --revision N --input-file FILE --file ABSOLUTE_IMAGE',
@@ -3360,6 +3395,7 @@ function printHelp(): void {
       '  taptap-maker init [--app-id ID] [--target-dir DIR] [--pat PAT]',
       '                     [--create --name NAME]',
       '                     [--skip-confirm] [--skip-mcp-install]',
+      '                     [--open-workbench] [--no-open]',
       '                     [--launcher self|npx]',
       '                     [--json]',
       '',

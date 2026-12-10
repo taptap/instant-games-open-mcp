@@ -56,6 +56,7 @@ export type CanvasVideoMode =
 
 export interface CanvasGenerationResult {
   prompt: string;
+  credits?: number;
   uiAtlasPlan?: UiAtlasPlan;
   cutoutColor?: '#FF00FF' | '#00FF00' | 'transparent';
   referenceImagePaths?: string[];
@@ -140,6 +141,8 @@ export interface CanvasNode {
   sourceSnapshots?: CanvasSourceSnapshot[];
   videoInfo?: VideoInfo;
   videoInputMode?: 'first_last_frame';
+  /** Composite the portrait on this matte when used as a video first frame. */
+  videoFrameBackground?: 'black';
   sourceVideoId?: string;
   sequenceSettings?: SequenceSettings;
   frameSetInfo?: FrameSetInfo;

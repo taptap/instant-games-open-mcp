@@ -87,7 +87,7 @@ export async function inspectMakerRemoteSyncStatus(cwd: string): Promise<MakerRe
       aheadCount: 0,
       behindCount: 0,
       nextAction:
-        'Maker 远端只接受 main 分支。开发或提交前请切回 main；如果当前分支已有本地提交，先让本地 AI 确认工作区状态，再把提交迁移到 main 后继续。',
+        'Maker MCP 的同步和提交构建流程仅支持 main。可以保留当前 Git 分支。如需构建，请先检查工作区，将需要构建的改动整合到 main，再从 main 运行 maker_build_current_directory。',
     };
   }
 

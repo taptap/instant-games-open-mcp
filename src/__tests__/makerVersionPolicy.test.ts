@@ -9,7 +9,8 @@ function createFakeNpm(
   currentVersion: string,
   existingVersions: string[] = [currentVersion],
   versionsJson = JSON.stringify(existingVersions),
-  maxDistTagQueries?: number
+  maxDistTagQueries?: number,
+  failDistTagQuery = false
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'maker-version-policy-'));
   const binDir = join(dir, 'bin');
@@ -24,6 +25,7 @@ const args = process.argv.slice(2);
 const current = ${JSON.stringify(currentVersion)};
 const existing = new Set(${JSON.stringify(existingVersions)});
 const maxDistTagQueries = ${maxDistTagQueries ?? 'null'};
+const failDistTagQuery = ${JSON.stringify(failDistTagQuery)};
 const distTagQueryCountPath = ${JSON.stringify(distTagQueryCountPath)};
 if (args[0] !== 'view') {
   console.error('Unsupported npm command: ' + args.join(' '));
@@ -36,6 +38,10 @@ if (query === '@taptap/maker' && field === 'versions') {
   process.exit(0);
 }
 if (query === '@taptap/maker' && field.startsWith('dist-tags.')) {
+  if (failDistTagQuery) {
+    console.error('npm ERR! network timeout while fetching dist-tag');
+    process.exit(1);
+  }
   if (maxDistTagQueries !== null) {
     let queryCount = 0;
     try {
@@ -81,33 +87,31 @@ function runResolver(env: Record<string, string | undefined>) {
 }
 
 describe('Maker publish version policy', () => {
-  it('rejects auto-last-number from short-lived fix branches', () => {
-    const fakeBin = createFakeNpm('0.0.5');
+  it('allows auto-last-number beta publishing from dev feature branches', () => {
+    const fakeBin = createFakeNpm('0.0.42', ['0.0.42']);
     const result = runResolver({
       PATH: fakeBin,
       MAKER_VERSION_MODE: 'auto-last-number',
       MAKER_NPM_TAG: 'beta',
-      GITHUB_REF_NAME: 'fix/maker-release',
+      GITHUB_REF_NAME: 'dev/0.0.43-beta',
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(
-      'auto-last-number mode is only allowed from main, beta, develop'
-    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Resolved @taptap/maker version: 0.0.43-beta.1');
   });
 
-  it('rejects manual publish from short-lived fix branches', () => {
-    const fakeBin = createFakeNpm('0.0.5');
+  it('allows manual publish from custom branches when version matches dist-tag', () => {
+    const fakeBin = createFakeNpm('0.0.5-beta.1', ['0.0.5-beta.1']);
     const result = runResolver({
       PATH: fakeBin,
       MAKER_VERSION_MODE: 'manual',
-      MAKER_MANUAL_VERSION: '0.0.6',
+      MAKER_MANUAL_VERSION: '0.0.6-beta.1',
       MAKER_NPM_TAG: 'beta',
-      GITHUB_REF_NAME: 'fix/maker-release',
+      GITHUB_REF_NAME: 'dev/0.0.6-beta',
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('@taptap/maker can only be published from main or beta');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Resolved @taptap/maker version: 0.0.6-beta.1');
   });
 
   it('resolves beta auto-last-number to the next prerelease after the highest stable version', () => {
@@ -162,17 +166,17 @@ describe('Maker publish version policy', () => {
     expect(result.stdout).toContain('Resolved @taptap/maker version: 0.0.31-beta.1');
   });
 
-  it('rejects stable publishing from develop', () => {
+  it('allows stable auto publishing from any selected branch', () => {
     const fakeBin = createFakeNpm('0.0.30', ['0.0.30']);
     const result = runResolver({
       PATH: fakeBin,
       MAKER_VERSION_MODE: 'auto-last-number',
       MAKER_NPM_TAG: 'latest',
-      GITHUB_REF_NAME: 'develop',
+      GITHUB_REF_NAME: 'dev/0.0.31-beta',
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('develop can only publish prerelease tags');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Resolved @taptap/maker version: 0.0.31');
   });
 
   it('publishes the stable version after beta prereleases without skipping the patch', () => {
@@ -359,6 +363,45 @@ describe('Maker publish version policy', () => {
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('Manual alpha publish requires alpha prerelease version');
+  });
+
+  it('resolves initial latest and beta channel versions when a dist-tag does not exist yet', () => {
+    const betaFirst = runResolver({
+      PATH: createFakeNpm('', [], '[]'),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_NPM_TAG: 'beta',
+      GITHUB_REF_NAME: 'dev/first-beta',
+    });
+    expect(betaFirst.status).toBe(0);
+    expect(betaFirst.stdout).toContain('Resolved @taptap/maker version: 0.0.1-beta.1');
+
+    const latestFirst = runResolver({
+      PATH: createFakeNpm('', ['0.0.1-beta.1', '0.0.1-beta.2']),
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_NPM_TAG: 'latest',
+      GITHUB_REF_NAME: 'dev/first-release',
+    });
+    expect(latestFirst.status).toBe(0);
+    expect(latestFirst.stdout).toContain('Resolved @taptap/maker version: 0.0.1');
+  });
+
+  it('aborts instead of guessing a lower version when querying dist-tag fails', () => {
+    const fakeBin = createFakeNpm(
+      '0.1.0-beta.2',
+      ['0.0.42', '0.1.0-beta.1', '0.1.0-beta.2'],
+      JSON.stringify(['0.0.42', '0.1.0-beta.1', '0.1.0-beta.2']),
+      undefined,
+      true
+    );
+    const result = runResolver({
+      PATH: fakeBin,
+      MAKER_VERSION_MODE: 'auto-last-number',
+      MAKER_NPM_TAG: 'beta',
+      GITHUB_REF_NAME: 'dev/0.1.0-beta',
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Failed to query @taptap/maker@beta dist-tag from npm');
   });
 
   it('rejects manual latest publishes with prerelease versions before npm publish', () => {

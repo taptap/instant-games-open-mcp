@@ -17,6 +17,8 @@ import {
 } from './automation.js';
 import type { CanvasDocument } from './model.js';
 import { MakerCanvasFiles } from './files.js';
+import { templateCategories } from './templatePresentation.js';
+import type { CanvasTemplatePage } from './templates.js';
 import { webRecognitionInput } from './webRecognition.js';
 
 export async function runCanvasCli(
@@ -38,7 +40,7 @@ export async function runCanvasCli(
     'ui-archives': ['canvas_id'],
     'archive-ui': ['canvas_id'],
     list: [],
-    templates: ['page', 'q'],
+    templates: ['page', 'q', 'category'],
     'export-template': ['id', 'revision', 'output_dir'],
     'import-template': ['file'],
     pages: [],
@@ -272,15 +274,32 @@ export async function runCanvasCli(
     return;
   }
   if (action === 'templates') {
+    const category = options.category as (typeof templateCategories)[number] | undefined;
+    if (category !== undefined && !templateCategories.includes(category))
+      throw new Error('--category 可选：' + templateCategories.join('、') + '。');
     const query = new URLSearchParams({
       page: String(options.page || 1),
       q: String(options.q || ''),
     });
-    print(await connection.request('/templates?' + query));
+    if (category && category !== '全部' && category !== '我的模板') query.set('category', category);
+    const result: CanvasTemplatePage = await connection.request('/templates?' + query);
+    if (category && category !== '全部')
+      result.presets = result.presets.filter((item) => item.category === category);
+    print(result);
     return;
   }
   if (action === 'pages') {
-    print({ url: connection.url, pages: await connection.request('/automation/pages') });
+    const pages = await connection.request('/automation/pages');
+    print({
+      url: connection.url,
+      pages,
+      ...(Array.isArray(pages) && pages.length === 0
+        ? {
+            next_action:
+              '当前项目没有已连接的自由画布页。请调用 maker_open_workbench(target_dir, page="canvas", wait_canvas=true) 或运行 `console open --target-dir <项目绝对路径> --page canvas --wait-canvas --json` 打开制造工作台自由画布（客户端有内置浏览器时可传 no_open=true 后在内置浏览器打开返回的 url）。',
+          }
+        : {}),
+    });
     return;
   }
   if (action === 'inspect' && options.saved === true) {

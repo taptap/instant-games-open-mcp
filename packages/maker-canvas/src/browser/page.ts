@@ -3,7 +3,11 @@ import { createCanvasReferenceImages } from './referenceImages.js';
 import { canvasMediaSources, refreshCanvasMedia } from './mediaVersions.js';
 import { createCanvasUiSplitController } from './uiSplit.js';
 import { createCanvasPollReads } from './pollReads.js';
-import { canvasCapabilityReason, canvasFeatureEnabled } from './capabilities.js';
+import {
+  CANVAS_FEATURE_PLATFORMS,
+  canvasCapabilityReason,
+  canvasFeatureEnabled,
+} from './capabilities.js';
 import { canvasSupportsPlatform, validateCanvasPlatforms } from '../contracts/platform.js';
 import { installCanvasPolyfills } from './polyfills.js';
 import { nextCanvasExportCode } from './exportNaming.js';
@@ -359,7 +363,7 @@ function replaceCanvasPageText(page: string, search: string, replacement: string
 }
 
 const template =
-  "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title data-maker-canvas=\"maker-canvas-page\">创作画布</title>\n<style>\n:root { color-scheme: light dark; font-family: sans-serif; }\nbody { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #101114; color: #f4f1ea; }\nheader { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #2a2d34; }\nheader button, header select { background: #1c1f26; color: inherit; border: 1px solid #3a3f4a; border-radius: 6px; padding: 6px 8px; }\n#status { margin-left: auto; font-size: 13px; }\n#error { min-height: 1.2em; padding: 0 12px; color: #e6b15c; font-size: 13px; }\n#board { position: relative; flex: 1; overflow: hidden; background-image: radial-gradient(#2c3038 1px, transparent 1px); background-size: 22px 22px; touch-action: none; }\n#wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }\n.wire { fill: none; stroke: #d7b56d; stroke-width: 2; }\n#world { position: absolute; inset: 0; transform-origin: 0 0; }\n.card { position: absolute; box-sizing: border-box; border: 1px solid #3d4250; border-radius: 10px; background: #1a1d24; padding: 8px; overflow: hidden; }\n.card.selected { outline: 2px solid #e6b15c; }\n.card img { width: 100%; height: calc(100% - 28px); object-fit: contain; }\n.card p { margin: 8px 0 0; color: #b7b1a6; font-size: 13px; }\n.port { position: absolute; right: -10px; top: 50%; width: 22px; height: 22px; border-radius: 50%; border: 0; background: #e6b15c; color: #1a1d24; }\n#marquee { position: absolute; border: 1px solid #e6b15c; background: rgba(230,177,92,.15); pointer-events: none; }\n</style>\n</head>\n<body>\n<header>\n  <strong>创作画布</strong>\n  <select id=\"canvases\" aria-label=\"画布\"></select>\n  <button id=\"new-canvas\" type=\"button\">新建</button>\n  <button id=\"add-image\" type=\"button\">导入图片</button>\n  <button id=\"add-video\" type=\"button\">视频输入卡</button>\n  <button id=\"add-note\" type=\"button\">便签</button>\n  <button id=\"tool-select\" type=\"button\" aria-pressed=\"true\">鼠标</button>\n  <button id=\"tool-pan\" type=\"button\">拖拽</button>\n  <button id=\"mark-ellipse\" type=\"button\">圈选</button>\n  <button id=\"mark-arrow\" type=\"button\">箭头</button>\n  <button id=\"undo\" type=\"button\">撤销</button>\n  <button id=\"redo\" type=\"button\">重做</button>\n  <button id=\"save\" type=\"button\">保存</button>\n  <span id=\"status\">未保存</span>\n</header>\n<p id=\"error\"></p>\n<div id=\"board\"><svg id=\"wires\"></svg><div id=\"world\"></div><div id=\"marquee\" hidden></div></div>\n<input id=\"file\" type=\"file\" accept=\"image/png,image/jpeg,image/webp\" hidden>\n<script>/*__HELPERS__*/\n\n(function () {\n  const host = createCanvasHost();\n  const store = host.store;\n  const board = document.getElementById('board');\n  const world = document.getElementById('world');\n  const wires = document.getElementById('wires');\n  const status = document.getElementById('status');\n  const error = document.getElementById('error');\n  const select = document.getElementById('canvases');\n  const file = document.getElementById('file');\n  let documentState = null;\n  let savedKey = '';\n  let fileBaseline = '';\n  let past = [];\n  let future = [];\n  let timer = 0;\n  let drag = null;\n  let space = false;\n  function handMode() { return Boolean(canvasMarks && canvasMarks.panning()); }\n  let opening = null;\n  const media = {};\n  const selected = new Set();\n  host.publishUnsaved(false);\n\n  function layout(value) {\n    return canvasEditorLayout(value);\n  }\n  function dirty() {\n    return Boolean(documentState) && layout(documentState) !== savedKey;\n  }\n  function publishDirty() {\n    host.publishUnsaved(dirty());\n  }\n  function setStatus(text) { status.textContent = text; publishDirty(); }\n  function setError(text) { error.textContent = text || ''; }\n  function remember() {\n    past.push(JSON.parse(JSON.stringify(documentState)));\n    if (past.length > 60) past.shift();\n    future = [];\n  }\n  async function request(path, options) {\n    const response = await dispatchCanvasStoreRequest(store, path, options);\n    const body = await response.json();\n    if (!response.ok) throw Object.assign(new Error(body.error || '请求失败 ' + response.status), { status: response.status });\n    return body;\n  }\n  function render() {\n    if (!documentState) return;\n    const view = documentState.viewport;\n    world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';\n    world.replaceChildren();\n    for (const node of documentState.nodes) {\n      const card = document.createElement('article');\n      card.className = 'card ' + node.type + (selected.has(node.id) ? ' selected' : '');\n      card.dataset.id = node.id;\n      card.style.left = node.x + 'px';\n      card.style.top = node.y + 'px';\n      card.style.width = node.width + 'px';\n      card.style.height = node.height + 'px';\n      const title = document.createElement('strong');\n      title.textContent = node.title || '未命名';\n      card.append(title);\n      if (node.type === 'image' && node.assetPath && media[node.assetPath]) {\n        const img = document.createElement('img');\n        img.alt = node.title;\n        img.src = media[node.assetPath];\n        card.append(img);\n      }\n      if (node.type === 'note') {\n        const text = document.createElement('p');\n        text.textContent = node.text || '便签';\n        card.append(text);\n      }\n      if (node.type === 'video') {\n        const hint = document.createElement('p');\n        hint.textContent = '视频输入卡。生视频将在下一阶段接入。';\n        card.append(hint);\n      }\n      if (node.type === 'image' && node.assetPath) {\n        const port = document.createElement('button');\n        port.type = 'button';\n        port.className = 'port';\n        port.textContent = '+';\n        port.title = '拖到视频输入卡，保存为首帧';\n        port.addEventListener('pointerdown', function (event) { startWire(event, node.id); });\n        card.append(port);\n      }\n      card.addEventListener('pointerdown', function (event) {\n        if (event.target.classList.contains('port')) return;\n        selectNode(node.id, event.shiftKey);\n        startDrag(event, node.id);\n      });\n      world.append(card);\n    }\n    wires.setAttribute('viewBox', '0 0 ' + board.clientWidth + ' ' + board.clientHeight);\n    wires.replaceChildren();\n    for (const edge of documentState.edges) {\n      const from = documentState.nodes.find(function (node) { return node.id === edge.from; });\n      const to = documentState.nodes.find(function (node) { return node.id === edge.to; });\n      if (!from || !to) continue;\n      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');\n      const x1 = view.x + (from.x + from.width) * view.scale;\n      const y1 = view.y + (from.y + from.height / 2) * view.scale;\n      const x2 = view.x + to.x * view.scale;\n      const y2 = view.y + (to.y + to.height / 2) * view.scale;\n      path.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + 40) + ' ' + y1 + ', ' + (x2 - 40) + ' ' + y2 + ', ' + x2 + ' ' + y2);\n      path.setAttribute('class', 'wire');\n      path.dataset.from = edge.from;\n      path.dataset.to = edge.to;\n      wires.append(path);\n    }\n    if (layout(documentState) === savedKey) setStatus('已保存');\n    else if (status.textContent !== '保存中…') setStatus('未保存');\n    else publishDirty();\n  }\n  function selectNode(id, shift) {\n    if (!shift) selected.clear();\n    if (selected.has(id) && shift) selected.delete(id);\n    else selected.add(id);\n    render();\n  }\n  function localPoint(event) {\n    const rect = board.getBoundingClientRect();\n    return { x: event.clientX - rect.left, y: event.clientY - rect.top };\n  }\n  function startDrag(event, id) {\n    if (space) return;\n    const node = documentState.nodes.find(function (item) { return item.id === id; });\n    drag = { kind: 'move', id: id, x: event.clientX, y: event.clientY, ox: node.x, oy: node.y, moved: false };\n    board.setPointerCapture(event.pointerId);\n  }\n  function startWire(event, id) {\n    event.stopPropagation();\n    drag = { kind: 'wire', id: id };\n    board.setPointerCapture(event.pointerId);\n  }\n  board.addEventListener('pointerdown', function (event) {\n    if (event.target !== board && event.target !== world) return;\n    if (space || event.button === 1) {\n      drag = { kind: 'pan', x: event.clientX, y: event.clientY, ox: documentState.viewport.x, oy: documentState.viewport.y };\n      return;\n    }\n    const point = localPoint(event);\n    drag = { kind: 'marquee', x: point.x, y: point.y };\n    selected.clear();\n    render();\n  });\n  board.addEventListener('pointermove', function (event) {\n    if (!drag || !documentState) return;\n    if (drag.kind === 'move') {\n      const dx = (event.clientX - drag.x) / documentState.viewport.scale;\n      const dy = (event.clientY - drag.y) / documentState.viewport.scale;\n      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 3) {\n        remember();\n        drag.moved = true;\n      }\n      const node = documentState.nodes.find(function (item) { return item.id === drag.id; });\n      node.x = drag.ox + dx;\n      node.y = drag.oy + dy;\n      markDirty();\n      render();\n    } else if (drag.kind === 'marquee') {\n      const box = document.getElementById('marquee');\n      const point = localPoint(event);\n      box.hidden = false;\n      box.style.left = Math.min(drag.x, point.x) + 'px';\n      box.style.top = Math.min(drag.y, point.y) + 'px';\n      box.style.width = Math.abs(point.x - drag.x) + 'px';\n      box.style.height = Math.abs(point.y - drag.y) + 'px';\n    } else if (drag.kind === 'pan') {\n      documentState.viewport.x = drag.ox + event.clientX - drag.x;\n      documentState.viewport.y = drag.oy + event.clientY - drag.y;\n      markDirty();\n      render();\n    }\n  });\n  board.addEventListener('pointerup', function (event) {\n    if (!drag) return;\n    if (drag.kind === 'marquee') {\n      const point = localPoint(event);\n      selected.clear();\n      for (const id of nodesInMarquee(documentState.nodes, documentState.viewport, { x1: drag.x, y1: drag.y, x2: point.x, y2: point.y })) {\n        selected.add(id);\n      }\n      document.getElementById('marquee').hidden = true;\n      render();\n    }\n    if (drag.kind === 'wire') {\n      const hit = document.elementFromPoint(event.clientX, event.clientY);\n      const card = hit && hit.closest ? hit.closest('[data-id]') : null;\n      if (card) connect(drag.id, card.dataset.id);\n    }\n    drag = null;\n  });\n  board.addEventListener('wheel', function (event) {\n    if (!documentState) return;\n    event.preventDefault();\n    const point = localPoint(event);\n    const before = documentState.viewport.scale;\n    const next = Math.min(4, Math.max(0.15, before * (event.deltaY > 0 ? 0.9 : 1.1)));\n    const worldX = (point.x - documentState.viewport.x) / before;\n    const worldY = (point.y - documentState.viewport.y) / before;\n    documentState.viewport.scale = next;\n    documentState.viewport.x = point.x - worldX * next;\n    documentState.viewport.y = point.y - worldY * next;\n    markDirty();\n    render();\n  }, { passive: false });\n  function markDirty() {\n    setStatus('未保存');\n    clearTimeout(timer);\n    timer = setTimeout(function () { void flush(); }, 800);\n  }\n  function connect(fromId, toId) {\n    const from = documentState.nodes.find(function (node) { return node.id === fromId; });\n    const to = documentState.nodes.find(function (node) { return node.id === toId; });\n    if (!from || !to || from.type !== 'image' || !from.assetPath || to.type !== 'video') {\n      setError('首帧线只能从已导入图片连到视频输入卡。');\n      return;\n    }\n    remember();\n    documentState.edges = documentState.edges.filter(function (edge) { return edge.to !== toId; });\n    documentState.edges.push({ id: crypto.randomUUID(), from: fromId, to: toId, kind: 'first-frame' });\n    setError('');\n    markDirty();\n    render();\n  }\n  function add(type, point) {\n    remember();\n    const node = {\n      id: crypto.randomUUID(),\n      type: type,\n      x: point.x,\n      y: point.y,\n      width: type === 'note' ? 180 : 220,\n      height: type === 'note' ? 120 : 150,\n      title: type === 'image' ? '图片' : type === 'video' ? '视频输入' : '便签',\n    };\n    if (type === 'note') node.text = '便签';\n    documentState.nodes.push(node);\n    selected.clear();\n    selected.add(node.id);\n    markDirty();\n    render();\n  }\n  async function saveOnce() {\n    if (!documentState) return true;\n    const submittedId = documentState.id;\n    const snapshot = JSON.parse(JSON.stringify(documentState));\n    const submittedLayout = layout(snapshot);\n    if (submittedLayout === savedKey) {\n      if (documentState && documentState.id === submittedId && layout(documentState) === submittedLayout) setStatus('已保存');\n      return true;\n    }\n    setStatus('保存中…');\n    try {\n      const saved = await request('/canvases/' + submittedId, {\n        method: 'PUT',\n        headers: { 'content-type': 'application/json' },\n        body: JSON.stringify(snapshot),\n      });\n      const ack = saveAcknowledgement({\n        currentId: documentState ? documentState.id : null,\n        currentLayout: documentState ? layout(documentState) : null,\n        submittedId: submittedId,\n        submittedLayout: submittedLayout,\n        savedRevision: saved.revision,\n      });\n      if (!ack.apply) return true;\n      documentState.revision = ack.revision;\n      savedKey = fileBaseline = ack.savedKey;\n      setStatus(ack.pending ? '未保存' : '已保存');\n      setError('');\n      return !ack.pending;\n    } catch (caught) {\n      if (!documentState || documentState.id !== submittedId) return false;\n      setStatus('未保存');\n      setError(caught.message || '保存失败');\n      return false;\n    }\n  }\n  async function flush() {\n    let guard = 0;\n    while (dirty() && guard < 5) {\n      guard += 1;\n      const ok = await saveOnce();\n      if (!ok) return false;\n    }\n    return !dirty();\n  }\n  function mediaUrl(assetPath) {\n    return store.mediaUrl(assetPath);\n  }\n  async function loadMedia(assetPath) {\n    media[assetPath] = mediaUrl(assetPath);\n  }\n  async function openDocument(id) {\n    const token = {};\n    opening = token;\n    const loaded = await request('/canvases/' + id);\n    if (opening !== token) return;\n    documentState = loaded;\n    savedKey = fileBaseline = restored.savedLayout;\n    past = [];\n    future = [];\n    selected.clear();\n    select.value = id;\n    for (const node of documentState.nodes) {\n      if (node.assetPath) await loadMedia(node.assetPath);\n      if (opening !== token) return;\n    }\n    setStatus(dirty() ? '未保存' : '已保存');\n    setError('');\n    render();\n  }\n  async function leaveCurrent() {\n    const id = documentState && documentState.id;\n    const ok = await flush();\n    if (documentState && documentState.id === id && dirty()) {\n      setError('当前画布还有未保存编辑，已留在此画布。');\n      if (id) select.value = id;\n      return false;\n    }\n    return ok;\n  }\n  async function boot() {\n    if (host.unavailableReason) {\n      setError(host.unavailableReason);\n      return;\n    }\n    let list = await request('/canvases');\n    if (!list.length) {\n      const created = await request('/canvases', {\n        method: 'POST',\n        headers: { 'content-type': 'application/json' },\n        body: JSON.stringify({ title: '创作画布' }),\n      });\n      list = [{ id: created.id, title: created.title }];\n    }\n    select.replaceChildren();\n    for (const item of list) {\n      const option = document.createElement('option');\n      option.value = item.id;\n      option.textContent = item.title;\n      select.append(option);\n    }\n    await openDocument(list[0].id);\n  }\n  select.addEventListener('change', function () {\n    const next = select.value;\n    const current = documentState && documentState.id;\n    if (next === current) return;\n    void leaveCurrent().then(function (ok) {\n      if (!ok) return;\n      void openDocument(next);\n    });\n  });\n  document.getElementById('new-canvas').addEventListener('click', function () {\n    void leaveCurrent().then(async function (ok) {\n      if (!ok || (documentState && dirty())) return;\n      const created = await request('/canvases', {\n        method: 'POST',\n        headers: { 'content-type': 'application/json' },\n        body: JSON.stringify({ title: '创作画布' }),\n      });\n      if (documentState && dirty()) return;\n      const option = document.createElement('option');\n      option.value = created.id;\n      option.textContent = created.title;\n      select.append(option);\n      await openDocument(created.id);\n    });\n  });\n  document.getElementById('add-note').addEventListener('click', function () { add('note', { x: 80, y: 80 }); });\n  document.getElementById('add-video').addEventListener('click', function () { add('video', { x: 360, y: 80 }); });\n  document.getElementById('add-image').addEventListener('click', function () { file.click(); });\n  function requestImageImport(nodeId) {\n    if (!documentState) return;\n    if (generationUi && generationUi.isBusy) { setError(\"请等待当前生成完成后再替换图片。\"); return; }\n    pendingImageImport = { canvasId: documentState.id, nodeId: nodeId };\n    file.click();\n  }\n  async function importImageFile(chosen, request) {\n    if (!chosen || !request || !documentState) return;\n    if (chosen.size > 20 * 1024 * 1024) { setError(\"图片不能超过 20 MiB。\"); return; }\n    if (chosen.type && [\"image/png\", \"image/jpeg\", \"image/webp\"].indexOf(chosen.type) < 0) { setError(\"只接受 PNG、JPEG 或 WebP。\"); return; }\n    pendingAssetImports += 1;\n    publishDirty();\n    try {\n      const saved = await store.importImage(request.canvasId, await chosen.arrayBuffer(), chosen.type || \"application/octet-stream\");\n      if (!documentState || documentState.id !== request.canvasId) {\n        setError(\"已离开原画布。图片已写入当前项目，但没有放进其他画布。\");\n        return;\n      }\n      const recognitionCard = Boolean(request.createUiRecognition);\n      let node = documentState.nodes.find(function (item) { return item.id === request.nodeId && item.type === \"image\"; });\n      if (!recognitionCard && (!node || (node.assetPath && !templateWorkflow.canEditImage(node.id)))) { setError(\"图片卡已被修改，导入结果未挂载。\"); return; }\n      remember();\n      if (recognitionCard) {\n        const bitmap = await createImageBitmap(chosen);\n        const scale = Math.min(1, 1080 / Math.max(bitmap.width, 1));\n        const point = nextPlacement(\"image\");\n        node = { id: crypto.randomUUID(), type: \"image\", x: point.x, y: point.y, width: Math.max(320, Math.round(bitmap.width * scale)), height: Math.max(240, Math.round(bitmap.height * scale) + 42), title: \"UI 设计稿\", assetPath: saved.relativePath, uiRecognition: { enabled: true, inputRole: \"design\", results: [] } };\n        bitmap.close();\n        documentState.nodes.push(node);\n      } else {\n        node.title = (chosen.name.replace(/\\.[^.]+$/, \"\") || \"图片\").slice(0, 80);\n        node.assetPath = saved.relativePath;\n        delete node.generationDraft;\n        delete node.generation;\n        delete node.sourceSnapshot;\n        delete node.sourceSnapshots;\n      }\n      await loadMedia(saved.relativePath);\n      selected.clear();\n      selected.add(node.id);\n      setError(\"\");\n      markDirty();\n      render();\n    } catch (caught) { setError(caught.message || \"图片导入失败\"); return; } finally { finishAssetImport(); }\n    selectionAction = \"\";\n    if (!request.createUiRecognition && request.nodeId) await templateWorkflow.headChanged(request.nodeId);\n  }\n  file.addEventListener(\"cancel\", function () {\n    pendingImageImport = null;\n    publishDirty();\n  });\n  file.addEventListener(\"change\", function () {\n    const chosen = file.files && file.files[0];\n    file.value = \"\";\n    const request = pendingImageImport;\n    pendingImageImport = null;\n    if (chosen) void importImageFile(chosen, request);\n  });\n  function requestVideoImport(nodeId) {\n    if (!documentState) return;\n    pendingVideoImport = { canvasId: documentState.id, nodeId: nodeId };\n    videoFile.click();\n  }\n  async function importVideoFile(chosen, request) {\n    if (!chosen || !documentState) return;\n    if (chosen.size > 100 * 1024 * 1024) { setError('视频不能超过 100 MiB。'); return; }\n    if (chosen.type && !['video/mp4', 'video/quicktime', 'video/webm'].includes(chosen.type)) { setError('只接受 MP4、MOV 或 WebM 视频。'); return; }\n    const canvasId = request && request.canvasId ? request.canvasId : documentState.id;\n    pendingAssetImports += 1;\n    publishDirty();\n    try {\n      const saved = await store.importVideo(canvasId, chosen, chosen.type || '');\n      if (!documentState || documentState.id !== canvasId) { setError('已离开原画布。视频已写入项目，但没有添加到其他画布。'); return; }\n      const target = request && request.nodeId ? documentState.nodes.find(function (item) { return item.id === request.nodeId && item.type === \"video\"; }) : null;\n      const point = request && request.point ? request.point : nextPlacement('video-source');\n      const node = target || { id: crypto.randomUUID(), type: 'video-source', x: point.x, y: point.y, width: 240, height: 210, title: (chosen.name.replace(/\\.[^.]+$/, '') || '视频').slice(0, 80), assetPath: saved.relativePath };\n      remember();\n      node.type = 'video-source';\n      node.width = 240;\n      node.height = 210;\n      node.title = (chosen.name.replace(/\\.[^.]+$/, '') || '视频').slice(0, 80);\n      node.assetPath = saved.relativePath;\n      delete node.generationDraft;\n      delete node.generation;\n      delete node.sourceSnapshot;\n      documentState.edges = documentState.edges.filter(function (edge) { return edge.to !== node.id; });\n      if (!target) documentState.nodes.push(node);\n      selected.clear();\n      selected.add(node.id);\n      setError('');\n      markDirty();\n      render();\n    } catch (caught) { setError(caught.message || '视频导入失败'); } finally { finishAssetImport(); }\n  }\n  videoFile.addEventListener(\"cancel\", function () {\n    pendingVideoImport = null;\n    publishDirty();\n  });\n  videoFile.addEventListener(\"change\", function () {\n    const chosen = videoFile.files && videoFile.files[0];\n    videoFile.value = \"\";\n    const request = pendingVideoImport;\n    pendingVideoImport = null;\n    if (chosen) void importVideoFile(chosen, request);\n  });\n  document.getElementById('undo').addEventListener('click', function () {\n    const previous = past.pop();\n    if (!previous || !documentState) return;\n    future.unshift(JSON.parse(JSON.stringify(documentState)));\n    previous.revision = documentState.revision;\n    documentState = previous;\n    markDirty();\n    render();\n  });\n  document.getElementById('redo').addEventListener('click', function () {\n    const next = future.shift();\n    if (!next || !documentState) return;\n    past.push(JSON.parse(JSON.stringify(documentState)));\n    next.revision = documentState.revision;\n    documentState = next;\n    markDirty();\n    render();\n  });\n  window.addEventListener('keydown', function (event) {\n    if (event.code === 'Space') space = true;\n    const meta = event.metaKey || event.ctrlKey;\n    if (meta && event.key === 'z') {\n      event.preventDefault();\n      document.getElementById(event.shiftKey ? 'redo' : 'undo').click();\n    }\n  });\n  window.addEventListener('keyup', function (event) { if (event.code === 'Space') space = false; });\n  document.getElementById('save').addEventListener('click', function () { void flush(); });\n  void boot().catch(function (caught) { setError(caught.message); });\n})();\n</script>\n</body>\n</html>\n";
+  "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title data-maker-canvas=\"maker-canvas-page\">创作画布</title>\n<style>\n:root { color-scheme: light dark; font-family: sans-serif; }\nbody { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #101114; color: #f4f1ea; }\nheader { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #2a2d34; }\nheader button, header select { background: #1c1f26; color: inherit; border: 1px solid #3a3f4a; border-radius: 6px; padding: 6px 8px; }\n#status { margin-left: auto; font-size: 13px; }\n#error { min-height: 1.2em; padding: 0 12px; color: #e6b15c; font-size: 13px; }\n#board { position: relative; flex: 1; overflow: hidden; background-image: radial-gradient(#2c3038 1px, transparent 1px); background-size: 22px 22px; touch-action: none; }\n#wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }\n.wire { fill: none; stroke: #d7b56d; stroke-width: 2; }\n#world { position: absolute; inset: 0; transform-origin: 0 0; }\n.card { position: absolute; box-sizing: border-box; border: 1px solid #3d4250; border-radius: 10px; background: #1a1d24; padding: 8px; overflow: hidden; }\n.card.selected { outline: 2px solid #e6b15c; }\n.card img { width: 100%; height: calc(100% - 28px); object-fit: contain; }\n.card p { margin: 8px 0 0; color: #b7b1a6; font-size: 13px; }\n.port { position: absolute; right: -10px; top: 50%; width: 22px; height: 22px; border-radius: 50%; border: 0; background: #e6b15c; color: #1a1d24; }\n#marquee { position: absolute; border: 1px solid #e6b15c; background: rgba(230,177,92,.15); pointer-events: none; }\n</style>\n</head>\n<body>\n<header>\n  <strong>创作画布</strong>\n  <select id=\"canvases\" aria-label=\"画布\"></select>\n  <button id=\"new-canvas\" type=\"button\">新建</button>\n  <button id=\"add-image\" type=\"button\">导入图片</button>\n  <button id=\"add-video\" type=\"button\">视频输入卡</button>\n  <button id=\"add-note\" type=\"button\">便签</button>\n  <button id=\"tool-select\" type=\"button\" aria-pressed=\"true\">鼠标</button>\n  <button id=\"tool-pan\" type=\"button\">拖拽</button>\n  <button id=\"mark-ellipse\" type=\"button\">圈选</button>\n  <button id=\"mark-arrow\" type=\"button\">箭头</button>\n  <button id=\"undo\" type=\"button\">撤销</button>\n  <button id=\"redo\" type=\"button\">重做</button>\n  <button id=\"save\" type=\"button\">保存</button>\n  <span id=\"status\">未保存</span>\n</header>\n<p id=\"error\"></p>\n<div id=\"board\"><svg id=\"wires\"></svg><div id=\"world\"></div><div id=\"marquee\" hidden></div></div>\n<input id=\"file\" type=\"file\" accept=\"image/png,image/jpeg,image/webp\" hidden>\n<script>/*__HELPERS__*/\n\n(function () {\n  const host = createCanvasHost();\n  const store = host.store;\n  const board = document.getElementById('board');\n  const world = document.getElementById('world');\n  const wires = document.getElementById('wires');\n  const status = document.getElementById('status');\n  const error = document.getElementById('error');\n  const select = document.getElementById('canvases');\n  const file = document.getElementById('file');\n  let documentState = null;\n  let savedKey = '';\n  let fileBaseline = '';\n  let past = [];\n  let future = [];\n  let timer = 0;\n  let drag = null;\n  let space = false;\n  function handMode() { return Boolean(canvasMarks && canvasMarks.panning()); }\n  let opening = null;\n  const media = {};\n  const selected = new Set();\n  host.publishUnsaved(false);\n\n  function layout(value) {\n    return canvasEditorLayout(value);\n  }\n  function dirty() {\n    return Boolean(documentState) && layout(documentState) !== savedKey;\n  }\n  function publishDirty() {\n    host.publishUnsaved(dirty());\n  }\n  function setStatus(text) { status.textContent = text; publishDirty(); }\n  function setError(text) { error.textContent = text || ''; }\n  function remember() {\n    past.push(JSON.parse(JSON.stringify(documentState)));\n    if (past.length > 60) past.shift();\n    future = [];\n  }\n  async function request(path, options) {\n    const response = await dispatchCanvasStoreRequest(store, path, options);\n    const body = await response.json();\n    if (!response.ok) throw Object.assign(new Error(body.error || '请求失败 ' + response.status), { status: response.status });\n    return body;\n  }\n  function render() {\n    if (!documentState) return;\n    const view = documentState.viewport;\n    world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';\n    world.replaceChildren();\n    for (const node of documentState.nodes) {\n      const card = document.createElement('article');\n      card.className = 'card ' + node.type + (selected.has(node.id) ? ' selected' : '');\n      card.dataset.id = node.id;\n      card.style.left = node.x + 'px';\n      card.style.top = node.y + 'px';\n      card.style.width = node.width + 'px';\n      card.style.height = node.height + 'px';\n      const title = document.createElement('strong');\n      title.textContent = node.title || '未命名';\n      card.append(title);\n      if (node.type === 'image' && node.assetPath && media[node.assetPath]) {\n        const img = document.createElement('img');\n        img.alt = node.title;\n        img.src = media[node.assetPath];\n        card.append(img);\n      }\n      if (node.type === 'note') {\n        const text = document.createElement('p');\n        text.textContent = node.text || '便签';\n        card.append(text);\n      }\n      if (node.type === 'video') {\n        const hint = document.createElement('p');\n        hint.textContent = '视频输入卡。生视频将在下一阶段接入。';\n        card.append(hint);\n      }\n      if (node.type === 'image' && node.assetPath) {\n        const port = document.createElement('button');\n        port.type = 'button';\n        port.className = 'port';\n        port.textContent = '+';\n        port.title = '拖到视频输入卡，保存为首帧';\n        port.addEventListener('pointerdown', function (event) { startWire(event, node.id); });\n        card.append(port);\n      }\n      card.addEventListener('pointerdown', function (event) {\n        if (event.target.classList.contains('port')) return;\n        selectNode(node.id, event.shiftKey);\n        startDrag(event, node.id);\n      });\n      world.append(card);\n    }\n    wires.setAttribute('viewBox', '0 0 ' + board.clientWidth + ' ' + board.clientHeight);\n    wires.replaceChildren();\n    for (const edge of documentState.edges) {\n      const from = documentState.nodes.find(function (node) { return node.id === edge.from; });\n      const to = documentState.nodes.find(function (node) { return node.id === edge.to; });\n      if (!from || !to) continue;\n      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');\n      const x1 = view.x + (from.x + from.width) * view.scale;\n      const y1 = view.y + (from.y + from.height / 2) * view.scale;\n      const x2 = view.x + to.x * view.scale;\n      const y2 = view.y + (to.y + to.height / 2) * view.scale;\n      path.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + 40) + ' ' + y1 + ', ' + (x2 - 40) + ' ' + y2 + ', ' + x2 + ' ' + y2);\n      path.setAttribute('class', 'wire');\n      path.dataset.from = edge.from;\n      path.dataset.to = edge.to;\n      wires.append(path);\n    }\n    if (layout(documentState) === savedKey) setStatus('已保存');\n    else if (status.textContent !== '保存中…') setStatus('未保存');\n    else publishDirty();\n  }\n  function selectNode(id, shift) {\n    if (!shift) selected.clear();\n    if (selected.has(id) && shift) selected.delete(id);\n    else selected.add(id);\n    render();\n  }\n  function localPoint(event) {\n    const rect = board.getBoundingClientRect();\n    return { x: event.clientX - rect.left, y: event.clientY - rect.top };\n  }\n  function startDrag(event, id) {\n    if (space) return;\n    const node = documentState.nodes.find(function (item) { return item.id === id; });\n    drag = { kind: 'move', id: id, x: event.clientX, y: event.clientY, ox: node.x, oy: node.y, moved: false };\n    board.setPointerCapture(event.pointerId);\n  }\n  function startWire(event, id) {\n    event.stopPropagation();\n    drag = { kind: 'wire', id: id };\n    board.setPointerCapture(event.pointerId);\n  }\n  board.addEventListener('pointerdown', function (event) {\n    if (event.target !== board && event.target !== world) return;\n    if (space || event.button === 1) {\n      drag = { kind: 'pan', x: event.clientX, y: event.clientY, ox: documentState.viewport.x, oy: documentState.viewport.y };\n      return;\n    }\n    const point = localPoint(event);\n    drag = { kind: 'marquee', x: point.x, y: point.y };\n    selected.clear();\n    render();\n  });\n  board.addEventListener('pointermove', function (event) {\n    if (!drag || !documentState) return;\n    if (drag.kind === 'move') {\n      const dx = (event.clientX - drag.x) / documentState.viewport.scale;\n      const dy = (event.clientY - drag.y) / documentState.viewport.scale;\n      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 3) {\n        remember();\n        drag.moved = true;\n      }\n      const node = documentState.nodes.find(function (item) { return item.id === drag.id; });\n      node.x = drag.ox + dx;\n      node.y = drag.oy + dy;\n      markDirty();\n      render();\n    } else if (drag.kind === 'marquee') {\n      const box = document.getElementById('marquee');\n      const point = localPoint(event);\n      box.hidden = false;\n      box.style.left = Math.min(drag.x, point.x) + 'px';\n      box.style.top = Math.min(drag.y, point.y) + 'px';\n      box.style.width = Math.abs(point.x - drag.x) + 'px';\n      box.style.height = Math.abs(point.y - drag.y) + 'px';\n    } else if (drag.kind === 'pan') {\n      documentState.viewport.x = drag.ox + event.clientX - drag.x;\n      documentState.viewport.y = drag.oy + event.clientY - drag.y;\n      markDirty();\n      render();\n    }\n  });\n  board.addEventListener('pointerup', function (event) {\n    if (!drag) return;\n    if (drag.kind === 'marquee') {\n      const point = localPoint(event);\n      selected.clear();\n      for (const id of nodesInMarquee(documentState.nodes, documentState.viewport, { x1: drag.x, y1: drag.y, x2: point.x, y2: point.y })) {\n        selected.add(id);\n      }\n      document.getElementById('marquee').hidden = true;\n      render();\n    }\n    if (drag.kind === 'wire') {\n      const hit = document.elementFromPoint(event.clientX, event.clientY);\n      const card = hit && hit.closest ? hit.closest('[data-id]') : null;\n      if (card) connect(drag.id, card.dataset.id);\n    }\n    drag = null;\n  });\n  board.addEventListener('wheel', function (event) {\n    if (!documentState) return;\n    event.preventDefault();\n    const point = localPoint(event);\n    const before = documentState.viewport.scale;\n    const next = Math.min(4, Math.max(0.15, before * (event.deltaY > 0 ? 0.9 : 1.1)));\n    const worldX = (point.x - documentState.viewport.x) / before;\n    const worldY = (point.y - documentState.viewport.y) / before;\n    documentState.viewport.scale = next;\n    documentState.viewport.x = point.x - worldX * next;\n    documentState.viewport.y = point.y - worldY * next;\n    markDirty();\n    render();\n  }, { passive: false });\n  function markDirty() {\n    setStatus('未保存');\n    clearTimeout(timer);\n    timer = setTimeout(function () { void flush(); }, 800);\n  }\n  function connect(fromId, toId) {\n    const from = documentState.nodes.find(function (node) { return node.id === fromId; });\n    const to = documentState.nodes.find(function (node) { return node.id === toId; });\n    if (!from || !to || from.type !== 'image' || !from.assetPath || to.type !== 'video') {\n      setError('首帧线只能从已导入图片连到视频输入卡。');\n      return;\n    }\n    remember();\n    documentState.edges = documentState.edges.filter(function (edge) { return edge.to !== toId; });\n    documentState.edges.push({ id: crypto.randomUUID(), from: fromId, to: toId, kind: 'first-frame' });\n    setError('');\n    markDirty();\n    render();\n  }\n  function add(type, point) {\n    remember();\n    const node = {\n      id: crypto.randomUUID(),\n      type: type,\n      x: point.x,\n      y: point.y,\n      width: type === 'note' ? 180 : 220,\n      height: type === 'note' ? 120 : 150,\n      title: type === 'image' ? '图片' : type === 'video' ? '视频输入' : '便签',\n    };\n    if (type === 'note') node.text = '便签';\n    documentState.nodes.push(node);\n    selected.clear();\n    selected.add(node.id);\n    markDirty();\n    render();\n  }\n  async function saveOnce() {\n    if (!documentState) return true;\n    const submittedId = documentState.id;\n    const snapshot = JSON.parse(JSON.stringify(documentState));\n    const submittedLayout = layout(snapshot);\n    if (submittedLayout === savedKey) {\n      if (documentState && documentState.id === submittedId && layout(documentState) === submittedLayout) setStatus('已保存');\n      return true;\n    }\n    setStatus('保存中…');\n    try {\n      const saved = await request('/canvases/' + submittedId, {\n        method: 'PUT',\n        headers: { 'content-type': 'application/json' },\n        body: JSON.stringify(snapshot),\n      });\n      const ack = saveAcknowledgement({\n        currentId: documentState ? documentState.id : null,\n        currentLayout: documentState ? layout(documentState) : null,\n        submittedId: submittedId,\n        submittedLayout: submittedLayout,\n        savedRevision: saved.revision,\n      });\n      if (!ack.apply) return true;\n      documentState.revision = ack.revision;\n      savedKey = fileBaseline = ack.savedKey;\n      setStatus(ack.pending ? '未保存' : '已保存');\n      setError('');\n      return !ack.pending;\n    } catch (caught) {\n      if (!documentState || documentState.id !== submittedId) return false;\n      setStatus('未保存');\n      setError(caught.message || '保存失败');\n      return false;\n    }\n  }\n  async function flush() {\n    let guard = 0;\n    while (dirty() && guard < 5) {\n      guard += 1;\n      const ok = await saveOnce();\n      if (!ok) return false;\n    }\n    return !dirty();\n  }\n  function mediaUrl(assetPath) {\n    return store.mediaUrl(assetPath);\n  }\n  async function loadMedia(assetPath) {\n    media[assetPath] = mediaUrl(assetPath);\n  }\n  async function openDocument(id) {\n    const token = {};\n    opening = token;\n    const loaded = await request('/canvases/' + id);\n    if (opening !== token) return;\n    documentState = loaded;\n    savedKey = fileBaseline = restored.savedLayout;\n    past = [];\n    future = [];\n    selected.clear();\n    select.value = id;\n    for (const node of documentState.nodes) {\n      if (node.assetPath) await loadMedia(node.assetPath);\n      if (opening !== token) return;\n    }\n    setStatus(dirty() ? '未保存' : '已保存');\n    setError('');\n    render();\n  }\n  async function leaveCurrent(options) {\n    const id = documentState && documentState.id;\n    const ok = await flush();\n    if (documentState && documentState.id === id && dirty()) {\n      setError('当前画布还有未保存编辑，已留在此画布。');\n      if (id) select.value = id;\n      return false;\n    }\n    return ok;\n  }\n  async function boot() {\n    if (host.unavailableReason) {\n      setError(host.unavailableReason);\n      return;\n    }\n    let list = await request('/canvases');\n    if (!list.length) {\n      const created = await request('/canvases', {\n        method: 'POST',\n        headers: { 'content-type': 'application/json' },\n        body: JSON.stringify({ title: '创作画布' }),\n      });\n      list = [{ id: created.id, title: created.title }];\n    }\n    select.replaceChildren();\n    for (const item of list) {\n      const option = document.createElement('option');\n      option.value = item.id;\n      option.textContent = item.title;\n      select.append(option);\n    }\n    await openDocument(list[0].id);\n  }\n  select.addEventListener('change', function () {\n    const next = select.value;\n    const current = documentState && documentState.id;\n    if (next === current) return;\n    void leaveCurrent().then(function (ok) {\n      if (!ok) return;\n      void openDocument(next);\n    });\n  });\n  document.getElementById('new-canvas').addEventListener('click', function () {\n    void leaveCurrent().then(async function (ok) {\n      if (!ok || (documentState && dirty())) return;\n      const created = await request('/canvases', {\n        method: 'POST',\n        headers: { 'content-type': 'application/json' },\n        body: JSON.stringify({ title: '创作画布' }),\n      });\n      if (documentState && dirty()) return;\n      const option = document.createElement('option');\n      option.value = created.id;\n      option.textContent = created.title;\n      select.append(option);\n      await openDocument(created.id);\n    });\n  });\n  document.getElementById('add-note').addEventListener('click', function () { add('note', { x: 80, y: 80 }); });\n  document.getElementById('add-video').addEventListener('click', function () { add('video', { x: 360, y: 80 }); });\n  document.getElementById('add-image').addEventListener('click', function () { file.click(); });\n  function requestImageImport(nodeId) {\n    if (!documentState) return;\n    if (generationUi && generationUi.isBusy) { setError(\"请等待当前生成完成后再替换图片。\"); return; }\n    pendingImageImport = { canvasId: documentState.id, nodeId: nodeId };\n    file.click();\n  }\n  async function importImageFile(chosen, request) {\n    if (!chosen || !request || !documentState) return;\n    if (chosen.size > 20 * 1024 * 1024) { setError(\"图片不能超过 20 MiB。\"); return; }\n    if (chosen.type && [\"image/png\", \"image/jpeg\", \"image/webp\"].indexOf(chosen.type) < 0) { setError(\"只接受 PNG、JPEG 或 WebP。\"); return; }\n    pendingAssetImports += 1;\n    publishDirty();\n    try {\n      const saved = await store.importImage(request.canvasId, await chosen.arrayBuffer(), chosen.type || \"application/octet-stream\");\n      if (!documentState || documentState.id !== request.canvasId) {\n        setError(\"已离开原画布。图片已写入当前项目，但没有放进其他画布。\");\n        return;\n      }\n      const recognitionCard = Boolean(request.createUiRecognition);\n      let node = documentState.nodes.find(function (item) { return item.id === request.nodeId && item.type === \"image\"; });\n      if (!recognitionCard && (!node || (node.assetPath && !templateWorkflow.canEditImage(node.id)))) { setError(\"图片卡已被修改，导入结果未挂载。\"); return; }\n      remember();\n      if (recognitionCard) {\n        const bitmap = await createImageBitmap(chosen);\n        const scale = Math.min(1, 1080 / Math.max(bitmap.width, 1));\n        const point = nextPlacement(\"image\");\n        node = { id: crypto.randomUUID(), type: \"image\", x: point.x, y: point.y, width: Math.max(320, Math.round(bitmap.width * scale)), height: Math.max(240, Math.round(bitmap.height * scale) + 42), title: \"UI 设计稿\", assetPath: saved.relativePath, uiRecognition: { enabled: true, inputRole: \"design\", results: [] } };\n        bitmap.close();\n        documentState.nodes.push(node);\n      } else {\n        node.title = (chosen.name.replace(/\\.[^.]+$/, \"\") || \"图片\").slice(0, 80);\n        node.assetPath = saved.relativePath;\n        delete node.generationDraft;\n        delete node.generation;\n        delete node.sourceSnapshot;\n        delete node.sourceSnapshots;\n      }\n      await loadMedia(saved.relativePath);\n      selected.clear();\n      selected.add(node.id);\n      setError(\"\");\n      markDirty();\n      render();\n    } catch (caught) { setError(caught.message || \"图片导入失败\"); return; } finally { finishAssetImport(); }\n    selectionAction = \"\";\n    if (!request.createUiRecognition && request.nodeId) await templateWorkflow.headChanged(request.nodeId);\n  }\n  file.addEventListener(\"cancel\", function () {\n    pendingImageImport = null;\n    publishDirty();\n  });\n  file.addEventListener(\"change\", function () {\n    const chosen = file.files && file.files[0];\n    file.value = \"\";\n    const request = pendingImageImport;\n    pendingImageImport = null;\n    if (chosen) void importImageFile(chosen, request);\n  });\n  function requestVideoImport(nodeId) {\n    if (!documentState) return;\n    pendingVideoImport = { canvasId: documentState.id, nodeId: nodeId };\n    videoFile.click();\n  }\n  async function importVideoFile(chosen, request) {\n    if (!chosen || !documentState) return;\n    if (chosen.size > 100 * 1024 * 1024) { setError('视频不能超过 100 MiB。'); return; }\n    if (chosen.type && !['video/mp4', 'video/quicktime', 'video/webm'].includes(chosen.type)) { setError('只接受 MP4、MOV 或 WebM 视频。'); return; }\n    const canvasId = request && request.canvasId ? request.canvasId : documentState.id;\n    pendingAssetImports += 1;\n    publishDirty();\n    try {\n      const saved = await store.importVideo(canvasId, chosen, chosen.type || '');\n      if (!documentState || documentState.id !== canvasId) { setError('已离开原画布。视频已写入项目，但没有添加到其他画布。'); return; }\n      const target = request && request.nodeId ? documentState.nodes.find(function (item) { return item.id === request.nodeId && item.type === \"video\"; }) : null;\n      const point = request && request.point ? request.point : nextPlacement('video-source');\n      const node = target || { id: crypto.randomUUID(), type: 'video-source', x: point.x, y: point.y, width: 240, height: 210, title: (chosen.name.replace(/\\.[^.]+$/, '') || '视频').slice(0, 80), assetPath: saved.relativePath };\n      remember();\n      node.type = 'video-source';\n      node.width = 240;\n      node.height = 210;\n      node.title = (chosen.name.replace(/\\.[^.]+$/, '') || '视频').slice(0, 80);\n      node.assetPath = saved.relativePath;\n      delete node.generationDraft;\n      delete node.generation;\n      delete node.sourceSnapshot;\n      documentState.edges = documentState.edges.filter(function (edge) { return edge.to !== node.id; });\n      if (!target) documentState.nodes.push(node);\n      selected.clear();\n      selected.add(node.id);\n      setError('');\n      markDirty();\n      render();\n    } catch (caught) { setError(caught.message || '视频导入失败'); } finally { finishAssetImport(); }\n  }\n  videoFile.addEventListener(\"cancel\", function () {\n    pendingVideoImport = null;\n    publishDirty();\n  });\n  videoFile.addEventListener(\"change\", function () {\n    const chosen = videoFile.files && videoFile.files[0];\n    videoFile.value = \"\";\n    const request = pendingVideoImport;\n    pendingVideoImport = null;\n    if (chosen) void importVideoFile(chosen, request);\n  });\n  document.getElementById('undo').addEventListener('click', function () {\n    const previous = past.pop();\n    if (!previous || !documentState) return;\n    future.unshift(JSON.parse(JSON.stringify(documentState)));\n    previous.revision = documentState.revision;\n    documentState = previous;\n    markDirty();\n    render();\n  });\n  document.getElementById('redo').addEventListener('click', function () {\n    const next = future.shift();\n    if (!next || !documentState) return;\n    past.push(JSON.parse(JSON.stringify(documentState)));\n    next.revision = documentState.revision;\n    documentState = next;\n    markDirty();\n    render();\n  });\n  window.addEventListener('keydown', function (event) {\n    if (event.code === 'Space') space = true;\n    const meta = event.metaKey || event.ctrlKey;\n    if (meta && event.key === 'z') {\n      event.preventDefault();\n      document.getElementById(event.shiftKey ? 'redo' : 'undo').click();\n    }\n  });\n  window.addEventListener('keyup', function (event) { if (event.code === 'Space') space = false; });\n  document.getElementById('save').addEventListener('click', function () { void flush(); });\n  void boot().catch(function (caught) { setError(caught.message); });\n})();\n</script>\n</body>\n</html>\n";
 
 /** Image slots, image-to-image connectors, undo/redo/fill-slot commands and host feature gating. */
 function applyImageSlotPatches(source: string): string {
@@ -1551,7 +1555,7 @@ function applyCardMenuPatches(source: string): string {
   patch(
     "if (meta && event.key.toLowerCase() === 'z')",
     [
-      "if (canvasWeb && meta && !event.altKey && !event.shiftKey && ['c', 'v', 'd'].indexOf(event.key.toLowerCase()) >= 0) {",
+      "if (!host.readOnly && meta && !event.altKey && !event.shiftKey && (['c', 'v'].indexOf(event.key.toLowerCase()) >= 0 || (canvasWeb && event.key.toLowerCase() === 'd'))) {",
       '      const shortcut = event.key.toLowerCase();',
       "      const cards = documentState ? documentState.nodes.filter(function (node) { return selected.has(node.id) && node.type !== 'section'; }).map(function (node) { return node.id; }) : [];",
       "      if (shortcut === 'c') { if (cards.length && !(window.getSelection && String(window.getSelection()))) canvasClipboard = { canvasId: documentState.id, ids: cards }; return; }",
@@ -1574,6 +1578,8 @@ function applyCardMenuPatches(source: string): string {
       '  function pasteCanvasCards() {',
       '    const source = canvasClipboardCards();',
       '    if (!source.length) return;',
+      '    releaseCanvasPicker();',
+      '    if (canvasDropBlocked()) return;',
       '    selected.clear(); source.forEach(function (id) { selected.add(id); }); duplicateSelected();',
       '  }',
       '  async function copyMirrorsAsPlain(nodes) {',
@@ -1614,8 +1620,102 @@ function applyCardMenuPatches(source: string): string {
   );
   return page;
 }
+function applyFilePickerPatches(page: string): string {
+  page = page.replace(
+    /pending(?:Image|Video)Import = (\{[^{}]+\});\s*(file|videoFile|slotFile)\.click\(\);/g,
+    'openCanvasPicker($2, $1);'
+  );
+  page = replaceCanvasPageText(
+    page,
+    '  let pendingImageImport = null;\n  let pendingVideoImport = null;',
+    '  let canvasPicker = null;\n  let canvasPickerTimer = 0;'
+  );
+  for (const input of ['file', 'videoFile', 'slotFile']) {
+    const pending = input === 'videoFile' ? 'pendingVideoImport' : 'pendingImageImport';
+    const cancel =
+      input === 'slotFile'
+        ? "  slotFile.addEventListener('cancel', function () { pendingImageImport = null; publishDirty(); });"
+        : '  ' +
+          input +
+          '.addEventListener("cancel", function () {\n    ' +
+          pending +
+          ' = null;\n    publishDirty();\n  });';
+    page = replaceCanvasPageText(
+      page,
+      cancel,
+      '  ' +
+        input +
+        ".addEventListener('cancel', function () { if (takeCanvasPickerRequest(" +
+        input +
+        ')) publishDirty(); });'
+    );
+    page = replaceCanvasPageText(
+      page,
+      '    const chosen = ' + input + '.files && ' + input + '.files[0];',
+      '    const request = takeCanvasPickerRequest(' +
+        input +
+        ');\n    const chosen = ' +
+        input +
+        '.files && ' +
+        input +
+        '.files[0];'
+    );
+    page = replaceCanvasPageText(
+      page,
+      '    const request = ' + pending + ';\n    ' + pending + ' = null;',
+      '    if (!request) return;'
+    );
+  }
+  page = page.replace(/pendingImageImport \|\| pendingVideoImport/g, 'canvasPickerIsBlocking()');
+  return replaceCanvasPageText(
+    page,
+    '  function clearCanvasPickerRequest() { pendingImageImport = null; pendingVideoImport = null; }',
+    [
+      '  function canvasPickerIsBlocking() { return Boolean(canvasPicker && !canvasPicker.released); }',
+      '  function releaseCanvasPicker() {',
+      '    clearTimeout(canvasPickerTimer);',
+      '    if (canvasPicker) canvasPicker.released = true;',
+      '  }',
+      '  function clearCanvasPickerRequest() { clearTimeout(canvasPickerTimer); canvasPicker = null; }',
+      '  function openCanvasPicker(input, request) {',
+      '    clearCanvasPickerRequest();',
+      '    canvasPicker = { input: input, request: request };',
+      '    input.click();',
+      '  }',
+      '  function takeCanvasPickerRequest(input) {',
+      '    if (!canvasPicker || canvasPicker.input !== input) return null;',
+      '    const request = canvasPicker.request;',
+      '    clearCanvasPickerRequest();',
+      '    return request;',
+      '  }',
+      // Older Chromium may return focus before it delivers the selected file's change event.
+      '  function checkCanvasPickerOnReturn() {',
+      '    const pending = canvasPicker;',
+      '    if (!canvasPickerIsBlocking() || document.hidden) return;',
+      '    clearTimeout(canvasPickerTimer);',
+      '    canvasPickerTimer = setTimeout(function () {',
+      '      if (canvasPicker !== pending || document.hidden || pending.input.files.length) return;',
+      '      releaseCanvasPicker(); publishDirty();',
+      '    }, 250);',
+      '  }',
+      "  window.addEventListener('focus', checkCanvasPickerOnReturn);",
+      "  window.addEventListener('blur', function () { clearTimeout(canvasPickerTimer); });",
+      "  document.addEventListener('visibilitychange', checkCanvasPickerOnReturn);",
+      // Maker embeds this page in a same-origin iframe. The top-level browser window can regain
+      // focus while the iframe itself stays blurred.
+      '  if (window.parent !== window) {',
+      '    try {',
+      '      const hostWindow = window.parent;',
+      "      hostWindow.addEventListener('focus', checkCanvasPickerOnReturn);",
+      "      window.addEventListener('pagehide', function () { hostWindow.removeEventListener('focus', checkCanvasPickerOnReturn); }, { once: true });",
+      '    } catch (error) { void error; }',
+      '  }',
+    ].join('\n')
+  );
+}
+
 /**
- * Web media drop and paste:
+ * Media drop and paste:
  * - desktop files (drop or ⌘/Ctrl+V) become image/video cards, one per file in a row, each showing
  *   上传中 until its upload is written; a failed upload removes its placeholder;
  * - a project asset dragged from the host (`application/x-asset`, e.g. the asset panel or a chat
@@ -1650,7 +1750,6 @@ function applyMediaDropPatches(source: string): string {
     [
       '  var canvasUploadingCards = new Set();',
       '  var canvasPointer = null;',
-      "  const CANVAS_DROP_TYPES = ['Files', 'application/x-asset'];",
       '  function canvasDropKind(file) {',
       "    const type = file.type || '';",
       "    if (['image/png', 'image/jpeg', 'image/webp'].indexOf(type) >= 0 || (!type && /\\.(png|jpe?g|webp)$/i.test(file.name))) return 'image';",
@@ -1659,6 +1758,8 @@ function applyMediaDropPatches(source: string): string {
       '  }',
       '  function canvasDropBlocked() {',
       "    if (!documentState || canvasOpening) return '画布正在加载，请稍后再试。';",
+      "    if (host.readOnly) return '当前画布为只读。';",
+      "    if (pendingAssetImports || pendingImageImport || pendingVideoImport || drag || (wireUi && wireUi.isBusy) || canvasCrop) return '请先完成当前画布编辑或导入操作。';",
       '    if (peerReason) return peerReason;',
       "    if (canvasAutomationBusy) return 'AI 正在操作画布，请稍后再试。';",
       "    return '';",
@@ -1681,8 +1782,11 @@ function applyMediaDropPatches(source: string): string {
       '  }',
       '  function canvasDropPoint(point, width, height) { return { x: Math.round(point.x - width / 2), y: Math.round(point.y - height / 2) }; }',
       '  function canvasDropIgnored(event) {',
-      "    return !canvasWeb || !event.dataTransfer || !Array.from(event.dataTransfer.types || []).some(function (type) { return CANVAS_DROP_TYPES.indexOf(type) >= 0; }) || Boolean(event.target && event.target.closest && event.target.closest('dialog, .group-queue'));",
+      "    return !event.dataTransfer || !Array.from(event.dataTransfer.types || []).some(function (type) { return type === 'Files' || (canvasWeb && type === 'application/x-asset'); }) || Boolean(event.target && event.target.closest && event.target.closest('dialog, .group-queue'));",
       '  }',
+      // Older Chromium closes file pickers without firing cancel. A new drop or paste
+      // supersedes that picker request, while pendingAssetImports still protects uploads.
+      '  function clearCanvasPickerRequest() { pendingImageImport = null; pendingVideoImport = null; }',
       '  async function importCanvasFiles(list, point, slot) {',
       '    const blocked = canvasDropBlocked(); if (blocked) { setError(blocked); return; }',
       '    const files = Array.from(list || []);',
@@ -1700,24 +1804,27 @@ function applyMediaDropPatches(source: string): string {
       '      canvasUploadingCards.add(target.id);',
       "      return { file: file, kind: kind, id: target.id, created: created, route: { canvasId: current.id, nodeId: target.id, convert: target.type !== (kind === 'video' ? 'video' : 'image'), skipRemember: true } };",
       '    });',
-      '    render();',
-      '    const done = [];',
-      '    let failed = 0;',
-      '    for (const item of items) {',
-      "      try { if (item.kind === 'video') await importVideoFile(item.file, item.route); else await importImageFile(item.file, item.route); }",
-      '      finally { canvasUploadingCards.delete(item.id); }',
-      '      const node = current.nodes.find(function (entry) { return entry.id === item.id; });',
-      '      if (node && node.assetPath) { done.push(node.id); continue; }',
-      '      failed++;',
-      '      if (node && item.created && documentState === current) {',
-      '        current.nodes = current.nodes.filter(function (entry) { return entry !== node; });',
-      '        current.edges = current.edges.filter(function (edge) { return edge.from !== node.id && edge.to !== node.id; });',
-      '        selected.delete(node.id); markDirty();',
-      '      }',
+      '    pendingAssetImports++; publishDirty();',
+      '    try {',
       '      render();',
-      '    }',
-      '    if (documentState === current && done.length) { selected.clear(); done.forEach(function (id) { selected.add(id); }); render(); }',
-      "    if (!failed && files.length > accepted.length) setError('已添加 ' + done.length + ' 个文件；不支持的文件已跳过。', 'info');",
+      '      const done = [];',
+      '      let failed = 0;',
+      '      for (const item of items) {',
+      "        try { if (item.kind === 'video') await importVideoFile(item.file, item.route); else await importImageFile(item.file, item.route); }",
+      '        finally { canvasUploadingCards.delete(item.id); }',
+      '        const node = current.nodes.find(function (entry) { return entry.id === item.id; });',
+      '        if (node && node.assetPath) { done.push(node.id); continue; }',
+      '        failed++;',
+      '        if (node && item.created && documentState === current) {',
+      '          current.nodes = current.nodes.filter(function (entry) { return entry !== node; });',
+      '          current.edges = current.edges.filter(function (edge) { return edge.from !== node.id && edge.to !== node.id; });',
+      '          selected.delete(node.id); markDirty();',
+      '        }',
+      '        render();',
+      '      }',
+      '      if (documentState === current && done.length) { selected.clear(); done.forEach(function (id) { selected.add(id); }); render(); }',
+      "      if (!failed && files.length > accepted.length) setError('已添加 ' + done.length + ' 个文件；不支持的文件已跳过。', 'info');",
+      '    } finally { finishAssetImport(); }',
       '  }',
       '  async function fillCanvasDropSlot(current, slot, path, kind, title) {',
       "    if (kind === 'image' && slot.type === 'image') { await fillImageSlot(slot.id, path); return; }",
@@ -1779,17 +1886,18 @@ function applyMediaDropPatches(source: string): string {
       '    if (canvasDropIgnored(event)) return;',
       '    event.preventDefault(); canvasMarkDropSlot(null);',
       '    if (!documentState) return;',
+      '    releaseCanvasPicker();',
       '    const slot = canvasDropSlot(event.target);',
       '    const point = worldPoint(event);',
       // A project asset wins: dragging an <img> (chat image, asset card) also hands over the
       // picture as a File, which would upload a second copy.
-      "    const raw = event.dataTransfer.getData('application/x-asset');",
+      "    const raw = canvasWeb && event.dataTransfer.getData('application/x-asset');",
       '    if (raw) { void importCanvasAsset(raw, point, slot); return; }',
       '    const files = event.dataTransfer.files;',
       '    if (files && files.length) void importCanvasFiles(files, canvasDropPoint(point, 220, 150), slot);',
       '  });',
       "  document.addEventListener('copy', function (event) {",
-      '    if (!canvasWeb || !documentState || !event.clipboardData) return;',
+      '    if (host.readOnly || !documentState || !event.clipboardData) return;',
       '    const target = event.target;',
       "    if (target && (target.isContentEditable || (target.closest && target.closest('textarea, input, select, [role=textbox]')))) return;",
       "    if (document.querySelector('dialog[open]') || (window.getSelection && String(window.getSelection()))) return;",
@@ -1801,7 +1909,7 @@ function applyMediaDropPatches(source: string): string {
       '    event.preventDefault();',
       '  });',
       "  document.addEventListener('paste', function (event) {",
-      '    if (!canvasWeb || !documentState) return;',
+      '    if (!documentState) return;',
       '    const target = event.target;',
       "    if (target && (target.isContentEditable || (target.closest && target.closest('textarea, input, select, [role=textbox]')))) return;",
       '    clearTimeout(canvasCardPaste); canvasCardPaste = 0;',
@@ -1813,6 +1921,7 @@ function applyMediaDropPatches(source: string): string {
       // A single selected empty slot takes the first pasted file, like a drop onto it.
       '    const only = selected.size === 1 ? documentState.nodes.find(function (node) { return selected.has(node.id); }) : null;',
       '    const slot = canvasFillableSlot(only);',
+      '    releaseCanvasPicker();',
       '    void importCanvasFiles(data.files, slot ? { x: slot.x + slot.width + 32, y: slot.y } : canvasPointer ? canvasDropPoint(worldPoint(canvasPointer), 220, 150) : null, slot);',
       '  });',
       '  const editorHandle = {\n',
@@ -1820,7 +1929,7 @@ function applyMediaDropPatches(source: string): string {
   );
   patch(
     '</style>',
-    '.canvas-appearance-web .card.web-drop-target { outline: 2px dashed var(--web-accent, #3b82f6); outline-offset: 3px; }\n</style>'
+    '.card.web-drop-target { outline: 2px dashed var(--web-accent, var(--canvas-accent, #3b82f6)); outline-offset: 3px; }\n</style>'
   );
   // 资产 button (tab row): opens the host's asset panel (host.toggleAssetPanel); assets dragged from
   // it land through the drop handler above.
@@ -2534,6 +2643,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     validateCanvasPlatforms.toString(),
     canvasSupportsPlatform.toString(),
     canvasCapabilityReason.toString(),
+    'const CANVAS_FEATURE_PLATFORMS = ' + JSON.stringify(CANVAS_FEATURE_PLATFORMS) + ';',
     canvasFeatureEnabled.toString(),
     integration.hostScript,
     'const IMAGE_FEATURES = ' + JSON.stringify(IMAGE_FEATURES) + ';',
@@ -3475,8 +3585,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   );
   page = replaceCanvasPageText(
     page,
-    "    setError('');\n    render();\n  }\n  async function leaveCurrent() {",
-    "    if (generationUi && !dirty()) await generationUi.restore().catch(function () {});\n    setError(dirty() ? '已恢复未保存编辑，请手动保存；版本冲突时请先保留草稿。' : '');\n    void persistActiveCanvas(id).catch(function (caught) { if (opening === token) setError(caught.message); });\n    render();\n  }\n  async function leaveCurrent() {"
+    "    setError('');\n    render();\n  }\n  async function leaveCurrent(options) {",
+    "    if (generationUi && !dirty()) await generationUi.restore().catch(function () {});\n    setError(dirty() ? '已恢复未保存编辑，请手动保存；版本冲突时请先保留草稿。' : '');\n    void persistActiveCanvas(id).catch(function (caught) { if (opening === token) setError(caught.message); });\n    render();\n  }\n  async function leaveCurrent(options) {"
   );
   page = replaceCanvasPageText(
     page,
@@ -3489,7 +3599,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       "    if (templateWorkflow && templateWorkflow.isBusy) { setError('模板流程正在运行，请等待本轮完成。'); return false; }",
       "    if (sequenceUi.isBusy) { setError('拆帧正在运行，请先等待或取消当前步骤。'); return false; }",
       "    if (sequenceUi.hasUnsavedFrames) { setError('帧集尚未保存，请先保存帧集或放弃本次处理。'); return false; }",
-      '    await waitForPendingAssets();',
+      '    if (!options || !options.skipPendingAssets) await waitForPendingAssets();',
       '    const ok = await flush();',
     ].join('\n')
   );
@@ -4243,6 +4353,21 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  }',
       // var: render() reads it for the busy overlay and may run before this line is reached.
       '  var canvasCutoutBusy = new Set();',
+      // Realtime echoes replace documentState with a copy; follow the source card, not the document object.
+      '  function canvasCutoutSource(node, targetId) {',
+      '    const canvasId = documentState.id; const sourceId = node.id; const sourcePath = node.assetPath;',
+      '    const find = function (current, id) { return current && current.id === canvasId ? current.nodes.find(function (entry) { return entry.id === id; }) : undefined; };',
+      '    const targetKey = function (target) { return target ? JSON.stringify([target.assetPath, target.templatePending]) : ""; };',
+      // A reused template target filled by another writer meanwhile keeps their image.
+      '    const otherTarget = targetId && targetId !== sourceId ? targetId : undefined; const targetBefore = otherTarget ? targetKey(find(documentState, otherTarget)) : "";',
+      // Same-path overwrites sync a new content version; stage changes mark the card pending.
+      '    const sourceKey = function (item) { return JSON.stringify([item.assetPath, item.assetVersion && item.assetVersion.path === item.assetPath ? item.assetVersion.version : "", item.templatePending]); };',
+      '    let sourceBefore = sourceKey(node);',
+      '    const live = function () { const current = documentState; const item = find(current, sourceId); if (!item || item.assetPath !== sourcePath || sourceKey(item) !== sourceBefore) throw new Error("来源图片已变化，未创建抠图结果。"); if (item.mergeIcons && (item.templatePending || mergeIconNeedsGeneration(item))) throw new Error("阶段设置或参考已变更，未覆盖图集。"); if (otherTarget && targetKey(find(current, otherTarget)) !== targetBefore) throw new Error("目标图片卡已被更新，未覆盖抠图结果。"); return item; };',
+      // Called after refreshCanvasMedia, which may record the version of the bytes about to be read.
+      '    live.pin = function () { const current = documentState; const item = find(current, sourceId); if (item) sourceBefore = sourceKey(item); return live(); };',
+      '    return live;',
+      '  }',
       '  async function quickCutout(node) {',
       '    if ((imageEditing && imageEditing.isBusy) || pendingAssetImports || canvasCutoutBusy.size || !documentState) return;',
       '    if (node.type !== "image" || !node.assetPath) { setError("请选择已有图片。"); return; }',
@@ -4251,30 +4376,29 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    const decision = templateWorkflow.resolveTarget(node.id, "image", node.mergeIcons ? node.id : undefined, node.mergeIcons ? undefined : "derive");',
       '    if (decision && decision.kind === "blocked") { setError(decision.message); return; }',
       '    const targetId = node.mergeIcons ? node.id : decision && decision.kind === "reuse" ? decision.nodeId : undefined;',
-      '    const current = documentState; const sourceId = node.id; const sourcePath = node.assetPath;',
-      '    const live = function () { const item = current.nodes.find(function (entry) { return entry.id === sourceId; }); if (documentState !== current || !item || item.assetPath !== sourcePath) throw new Error("来源图片已变化，未创建抠图结果。"); return item; };',
+      '    const sourceId = node.id; const sourcePath = node.assetPath; const live = canvasCutoutSource(node, targetId);',
       // Shares the import counter so every existing busy/blocked check also waits for the cutout.
       '    pendingAssetImports++; canvasCutoutBusy.add(sourceId); publishDirty(); setError(""); render();',
       '    try {',
-      '      if (await refreshCanvasMedia(current, store, [live()], true)) markDirty();',
+      '      if (await refreshCanvasMedia(documentState, store, [live()], true)) markDirty(); live.pin();',
       '      const blob = await host.readSource(sourcePath, AbortSignal.timeout(60000), "图片读取失败");',
       '      const detected = await backgroundRemoval.identify(blob);',
       '      if (!detected) throw new Error("未识别到纯色背景，可用「调整抠图」手动取色");',
       '      const cut = await backgroundRemoval.apply(blob, Object.assign({}, CANVAS_BACKGROUND_DEFAULTS, { automatic: false, color: detected.color }));',
-      '      await commitCanvasCutout(current, live, cut.blob, targetId);',
+      '      await commitCanvasCutout(live, cut.blob, targetId);',
       '    } catch (caught) {',
       '      setError("抠图失败：" + ((caught && caught.message) || "处理出错"));',
       '    } finally {',
       '      canvasCutoutBusy.delete(sourceId); finishAssetImport(); render();',
       '    }',
       '  }',
-      '  async function commitCanvasCutout(current, live, blob, targetId) {',
+      '  async function commitCanvasCutout(live, blob, targetId) {',
       '    live();',
       // New results need capacity; filling an existing template target does not add a card.
-      "    if (!targetId && (current.nodes.length >= 400 || current.edges.length >= 800)) throw new Error('画布卡片已达到容量限制。');",
-      '    const saved = await store.importImage(current.id, await blob.arrayBuffer(), "image/png");',
+      "    if (!targetId && (documentState.nodes.length >= 400 || documentState.edges.length >= 800)) throw new Error('画布卡片已达到容量限制。');",
+      '    const saved = await store.importImage(documentState.id, await blob.arrayBuffer(), "image/png");',
       '    await loadMedia(saved.relativePath);',
-      '    const source = live();',
+      '    const source = live(); const current = documentState;',
       // Cards may have been added while the image was imported.
       "    if (!targetId && (current.nodes.length >= 400 || current.edges.length >= 800)) throw new Error('画布卡片已达到容量限制。');",
       '    remember();',
@@ -4292,19 +4416,18 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    const decision = templateWorkflow.resolveTarget(node.id, "image", node.mergeIcons ? node.id : undefined, node.mergeIcons ? undefined : "derive");',
       '    if (decision && decision.kind === "blocked") { setError(decision.message); return; }',
       '    const targetId = node.mergeIcons ? node.id : decision && decision.kind === "reuse" ? decision.nodeId : undefined;',
-      '    const current = documentState; const sourceId = node.id; const sourcePath = node.assetPath;',
-      '    const live = function () { const item = current.nodes.find(function (entry) { return entry.id === sourceId; }); if (documentState !== current || !item || item.assetPath !== sourcePath) throw new Error("来源图片已变化，未创建抠图结果。"); return item; };',
+      '    const sourceId = node.id; const sourcePath = node.assetPath; const live = canvasCutoutSource(node, targetId);',
       '    const hold = function () { pendingAssetImports++; canvasCutoutBusy.add(sourceId); publishDirty(); render(); };',
       '    const release = function () { canvasCutoutBusy.delete(sourceId); finishAssetImport(); render(); };',
       '    let blob;',
       '    hold(); setError("");',
-      '    try { if (await refreshCanvasMedia(current, store, [live()], true)) markDirty(); blob = await host.readSource(sourcePath, AbortSignal.timeout(60000), "图片读取失败"); live(); }',
+      '    try { if (await refreshCanvasMedia(documentState, store, [live()], true)) markDirty(); live.pin(); blob = await host.readSource(sourcePath, AbortSignal.timeout(60000), "图片读取失败"); live(); }',
       '    catch (caught) { setError("抠图失败：" + ((caught && caught.message) || "处理出错")); return; }',
       '    finally { release(); }',
       '    try {',
       '      await openBackgroundEditor({ frames: [{ time: 0, blob: blob }], index: 0, removal: backgroundRemoval,',
       '        confirm: { label: "保存", hint: "自动识别背景色；识别失败可切换手动固定色，输入颜色或从原图取色。推荐边缘连通保护主体；全图同色可能误删主体。保存后在右侧新建抠图卡片，原图保留。" },',
-      '        apply: async function (frames) { hold(); try { await commitCanvasCutout(current, live, frames[0].blob, targetId); } finally { release(); } } });',
+      '        apply: async function (frames) { hold(); try { await commitCanvasCutout(live, frames[0].blob, targetId); } finally { release(); } } });',
       '    } catch (caught) { setError("抠图失败：" + ((caught && caught.message) || "处理出错")); }',
       '  }',
       '  void boot().catch(function (caught) { setError(caught.message); });',
@@ -4705,8 +4828,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   );
   page = replaceCanvasPageText(
     page,
-    '  async function leaveCurrent() {',
-    '  async function leaveCurrent() {\n    if (pendingExports || (resourceExport && resourceExport.isBusy)) { setError("请等待资源导出完成，再切换画布。"); return false; }\n    if (imageAssetsUi && imageAssetsUi.isBusy) { setError("请等待游戏资产保存完成，再切换画布。"); return false; }\n    if (modelUi && modelUi.isBusy) { setError("请先停止模型的本地等待，再切换画布。"); return false; }'
+    '  async function leaveCurrent(options) {',
+    '  async function leaveCurrent(options) {\n    if (pendingExports || (resourceExport && resourceExport.isBusy)) { setError("请等待资源导出完成，再切换画布。"); return false; }\n    if (imageAssetsUi && imageAssetsUi.isBusy) { setError("请等待游戏资产保存完成，再切换画布。"); return false; }\n    if (modelUi && modelUi.isBusy) { setError("请先停止模型的本地等待，再切换画布。"); return false; }'
   );
   page = replaceCanvasPageText(
     page,
@@ -4786,8 +4909,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   );
   page = replaceCanvasPageText(
     page,
-    '  async function leaveCurrent() {',
-    '  async function leaveCurrent() { if (wireUi && wireUi.isBusy) return false;'
+    '  async function leaveCurrent(options) {',
+    '  async function leaveCurrent(options) { if (wireUi && wireUi.isBusy) return false;'
   );
   page = replaceCanvasPageText(
     page,
@@ -4838,8 +4961,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   );
   page = replaceCanvasPageText(
     page,
-    '  async function leaveCurrent() {',
-    '  async function leaveCurrent() { if (uiRecognitionUi && uiRecognitionUi.isBusy) { setError("识图仍在执行，请等待结果保存后再切换画布。"); return false; }'
+    '  async function leaveCurrent(options) {',
+    '  async function leaveCurrent(options) { if (uiRecognitionUi && uiRecognitionUi.isBusy) { setError("识图仍在执行，请等待结果保存后再切换画布。"); return false; }'
   );
   page = applyImageSlotPatches(page);
   page = replaceCanvasPageText(page, '<script>', '<script>' + (integration.themeScript || ''));
@@ -4915,7 +5038,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     "      if (panelOpen) { const panel = document.createElement('div');",
-    "      const composerKey = panelOpen ? canvasComposerKey(documentState, node, [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(node.id), restricted, adjusting, generationUi.composerViewKey()]) : '';\n      if (panelOpen && previousComposer && (previousComposer.dataset.composerKey === composerKey || (composerFocus && composerComposing))) { if (previousComposer.dataset.composerKey !== composerKey) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey;"
+    "      const composerExtras = function (target) { return [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(target.id), restricted, adjusting, generationUi.composerViewKey()]; };\n      const composerKey = panelOpen ? canvasComposerKey(documentState, node, composerExtras(node)) : '';\n      const draftModel = previousComposer && previousComposer.querySelector('[data-draft-model]');\n      const sameComposer = previousComposer && previousComposer.dataset.composerKey === composerKey && (!draftModel || draftModel.dataset.draftModel === (node.generationDraft?.parameters?.model || ''));\n      if (panelOpen && previousComposer && (sameComposer || (composerFocus && composerComposing))) { if (!sameComposer) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey; function updateComposerKey(event) { if (!event.target || !event.target.matches || !event.target.matches('select.generation-mode, textarea.generation-prompt') || !documentState) return; const live = documentState.nodes.find(function (item) { return item.id === node.id; }); if (live) panel.dataset.composerKey = canvasComposerKey(documentState, live, composerExtras(live)); } panel.addEventListener('change', updateComposerKey); panel.addEventListener('input', updateComposerKey);"
   );
   page = replaceCanvasPageText(
     page,
@@ -4970,7 +5093,24 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     'void boot().catch(function (caught) { setError(caught.message); });',
-    'void boot().then(function () { if (host.onReady && documentState) host.onReady(editorHandle); }).catch(function (caught) { const message = caught.message || "画布初始化失败"; setError(message); if (host.loadFailed) host.loadFailed(message); });'
+    [
+      '  function openRequestedTemplates(rawCategory, rawQuery) {',
+      '    if (!canvasFeatureEnabled(host, "templates")) return;',
+      '    const q = typeof rawQuery === "string" ? rawQuery.trim() : "";',
+      '    const cat = typeof rawCategory === "string" && templateCategories.indexOf(rawCategory.trim()) >= 0 ? rawCategory.trim() : "";',
+      '    if (!q && !cat) return;',
+      '    void templateUi.library(1, q, cat || "全部");',
+      '  }',
+      '  window.addEventListener("message", function (event) {',
+      '    if (event.origin !== location.origin || !event.data || event.data.type !== "maker:open-templates") return;',
+      '    openRequestedTemplates(event.data.category, event.data.q);',
+      '  });',
+      '  void boot().then(function () {',
+      '    if (host.onReady && documentState) host.onReady(editorHandle);',
+      '    const initialParams = new URLSearchParams(location.search);',
+      '    openRequestedTemplates(initialParams.get("category"), initialParams.get("template_q"));',
+      '  }).catch(function (caught) { const message = caught.message || "画布初始化失败"; setError(message); if (host.loadFailed) host.loadFailed(message); });',
+    ].join('\n')
   );
   page = applyWebInteractionPatches(page);
   page = applyWebMediaPatches(page);
@@ -5041,7 +5181,14 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    return entries;',
       '  }',
       '  function renderUiSplit() { if (documentState) documentState.nodes.forEach(function (node) { if (node.mirror && node.mirror.source === "ui-split" && node.assetPath) media[node.assetPath] = store.mediaUrl(node.assetPath); }); render(); }',
-      '  function uiSplitSync(force) { if (!canvasWeb || host.readOnly || !store.readUiSplitProgress) return Promise.resolve(); if (!uiSplitController) uiSplitController = createCanvasUiSplitController({ current: function () { return documentState; }, blocked: function () { return Boolean(drag || canvasOpening); }, paused: function () { return !canvasPollVisible(); }, store: store, host: host, save: flush, changed: markDirty, render: renderUiSplit, remember: remember, createId: function () { return crypto.randomUUID(); }, error: setError }); return (force ? uiSplitController.refresh() : uiSplitController.sync(undefined, true)).catch(function (error) { setError(error.message); }).finally(scheduleUiSplitPoll); }',
+      '  function uiSplitMediaNeedsRead(path) { return !media[path] || missingMedia.has(path); }',
+      '  function recoverUiSplitMedia(path) {',
+      '    const url = store.mediaUrl(path);',
+      '    if (!url || !uiSplitMediaNeedsRead(path)) return false;',
+      '    missingMedia.delete(path); media[path] = url;',
+      '    return true;',
+      '  }',
+      '  function uiSplitSync(force) { if (!canvasWeb || !canvasFeatureEnabled(host, "uiSplit") || host.readOnly || !store.readUiSplitProgress) return Promise.resolve(); if (!uiSplitController) uiSplitController = createCanvasUiSplitController({ current: function () { return documentState; }, blocked: function () { return Boolean(drag || canvasOpening); }, paused: function () { return !canvasPollVisible(); }, needsMediaRead: uiSplitMediaNeedsRead, recoverMedia: recoverUiSplitMedia, store: store, host: host, save: flush, changed: markDirty, render: renderUiSplit, remember: remember, createId: function () { return crypto.randomUUID(); }, error: setError }); return (force ? uiSplitController.refresh() : uiSplitController.sync(undefined, true)).catch(function (error) { setError(error.message); }).finally(scheduleUiSplitPoll); }',
       '  function stopUiSplitPoll() { clearTimeout(uiSplitTimer); uiSplitTimer = 0; }',
       '  function scheduleUiSplitPoll() {',
       '    stopUiSplitPoll();',
@@ -5075,7 +5222,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     "        if (canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && host.startSpriteGen && !node.mirror) { const sprite = actionButton('生成精灵', function () { openSpriteGen(node); }); canvasWebIconAction(sprite, 'sprite'); }",
-    "        if (canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && host.startSpriteGen && !node.mirror) { const sprite = actionButton('生成精灵', function () { openSpriteGen(node); }); canvasWebIconAction(sprite, 'sprite'); }\n        if (canvasWeb && !host.readOnly && canvasFeatureEnabled(host, 'model3d')) { const model = actionButton('3D模型生成', function () { createModelFlow(node); }, false, canvasCapabilityReason(store, 'model')); canvasWebIconAction(model, 'model'); }\n        if (canvasWeb && host.startUiSplit && !host.readOnly && !node.mirror) actionButton('UI 切分', function () { openUiSplit(node); });"
+    "        if (canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && host.startSpriteGen && !node.mirror) { const sprite = actionButton('生成精灵', function () { openSpriteGen(node); }); canvasWebIconAction(sprite, 'sprite'); }\n        if (canvasWeb && !host.readOnly && canvasFeatureEnabled(host, 'model3d')) { const model = actionButton('3D模型生成', function () { createModelFlow(node); }, false, canvasCapabilityReason(store, 'model')); canvasWebIconAction(model, 'model'); }\n        if (canvasWeb && canvasFeatureEnabled(host, 'uiSplit') && host.startUiSplit && !host.readOnly && !node.mirror) actionButton('UI 切分', function () { openUiSplit(node); });"
   );
   page = replaceCanvasPageText(
     page,
@@ -5244,6 +5391,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     '    const restored = restoreCanvasEditorDraft(loaded, recovered);\n    sequenceUi.clear();',
     '    if (preloaded && (dirty() || saveConflict || peerReason || hostEditBlocked())) return;\n    const restored = restoreCanvasEditorDraft(loaded, recovered);\n    sequenceUi.clear();'
   );
+  page = applyFilePickerPatches(page);
   // Must stay last: it patches the final text of the functions above.
   page = applyDocumentHookPatches(page);
   page = page.replace('/*__HELPERS__*/', () => helperSource);

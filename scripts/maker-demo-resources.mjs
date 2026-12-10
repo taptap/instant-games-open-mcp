@@ -4,11 +4,10 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { uploadDemoResources } from './maker-demo-upload.mjs';
 import { checkDemoResources } from './maker-demo-resource-check.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const manifestPath = path.join(root, 'src/maker/demoResources.json');
+const manifestPath = path.join(root, 'packages/maker-canvas/src/presets/demoResources.json');
 const directory = path.join(root, 'resources/maker-demo');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -182,7 +181,7 @@ export function referencedDemoResourceIds(resources, templates) {
 
 function currentTemplateResources() {
   const templates = TEMPLATE_DATA.map((name) =>
-    JSON.parse(fs.readFileSync(path.join(root, 'src/maker/canvas', name), 'utf8'))
+    JSON.parse(fs.readFileSync(path.join(root, 'packages/maker-canvas/src/presets', name), 'utf8'))
   );
   templates.push(
     JSON.parse(
@@ -227,7 +226,6 @@ if (!isDirectRun) {
       console.log(
         JSON.stringify(
           {
-            uploadPage: 'https://tap-android-dev.tapsvc.com/v3/tools/upload',
             files: Object.values(manifest.resources)
               .filter((e) => !e.cdn)
               .map((e) => path.join(directory, e.file)),
@@ -236,28 +234,6 @@ if (!isDirectRun) {
           2
         )
       );
-    } else if (command === 'upload') {
-      if ((input && input !== '--retry-unknown') || extra)
-        throw new Error('用法：upload [--retry-unknown]；默认 4 个文件并发。');
-      checkLocal();
-      const result = await uploadDemoResources({
-        entries: Object.values(manifest.resources),
-        directory,
-        journalPath: path.join(root, '.maker/demo-resource-upload.json'),
-        retryUnknown: input === '--retry-unknown',
-        verify: (entry) => verify(entry, 'cdn'),
-        onVerified: (entry, url) => {
-          entry.cdn = url;
-          try {
-            save();
-          } catch (error) {
-            delete entry.cdn;
-            throw error;
-          }
-        },
-        onProgress: ({ file, verified }) => console.log('已校验并登记 ' + verified + '：' + file),
-      });
-      console.log(JSON.stringify(result));
     } else if (command === 'record' && input) {
       checkLocal();
       const records = JSON.parse(fs.readFileSync(input, 'utf8'));
@@ -292,7 +268,7 @@ if (!isDirectRun) {
       let unreachable = 0;
       let stop = false;
       await Promise.all(
-        Array.from({ length: 4 }, async () => {
+        Array.from({ length: 12 }, async () => {
           while (!stop) {
             const entry = queue.shift();
             if (!entry) return;
@@ -324,7 +300,7 @@ if (!isDirectRun) {
       console.log('已校验 ' + complete + ' 个 ' + source + ' 文件（大小与 SHA-256 一致）');
     } else {
       throw new Error(
-        '用法：node scripts/maker-demo-resources.mjs add <文件> [缩略图] | optimize | check [--release] | pending | upload [--retry-unknown] | record <结果.json> | verify [cdn|github] [--current] [--allow-unreachable]'
+        '用法：node scripts/maker-demo-resources.mjs add <文件> [缩略图] | optimize | check [--release] | pending | record <结果.json> | verify [cdn|github] [--current] [--allow-unreachable]'
       );
     }
   } catch (error) {

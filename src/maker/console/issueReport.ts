@@ -117,7 +117,7 @@ export function consoleReportContext(task: ConsoleTask, project: string): MakerM
     summary: `${process.platform} ${task.action} 失败：${(task.error || '执行结果未知').split('\n')[0].slice(0, 160)}`,
     failed_operation: task.action,
     error_message: task.error?.slice(0, 3000),
-    reproduction_steps: ['在 Maker 控制台选择项目', `执行 ${task.action}`, '出现异常或结果未知'],
+    reproduction_steps: ['在制造工作台选择项目', `执行 ${task.action}`, '出现异常或结果未知'],
     error_data: {
       task_id: task.id,
       started_at: task.startedAt,

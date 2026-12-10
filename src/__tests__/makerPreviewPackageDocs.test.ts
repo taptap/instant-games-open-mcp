@@ -34,12 +34,14 @@ test('local Skill routes to bounded task references without preloading the full 
 
 test('shared intent table is contiguous and WorkBuddy describes the same local entry points', () => {
   const source = path.resolve(__dirname, '../..');
-  const shared = fs.readFileSync(path.join(source, 'skills/taptap-maker-local/SKILL.md'), 'utf8');
+  const shared = fs
+    .readFileSync(path.join(source, 'skills/taptap-maker-local/SKILL.md'), 'utf8')
+    .replace(/\r\n/g, '\n');
   const table = shared.split('## Main Intent Table\n')[1].split('\n## ')[0].trim();
   expect(table.split('\n').every((line) => line.startsWith('|'))).toBe(true);
   expect(table).toContain('generic code validation');
   const workbuddy = fs.readFileSync(
-    path.join(source, 'plugin-sources/taptap-maker/workbuddy/SKILL.md'),
+    path.join(source, 'plugins/sources/workbuddy/SKILL.md'),
     'utf8'
   );
   expect(workbuddy).toContain('game_url');
@@ -67,6 +69,8 @@ test('npm package includes both local workflow guides in an isolated package', (
       'skills/update-taptap-mcp',
       'docs',
       'LICENSE',
+      'packages/maker-canvas/THIRD_PARTY_NOTICES.md',
+      'packages/maker-ui-editor/THIRD_PARTY_NOTICES.md',
     ]) {
       if (!fs.existsSync(path.join(source, entry))) continue;
       fs.mkdirSync(path.dirname(path.join(root, entry)), { recursive: true });
@@ -77,6 +81,13 @@ test('npm package includes both local workflow guides in an isolated package', (
     for (const entry of ['node_modules', 'resources', 'src']) {
       fs.symlinkSync(path.join(source, entry), path.join(root, entry), 'junction');
     }
+    // The demo resource registry and template JSON live in the shared canvas package.
+    fs.mkdirSync(path.join(root, 'packages/maker-canvas/src'), { recursive: true });
+    fs.symlinkSync(
+      path.join(source, 'packages/maker-canvas/src/presets'),
+      path.join(root, 'packages/maker-canvas/src/presets'),
+      'junction'
+    );
     fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(root, 'dist/maker.js'), '// test bundle');
     const result = spawnSync(
@@ -130,6 +141,15 @@ test('npm package includes both local workflow guides in an isolated package', (
         fs.readFileSync(path.join(source, 'docs', name), 'utf8')
       );
     }
+    expect(fs.readFileSync(path.join(root, 'packages/maker/LICENSE'), 'utf8')).toContain(
+      'MIT License'
+    );
+    const notices = fs.readFileSync(
+      path.join(root, 'packages/maker/THIRD_PARTY_NOTICES.md'),
+      'utf8'
+    );
+    expect(notices).toContain('three.js authors');
+    expect(notices).toContain('Facebook, Inc.');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

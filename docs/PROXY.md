@@ -602,8 +602,8 @@ Proxy 以 stdio 模式与 Agent 通信，配置在 Agent 的 MCP 配置中：
 **独立部署 TapTap MCP Server（Docker）：**
 
 ```bash
-# 使用 docker/npm 目录下的配置
-cd docker/npm
+# 使用 legacy/docker/npm 目录下的配置
+cd legacy/docker/npm
 docker-compose up -d
 
 # 或使用脚本
@@ -611,7 +611,7 @@ docker-compose up -d
 ./run.sh --rnd -p 5002  # RND
 ```
 
-详见：[docker/README.md](../docker/README.md)
+详见：[legacy/docker/README.md](../legacy/docker/README.md)
 
 ### 4.5 错误处理
 
@@ -1448,7 +1448,7 @@ npm run build:proxy -- --minify
 **方式 1：使用预配置的 docker-compose（推荐）**
 
 ```bash
-cd docker/npm
+cd legacy/docker/npm
 
 # RND 环境变量从项目根目录 .env 读取
 docker-compose up -d
@@ -1461,7 +1461,7 @@ curl http://localhost:5002/health  # RND
 **方式 2：使用脚本**
 
 ```bash
-cd docker/npm
+cd legacy/docker/npm
 
 # Production 环境
 ./run.sh -p 5003
@@ -1472,7 +1472,7 @@ export TAPTAP_MCP_CLIENT_SECRET=your_client_secret
 ./run.sh --rnd -p 5002
 ```
 
-详见：[docker/README.md](../docker/README.md)
+详见：[legacy/docker/README.md](../legacy/docker/README.md)
 
 #### 第二步：配置 MCP Proxy（TapCode 代码生成）
 
@@ -1852,8 +1852,8 @@ invalid self-contained access token
 ## 8. 相关文档
 
 - [README.md](../README.md) - TapTap MCP Server 完整文档
-- [DEPLOYMENT.md](./DEPLOYMENT.md) - 部署指南
-- [PATH_RESOLUTION.md](./PATH_RESOLUTION.md) - 路径解析说明
+- [DEPLOYMENT.md](../legacy/docs/DEPLOYMENT.md) - 部署指南
+- [PATH_RESOLUTION.md](../legacy/docs/PATH_RESOLUTION.md) - 路径解析说明
 - [GitHub Issues](https://github.com/taptap/taptap-minigame-mcp-server/issues) - 技术支持
 
 ---

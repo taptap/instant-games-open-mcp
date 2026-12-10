@@ -1,4 +1,4 @@
-import type { CanvasExportDelivery } from './exportDelivery.js';
+import type { CanvasExportDelivery, CanvasExportResult } from './exportDelivery.js';
 import type { CanvasPageFeatures } from './capabilities.js';
 import type { createCanvasTemplateUiWithHost } from './templateUi.js';
 import type { CanvasCommand, CanvasDocument, CanvasNode, Viewport } from '../contracts.js';
@@ -120,91 +120,69 @@ export interface CanvasSpriteGenStart {
   sourcePath: string;
 }
 
-/** Host bindings for the existing page. Factories supply host callbacks to the shared controllers. */
+/**
+ * Host bindings for the shared canvas page. Factories supply host callbacks to shared controllers.
+ *
+ * Members are grouped by platform ownership so both Local and Web hosts/agents can tell at a glance
+ * which hooks are shared (`@platform both`), Web-only (`@platform web`), or Local-only (`@platform local`).
+ * New single-platform features MUST also declare their platform scope in `CANVAS_FEATURE_PLATFORMS`.
+ */
 export interface CanvasPageHost {
-  readOnly?: boolean;
+  // ---------------------------------------------------------------------------
+  // Shared core & host lifecycle (@platform both)
+  // ---------------------------------------------------------------------------
+
+  /** @platform both */
   store: CanvasDocumentStore;
-  /** Hides page entry points; absent keeps every existing entry. Commands are not filtered. */
+  /** @platform both */
+  readOnly?: boolean;
+  /**
+   * @platform both
+   * Hides page entry points; absent keeps every existing entry. Commands are not filtered.
+   * Web-only / Local-only keys in `CANVAS_FEATURE_PLATFORMS` are automatically disabled on the other platform.
+   */
   features?: CanvasPageFeatures;
-  /** Visual skin only; absent or 'default' keeps the local console look. */
+  /**
+   * @platform both
+   * Visual skin only; absent or 'default' keeps the local workbench look.
+   * Do NOT use `appearance` as a business-feature gate; use `CANVAS_FEATURE_PLATFORMS` + `canvasFeatureEnabled`.
+   */
   appearance?: 'default' | 'web';
-  /** Browser-local tabs only; document authorization still goes through the store. */
-  getWorkspaceState?(): CanvasWorkspaceState | undefined;
-  setWorkspaceState?(state: CanvasWorkspaceState): void;
-  getWheelMode?(): CanvasWheelMode;
-  setWheelMode?(mode: CanvasWheelMode): void;
-  readLogs?(canvasId: string): CanvasLogEntry[];
-  writeLogs?(canvasId: string, entries: CanvasLogEntry[]): void;
-  /** Optional: shows 「加入对话」 for selected image cards; absent hides the button. */
-  addToChat?(items: { nodeId: string; assetPath: string }[]): Promise<void> | void;
-  dragImagesToChat?(
-    items: { nodeId: string; assetPath: string }[],
-    point: { x: number; y: number },
-    phase: 'move' | 'drop' | 'cancel'
-  ): boolean;
-  /**
-   * Optional: shows 「从素材库添加」 in the blank-canvas menu; paths go through prepareCanvasImportedNode.
-   * `kind` absent means image, except paths under assets/video/.
-   */
-  pickProjectImages?(): Promise<{ path: string; name: string; kind?: 'image' | 'video' }[]>;
-  /**
-   * Optional (Web appearance): shows a 资产 button at the start of the tab row that opens or closes the host's
-   * asset panel. Assets dragged from that panel arrive as `application/x-asset` drops; the host
-   * reports the panel state back through CanvasEditorHandle.setAssetPanelOpen.
-   */
-  toggleAssetPanel?(): void;
-  /**
-   * Optional (with features.spriteGen): called after 「生成精灵」 has created and saved the group
-   * 「精灵：<名>」. The host opens a new chat and prefills the sprite-gen prompt; the page never
-   * drives sprite-gen itself. Rejections are shown as the page error; the group stays.
-   * Resolves with the new chat's id once it exists (stored on the group for 「打开生成对话」).
-   */
-  startSpriteGen?(input: CanvasSpriteGenStart): Promise<{ chatId?: string } | void>;
-  startUiSplit?(input: {
-    canvasId: string;
-    nodeId: string;
-    name: string;
-    sourcePath: string;
-  }): Promise<{ chatId?: string }>;
-  /** Optional: 「打开生成对话」 in a sprite group header switches to that chat. */
-  openSpriteChat?(chatId: string): Promise<void> | void;
+  /** @platform both */
+  unavailableReason?: string;
+  /** @platform both */
   onReady?(editor: CanvasEditorHandle): void;
+  /** @platform both */
+  loadFailed?(message: string): void;
+  /** @platform both Browser-local tabs only; document authorization still goes through the store. */
+  getWorkspaceState?(): CanvasWorkspaceState | undefined;
+  /** @platform both */
+  setWorkspaceState?(state: CanvasWorkspaceState): void;
+  /** @platform both */
+  getWheelMode?(): CanvasWheelMode;
+  /** @platform both */
+  setWheelMode?(mode: CanvasWheelMode): void;
+  /** @platform both */
+  readLogs?(canvasId: string): CanvasLogEntry[];
+  /** @platform both */
+  writeLogs?(canvasId: string, entries: CanvasLogEntry[]): void;
   /**
-   * Optional: called after every change of the open canvas (the page's markDirty), with a copy.
-   * Several changes in one task are reported once; a card drag or resize is reported on release;
-   * a change that leaves the persisted content equal to the last report is not reported again.
-   * Not called for documents passed to applyExternalDocument.
-   */
-  onDocumentChange?(document: CanvasDocument): void;
-  /** Optional: host-owned undo / redo (see CanvasHistoryHost). */
-  history?: CanvasHistoryHost;
-  /**
-   * Optional: node id for a new generation result card, e.g. derived from the attempt id so
-   * pages that fill the same result concurrently create the same card. An id already used on the
-   * canvas is ignored. Absent: crypto.randomUUID().
-   */
-  nodeIdFor?(attemptId: string): string;
-  /** Optional: the visible viewport changed (pan, zoom, canvas switch); world = screen inverse. */
-  onViewportChange?(viewport: Viewport): void;
-  /** Optional: the current selection on document open and when the set of IDs changes. */
-  onSelectionChange?(ids: string[]): void;
-  /** Optional: cards blocked by the editor's local task or draft state, including async changes. */
-  onBusyNodesChange?(ids: string[]): void;
-  /**
+   * @platform both
    * false: the local view is not persisted. Saves keep the viewport the file was opened with,
    * and panning or zooming never marks the canvas unsaved. Absent or true: unchanged.
    */
   persistViewport?: boolean;
-  /** Called only after the normal authorized load. Scope drafts by user, project and canvas. */
+  /** @platform both Called only after the normal authorized load. Scope drafts by user, project and canvas. */
   recoverDraft?(loaded: CanvasDocument): Promise<CanvasEditorDraft | null | undefined>;
+  /** @platform both */
   deliverExport: CanvasExportDelivery;
-  createCanvasTemplateUi(
-    options: Parameters<typeof createCanvasTemplateUiWithHost>[0]
-  ): ReturnType<typeof createCanvasTemplateUiWithHost>;
-  unavailableReason?: string;
+  /** @platform both */
   publishUnsaved(value: boolean): void;
+  /** @platform both */
   publishActivity(running: boolean, pendingImport?: boolean): void;
+  /** @platform both */
   readSource(path: string, signal: AbortSignal, failure: string): Promise<Blob>;
+  /** @platform both */
   connectAutomation(options: {
     current(): { id: string; revision: number } | null;
     execute(command: CanvasCommand): Promise<unknown>;
@@ -214,52 +192,150 @@ export interface CanvasPageHost {
     /** Newest saved revision of this canvas and how many other pages are executing on it. */
     peers?(info: { canvasId: string; revision: number; busyPeers: number }): void;
   }): void;
+  /** @platform both */
   deliverAutomationExport(
     command: Pick<CanvasCommand, 'requestId' | 'pageId'>,
     blob: Blob,
     filename: string
   ): Promise<{ path?: string } | void>;
+  /** @platform both */
   gameUiNextStep(canvasId: string): { skill: string; instruction: string } | undefined;
+  /** @platform both */
   prepareCanvasImportedNode(
     canvasId: string,
     input: Record<string, unknown>,
     mediaUrl: (path: string) => string
   ): Promise<CanvasNode>;
+  /** @platform both */
   validateUiAtlasPlan: typeof validateUiAtlasPlanStructure;
+  /** @platform both */
   downloadCanvasResource: Parameters<
     typeof createCanvasResourceExportWithHost
   >[0]['downloadResource'];
+  /** @platform both */
+  createCanvasTemplateUi(
+    options: Parameters<typeof createCanvasTemplateUiWithHost>[0]
+  ): ReturnType<typeof createCanvasTemplateUiWithHost>;
+  /** @platform both */
   createCanvasGenerationUi(
     options: Omit<Parameters<typeof createCanvasGenerationUiWithHost>[0], 'detectUiCutoutColor'>
   ): ReturnType<typeof createCanvasGenerationUiWithHost>;
+  /** @platform both */
   createUiRecognitionUi(
     options: Omit<
       Parameters<typeof createUiRecognitionUiWithHost>[0],
       'readSource' | 'webRecognitionHint' | 'localRecognitionHint' | 'localRecognitionViewHint'
     >
   ): ReturnType<typeof createUiRecognitionUiWithHost>;
+  /** @platform both */
   createCanvasModelUi(
     options: Omit<
       Parameters<typeof createCanvasModelUiWithHost>[0],
       'thumbnailUrl' | 'previewOrigin'
     >
   ): ReturnType<typeof createCanvasModelUiWithHost>;
+  /** @platform both */
   createImageAssetsUi(
     options: Omit<
       Parameters<typeof createImageAssetsUiWithHost>[0],
       'applyImageAssets' | 'imageAssetsBindingPlan' | 'openImageAtlasDialog' | 'readSource'
     >
   ): ReturnType<typeof createImageAssetsUiWithHost>;
+  /** @platform both */
   createCanvasAutomationUi(
     options: Omit<Parameters<typeof createCanvasAutomationUiWithHost>[0], 'prepareNodeUpdates'>
   ): ReturnType<typeof createCanvasAutomationUiWithHost>;
+  /** @platform both */
   createSequenceUiController(
     options: Omit<Parameters<typeof createSequenceUiControllerWithMedia>[0], 'readAtlas'>
   ): ReturnType<typeof createSequenceUiControllerWithMedia>;
+  /** @platform both */
   createCanvasResourceExport(
     options: Omit<
       Parameters<typeof createCanvasResourceExportWithHost>[0],
       'downloadResource' | 'openHandoff' | 'openAtlas'
     >
   ): ReturnType<typeof createCanvasResourceExportWithHost>;
+
+  // ---------------------------------------------------------------------------
+  // Optional hooks currently used by Web (@platform web)
+  // Local hosts omit these. Collaboration/chat hooks run whenever provided by a host;
+  // only entries backed by CANVAS_FEATURE_PLATFORMS (spriteGen / uiSplit) are runtime-blocked
+  // when `store.platform === 'local'`.
+  // ---------------------------------------------------------------------------
+
+  /**
+   * @platform web
+   * Optional: called after every change of the open canvas (the page's markDirty), with a copy.
+   * Several changes in one task are reported once; a card drag or resize is reported on release;
+   * a change that leaves the persisted content equal to the last report is not reported again.
+   * Not called for documents passed to applyExternalDocument.
+   */
+  onDocumentChange?(document: CanvasDocument): void;
+  /** @platform web Optional: host-owned undo / redo (see CanvasHistoryHost). */
+  history?: CanvasHistoryHost;
+  /**
+   * @platform web
+   * Optional: node id for a new generation result card, e.g. derived from the attempt id so
+   * pages that fill the same result concurrently create the same card. An id already used on the
+   * canvas is ignored. Absent: crypto.randomUUID().
+   */
+  nodeIdFor?(attemptId: string): string;
+  /** @platform web Optional: the visible viewport changed (pan, zoom, canvas switch); world = screen inverse. */
+  onViewportChange?(viewport: Viewport): void;
+  /** @platform web Optional: the current selection on document open and when the set of IDs changes. */
+  onSelectionChange?(ids: string[]): void;
+  /** @platform web Optional: cards blocked by the editor's local task or draft state, including async changes. */
+  onBusyNodesChange?(ids: string[]): void;
+  /** @platform web Optional: shows 「加入对话」 for selected image cards; absent hides the button. */
+  addToChat?(items: { nodeId: string; assetPath: string }[]): Promise<void> | void;
+  /** @platform web Optional: hands card drag-to-chat gestures to the Web host shell. */
+  dragImagesToChat?(
+    items: { nodeId: string; assetPath: string }[],
+    point: { x: number; y: number },
+    phase: 'move' | 'drop' | 'cancel'
+  ): boolean;
+  /**
+   * @platform web
+   * Optional: shows 「从素材库添加」 in the blank-canvas menu; paths go through prepareCanvasImportedNode.
+   * `kind` absent means image, except paths under assets/video/.
+   */
+  pickProjectImages?(): Promise<{ path: string; name: string; kind?: 'image' | 'video' }[]>;
+  /**
+   * @platform web
+   * Optional (Web appearance): shows a 资产 button at the start of the tab row that opens or closes the host's
+   * asset panel. Assets dragged from that panel arrive as `application/x-asset` drops; the host
+   * reports the panel state back through CanvasEditorHandle.setAssetPanelOpen.
+   */
+  toggleAssetPanel?(): void;
+  /**
+   * @platform web
+   * Optional (gated by `CANVAS_FEATURE_PLATFORMS.spriteGen`): called after 「生成精灵」 has created
+   * and saved the group 「精灵：<名>」. The host opens a new chat and prefills the sprite-gen prompt;
+   * the page never drives sprite-gen itself. Rejections are shown as the page error; the group stays.
+   * Resolves with the new chat's id once it exists (stored on the group for 「打开生成对话」).
+   */
+  startSpriteGen?(input: CanvasSpriteGenStart): Promise<{ chatId?: string } | void>;
+  /** @platform web Optional (gated by `CANVAS_FEATURE_PLATFORMS.uiSplit`): starts a Web UI split chat. */
+  startUiSplit?(input: {
+    canvasId: string;
+    nodeId: string;
+    name: string;
+    sourcePath: string;
+  }): Promise<{ chatId?: string }>;
+  /** @platform web Optional (gated by `CANVAS_FEATURE_PLATFORMS.uiSplit`): downloads finished UI split ZIP. */
+  downloadUiSplit?(
+    name: string,
+    sourcePath: string,
+    canvas: { canvasId: string; groupId: string; title: string }
+  ): Promise<CanvasExportResult>;
+  /** @platform web Optional (gated by `CANVAS_FEATURE_PLATFORMS.uiSplit`): opens finished UI split in Web editor. */
+  openUiSplitEditor?(name: string, sourcePath: string): Promise<void> | void;
+  /** @platform web Optional: 「打开生成对话」 in a sprite/UI-split group header switches to that chat. */
+  openSpriteChat?(chatId: string): Promise<void> | void;
+
+  // ---------------------------------------------------------------------------
+  // Local-only host hooks (@platform local)
+  // Place new Local-only optional hooks below and gate entries via CANVAS_FEATURE_PLATFORMS.
+  // ---------------------------------------------------------------------------
 }

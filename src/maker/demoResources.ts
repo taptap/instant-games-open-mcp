@@ -2,36 +2,27 @@ import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import manifest from './demoResources.json';
+import manifest from '../../packages/maker-canvas/src/presets/demoResources.json';
 import { getMakerHome } from './storage.js';
 
 declare const __MAKER_DEMO_BUNDLED__: boolean | undefined;
-export interface DemoResource {
-  file: string;
-  size: number;
-  sha256: string;
-  type: string;
-  cdn?: string;
-  thumbnail?: string;
-}
-export const demoResources = manifest.resources as Record<string, DemoResource>;
+
+// Pure manifest helpers live in the shared canvas package; Node-only file access stays here.
+import {
+  demoResourceIdFromReference,
+  demoResourceInfo,
+  isDemoResourceReference,
+  type DemoResource,
+} from '../../packages/maker-canvas/src/presets/demoResources.js';
+export {
+  demoResources,
+  demoResourceReference,
+  demoResourceIdFromReference,
+  isDemoResourceReference,
+  demoResourceInfo,
+} from '../../packages/maker-canvas/src/presets/demoResources.js';
+export type { DemoResource } from '../../packages/maker-canvas/src/presets/demoResources.js';
 const pending = new Map<string, Promise<Buffer>>();
-const resourceIdsByFile = new Map(
-  Object.entries(demoResources).map(([id, entry]) => [entry.file, id])
-);
-
-export function demoResourceReference(id: string): string {
-  return 'maker-demo/' + demoResourceInfo(id).file;
-}
-
-export function demoResourceIdFromReference(reference: string): string | undefined {
-  if (!isDemoResourceReference(reference)) return;
-  return resourceIdsByFile.get(reference.slice('maker-demo/'.length));
-}
-
-export function isDemoResourceReference(reference: string): boolean {
-  return /^maker-demo\/[a-f0-9]{64}\.(?:png|jpg|webp|mp4|mov|webm)$/.test(reference);
-}
 
 /** Hash-addressed cached media remains usable after its manifest entry is retired. */
 export function resolveDemoResourceFile(reference: string): string | undefined {
@@ -56,14 +47,6 @@ export function resolveDemoResourceFile(reference: string): string | undefined {
       /* Missing or invalid cache entries are recovered by readDemoResource. */
     }
   }
-}
-
-export function demoResourceInfo(id: string): DemoResource {
-  const entry = Object.prototype.hasOwnProperty.call(demoResources, id)
-    ? demoResources[id]
-    : undefined;
-  if (!entry || !/^[a-f0-9]{64}\.[a-z0-9]+$/.test(entry.file)) throw new Error('示例资源不存在。');
-  return entry;
 }
 
 function valid(bytes: Buffer, entry: DemoResource): boolean {

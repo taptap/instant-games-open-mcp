@@ -351,10 +351,11 @@ describe('maker build local-change guard', () => {
     ).toBe(`${head}\n`);
   });
 
-  test('push failure explains that Maker remote only accepts main branch', async () => {
+  test('Maker submit preflight blocks a non-main branch even after Git pushed it', async () => {
     runGit(['branch', '-M', 'main']);
     prepareMakerRemote();
     runGit(['switch', '-c', 'selftest/non-main-guard']);
+    runGit(['push', '-u', 'origin', 'HEAD']);
     fs.writeFileSync(path.join(tempDir, 'scripts', 'main.lua'), '-- branch guard\n', 'utf8');
 
     const result = await pushMakerProject({ cwd: tempDir });
@@ -364,7 +365,7 @@ describe('maker build local-change guard', () => {
     expect(result.failure?.classification).toBe('branch_not_allowed');
     expect(result.failure?.retryable).toBe(false);
     expect(result.failure?.stage).toBe('remote_sync');
-    expect(result.failure?.nextAction).toContain('切回 main');
+    expect(result.failure?.nextAction).toContain('可以保留当前 Git 分支');
     expect(result.failure?.nextAction).not.toContain('远端已有新提交');
     expect(result.transientRetries).toBe(0);
 
@@ -378,8 +379,9 @@ describe('maker build local-change guard', () => {
       { elapsedMs: 1000, elapsed: '1s', progressEvents: 1 }
     );
     expect(output).toContain('- classification: branch_not_allowed');
-    expect(output).toContain('Maker 远端只接受 main 分支');
-    expect(output).toContain('请切回 main');
+    expect(output).toContain('Maker MCP 的同步和提交构建流程仅支持 main');
+    expect(output).not.toContain('remote_git_error_first');
+    expect(output).toContain('remote_build_status: not_started');
   });
 
   test('push fast-forwards Maker remote changes before committing local work', async () => {
@@ -1596,6 +1598,7 @@ describe('maker build local-change guard', () => {
       'maker_status_lite',
       'maker_build_current_directory',
       'generate_resource_meta',
+      'maker_open_workbench',
       'maker_svg_canvas',
     ]);
     expect(resources.map((item) => item.uri)).toEqual([
@@ -1801,6 +1804,7 @@ describe('maker build local-change guard', () => {
       'maker_status_lite',
       'maker_build_current_directory',
       'generate_resource_meta',
+      'maker_open_workbench',
       'maker_svg_canvas',
       ...proxySnapshot.toolOrder,
     ]);
@@ -2023,6 +2027,7 @@ describe('maker build local-change guard', () => {
       'maker_status_lite',
       'maker_build_current_directory',
       'generate_resource_meta',
+      'maker_open_workbench',
       'maker_svg_canvas',
       ...proxySnapshot.toolOrder,
     ]);
@@ -2066,6 +2071,7 @@ describe('maker build local-change guard', () => {
       'maker_status_lite',
       'maker_build_current_directory',
       'generate_resource_meta',
+      'maker_open_workbench',
       'maker_svg_canvas',
       ...proxySnapshot.toolOrder,
     ]);
@@ -3649,10 +3655,10 @@ describe('maker build local-change guard', () => {
     const secondParsed = JSON.parse(
       second.content[0]?.type === 'text' ? second.content[0].text : ''
     );
+    expect(firstParsed.local_delivery).toMatchObject({
+      model: { local_path: 'assets/model/asset-stable-1/Meshes/main.mdl' },
+    });
     expect(downloadCount).toBe(1);
-    expect(firstParsed.local_delivery.model.local_path).toBe(
-      'assets/model/asset-stable-1/Meshes/main.mdl'
-    );
     expect(secondParsed.local_delivery.model.local_path).toBe(
       'assets/model/asset-stable-1/Meshes/main.mdl'
     );
@@ -4422,7 +4428,7 @@ describe('maker build local-change guard', () => {
   });
 
   test('project initialization does not treat a dangling .project symlink as uninitialized', () => {
-    fs.symlinkSync(path.join(tempDir, 'missing-project-dir'), path.join(tempDir, '.project'));
+    fs.symlinkSync(path.join(tempDir, 'missing-project-dir'), path.join(tempDir, '.project'), 'junction');
 
     const status = inspectMakerProjectInitialization(tempDir);
     const output = formatMakerProjectInitializationStatus(status);

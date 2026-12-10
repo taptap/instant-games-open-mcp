@@ -2959,10 +2959,10 @@ test('qaPromptBuilder produces human-friendly diagnostics and complete AI repair
     'fx-spark',
   ];
   const node: import('../model.js').SvgArtboardNode = {
-    id: 'node-goumang',
+    id: 'node-sample-character',
     type: 'svg',
-    title: '句芒',
-    svgPath: 'node-goumang.svg',
+    title: '角色示例',
+    svgPath: 'node-sample-character.svg',
     x: 0,
     y: 0,
     width: 320,
@@ -3021,14 +3021,14 @@ test('qaPromptBuilder produces human-friendly diagnostics and complete AI repair
   const prompt = buildQaRepairPrompt({
     canvasId: 'canvas-123',
     canvasTitle: '角色画布',
-    projectKey: 'Maker-Q-Shoot',
+    projectKey: 'sample-project',
     node,
     issues: node.qa!.issues,
   });
 
   // Uses exact snake_case MCP args, project target_dir, millisecond timeline fields, 48-control limit, and ALL 12 hidden IDs
   expect(prompt).toContain('canvas_id: "canvas-123"');
-  expect(prompt).toContain('node_id: "node-goumang"');
+  expect(prompt).toContain('node_id: "node-sample-character"');
   expect(prompt).toContain('include_svg: true');
   expect(prompt).toContain('target_dir');
   expect(prompt).not.toContain('includeSvg:');

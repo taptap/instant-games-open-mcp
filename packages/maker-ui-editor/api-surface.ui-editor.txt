@@ -1,0 +1,33 @@
+# dist/types/page.d.ts
+MAKER_UI_EDITOR_BROWSER_TARGET
+UiEditorPageInput
+buildUiEditorPageHtml
+
+# dist/types/ui-assembly.d.mts
+UiAssemblyAsset
+UiAssemblyBbox
+UiAssemblyImage
+UiAssemblyInput
+UiAssemblySummary
+assemble
+assembleUiInput
+digest
+labelFontSize
+layoutDigest
+layoutFromBbox
+readAsset
+run
+
+# dist/types/ui-assembly-browser.d.ts
+AssembledUi
+UiAssemblyAsset
+UiAssemblyBbox
+UiAssemblyElement
+UiAssemblyImage
+UiAssemblyInput
+UiAssemblyLayout
+UiCheckDiagnostic
+UiCheckResult
+assemble
+checkDocument
+layoutFromBbox

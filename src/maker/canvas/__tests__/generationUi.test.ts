@@ -337,6 +337,34 @@ test.each(['005', '006', '008', '009'])(
   }
 );
 
+test('portrait templates pass their declared transparent output mode to image generation', async () => {
+  const { document, options } = fixture();
+  delete document.templateFlow;
+  const preset = canvasPresets().find((item) => item.id.endsWith('014'))!;
+  const target = structuredClone(preset.nodes[0]);
+  document.nodes = [target];
+  document.edges = [];
+  options.store.listGeneration.mockResolvedValue([]);
+  options.store.generateImage.mockImplementation(async (canvasId, input) => ({
+    ...input,
+    id: 'result',
+    canvasId,
+    kind: 'image',
+    status: 'succeeded',
+    resultAssetPath: 'transparent-portrait.png',
+  }));
+  const ui = createCanvasGenerationUi(options);
+  expect(await ui.runTemplateImage(target.id)).toBe(true);
+  expect(options.store.generateImage).toHaveBeenCalledWith(
+    document.id,
+    expect.objectContaining({
+      cutoutColor: 'transparent',
+      prompt: expect.stringContaining('透明背景 PNG'),
+    }),
+    expect.any(AbortSignal)
+  );
+});
+
 test('UI style variants follow a portrait reference without applying atlas cutout', async () => {
   const { document, options } = fixture();
   delete document.templateFlow;
@@ -773,6 +801,108 @@ function fixture(status = 'succeeded') {
   };
   return { document, attempt, options, ui: createCanvasGenerationUi(options) };
 }
+
+test.each([false, true])(
+  'image generation handles a replaced document (changed inputs: %s)',
+  async (changed) => {
+    const { document, options } = fixture();
+    const slot = document.nodes[0];
+    slot.generation = { prompt: '小猫', operation: 'generate' };
+    options.store.generateImage.mockResolvedValue({ status: 'failed', error: 'fixture failure' });
+    options.flush.mockImplementationOnce(async () => {
+      const incoming = structuredClone(document);
+      incoming.nodes[0].x += 40;
+      if (changed) incoming.nodes[0].generation.prompt = '小狗';
+      options.getDocument.mockReturnValue(incoming);
+      return true;
+    });
+
+    await createCanvasGenerationUi(options).runTemplateImage(slot.id);
+
+    expect(options.store.generateImage).toHaveBeenCalledTimes(changed ? 0 : 1);
+    if (changed)
+      expect(options.setError).toHaveBeenCalledWith(expect.stringContaining('本次未提交'));
+  }
+);
+
+test.each([false, true])(
+  'capture accepts its own reference version acknowledgement (remote change: %s)',
+  async (remoteChange) => {
+    const { document, options } = fixture();
+    const slot = document.nodes[0];
+    slot.generation = { prompt: '小猫', operation: 'variant' };
+    options.store.generateImage.mockResolvedValue({ status: 'failed', error: 'fixture failure' });
+    const mediaVersions = jest.fn(async () => {
+      const current = structuredClone(document);
+      current.nodes[0].x += 40;
+      if (remoteChange) current.nodes[0].generation.prompt = '小狗';
+      options.getDocument.mockReturnValue(current);
+      return { [slot.assetPath]: 'content-v2' };
+    });
+    options.markDirty.mockImplementation(() => {
+      options.getDocument.mockReturnValue(structuredClone(options.getDocument()));
+    });
+
+    await createCanvasGenerationUi({
+      ...options,
+      store: { ...options.store, mediaVersions },
+    }).runTemplateImage(slot.id);
+
+    expect(mediaVersions).toHaveBeenCalledTimes(1);
+    expect(options.store.generateImage).toHaveBeenCalledTimes(remoteChange ? 0 : 1);
+    if (remoteChange) {
+      expect(options.getDocument().nodes[0].assetVersion).toBeUndefined();
+      expect(options.setError).toHaveBeenCalledWith(expect.stringContaining('本次未提交'));
+    } else {
+      expect(options.getDocument().nodes[0].assetVersion).toEqual({
+        path: slot.assetPath,
+        version: 'content-v2',
+      });
+    }
+  }
+);
+
+test('a preview thumbnail can finish decoding while reference versions load', async () => {
+  const { document, options } = fixture();
+  const slot = document.nodes[0];
+  slot.generation = { prompt: '小猫', operation: 'variant' };
+  slot.imageInfo = { width: 300, height: 200 };
+  options.store.generateImage.mockResolvedValue({ status: 'failed', error: 'fixture failure' });
+  const mediaVersions = jest.fn(async () => {
+    slot.imageInfo.thumbhash = 'preview';
+    return { [slot.assetPath]: 'content-v2' };
+  });
+
+  await createCanvasGenerationUi({
+    ...options,
+    store: { ...options.store, mediaVersions },
+  }).runTemplateImage(slot.id);
+
+  expect(options.store.generateImage).toHaveBeenCalledTimes(1);
+});
+
+test('restore leaves a host-owned completed image result for explicit refresh', async () => {
+  const { document, attempt, options } = fixture();
+  delete document.templateFlow;
+  const slot = document.nodes[0];
+  delete slot.assetPath;
+  slot.generationDraft = { operation: 'generate', prompt: 'current draft' };
+  options.store.listGeneration.mockResolvedValue([
+    {
+      ...attempt,
+      kind: 'image',
+      targetNodeId: slot.id,
+      resultAssetPath: 'old.png',
+      backfill: 'skipped',
+    } as typeof attempt,
+  ]);
+
+  await createCanvasGenerationUi(options).restore();
+
+  expect(slot.assetPath).toBeUndefined();
+  expect(slot.generationDraft.prompt).toBe('current draft');
+  expect(options.flush).not.toHaveBeenCalled();
+});
 
 test('video logs distinguish generation from a saved canvas result and retain the canvas id', async () => {
   const { document, options } = fixture();

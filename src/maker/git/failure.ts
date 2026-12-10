@@ -238,7 +238,7 @@ export function nextActionForFailure(classification: MakerGitFailure['classifica
     case 'remote_transient':
       return '远端 Maker git 服务临时不可用。本地 commit 会保留，稍后直接重试 maker_build_current_directory。';
     case 'branch_not_allowed':
-      return 'Maker 远端只接受 main 分支提交。当前本地 commit 已保留但未推送；不要新建分支。请切回 main 分支（必要时从 origin/main 创建 main），把这次本地 commit cherry-pick 到 main 后，再重试 maker_build_current_directory。';
+      return '该项目的 Git 远端明确要求推送到 main。本地提交已保留，请查看 failure.stderr。如需提交构建，请将所需改动整合到 main 后重试 maker_build_current_directory。';
     case 'forbidden_path':
       return '本地 commit 包含 Maker 远端禁止提交的路径或目录。远端 pre-receive hook 已返回具体 forbidden pattern；这不是鉴权问题，不要刷新 Maker PAT。请按 stderr 中的 pattern 找到对应文件，把这些路径从本地 commit 移除（例如保留工作区文件但取消跟踪后修正当前未推送 commit），确认 git status 不再包含这些路径后，再重试 maker_build_current_directory。';
     case 'cloud_workspace_blocked':
