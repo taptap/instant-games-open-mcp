@@ -104,14 +104,17 @@ describe('Maker preview live UI & hot reload', () => {
   test('injectWebLiveUiOverlay injects CSS and JS once before closing tags', () => {
     const html =
       '<html><head><title>T</title></head><body><canvas id="canvas"></canvas></body></html>';
-    const injected = injectWebLiveUiOverlay(html);
-    expect(injected).toContain(
-      '<link rel="stylesheet" href="/web-runtime/live-ui/overlay.css">\n</head>'
-    );
+    const injected = injectWebLiveUiOverlay(html, { screenOrientation: 'portrait' });
+    expect(injected).toContain('<link rel="stylesheet" href="/web-runtime/live-ui/overlay.css">');
+    expect(injected).toContain('var o="portrait";window.__MAKER_PREVIEW_META__={orientation:o}');
+    expect(injected).toContain('var w=1080,h=1920');
     expect(injected).toContain('<script src="/web-runtime/live-ui/overlay.js"></script>\n</body>');
     expect(injectWebLiveUiOverlay(injected)).toBe(injected);
     expect(LIVE_UI_OVERLAY_CSS).toContain('#mlui-workbench');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('html.mlui-framed');
     expect(LIVE_UI_OVERLAY_JS).toContain('__MAKER_LIVE_UI__');
+    expect(LIVE_UI_OVERLAY_JS).toContain('iphone_duo_inner');
+    expect(LIVE_UI_OVERLAY_JS).toContain('2K QHD (16:9)');
     expect(() => new Function(LIVE_UI_OVERLAY_JS)).not.toThrow();
   });
 

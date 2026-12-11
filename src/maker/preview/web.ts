@@ -9,6 +9,7 @@ import { preparePreviewProject, previewPreparationDirectory } from './prepare.js
 import { preparePreviewServer } from './network.js';
 import { startPreviewAssetServer, type PreviewAssetServer } from './assets.js';
 import { loadLocalWebRuntimeBundle } from './webRuntime.js';
+import { previewWindow } from './windowSettings.js';
 import { PreviewLogs } from './evidence.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 
@@ -78,9 +79,22 @@ export function injectWebGuestSkipLogin(playerHtml: string): string {
   return WEB_GUEST_SKIP_LOGIN_SNIPPET + '\n' + playerHtml;
 }
 
-/** Inject Maker Live UI 3-column workbench and hot-reload overlay assets into local Web preview HTML. */
-export function injectWebLiveUiOverlay(playerHtml: string): string {
+/** Inject Maker Live UI 3-column workbench, early viewport framing, and hot-reload overlay assets. */
+export function injectWebLiveUiOverlay(
+  playerHtml: string,
+  options?: { screenOrientation?: 'portrait' | 'landscape' }
+): string {
   if (playerHtml.includes('/web-runtime/live-ui/overlay.js')) return playerHtml;
+  const orientation = options?.screenOrientation === 'portrait' ? 'portrait' : 'landscape';
+  const defaultW = orientation === 'portrait' ? 1080 : 1920;
+  const defaultH = orientation === 'portrait' ? 1920 : 1080;
+  // Apply initial framed aspect ratio synchronously in <head> before index.min.js boots WebGL.
+  const prebootScript =
+    `<script>(function(){var o=${JSON.stringify(orientation)};window.__MAKER_PREVIEW_META__={orientation:o};` +
+    `var r=document.documentElement;var w=${defaultW},h=${defaultH},fill=false;` +
+    `try{var raw=localStorage.getItem('maker_live_viewport_v1');if(raw){var s=JSON.parse(raw);` +
+    `if(s&&s.preset==='fill'){fill=true;}else if(s&&s.w>0&&s.h>0){w=s.w;h=s.h;}}}catch(e){}` +
+    `if(!fill){r.classList.add('mlui-framed');r.style.setProperty('--mlui-vp-w',String(w));r.style.setProperty('--mlui-vp-h',String(h));}})();</script>`;
   let html = playerHtml;
   const headClose = /<\/head>/i.exec(html);
   if (headClose) {
@@ -89,9 +103,11 @@ export function injectWebLiveUiOverlay(playerHtml: string): string {
       '\n' +
       WEB_LIVE_UI_CSS_TAG +
       '\n' +
+      prebootScript +
+      '\n' +
       html.slice(headClose.index);
   } else {
-    html = WEB_LIVE_UI_CSS_TAG + '\n' + html;
+    html = WEB_LIVE_UI_CSS_TAG + '\n' + prebootScript + '\n' + html;
   }
   const bodyClose = /<\/body>/i.exec(html);
   if (bodyClose) {
@@ -151,6 +167,7 @@ export class WebPreviewRuntime {
     const project = this.identity.project_realpath;
     const classification = classifyPreviewProject(project);
     const game = requireWebPreviewProject(project, authMode, classification);
+    const screenOrientation = previewWindow(project).orientation;
     try {
       const localBundle = this.webRuntimeDir
         ? loadLocalWebRuntimeBundle(this.webRuntimeDir)
@@ -170,7 +187,7 @@ export class WebPreviewRuntime {
       ]);
       if (this.stopping) throw new Error('CANCELLED');
       const baseHtml = authMode === 'guest' ? injectWebGuestSkipLogin(rawHtml) : rawHtml;
-      const playerHtml = injectWebLiveUiOverlay(baseHtml);
+      const playerHtml = injectWebLiveUiOverlay(baseHtml, { screenOrientation });
       this.preparation = preparation;
       if (this.stopping) throw new Error('CANCELLED');
       const source = String(this.preparation.source_directory);
@@ -192,6 +209,7 @@ export class WebPreviewRuntime {
         authMode,
         projectRoot: project,
         enableLiveDev: true,
+        screenOrientation,
         ...(game ? { game } : {}),
         ...(directConnectParams ? { directConnectParams } : {}),
         ...(localBundle ? { webRuntimeDir: localBundle.directory } : {}),

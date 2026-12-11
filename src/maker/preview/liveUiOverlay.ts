@@ -25,8 +25,50 @@ export const LIVE_UI_OVERLAY_CSS = `
   --mlui-top-h: 44px;
 }
 
-/* Shift game canvas cleanly into center stage when Edit Mode is active */
-html.mlui-editing #canvas {
+/* Aspect-ratio letterbox stage framing: guarantees 100% full-screen visibility with zero clipping */
+html.mlui-framed,
+html.mlui-framed body,
+html.mlui-editing,
+html.mlui-editing body {
+  background: #0b0e14 !important;
+}
+
+html.mlui-framed {
+  --mlui-vp-w: 1920;
+  --mlui-vp-h: 1080;
+  --mlui-stage-x: 0px;
+  --mlui-stage-y: 0px;
+  --mlui-stage-w: 100vw;
+  --mlui-stage-h: 100vh;
+  --mlui-stage-h: 100dvh;
+}
+
+html.mlui-framed.mlui-editing {
+  --mlui-stage-x: calc(var(--mlui-left-w) + 12px);
+  --mlui-stage-y: calc(var(--mlui-top-h) + 12px);
+  --mlui-stage-w: calc(100vw - var(--mlui-left-w) - var(--mlui-right-w) - 24px);
+  --mlui-stage-h: calc(100vh - var(--mlui-top-h) - 24px);
+  --mlui-stage-h: calc(100dvh - var(--mlui-top-h) - 24px);
+}
+
+html.mlui-framed #canvas,
+html.mlui-framed.urhox-portrait-canvas #canvas {
+  --mlui-fit-w: min(var(--mlui-stage-w), calc(var(--mlui-stage-h) * var(--mlui-vp-w) / var(--mlui-vp-h)));
+  --mlui-fit-h: min(var(--mlui-stage-h), calc(var(--mlui-stage-w) * var(--mlui-vp-h) / var(--mlui-vp-w)));
+  position: fixed !important;
+  inset: auto !important;
+  margin: 0 !important;
+  width: var(--mlui-fit-w) !important;
+  height: var(--mlui-fit-h) !important;
+  left: calc(var(--mlui-stage-x) + (var(--mlui-stage-w) - var(--mlui-fit-w)) / 2) !important;
+  top: calc(var(--mlui-stage-y) + (var(--mlui-stage-h) - var(--mlui-fit-h)) / 2) !important;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.28), 0 12px 36px rgba(0, 0, 0, 0.55);
+}
+
+/* Fill mode inside Edit Mode */
+html.mlui-editing:not(.mlui-framed) #canvas,
+html.mlui-editing:not(.mlui-framed).urhox-portrait-canvas #canvas {
   position: fixed !important;
   top: var(--mlui-top-h) !important;
   left: var(--mlui-left-w) !important;
@@ -37,19 +79,36 @@ html.mlui-editing #canvas {
   inset: auto !important;
 }
 
-html.urhox-portrait-canvas.mlui-editing #canvas {
-  --mlui-stage-w: calc(100vw - var(--mlui-left-w) - var(--mlui-right-w));
-  --mlui-stage-h: calc(100dvh - var(--mlui-top-h));
-  --mlui-fit-w: min(var(--mlui-stage-w), calc(var(--mlui-stage-h) * 9 / 16));
-  --mlui-fit-h: min(var(--mlui-stage-h), calc(var(--mlui-stage-w) * 20 / 9));
-  width: var(--mlui-fit-w) !important;
-  height: var(--mlui-fit-h) !important;
-  left: calc(var(--mlui-left-w) + (var(--mlui-stage-w) - var(--mlui-fit-w)) / 2) !important;
-  top: calc(var(--mlui-top-h) + (var(--mlui-stage-h) - var(--mlui-fit-h)) / 2) !important;
+.mlui-select {
+  appearance: auto;
+  background: var(--mlui-surface-2);
+  border: 1px solid var(--mlui-border);
+  color: var(--mlui-text);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+  height: 26px;
+  max-width: 196px;
+  cursor: pointer;
+  outline: none;
 }
 
-html.mlui-editing body {
-  background: #0b0e14 !important;
+.mlui-select:hover,
+.mlui-select:focus {
+  border-color: var(--mlui-accent);
+}
+
+.mlui-select option,
+.mlui-select optgroup {
+  background: var(--mlui-bg);
+  color: var(--mlui-text);
+}
+
+.mlui-pill-sep {
+  width: 1px;
+  height: 14px;
+  background: rgba(148, 163, 184, 0.25);
+  flex: none;
 }
 
 #mlui-root {
@@ -82,8 +141,9 @@ html.mlui-editing body {
   pointer-events: auto;
 }
 
-html.mlui-editing #mlui-pill {
-  display: none;
+html.mlui-editing #mlui-pill,
+html.mlui-editing .fab-overlay {
+  display: none !important;
 }
 
 .mlui-dot {
@@ -576,10 +636,81 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   };
   const CONTAINER_TYPES = new Set(['Widget', 'Panel', 'UIElement', 'View', 'Container', 'Box']);
 
+  const VIEWPORT_STORAGE_KEY = 'maker_live_viewport_v1';
+  const VIEWPORT_GROUPS = [
+    {
+      group: '标准比例',
+      items: [
+        { id: '1080p', label: '1080p (16:9)', longEdge: 1920, shortEdge: 1080 },
+        { id: '720p', label: '720p (16:9)', longEdge: 1280, shortEdge: 720 },
+        { id: '2k', label: '2K QHD (16:9)', longEdge: 2560, shortEdge: 1440 },
+        { id: '21x9', label: '21:9 全面屏', longEdge: 2520, shortEdge: 1080 },
+      ],
+    },
+    {
+      group: '主流 iPhone',
+      items: [
+        { id: 'iphone_16', label: 'iPhone 16 / 15', longEdge: 2556, shortEdge: 1179 },
+        { id: 'iphone_16_pro', label: 'iPhone 16 Pro', longEdge: 2622, shortEdge: 1206 },
+        { id: 'iphone_16_pro_max', label: 'iPhone 16 Pro Max', longEdge: 2868, shortEdge: 1320 },
+        { id: 'iphone_se', label: 'iPhone SE (16:9)', longEdge: 1334, shortEdge: 750 },
+      ],
+    },
+    {
+      group: 'iPhone Duo / 平板',
+      items: [
+        { id: 'iphone_duo_outer', label: 'iPhone Duo 外屏', longEdge: 2088, shortEdge: 1080 },
+        { id: 'iphone_duo_inner', label: 'iPhone Duo 展开内屏', longEdge: 2713, shortEdge: 1920 },
+        { id: 'ipad_4x3', label: 'iPad (4:3)', longEdge: 2048, shortEdge: 1536 },
+      ],
+    },
+    {
+      group: '自适应',
+      items: [{ id: 'fill', label: '铺满窗口 (Fill)', longEdge: 0, shortEdge: 0 }],
+    },
+  ];
+  const VIEWPORT_PRESET_MAP = new Map();
+  for (let g = 0; g < VIEWPORT_GROUPS.length; g++) {
+    const items = VIEWPORT_GROUPS[g].items;
+    for (let i = 0; i < items.length; i++) VIEWPORT_PRESET_MAP.set(items[i].id, items[i]);
+  }
+
+  function defaultProjectOrientation() {
+    if (window.__MAKER_PREVIEW_META__ && window.__MAKER_PREVIEW_META__.orientation === 'portrait') {
+      return 'portrait';
+    }
+    if (document.documentElement.classList.contains('urhox-portrait-canvas')) return 'portrait';
+    return 'landscape';
+  }
+
+  function loadInitialViewportConfig() {
+    const fallbackOrientation = defaultProjectOrientation();
+    try {
+      const raw = localStorage.getItem(VIEWPORT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && VIEWPORT_PRESET_MAP.has(parsed.preset)) {
+          return {
+            preset: parsed.preset,
+            orientation:
+              parsed.orientation === 'portrait' || parsed.orientation === 'landscape'
+                ? parsed.orientation
+                : fallbackOrientation,
+          };
+        }
+      }
+    } catch {}
+    return { preset: '1080p', orientation: fallbackOrientation };
+  }
+
+  const initialVp = loadInitialViewportConfig();
+
   const state = {
     editing: false,
     frozen: false,
     snap: false,
+    vpPreset: initialVp.preset,
+    vpOrientation: initialVp.orientation,
     onlyVisible: true,
     hideContainers: false,
     search: '',
@@ -1750,6 +1881,134 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
   }
 
+  const vpSelects = [];
+  const vpOrientBtns = [];
+
+  function resolveViewportDims(presetId, orientation) {
+    const item = VIEWPORT_PRESET_MAP.get(presetId) || VIEWPORT_PRESET_MAP.get('1080p');
+    if (!item || item.id === 'fill') return { preset: 'fill', label: '铺满窗口', w: 0, h: 0, fill: true };
+    const isPortrait = orientation === 'portrait';
+    const w = isPortrait ? item.shortEdge : item.longEdge;
+    const h = isPortrait ? item.longEdge : item.shortEdge;
+    return { preset: item.id, label: item.label, w, h, fill: false };
+  }
+
+  function syncViewportControls() {
+    const isPortrait = state.vpOrientation === 'portrait';
+    for (let i = 0; i < vpSelects.length; i++) {
+      const sel = vpSelects[i];
+      sel.value = state.vpPreset;
+      const opts = sel.querySelectorAll('option');
+      for (let j = 0; j < opts.length; j++) {
+        const id = opts[j].value;
+        const item = VIEWPORT_PRESET_MAP.get(id);
+        if (!item) continue;
+        if (item.id === 'fill') {
+          opts[j].textContent = item.label;
+        } else {
+          const w = isPortrait ? item.shortEdge : item.longEdge;
+          const h = isPortrait ? item.longEdge : item.shortEdge;
+          opts[j].textContent = item.label + ' · ' + w + '×' + h;
+        }
+      }
+    }
+    for (let i = 0; i < vpOrientBtns.length; i++) {
+      const b = vpOrientBtns[i];
+      b.textContent = isPortrait ? '竖屏' : '横屏';
+      b.disabled = state.vpPreset === 'fill';
+      b.title = isPortrait ? '当前竖屏，点击切换为横屏' : '当前横屏，点击切换为竖屏';
+    }
+  }
+
+  function applyViewportPreset(presetId, orientation, notify) {
+    const nextPreset = VIEWPORT_PRESET_MAP.has(presetId) ? presetId : '1080p';
+    const nextOrient =
+      orientation === 'portrait' || orientation === 'landscape' ? orientation : state.vpOrientation;
+    const prevDims = resolveViewportDims(state.vpPreset, state.vpOrientation);
+    const nextDims = resolveViewportDims(nextPreset, nextOrient);
+    state.vpPreset = nextPreset;
+    state.vpOrientation = nextOrient;
+
+    const rootEl = document.documentElement;
+    if (nextDims.fill) {
+      rootEl.classList.remove('mlui-framed');
+      rootEl.style.removeProperty('--mlui-vp-w');
+      rootEl.style.removeProperty('--mlui-vp-h');
+    } else {
+      rootEl.classList.add('mlui-framed');
+      rootEl.style.setProperty('--mlui-vp-w', String(nextDims.w));
+      rootEl.style.setProperty('--mlui-vp-h', String(nextDims.h));
+    }
+
+    try {
+      localStorage.setItem(
+        VIEWPORT_STORAGE_KEY,
+        JSON.stringify({
+          preset: nextPreset,
+          orientation: nextOrient,
+          w: nextDims.w,
+          h: nextDims.h,
+        })
+      );
+    } catch {}
+
+    syncViewportControls();
+    window.dispatchEvent(new Event('resize'));
+    setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+      syncOverlayPosition();
+    }, 40);
+
+    if (notify) {
+      const prevRatio = prevDims.fill ? 0 : prevDims.w / Math.max(1, prevDims.h);
+      const nextRatio = nextDims.fill ? 0 : nextDims.w / Math.max(1, nextDims.h);
+      const ratioChanged = Math.abs(prevRatio - nextRatio) > 0.01 || prevDims.fill !== nextDims.fill;
+      const desc = nextDims.fill
+        ? '已切换为铺满窗口（自适应）'
+        : '已切换画面分辨率：' + nextDims.label + '（' + nextDims.w + '×' + nextDims.h + '）';
+      showToast(ratioChanged ? 'warn' : 'ok', ratioChanged ? desc + ' · 如当前界面未自动重排可点刷新重开' : desc, {
+        reloadAction: ratioChanged,
+        ttl: ratioChanged ? 6500 : 3200,
+      });
+    }
+    return nextDims;
+  }
+
+  function createViewportControlPair(idPrefix) {
+    const wrap = el('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } });
+    const sel = el('select', {
+      id: idPrefix + '-vp-select',
+      className: 'mlui-select',
+      title: '切换预览分辨率预设（按项目记忆）',
+    });
+    for (let g = 0; g < VIEWPORT_GROUPS.length; g++) {
+      const grp = el('optgroup', { label: VIEWPORT_GROUPS[g].group });
+      const items = VIEWPORT_GROUPS[g].items;
+      for (let i = 0; i < items.length; i++) {
+        grp.appendChild(el('option', { value: items[i].id }, items[i].label));
+      }
+      sel.appendChild(grp);
+    }
+    sel.addEventListener('change', () => {
+      applyViewportPreset(sel.value, state.vpOrientation, true);
+    });
+    const orientBtn = el('button', {
+      id: idPrefix + '-vp-orient',
+      className: 'mlui-btn',
+      type: 'button',
+      style: { padding: '3px 7px', fontSize: '11.5px', height: '26px' },
+    });
+    orientBtn.addEventListener('click', () => {
+      const next = state.vpOrientation === 'portrait' ? 'landscape' : 'portrait';
+      applyViewportPreset(state.vpPreset, next, true);
+    });
+    vpSelects.push(sel);
+    vpOrientBtns.push(orientBtn);
+    wrap.appendChild(sel);
+    wrap.appendChild(orientBtn);
+    return wrap;
+  }
+
   function mountUI() {
     const root = el('div', { id: 'mlui-root' });
 
@@ -1763,6 +2022,9 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     editBtn.addEventListener('click', () => setEditing(true));
     pill.appendChild(pillDot);
     pill.appendChild(pillLabel);
+    pill.appendChild(el('span', { className: 'mlui-pill-sep' }));
+    pill.appendChild(createViewportControlPair('mlui-pill'));
+    pill.appendChild(el('span', { className: 'mlui-pill-sep' }));
     pill.appendChild(editBtn);
     root.appendChild(pill);
 
@@ -1787,6 +2049,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       snapBtn.classList.toggle('active', state.snap);
     });
     leftGroup.appendChild(exitBtn);
+    leftGroup.appendChild(createViewportControlPair('mlui-top'));
     leftGroup.appendChild(freezeBtn);
     leftGroup.appendChild(snapBtn);
 
@@ -1894,6 +2157,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       new ResizeObserver(syncOverlayPosition).observe(canvas);
     }
 
+    applyViewportPreset(state.vpPreset, state.vpOrientation, false);
     updatePendingBadge();
     pollTreeLoop();
     pollFileEventsLoop();
@@ -1909,7 +2173,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       pendingEditsCount: state.pendingEdits.size,
       eventSeq: state.eventSeq,
       lastHotStatus: state.lastHotStatus,
+      viewportPreset: state.vpPreset,
+      viewportOrientation: state.vpOrientation,
     }),
+    setViewport: (presetId, orientation) => applyViewportPreset(presetId, orientation, true),
+    getViewport: () => resolveViewportDims(state.vpPreset, state.vpOrientation),
     setEditing,
     selectNode,
     applyPatch: (nodeId, props) => {

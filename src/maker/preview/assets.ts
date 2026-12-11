@@ -92,6 +92,7 @@ export interface WebPreviewAssetOptions {
   projectRoot?: string;
   webRuntimeDir?: string;
   enableLiveDev?: boolean;
+  screenOrientation?: 'portrait' | 'landscape';
 }
 
 // Only the prepared client manifest and its local files are exposed, never source or credentials.
@@ -511,6 +512,9 @@ export async function startPreviewAssetServer(
           : {
               game_url: 'http://' + host + prefix,
             };
+    if (web.screenOrientation === 'portrait') {
+      params.screen_orientation = 'portrait';
+    }
     playerSearch = '?' + new URLSearchParams(params).toString();
   }
   const close = (): Promise<void> => {
