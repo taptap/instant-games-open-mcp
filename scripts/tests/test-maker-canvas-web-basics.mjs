@@ -813,6 +813,68 @@ try {
       await page.close();
     }
   });
+  await check('Web UI 切分：无图启动状态与过程对照槽', async () => {
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      uiSplitProgress: {
+        version: 1,
+        name: 'inventory',
+        phase: 'init',
+        design: { path: 'assets/image/absent.png' },
+        artifacts: [],
+      },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: '等待素材',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 1 },
+          edges: [],
+          nodes: [
+            {
+              id: 'legacy',
+              type: 'section',
+              x: 30,
+              y: 30,
+              width: 520,
+              height: 420,
+              uiSplit: { name: 'inventory', sourcePath: 'assets/image/absent.png', dismissed: [] },
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      const card = page.locator('.ui-split-result');
+      await card.locator('.skeleton-status-card').waitFor();
+      assert.equal(await card.locator('.stage').innerText(), '请在对话中发送指令开始切分');
+      assert.equal(await card.locator('.stage .notice').count(), 0);
+      await card.getByRole('button', { name: '查看进度' }).click();
+      const studio = page.locator('#ui-split-studio');
+      await studio.getByRole('button', { name: /过程批次/ }).click();
+      const pair = studio.locator('.pair');
+      assert.deepEqual(
+        await pair.evaluate((row) =>
+          Array.from(row.childNodes, (n) => [n.nodeName, n.textContent])
+        ),
+        [
+          ['SPAN', '待生成'],
+          ['SPAN', '设计原稿 ↔ 去文字底图'],
+          ['SPAN', '待生成'],
+        ]
+      );
+      const slots = await pair
+        .locator('.pair-slot')
+        .evaluateAll((ns) => ns.map((n) => [n.offsetWidth, n.offsetHeight]));
+      assert.deepEqual(slots, [
+        [56, 56],
+        [56, 56],
+      ]);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
   await check('Web UI 切分：宽版分组的收口格与确认前后的卡片操作', async () => {
     const sourcePath = 'assets/image/design.png';
     const design = { path: sourcePath, width: 1920, height: 1080, sha256: 'a'.repeat(64) };
@@ -830,7 +892,23 @@ try {
       y: 0,
       width: 1090,
       height: 510,
-      uiSplit: { name: 'inventory', sourcePath, layout: 'group', dismissed: [] },
+      title: 'UI 切分 · inventory',
+      uiSplit: {
+        name: 'inventory',
+        sourceId: 'source',
+        sourcePath,
+        layout: 'group',
+        dismissed: [],
+      },
+    };
+    const bbox = {
+      version: 1,
+      coordinateSpace: 'design-pixels',
+      bboxFormat: 'xywh',
+      design,
+      cutSource: design,
+      elements,
+      texts: [],
     };
     const { page, errors } = await openCanvas({
       appearance: 'web',
@@ -840,19 +918,10 @@ try {
         version: 1,
         name: 'inventory',
         design,
-        phase: 'review',
+        phase: 'init',
         revision: 1,
         artifacts: [],
         bindings: [],
-        bbox: {
-          version: 1,
-          coordinateSpace: 'design-pixels',
-          bboxFormat: 'xywh',
-          design,
-          cutSource: design,
-          elements,
-          texts: [],
-        },
       },
       seedDocuments: [
         {
@@ -863,16 +932,16 @@ try {
           edges: [],
           nodes: [
             group,
-            ...['split', 'composed'].map((role, i) => ({
-              id: role,
-              type: 'note',
+            {
+              id: 'source',
+              type: 'image',
               sectionId: group.id,
-              uiSplitRole: role,
-              x: 24 + i * 552,
-              y: 42,
-              width: 520,
-              height: i ? 380 : 440,
-            })),
+              assetPath: sourcePath,
+              x: 28,
+              y: 68,
+              width: 460,
+              height: 300,
+            },
           ],
         },
       ],
@@ -880,6 +949,18 @@ try {
     try {
       const split = page.locator('.ui-split-result[data-role=split]');
       const composed = page.locator('.ui-split-result[data-role=composed]');
+      const header = page.locator('[data-id=group] .canvas-group-state');
+      await page.locator('[data-id=group] .canvas-sprite-stage[data-state=empty]').waitFor();
+      assert.equal((await split.count()) + (await composed.count()), 0);
+      assert.equal(await header.textContent(), '等待对话开始');
+      assert.equal(await page.locator('[data-id=group] .ui-split-count').count(), 0);
+      await page.evaluate(async (bbox) => {
+        const p = window.__canvasTestConfig.uiSplitProgress;
+        p.phase = 'review';
+        p.bbox = bbox;
+        p.revision++;
+        await window.__canvasEditor.syncSprites();
+      }, bbox);
       await split.locator('.more').waitFor();
       assert.equal(await split.locator('.compact .tile').count(), 20);
       assert.match(await split.locator('.more').textContent(), /[+]19 个组件/);

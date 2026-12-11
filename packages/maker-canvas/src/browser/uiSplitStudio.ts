@@ -29,18 +29,18 @@ export const uiSplitStudioCss = ` :host{display:block;height:100%;font:13px/1.4 
 .step-line{flex:1;min-width:14px;max-width:44px;height:2px;background:var(--line);margin:0 6px;flex-shrink:1}
 .step-line.complete{background:var(--green)}
 
-.skeleton-stage{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;padding:10px;box-sizing:border-box;background:var(--surface)}
-.skeleton-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;flex:1;min-height:0;align-content:start}
+.skeleton-stage{position:relative;width:100%;height:100%;display:flex;flex-direction:column;padding:10px;box-sizing:border-box;background:var(--surface)}
+.skeleton-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;flex:1;min-height:0;grid-template-rows:repeat(3,minmax(0,1fr))}
 .skeleton-tile{display:flex;flex-direction:column;border-radius:8px;background:var(--sub);overflow:hidden;padding:4px;gap:4px;border:1px solid var(--line)}
-.skeleton-thumb{height:54px;border-radius:6px;background:linear-gradient(90deg,var(--line) 25%,rgba(0,169,157,0.18) 50%,var(--line) 75%);background-size:200% 100%;animation:split-shimmer 1.8s ease-in-out infinite}
+.skeleton-thumb{flex:1;min-height:0;border-radius:6px;background:linear-gradient(90deg,var(--line) 25%,rgba(0,169,157,0.18) 50%,var(--line) 75%);background-size:200% 100%;animation:split-shimmer 1.8s ease-in-out infinite}
 .skeleton-bar{height:9px;border-radius:4px;background:linear-gradient(90deg,var(--line) 25%,rgba(0,169,157,0.14) 50%,var(--line) 75%);background-size:200% 100%;animation:split-shimmer 1.8s ease-in-out infinite;width:75%;margin:2px auto}
-.skeleton-status-card{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:20px;background:var(--surface);border:1px solid var(--green);box-shadow:0 8px 24px rgba(0,169,157,0.22);white-space:nowrap;font-size:12px;color:var(--ink);font-weight:600}
+.skeleton-status-card{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;display:flex;align-items:center;padding:8px 14px;border-radius:20px;background:var(--surface);border:1px solid var(--green);box-shadow:0 8px 24px rgba(0,169,157,0.22);white-space:nowrap;font-size:12px;color:var(--ink);font-weight:600}
 .spinner-ring{width:13px;height:13px;border:2px solid rgba(0,169,157,0.25);border-top-color:var(--green);border-radius:50%;animation:split-spin 0.8s linear infinite;flex-shrink:0}
 
 :host{--tile:#fff;--tile-line:#e6eae8;--split:#f5f6f7;--empty:#eceff0;--check:rgba(15,23,42,.035)}
 :host-context([data-theme="dark"]){--tile:#23272a;--tile-line:#3d434a;--split:#1a1d21;--empty:#30363a;--check:rgba(255,255,255,.04)}
 .checker{background-color:var(--tile);background-image:linear-gradient(45deg,var(--check) 25%,transparent 25%,transparent 75%,var(--check) 75%),linear-gradient(45deg,var(--check) 25%,transparent 25%,transparent 75%,var(--check) 75%);background-size:20px 20px;background-position:0 0,10px 10px}
-.split-stage{background:var(--split);padding:6px}.grid.compact{overflow:hidden;align-content:stretch;grid-auto-rows:unset}.tile{background:var(--tile);border-color:var(--tile-line)}.grid.compact .thumb{border-radius:4px;margin:2px;width:calc(100% - 4px)}.tile .placeholder,.skeleton-thumb,.skeleton-bar{background:var(--empty);border:0}.tile.in-progress .thumb{background:linear-gradient(100deg,var(--empty) 20%,rgba(0,169,157,.11) 50%,var(--empty) 80%);background-size:220% 100%;animation:split-shimmer 1.6s ease-in-out infinite}.pending-queue .caption{color:var(--muted)}.compact .more{align-items:center;justify-content:center;background:var(--tile);color:var(--step)}.more span{font-size:11px;margin-top:3px}.skeleton-tile{border:0;background:var(--tile)}.skeleton-stage{background:var(--split)}.skeleton-status-card{position:static;transform:none;background:transparent;border:0;box-shadow:none;align-self:center}.edit .middle .tools{flex-wrap:nowrap}.edit .middle .tools button{font-size:11px;white-space:nowrap;padding:3px 5px;margin:0}.edit .middle .tools>*+*{margin-left:2px}.panel.narrow .edit .middle .tools{overflow-x:auto}.frame .actions{justify-content:flex-start}.frame .actions .meter{margin-left:auto}
+.split-stage{background:var(--split);padding:6px}.grid.compact{overflow:hidden;align-content:stretch;grid-auto-rows:unset}.tile{background:var(--tile);border-color:var(--tile-line)}.grid.compact .thumb{border-radius:4px;margin:2px;width:calc(100% - 4px)}.tile .placeholder,.skeleton-thumb,.skeleton-bar{background:var(--empty);border:0}.tile.in-progress .thumb{background:linear-gradient(100deg,var(--empty) 20%,rgba(0,169,157,.11) 50%,var(--empty) 80%);background-size:220% 100%;animation:split-shimmer 1.6s ease-in-out infinite}.pending-queue .caption{color:var(--muted)}.compact .more{align-items:center;justify-content:center;background:var(--tile);color:var(--step)}.more span{font-size:11px;margin-top:3px}.skeleton-tile{border:0;background:var(--tile)}.skeleton-stage{background:var(--split)}.skeleton-status-card{border-color:var(--line);box-shadow:0 3px 12px rgba(15,23,42,.1)}.skeleton-status-card .spinner-ring{margin-right:6px}.stage>.early-preview{width:100%;height:100%;object-fit:contain;opacity:.32}.batch.pair{flex-wrap:nowrap}.pair>*+*{margin-left:12px}.pair-slot{width:56px;height:56px;flex:0 0 56px;border-radius:8px;background:var(--sub);display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:11px;color:var(--muted)}.pair-slot img{width:100%;height:100%;object-fit:contain}.pair-label{font-weight:550}.edit .middle .tools{flex-wrap:nowrap}.edit .middle .tools button{font-size:11px;white-space:nowrap;padding:3px 5px;margin:0}.edit .middle .tools>*+*{margin-left:2px}.panel.narrow .edit .middle .tools{overflow-x:auto}.frame .actions{justify-content:flex-start}.frame .actions .meter{margin-left:auto}
 .frame .missing,.batch.current .badge,.steps .current{animation:split-breathe 1.65s ease-in-out infinite}.fresh img{animation:split-reveal 280ms ease-out}.steps .pending{color:var(--muted)}.steps .current{font-weight:650}.batch.current{box-shadow:inset 3px 0 var(--green);background:var(--sub)}.meter{display:flex;align-items:center;font-variant-numeric:tabular-nums}.meter progress{margin-right:5px}
 @media(prefers-reduced-motion:reduce){.frame .missing,.fresh img,.batch.current .badge,.steps .current,.skeleton-thumb,.skeleton-bar,.spinner-ring{animation:none}}
 `;
@@ -144,13 +144,29 @@ export function createUiSplitStudio(o: {
         ? '分离中 ' + finishedBatches + '/' + p.batches.length + ' 批'
         : (g.uiSplit.phase || '等待对话开始') +
           (done || p?.phase === 'review' ? ' · ' + elems.length + ' 组件' : '');
+    const waiting = (!p?.phase || p.phase === 'init') && !p?.error;
+    const cutPath =
+      box?.cutSource.path ||
+      p?.artifacts.find((a) => a.key === 'text-free' || a.key === 'cut')?.path;
+    function statusIsland() {
+      const steps: Record<string, string> = {
+        remove_text: '正在擦除界面文字…',
+        recognize_elements: '正在识别 UI 元素…',
+        recognize_text: '正在识别文字…',
+      };
+      const card = el('div', 'skeleton-status-card');
+      const hint = waiting
+        ? '请在对话中发送指令开始切分'
+        : (!p?.error && steps[p?.phase || '']) || status;
+      card.append(el('span', 'spinner-ring'), el('span', '', hint));
+      return card;
+    }
     const component = (id: string) => elems.find((e) => e.id === id);
     const bound = (e: UiBboxElement, stateName = 'normal') =>
       v?.previews.get((e.duplicateOf || e.id) + '-' + stateName);
-    function img(path?: string) {
-      if (!path || !v?.ready.has(path)) return el('span', 'notice', '等待素材');
-      const url = o.media(path);
-      if (!url) return el('span', 'notice', '正在读取');
+    function readableImage(path?: string) {
+      const url = path && (v?.ready.has(path) || path === g.uiSplit.sourcePath) && o.media(path);
+      if (!url) return;
       const image = document.createElement('img');
       image.src = url;
       image.draggable = false;
@@ -159,6 +175,12 @@ export function createUiSplitStudio(o: {
         image.replaceWith(retry);
       };
       return image;
+    }
+    function img(path?: string) {
+      return (
+        readableImage(path) ||
+        el('span', 'notice', path && v?.ready.has(path) ? '正在读取' : '等待素材')
+      );
     }
     if (!state.selected && elems.length) state.selected = elems[0].id;
     function pick(id: string) {
@@ -202,16 +224,13 @@ export function createUiSplitStudio(o: {
     }
     function assemble(stage: HTMLElement, output = false, interactive = false) {
       if (!box || !elems.length) {
-        const wrap = el('div', 'imagebox');
-        wrap.append(
-          img(
-            p?.artifacts.find((a) => a.key === 'text-free' || a.key === 'cut')?.path ||
-              g.uiSplit.sourcePath
-          )
-        );
-        const card = el('div', 'skeleton-status-card');
-        card.append(el('span', 'spinner-ring'), el('span', '', status));
-        stage.append(wrap, card);
+        const preview = readableImage(cutPath) || readableImage(g.uiSplit.sourcePath);
+        if (preview) {
+          preview.className = 'early-preview';
+          preview.onerror = () => preview.remove();
+          stage.append(preview);
+        }
+        stage.append(statusIsland());
         return;
       }
       const surface = el('div', 'imagebox' + (output && state.bounds ? ' bounds' : ''));
@@ -375,7 +394,7 @@ export function createUiSplitStudio(o: {
           (split ? '拆分图' : legacy ? 'UI 切分' : '合成图') +
             (g.uiSplit.layout === 'group' ? '' : ' · ' + g.uiSplit.name)
         ),
-        el('span', 'badge', status)
+        el('span', 'badge', waiting ? '待开始' : status)
       );
       if (legacy)
         top.append(
@@ -397,9 +416,7 @@ export function createUiSplitStudio(o: {
           tile.append(el('div', 'skeleton-thumb'), el('div', 'skeleton-bar'));
           skelGrid.append(tile);
         }
-        const card = el('div', 'skeleton-status-card');
-        card.append(el('span', 'spinner-ring'), el('span', '', status));
-        skelContainer.append(skelGrid, card);
+        skelContainer.append(skelGrid, statusIsland());
         stage.append(skelContainer);
       } else if (split || (legacy && state.grid)) {
         const grid = el('div', 'grid compact');
@@ -433,7 +450,11 @@ export function createUiSplitStudio(o: {
         }
         stage.append(grid);
       } else assemble(stage, false, true);
-      if (!split && p?.phase === 'separate' && p.batches.length) {
+      if (
+        (g.uiSplit.layout === 'group' ? split : !split) &&
+        p?.phase === 'separate' &&
+        p.batches.length
+      ) {
         const meter = document.createElement('progress');
         meter.max = p.batches.length;
         meter.value = finishedBatches;
@@ -795,8 +816,24 @@ export function createUiSplitStudio(o: {
       body.append(left, middle, right);
     } else if (state.tab === 'logs') {
       const logs = el('div', 'logs scroll'),
-        pair = el('div', 'batch');
-      pair.append(img(g.uiSplit.sourcePath), '设计原稿 ↔ 去文字底图', img(box?.cutSource.path));
+        pair = el('div', 'batch pair');
+      const slot = (path?: string) => {
+        const cell = el('span', 'pair-slot', '待生成');
+        const image = readableImage(path);
+        if (image) {
+          cell.textContent = '';
+          image.onerror = () => {
+            cell.textContent = '待生成';
+          };
+          cell.append(image);
+        }
+        return cell;
+      };
+      pair.append(
+        slot(g.uiSplit.sourcePath),
+        el('span', 'pair-label', '设计原稿 ↔ 去文字底图'),
+        slot(cutPath)
+      );
       logs.append(pair);
       p?.batches.forEach((b, i) => {
         const current =
@@ -814,7 +851,7 @@ export function createUiSplitStudio(o: {
             current ? '分离中' : b.result && v?.ready.has(b.result.path) ? '已分离' : '待分离'
           ),
           img(p.artifacts.find((a) => a.key === 'prelayout-' + i)?.path),
-          '→',
+          el('span', '', '→'),
           img(b.result?.path)
         );
         for (const id of new Set(b.slots.map((s) => s.elementId))) {

@@ -1,3 +1,10 @@
+import {
+  canvasSpriteStage,
+  canvasTaskSectionBounds,
+  growSpriteSection,
+  isCanvasSpriteName,
+} from '../features/spriteMirror.js';
+import { renderCanvasTaskHeader } from './spriteGenUi.js';
 import { readCutProgress, uiSplitVacancy, type CutProgress, type CutView } from './uiSplitView.js';
 import { createUiSplitStudio } from './uiSplitStudio.js';
 import { canvasFeatureEnabled } from './capabilities.js';
@@ -43,11 +50,10 @@ export function createCanvasUiSplitController(options: {
     });
     return Promise.race([operation, timeout]).finally(() => clearTimeout(timer));
   }
-  const validName = (value: unknown): value is string =>
-    typeof value === 'string' && /^[\p{L}\p{N}_-]{1,40}$/u.test(value);
   const groups = (doc: any) =>
     doc.nodes.filter(
-      (item: any) => item.type === 'section' && item.uiSplit && validName(item.uiSplit.name)
+      (item: any) =>
+        item.type === 'section' && item.uiSplit && isCanvasSpriteName(item.uiSplit.name)
     );
   function taskCards(doc: any, group: any): any[] {
     return groups(doc).filter((n: any) => viewKey(n) === viewKey(group));
@@ -71,50 +77,50 @@ export function createCanvasUiSplitController(options: {
     if (split) Object.assign(split, { x, y, width: 420, height: 520 });
     if (composed) Object.assign(composed, { x: x + (split ? 468 : 0), y, width: 380, height: 520 });
   }
-  function fitGroup(group: any, members: any[]) {
-    if (!members.length) return;
-    group.x = Math.min(...members.map((n) => n.x)) - 24;
-    group.y = Math.min(...members.map((n) => n.y)) - 48;
-    group.width = Math.max(...members.map((n) => n.x + n.width)) + 24 - group.x;
-    group.height = Math.max(...members.map((n) => n.y + n.height)) + 24 - group.y;
-  }
   function fitGroups() {
     const doc = options.current();
     if (doc)
-      for (const g of groups(doc))
-        if (g.uiSplit.layout === 'group')
-          fitGroup(
-            g,
-            doc.nodes.filter((n: any) => n.sectionId === g.id)
-          );
+      for (const g of groups(doc)) if (g.uiSplit.layout === 'group') growSpriteSection(doc, g.id);
   }
-  function arrangeGroup(doc: any, group: any, source: any, members: any[]) {
-    const landscape =
+  function cardSize(source: any, role: string) {
+    const wide =
       (source.imageInfo?.width || source.width) > (source.imageInfo?.height || source.height);
-    let x = source.x + source.width + 32;
+    return { width: wide ? 520 : role === 'split' ? 420 : 380, height: wide ? 420 : 520 };
+  }
+  function syncGroupMembers(
+    doc: any,
+    group: any,
+    source: any,
+    members: any[],
+    progress: CutProgress,
+    tidy: boolean
+  ) {
+    let previous = source;
     for (const role of ['split', 'composed']) {
-      const card = members.find((n) => n.uiSplitRole === role);
-      if (!card) continue;
-      const width = landscape ? 520 : role === 'split' ? 420 : 380;
-      const height = landscape ? (role === 'split' ? 440 : 380) : 520;
-      Object.assign(card, { x, y: source.y, width, height });
-      x += card.width + 32;
+      let card = members.find((n) => n.uiSplitRole === role);
+      const position = { x: previous.x + previous.width + 32, y: previous.y };
+      if (!card) {
+        const due =
+          role === 'split'
+            ? Object.prototype.hasOwnProperty.call(labels, progress.phase)
+            : ['review', 'done'].includes(progress.phase);
+        if (progress.error || !due || doc.nodes.length >= 400 || doc.edges.length >= 800) break;
+        card = {
+          id: options.createId(),
+          type: 'note',
+          title: role === 'split' ? '拆分图' : '合成图',
+          uiSplitRole: role,
+          sectionId: group.id,
+          ...cardSize(source, role),
+          ...position,
+        };
+        doc.nodes.push(card);
+        members.push(card);
+      } else if (tidy) Object.assign(card, cardSize(source, role), position);
+      ensureSourceEdge(doc, previous.id, card.id);
+      previous = card;
     }
-    fitGroup(group, members);
-    const initialY = group.y;
-    for (const n of doc.nodes.slice().sort((a: any, b: any) => a.y - b.y)) {
-      if (
-        n !== group &&
-        !members.includes(n) &&
-        n.x < group.x + group.width + 16 &&
-        n.x + n.width + 16 > group.x &&
-        n.y < group.y + group.height + 16 &&
-        n.y + n.height + 16 > group.y
-      )
-        group.y = n.y + n.height + 16;
-    }
-    const delta = group.y - initialY;
-    if (delta) for (const member of members) member.y += delta;
+    growSpriteSection(doc, group.id);
   }
   const needsPoll = () => {
     const doc = options.current();
@@ -259,7 +265,7 @@ export function createCanvasUiSplitController(options: {
       }
   }
   async function start(nodeId: string, name: string) {
-    if (!validName(name)) throw new Error('UI 切分名称无效。');
+    if (!isCanvasSpriteName(name)) throw new Error('UI 切分名称无效。');
     const doc = options.current();
     const node = doc?.nodes.find(
       (item: any) => item.id === nodeId && item.type === 'image' && item.assetPath
@@ -275,7 +281,7 @@ export function createCanvasUiSplitController(options: {
       return;
     }
     const cloneSource = Boolean(node.sectionId);
-    if (doc.nodes.length + (cloneSource ? 4 : 3) > 400 || doc.edges.length > 798)
+    if (doc.nodes.length + (cloneSource ? 2 : 1) > 400)
       throw new Error('画布容量不足，无法创建完整切分分组。');
     options.remember();
     const source = cloneSource
@@ -291,9 +297,18 @@ export function createCanvasUiSplitController(options: {
           height: node.height,
         }
       : node;
+    const bounds = canvasTaskSectionBounds(source);
+    if (cloneSource) {
+      const owner = doc.nodes.find((n: any) => n.id === node.sectionId) || node;
+      const position = uiSplitVacancy(doc.nodes, owner, bounds.width, bounds.height);
+      source.x += position.x - bounds.x;
+      source.y += position.y - bounds.y;
+      Object.assign(bounds, position);
+    }
     const group = {
       id: options.createId(),
       type: 'section',
+      ...bounds,
       title: 'UI 切分 · ' + name,
       uiSplit: {
         layout: 'group',
@@ -303,19 +318,9 @@ export function createCanvasUiSplitController(options: {
         dismissed: [],
       },
     };
-    const [split, composed] = ['split', 'composed'].map((role) => ({
-      id: options.createId(),
-      type: 'note',
-      title: role === 'split' ? '拆分图' : '合成图',
-      uiSplitRole: role,
-      sectionId: group.id,
-    }));
     source.sectionId = group.id;
     if (cloneSource) doc.nodes.push(source);
-    doc.nodes.push(group, split, composed);
-    arrangeGroup(doc, group, source, [source, split, composed]);
-    ensureSourceEdge(doc, source.id, split.id);
-    ensureSourceEdge(doc, split.id, composed.id);
+    doc.nodes.push(group);
     options.selectGroup?.(group.id);
     options.changed();
     options.render();
@@ -484,8 +489,8 @@ export function createCanvasUiSplitController(options: {
           if (run.layout !== 'group') tidyLegacy(doc, group, source, members, validated);
         }
         if (run.layout === 'group') {
-          if (tidyId && source && members.includes(source))
-            arrangeGroup(doc, group, source, members);
+          if (source && members.includes(source))
+            syncGroupMembers(doc, group, source, members, validated, Boolean(tidyId));
         } else if (run.role) {
           if (tidyId && source) placeCards(doc, source, taskCards(doc, group));
         } else if (tidyId || (!members.length && group.width === 360 && group.height === 420)) {
@@ -502,15 +507,17 @@ export function createCanvasUiSplitController(options: {
             );
         }
         const livePeers = taskCards(doc, group);
-        const split =
-          members.find((n: any) => n.uiSplitRole === 'split') ||
-          livePeers.find((n) => n.uiSplit.role === 'split');
-        const composed =
-          members.find((n: any) => n.uiSplitRole === 'composed') ||
-          livePeers.find((n) => n.uiSplit.role === 'composed');
-        if (source && (split || (!run.role && !run.layout)))
-          ensureSourceEdge(doc, source.id, split?.id || group.id);
-        if (split && composed) ensureSourceEdge(doc, split.id, composed.id);
+        if (run.layout !== 'group') {
+          const split =
+            members.find((n: any) => n.uiSplitRole === 'split') ||
+            livePeers.find((n) => n.uiSplit.role === 'split');
+          const composed =
+            members.find((n: any) => n.uiSplitRole === 'composed') ||
+            livePeers.find((n) => n.uiSplit.role === 'composed');
+          if (source && (split || (!run.role && !run.layout)))
+            ensureSourceEdge(doc, source.id, split?.id || group.id);
+          if (split && composed) ensureSourceEdge(doc, split.id, composed.id);
+        }
         run.phase = validated.error
           ? '待对话处理：' + validated.error
           : labels[validated.phase] || '等待对话开始';
@@ -692,8 +699,6 @@ export function createCanvasUiSplitController(options: {
       const card = badge.closest('.card') as HTMLElement | null;
       const row = badge.parentElement;
       if (!card || !row) continue;
-      card.classList.add('canvas-sprite-group');
-      badge.classList.add('canvas-sprite-stage');
       const view = views.get(viewKey(group));
       const p = view?.progress;
       const currentBatch =
@@ -709,43 +714,46 @@ export function createCanvasUiSplitController(options: {
               } as Record<string, string>
             )[p.phase]
           : '';
-      badge.dataset.state = label
-        ? 'loading'
-        : p?.error
-          ? 'failed'
-          : p?.phase === 'done'
-            ? 'ready'
-            : 'waiting';
+      // Legacy mirror documents can carry their final stage without a readable manifest.
+      const legacyDone = !p && !group.uiSplit.layout && group.uiSplit.phase === labels.done;
+      const stage = p?.error
+        ? { state: 'failed', label: '待对话处理：' + p.error }
+        : label
+          ? { state: 'loading', label }
+          : p?.phase === 'review'
+            ? { state: 'waiting', label: labels.review }
+            : p?.phase === 'done' || legacyDone
+              ? canvasSpriteStage('ok', 'done')
+              : canvasSpriteStage('missing');
       if (group.uiSplit.layout === 'group') card.classList.add('ui-split-task');
       row.querySelector('.ui-split-count')?.remove();
-      if (group.uiSplit.layout === 'group') {
+      if (group.uiSplit.layout === 'group' && p?.bbox?.elements.length) {
         const count = document.createElement('small');
         count.className = 'ui-split-count';
-        count.textContent = (p?.bbox?.elements.length || 0) + ' 组件';
+        count.textContent = p.bbox.elements.length + ' 组件';
         row.append(count);
       }
-      badge.textContent = label || group.uiSplit.phase || '等待对话开始';
-      row.querySelectorAll('.canvas-sprite-chat').forEach((button) => button.remove());
+      const openChat =
+        group.uiSplit.chatId && options.host.openSpriteChat
+          ? () => {
+              const current = options
+                .current()
+                ?.nodes.find((item: any) => item.id === group.id && item.uiSplit);
+              if (current?.uiSplit.chatId)
+                void Promise.resolve(options.host.openSpriteChat(current.uiSplit.chatId)).catch(
+                  (error: Error) => options.error(error.message)
+                );
+            }
+          : undefined;
+      renderCanvasTaskHeader(
+        badge,
+        stage,
+        group.title + ' · ' + stage.label,
+        '打开会话',
+        openChat,
+        paintIcon
+      );
       card.querySelectorAll(':scope > .ui-split-actions').forEach((node) => node.remove());
-      if (group.uiSplit.chatId && options.host.openSpriteChat) {
-        const open = document.createElement('button');
-        open.type = 'button';
-        open.className = 'canvas-sprite-chat';
-        open.textContent = '打开会话';
-        open.addEventListener('pointerdown', (event) => event.stopPropagation());
-        open.addEventListener('click', (event) => {
-          event.stopPropagation();
-          const current = options
-            .current()
-            ?.nodes.find((item: any) => item.id === group.id && item.uiSplit);
-          if (!current?.uiSplit.chatId) return;
-          void Promise.resolve(options.host.openSpriteChat(current.uiSplit.chatId)).catch(
-            (error: Error) => options.error(error.message)
-          );
-        });
-        badge.after(open);
-        if (typeof paintIcon === 'function') paintIcon(open, 'openChat');
-      }
       if (group.uiSplit.layout === 'group') continue;
       const done = group.uiSplit.phase === labels.done;
       const allowUiSplit = uiSplitEnabled();
@@ -769,26 +777,21 @@ export function createCanvasUiSplitController(options: {
       }
       if (showDownload) {
         actionsRow.append(
-          resultButton(
-            group.uiSplit.layout === 'group' ? '下载 ZIP' : '下载 UI 资源包',
-            '',
-            downloadBusy.has(group.id),
-            () => {
-              downloadBusy.add(group.id);
-              options.render();
-              void options.host
-                .downloadUiSplit(group.uiSplit.name, group.uiSplit.sourcePath, {
-                  canvasId: doc.id,
-                  groupId: group.id,
-                  title: doc.title,
-                })
-                .catch((error: Error) => options.error(error.message))
-                .finally(() => {
-                  downloadBusy.delete(group.id);
-                  if (options.current() === doc) options.render();
-                });
-            }
-          )
+          resultButton('下载 UI 资源包', '', downloadBusy.has(group.id), () => {
+            downloadBusy.add(group.id);
+            options.render();
+            void options.host
+              .downloadUiSplit(group.uiSplit.name, group.uiSplit.sourcePath, {
+                canvasId: doc.id,
+                groupId: group.id,
+                title: doc.title,
+              })
+              .catch((error: Error) => options.error(error.message))
+              .finally(() => {
+                downloadBusy.delete(group.id);
+                if (options.current() === doc) options.render();
+              });
+          })
         );
       }
       bar.append(actionsRow);

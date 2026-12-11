@@ -56,8 +56,8 @@ function fixture(
   return { doc, group, progress, controller, options, save, remember, error, readUiSplitProgress };
 }
 
-test('start creates a split/composed chain and avoids the adjacent image as one native task group', async () => {
-  const { doc, group, controller, readUiSplitProgress } = fixture();
+test('start wraps only the source; the first published stage grows the native group', async () => {
+  const { doc, group, progress, controller, readUiSplitProgress } = fixture();
   const source = {
     id: 'design',
     type: 'image',
@@ -77,8 +77,30 @@ test('start creates a split/composed chain and avoids the adjacent image as one 
   doc.nodes = [source, neighbor];
   const neighborBefore = { ...neighbor };
   await controller.start(source.id, 'inventory');
-  const [, , task, split, composed] = doc.nodes;
+  const task = doc.nodes[2];
+  expect(doc.nodes).toHaveLength(3);
+  expect(doc.edges).toHaveLength(0);
+  expect(task).toMatchObject({ x: -28, y: -68, width: 356, height: 496 });
+  expect(source).toMatchObject({ x: 0, y: 0, sectionId: task.id });
+  readUiSplitProgress.mockRejectedValueOnce(Object.assign(new Error('missing'), { status: 404 }));
+  await controller.sync();
+  expect(controller.view(task)).toBeUndefined();
+  progress.phase = 'init';
+  await controller.refresh();
+  expect(doc.nodes).toHaveLength(3);
   expect(neighbor).toEqual(neighborBefore);
+  progress.phase = 'remove_text';
+  await controller.sync();
+  const split = doc.nodes[3];
+  expect(doc.edges.map((e: any) => [e.from, e.to])).toEqual([[source.id, split.id]]);
+  expect(neighbor.x).toBe(task.x + task.width + 32);
+  const firstPush = neighbor.x;
+  progress.phase = 'review';
+  await controller.sync();
+  const composed = doc.nodes[4];
+  expect(neighbor.x).toBe(task.x + task.width + 32);
+  expect(neighbor.x).toBeGreaterThan(firstPush);
+  expect(source).toMatchObject({ x: 0, y: 0 });
   expect(task).toMatchObject({
     type: 'section',
     uiSplit: { layout: 'group', chatId: 'chat', sourceId: source.id },
@@ -88,7 +110,7 @@ test('start creates a split/composed chain and avoids the adjacent image as one 
     ['note', 'split', undefined],
     ['note', 'composed', undefined],
   ]);
-  expect(task.y).toBeGreaterThanOrEqual(neighbor.y + neighbor.height + 16);
+  expect(task.y).toBe(-68);
   expect(split.x).toBe(source.x + source.width + 32);
   expect(composed.x).toBe(split.x + split.width + 32);
   expect(doc.edges.map((e: any) => [e.from, e.to])).toEqual([
@@ -97,16 +119,18 @@ test('start creates a split/composed chain and avoids the adjacent image as one 
   ]);
   split.x = 999;
   controller.fitGroups();
-  expect(task.x + task.width).toBe(split.x + split.width + 24);
+  expect(task.x + task.width).toBe(split.x + split.width + 28);
   await controller.sync();
   expect(split.x).toBe(999);
-  expect(readUiSplitProgress).toHaveBeenCalledTimes(1);
+  expect(readUiSplitProgress).toHaveBeenCalledTimes(5);
   expect(controller.view(task)?.progress.phase).toBe('review');
   await controller.sync(task.id);
   expect(split.x).toBe(source.x + source.width + 32);
   await controller.start(source.id, 'second');
   const next = doc.nodes.find((n: any) => n.uiSplit?.name === 'second');
-  expect(doc.nodes.filter((n: any) => n.sectionId === next.id)).toHaveLength(3);
+  expect(doc.nodes.filter((n: any) => n.sectionId === next.id)).toHaveLength(1);
+  expect(next.x).toBeGreaterThan(task.x + task.width);
+  expect(next.uiSplit.sourceId).not.toBe(source.id);
   expect(doc.nodes.filter((n: any) => n.sectionId === task.id)).toHaveLength(3);
 });
 
@@ -237,43 +261,51 @@ test('tidy removes pristine legacy mirrors and preserves edited mirrors and user
 
 test.each([
   [397, 798, true],
-  [398, 798, false],
-  [399, 798, false],
-  [398, 799, false],
+  [398, 798, true],
+  [399, 798, true],
+  [398, 799, true],
+  [397, 799, true],
+  [397, 800, true],
   [400, 800, false],
-])('pair creation checks both capacities (%i nodes, %i edges)', async (nodes, edges, allowed) => {
-  const { doc, controller, options } = fixture();
-  const source = {
-    id: 'source',
-    type: 'image',
-    assetPath: 'assets/image/design.png',
-    x: 0,
-    y: 0,
-    width: 200,
-    height: 200,
-  };
-  doc.nodes = [
-    source,
-    ...Array.from({ length: Number(nodes) - 1 }, (_, i) => ({ id: 'other' + i, type: 'note' })),
-  ];
-  doc.edges = Array.from({ length: Number(edges) }, (_, i) => ({
-    id: 'e' + i,
-    kind: 'image-variant',
-    from: 'a',
-    to: 'b',
-  }));
-  if (allowed) {
-    await controller.start('source', 'inventory');
-    await controller.sync();
-    expect(doc.edges).toHaveLength(800);
-    expect(doc.nodes).toHaveLength(400);
-  } else {
-    await expect(controller.start('source', 'inventory')).rejects.toThrow('容量');
-    expect(doc.edges).toHaveLength(Number(edges));
-    expect(doc.nodes).toHaveLength(Number(nodes));
-    expect(options.host.startUiSplit).not.toHaveBeenCalled();
+])(
+  'each stage checks its actual node and edge cost (%i nodes, %i edges)',
+  async (nodes, edges, allowed) => {
+    const { doc, controller, options } = fixture();
+    const source = {
+      id: 'source',
+      type: 'image',
+      assetPath: 'assets/image/design.png',
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 200,
+    };
+    doc.nodes = [
+      source,
+      ...Array.from({ length: Number(nodes) - 1 }, (_, i) => ({ id: 'other' + i, type: 'note' })),
+    ];
+    doc.edges = Array.from({ length: Number(edges) }, (_, i) => ({
+      id: 'e' + i,
+      kind: 'image-variant',
+      from: 'a',
+      to: 'b',
+    }));
+    if (allowed) {
+      await controller.start('source', 'inventory');
+      await controller.sync();
+      const canSplit = Number(nodes) <= 398 && Number(edges) <= 799;
+      const canExtend = Number(nodes) <= 397 && Number(edges) <= 798;
+      expect(doc.edges).toHaveLength(Number(edges) + Number(canSplit) + Number(canExtend));
+      expect(doc.nodes).toHaveLength(Number(nodes) + 1 + Number(canSplit) + Number(canExtend));
+      expect(doc.nodes.some((n: any) => n.uiSplitRole === 'composed')).toBe(canExtend);
+    } else {
+      await expect(controller.start('source', 'inventory')).rejects.toThrow('容量');
+      expect(doc.edges).toHaveLength(Number(edges));
+      expect(doc.nodes).toHaveLength(Number(nodes));
+      expect(options.host.startUiSplit).not.toHaveBeenCalled();
+    }
   }
-});
+);
 
 test('a replacement binding retains its last readable preview until ready, independently per state', async () => {
   const path = (name: string) => 'assets/image/ui-split/inventory/' + name + '.png';
@@ -633,7 +665,7 @@ test('a replacement group continues revealing only newly readable paths on each 
 });
 
 test.each([
-  [2720, 1530, 520, 440, 520, 380],
+  [2720, 1530, 520, 420, 520, 420],
   [1752, 2336, 420, 520, 380, 520],
 ])(
   'uses original image proportions for %i x %i delivery cards',
@@ -651,8 +683,71 @@ test.each([
     };
     doc.nodes = [source];
     await controller.start(source.id, 'inventory');
+    await controller.sync();
     expect(doc.nodes[2]).toMatchObject({ uiSplitRole: 'split', width: sw, height: sh });
     expect(doc.nodes[3]).toMatchObject({ uiSplitRole: 'composed', width: cw, height: ch });
     expect(source).toMatchObject({ width: 300, height: 360 });
+  }
+);
+
+test.each(['review', 'done'])(
+  'appends inline at %s and pushes a neighboring group with its children, preserving the result across redo',
+  async (phase) => {
+    const { doc, group, controller, progress } = fixture();
+    const source = {
+      id: 'source',
+      type: 'image',
+      assetPath: group.uiSplit.sourcePath,
+      x: 10,
+      y: 10,
+      width: 240,
+      height: 320,
+    };
+    doc.nodes = [source];
+    await controller.start(source.id, 'inventory');
+    const task = doc.nodes[1];
+    const neighbor = {
+      id: 'neighbor',
+      type: 'section',
+      x: task.x + task.width + 32,
+      y: source.y,
+      width: 220,
+      height: 150,
+    };
+    const child = {
+      id: 'child',
+      type: 'note',
+      sectionId: neighbor.id,
+      x: neighbor.x + 28,
+      y: neighbor.y + 68,
+      width: 120,
+      height: 50,
+    };
+    doc.nodes.push(neighbor, child);
+    for (const phase of ['remove_text', 'recognize_elements', 'recognize_text', 'separate']) {
+      progress.phase = phase;
+      await controller.sync();
+      expect(doc.nodes.filter((n: any) => n.sectionId === task.id)).toHaveLength(2);
+    }
+    progress.phase = phase;
+    await controller.sync();
+    const composed = doc.nodes.find((n: any) => n.uiSplitRole === 'composed');
+    const split = doc.nodes.find((n: any) => n.uiSplitRole === 'split');
+    expect(composed).toMatchObject({
+      x: split.x + split.width + 32,
+      y: split.y,
+      height: split.height,
+    });
+    expect(task.x + task.width).toBeLessThanOrEqual(neighbor.x);
+    expect(child.x).toBe(neighbor.x + 28);
+    expect(child.y).toBe(neighbor.y + 68);
+    expect(doc.edges).toHaveLength(2);
+    for (const next of ['separate', 'review', 'done']) {
+      progress.phase = next;
+      await controller.sync();
+      expect(doc.nodes.filter((n: any) => n.uiSplitRole === 'composed')).toEqual([composed]);
+      expect(doc.nodes.find((n: any) => n.id === composed.id)).toBe(composed);
+      expect(doc.edges).toHaveLength(2);
+    }
   }
 );

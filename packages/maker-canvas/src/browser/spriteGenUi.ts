@@ -1,3 +1,36 @@
+/** Native header for conversation-owned task groups. */
+export function renderCanvasTaskHeader(
+  badge: HTMLElement,
+  stage: { state: string; label: string },
+  title: string,
+  chatLabel: string,
+  openChat?: () => void,
+  paintIcon?: (button: HTMLElement, icon: string) => void
+) {
+  badge.classList.add('canvas-sprite-stage');
+  badge.closest('.card')?.classList.add('canvas-sprite-group');
+  badge.dataset.state = stage.state;
+  badge.textContent = stage.label;
+  badge.title = title;
+  const existing = badge.parentElement?.querySelector('.canvas-sprite-chat');
+  if (!openChat) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'canvas-sprite-chat';
+  button.textContent = chatLabel;
+  button.addEventListener('pointerdown', (event) => event.stopPropagation());
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openChat();
+  });
+  paintIcon?.(button, 'openChat');
+  badge.after(button);
+}
+
 /**
  * 「生成精灵」 dialog: sprite name and asset type, then 取消 / 开始. Self-contained because it is
  * injected into the page via toString(). `start` resolves to an error message to keep the dialog

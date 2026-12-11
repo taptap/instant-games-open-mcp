@@ -591,6 +591,15 @@ export function reconcileSpriteMirror(input: {
   return plan;
 }
 
+export function canvasTaskSectionBounds(source: Pick<CanvasNode, 'x' | 'y' | 'width' | 'height'>) {
+  return {
+    x: source.x - 28,
+    y: source.y - 68,
+    width: Math.max(320, source.width + 56),
+    height: Math.max(200, source.height + 96),
+  };
+}
+
 /** New sprite group around the source image; the source card itself moves into it. */
 export function createSpriteSection(
   document: CanvasDocument,
@@ -607,10 +616,7 @@ export function createSpriteSection(
   const section: CanvasNode = {
     id,
     type: 'section',
-    x: source.x - 28,
-    y: source.y - 68,
-    width: Math.max(320, source.width + 56),
-    height: Math.max(200, source.height + 96),
+    ...canvasTaskSectionBounds(source),
     title: '精灵：' + name,
     spriteGen: { name, type, sourceId: source.id, startedAt: now, dismissed: [] },
   };

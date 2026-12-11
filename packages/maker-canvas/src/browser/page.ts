@@ -355,12 +355,13 @@ import {
   canvasSpriteFrameSet,
   canvasSpriteSheetIds,
   reconcileSpriteMirror,
+  canvasTaskSectionBounds,
   createSpriteSection,
   dismissSpriteMirrors,
   growSpriteSection,
   applySpriteMirror,
 } from '../features/spriteMirror.js';
-import { openCanvasSpriteGenDialog } from './spriteGenUi.js';
+import { openCanvasSpriteGenDialog, renderCanvasTaskHeader } from './spriteGenUi.js';
 export const CANVAS_PAGE_MARKER = 'maker-canvas-page';
 
 function replaceCanvasPageText(page: string, search: string, replacement: string): string {
@@ -2424,10 +2425,8 @@ function applySpriteGenPatches(source: string): string {
       "      const badge = world.querySelector('.card[data-id=\"' + CSS.escape(section.id) + '\"] .canvas-group-state');",
       '      if (!badge) return;',
       "      const stage = spriteStatus.get(section.id) || (spriteSyncEnabled() ? { label: '同步中', state: 'loading' } : { label: '精灵分组', state: 'empty' });",
-      // 「打开生成对话」 sits right after the stage pill once the host reported the chat.
-      "      const header = badge.parentElement; let open = header && header.querySelector('.canvas-sprite-chat');",
-      "      if (host.openSpriteChat && section.spriteGen.chatId) { if (!open) { open = document.createElement('button'); open.type = 'button'; open.className = 'canvas-sprite-chat'; open.textContent = '打开生成对话'; open.addEventListener('pointerdown', function (event) { event.stopPropagation(); }); open.addEventListener('click', function (event) { event.stopPropagation(); const current = documentState && documentState.nodes.find(function (item) { return item.id === section.id && item.spriteGen; }); if (current && current.spriteGen.chatId) void Promise.resolve(host.openSpriteChat(current.spriteGen.chatId)).catch(function (caught) { setError((caught && caught.message) || '未能打开生成对话。'); }); }); if (canvasWeb) canvasWebIconAction(open, 'openChat'); badge.after(open); } } else if (open) open.remove();",
-      "      badge.dataset.state = stage.state; badge.textContent = stage.label; badge.title = '精灵 ' + section.spriteGen.name + '：' + stage.label + (stage.gate ? '，请在对话中确认' : ''); badge.classList.add('canvas-sprite-stage'); const groupCard = badge.closest('.card'); if (groupCard) groupCard.classList.add('canvas-sprite-group');",
+      "      const openChat = host.openSpriteChat && section.spriteGen.chatId ? function () { const current = documentState && documentState.nodes.find(function (item) { return item.id === section.id && item.spriteGen; }); if (current && current.spriteGen.chatId) void Promise.resolve(host.openSpriteChat(current.spriteGen.chatId)).catch(function (caught) { setError((caught && caught.message) || '未能打开生成对话。'); }); } : undefined;",
+      "      renderCanvasTaskHeader(badge, stage, '精灵 ' + section.spriteGen.name + '：' + stage.label + (stage.gate ? '，请在对话中确认' : ''), '打开生成对话', openChat, canvasWeb ? canvasWebIconAction : undefined);",
       '    });',
       '  }',
       '  function openSpriteGen(node) {',
@@ -2819,10 +2818,12 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     canvasSpriteFrameSet.toString(),
     canvasSpriteSheetIds.toString(),
     reconcileSpriteMirror.toString(),
+    canvasTaskSectionBounds.toString(),
     createSpriteSection.toString(),
     dismissSpriteMirrors.toString(),
     growSpriteSection.toString(),
     applySpriteMirror.toString(),
+    renderCanvasTaskHeader.toString(),
     openCanvasSpriteGenDialog.toString(),
     renderGenerationResult.toString(),
     videoCardSize.toString(),
