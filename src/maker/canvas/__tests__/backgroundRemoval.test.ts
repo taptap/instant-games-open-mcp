@@ -40,16 +40,49 @@ describe('automatic solid background removal', () => {
     expect(data[3]).toBe(0);
     expect(data[(10 * 20 + 10) * 4 + 3]).toBe(255);
   });
-  test('does not guess on a transparent sprite or a complex background', () => {
+  test('does not guess on a transparent sprite or a complex background and reports distinct reasons', () => {
     const data = fixture();
     for (let pixel = 0; pixel < 400; pixel++) if (data[pixel * 4] === 237) data[pixel * 4 + 3] = 0;
     const before = data.slice();
-    expect(() => removal.process(data, 20, 20, defaults)).toThrow('未可靠识别');
+    let transparentError: (Error & { code?: string }) | undefined;
+    try {
+      removal.process(data, 20, 20, defaults);
+    } catch (error) {
+      transparentError = error as Error & { code?: string };
+    }
+    expect(transparentError?.message).toContain('未可靠识别');
+    expect(transparentError?.message).toContain('已是透明背景');
+    expect(transparentError?.code).toBe('BACKGROUND_ALREADY_TRANSPARENT');
     expect(data).toEqual(before);
+
     const noise = new Uint8ClampedArray(400 * 4);
     for (let pixel = 0; pixel < 400; pixel++)
       noise.set([pixel % 256, (pixel * 13) % 256, (pixel * 37) % 256, 255], pixel * 4);
     expect(removal.detect(noise, 20, 20)).toBeUndefined();
+    const noiseBefore = noise.slice();
+    let complexError: (Error & { code?: string }) | undefined;
+    try {
+      removal.process(noise, 20, 20, defaults);
+    } catch (error) {
+      complexError = error as Error & { code?: string };
+    }
+    expect(complexError?.message).toContain('未可靠识别');
+    expect(complexError?.message).toContain('背景过于复杂');
+    expect(complexError?.code).toBe('BACKGROUND_NOT_DETECTED');
+    expect(noise).toEqual(noiseBefore);
+
+    // Translucent photo (e.g. 90% opacity) is not an already-transparent background.
+    const translucentNoise = new Uint8ClampedArray(400 * 4);
+    for (let pixel = 0; pixel < 400; pixel++)
+      translucentNoise.set([pixel % 256, (pixel * 13) % 256, (pixel * 37) % 256, 230], pixel * 4);
+    let translucentError: (Error & { code?: string }) | undefined;
+    try {
+      removal.process(translucentNoise, 20, 20, defaults);
+    } catch (error) {
+      translucentError = error as Error & { code?: string };
+    }
+    expect(translucentError?.code).toBe('BACKGROUND_NOT_DETECTED');
+    expect(translucentError?.message).toContain('背景过于复杂');
   });
   test('matches small per-frame shifts but rejects a different background', () => {
     expect(() =>

@@ -49,6 +49,7 @@ dialog button.canvas-close-icon:hover:not(:disabled) { background:var(--canvas-s
 .template-cover iframe { display:block; border:0; width:100%; height:100%; }
 .template-cover.cover-animation { position:relative; background-color:#22252c; background-image:conic-gradient(#2c3038 25%,transparent 0 50%,#2c3038 0 75%,transparent 0); background-size:12px 12px; }
 .template-cover canvas { display:block; width:100%; height:100%; object-fit:contain; }
+.template-cover canvas.cover-pixelated { image-rendering:pixelated; }
 .template-cover canvas:focus-visible { outline:2px solid #d8b55b; outline-offset:-2px; }
 .template-animation-hint { position:absolute; bottom:3px; padding:2px 5px; border-radius:4px; background:#14161bcc; color:#d9dce3; font-size:10px; pointer-events:none; }
 .template-cover.cover-loading { animation:template-cover-pulse 1.3s ease-in-out infinite alternate; }

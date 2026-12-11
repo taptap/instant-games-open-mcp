@@ -2276,6 +2276,7 @@ export class MakerCanvasFiles {
       columns: numberIn(info.columns, 1, 4096, '图集列数'),
       rows: numberIn(info.rows, 1, 4096, '图集行数'),
       frames,
+      ...(info.autoPlay === true ? { autoPlay: true } : {}),
     };
   }
 

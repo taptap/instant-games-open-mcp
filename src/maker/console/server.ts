@@ -1,5 +1,7 @@
 import http from 'node:http';
 import { getCanvasModelPreviewHtml } from '../canvas/modelPreviewPage.js';
+import { getPixelSceneHtml } from './pixelScene/page.js';
+import { getSpriteStackingHtml, serveSpriteStackingResource } from './spriteStacking/page.js';
 import { getUiMotionHtml, getUiMotionReference } from './uiMotion/page.js';
 import { serveUiMotionSample } from './uiMotion/sample.js';
 import { bundledRuntimeReference, serveMotionResource } from './uiMotion/bundled.js';
@@ -76,6 +78,11 @@ function readSelectedProjectKey(filename?: string): string | null {
   }
 }
 
+/** Loopback port for the console: random by default, pinned when a dev instance sets the env var. */
+function consolePort(): number {
+  const raw = Number(process.env.MAKER_CONSOLE_PORT);
+  return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : 0;
+}
 export async function startConsoleServer(options: {
   registry: ConsoleProjects;
   execute: ConsoleExecutor;
@@ -250,6 +257,10 @@ export async function startConsoleServer(options: {
         await serveMotionResource(url, response);
         return;
       }
+      if (request.method === 'GET' && url.pathname === '/sprite-stacking/resource') {
+        await serveSpriteStackingResource(response);
+        return;
+      }
       if (request.method === 'GET' && url.pathname === '/ui-motion/vector-sample') {
         serveUiMotionSample(response);
         return;
@@ -327,18 +338,27 @@ export async function startConsoleServer(options: {
       }
       if (
         request.method === 'GET' &&
-        ['/canvas', '/canvas-model-preview', '/ui-motion', '/project-architecture'].includes(
-          url.pathname
-        )
+        [
+          '/canvas',
+          '/canvas-model-preview',
+          '/ui-motion',
+          '/sprite-stacking',
+          '/pixel-scene',
+          '/project-architecture',
+        ].includes(url.pathname)
       ) {
         const html =
-          url.pathname === '/project-architecture'
-            ? getArchitectureHtml()
-            : url.pathname === '/ui-motion'
-              ? getUiMotionHtml()
-              : url.pathname === '/canvas'
-                ? getCanvasPageHtml()
-                : getCanvasModelPreviewHtml();
+          url.pathname === '/pixel-scene'
+            ? getPixelSceneHtml()
+            : url.pathname === '/sprite-stacking'
+              ? getSpriteStackingHtml()
+              : url.pathname === '/project-architecture'
+                ? getArchitectureHtml()
+                : url.pathname === '/ui-motion'
+                  ? getUiMotionHtml()
+                  : url.pathname === '/canvas'
+                    ? getCanvasPageHtml()
+                    : getCanvasModelPreviewHtml();
         const source = html.match(/<script>([\s\S]*?)<\/script>/i)?.[1] ?? '';
         const hash = createHash('sha256').update(source).digest('base64');
         response.setHeader(
@@ -926,7 +946,7 @@ export async function startConsoleServer(options: {
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(consolePort(), '127.0.0.1', () => {
       server.removeListener('error', reject);
       resolve();
     });

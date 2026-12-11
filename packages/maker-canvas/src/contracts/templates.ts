@@ -27,6 +27,8 @@ export interface CanvasWorkflowTemplate extends CanvasPlatformScope {
 export interface CanvasTemplateCoverAnimation {
   fps: number;
   frames: Array<{ x: number; y: number; width: number; height: number }>;
+  /** Opt-in crisp pixel-art cover rendering (keeps native resolution & nearest-neighbor scaling). */
+  pixelated?: boolean;
 }
 
 export interface CanvasTemplateSummary extends CanvasPlatformScope {
