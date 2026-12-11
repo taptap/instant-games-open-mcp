@@ -34,6 +34,7 @@
   };
   var config = root.UrhoxConfig;
   var host = root.UrhoxHost || consoleHost();
+  var assetRevision = 0;
   if (typeof host.fileRoot !== 'string' || !host.fileRoot)
     throw new Error('UI 编辑器宿主缺少文件地址。');
   config.API_ROOT = host.apiRoot || '';
@@ -45,6 +46,9 @@
   // "auto" shares the Web canvas input classifier; "pan" keeps the fixed trackpad mode.
   // Default (local console): the wheel zooms.
   config.WHEEL = host.wheel === 'auto' ? 'auto' : host.wheel === 'pan' ? 'pan' : 'zoom';
+  // Automatic external-change sync (visibility/focus + optional host push); Web hosts that
+  // drive UrhoxProject.syncFromDisk() exclusively can opt out with autoSync: false.
+  config.AUTO_SYNC = host.autoSync !== false;
   // Optional host wording for the AI guide: { prompt, description, steps }.
   config.GUIDANCE = host.guidance && typeof host.guidance === 'object' ? host.guidance : {};
   config.displayPath = function (value) {
@@ -59,9 +63,18 @@
   config.ownsAssetRoot = function (assetRoot) {
     return typeof assetRoot === 'string' && assetRoot.indexOf(config.FILE_ROOT) === 0;
   };
+  config.bumpAssetRevision = function () {
+    assetRevision += 1;
+    return assetRevision;
+  };
+  config.assetRevision = function () {
+    return assetRevision;
+  };
   config.assetUrl = function (assetRoot, relative) {
     var encoded = String(relative).split('/').map(encodeURIComponent).join('/');
-    return host.assetUrl ? host.assetUrl(assetRoot, encoded) : assetRoot + encoded;
+    return host.assetUrl
+      ? host.assetUrl(assetRoot, encoded, { revision: assetRevision })
+      : assetRoot + encoded;
   };
   config.loadManifest = function () {
     return host.manifest();
@@ -75,6 +88,16 @@
   };
   config.forgetDraft = function (url) {
     if (host.forgetDraft) host.forgetDraft(url);
+  };
+  config.subscribeExternalChanges = function (listener) {
+    if (typeof host.subscribeExternalChanges !== 'function' || typeof listener !== 'function')
+      return null;
+    try {
+      var off = host.subscribeExternalChanges(listener);
+      return typeof off === 'function' ? off : function () {};
+    } catch (_) {
+      return null;
+    }
   };
   /** path: decoded project path such as assets/ui/main.ui.json. */
   config.save = function (path, text, expectedText) {
@@ -92,22 +115,104 @@
       apiRoot: apiRoot,
       fileRoot: apiRoot + 'files/',
       initialUi: query.get('ui') || '',
-      assetUrl: function (assetRoot, encoded) {
-        return assetRoot + encoded + '?v=original2';
+      assetUrl: function (assetRoot, encoded, options) {
+        var rev = options && options.revision ? 'r' + options.revision : 'original2';
+        return assetRoot + encoded + '?v=' + rev;
       },
       manifest: async function () {
-        var res = await fetch(apiRoot + 'manifest');
+        var res = await fetch(apiRoot + 'manifest', { cache: 'no-store' });
         if (!res.ok) throw new Error('读取项目清单失败（HTTP ' + res.status + '）');
         return res.json();
       },
       readText: async function (url) {
-        var res = await fetch(url);
+        var res = await fetch(url, { cache: 'no-store' });
         if (!res.ok) throw new Error('读取失败（HTTP ' + res.status + '）');
         return res.text();
       },
       readDesignDraft: async function (url) {
-        var res = await fetch(url);
+        var res = await fetch(url, { cache: 'no-store' });
         return res.ok ? res.json() : null;
+      },
+      subscribeExternalChanges: function (listener) {
+        if (query.has('render')) return null;
+        var disposed = false;
+        var timer = null;
+        var inFlight = false;
+        var lastSignature = null;
+        var lastAssetsSignature = null;
+
+        function isVisible() {
+          if (typeof document !== 'undefined' && document.hidden) return false;
+          try {
+            if (window.frameElement && window.frameElement.getClientRects) {
+              return window.frameElement.getClientRects().length > 0;
+            }
+          } catch (_) {
+            /* ignore cross-origin frame access */
+          }
+          return true;
+        }
+
+        function schedule(delay) {
+          if (disposed) return;
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(pollWatch, delay);
+        }
+
+        async function pollWatch() {
+          timer = null;
+          if (disposed) return;
+          if (!isVisible()) {
+            schedule(2000);
+            return;
+          }
+          if (inFlight) {
+            schedule(2000);
+            return;
+          }
+          inFlight = true;
+          try {
+            var res = await fetch(apiRoot + 'watch', { cache: 'no-store' });
+            if (res.ok) {
+              var data = await res.json();
+              if (data && typeof data.signature === 'string') {
+                if (lastSignature !== null && data.signature !== lastSignature) {
+                  var assetsChanged =
+                    lastAssetsSignature !== null &&
+                    typeof data.assetsSignature === 'string' &&
+                    data.assetsSignature !== lastAssetsSignature;
+                  lastSignature = data.signature;
+                  lastAssetsSignature =
+                    typeof data.assetsSignature === 'string' ? data.assetsSignature : null;
+                  listener({ source: 'watch', assetsChanged: assetsChanged });
+                } else {
+                  lastSignature = data.signature;
+                  lastAssetsSignature =
+                    typeof data.assetsSignature === 'string' ? data.assetsSignature : null;
+                }
+              }
+            }
+          } catch (_) {
+            /* Console may be restarting or temporarily unreachable; retry quietly. */
+          } finally {
+            inFlight = false;
+            if (!disposed) schedule(2000);
+          }
+        }
+
+        function onResume() {
+          if (!disposed && isVisible()) schedule(150);
+        }
+
+        document.addEventListener('visibilitychange', onResume);
+        window.addEventListener('focus', onResume);
+        schedule(1200);
+        return function () {
+          disposed = true;
+          if (timer) clearTimeout(timer);
+          document.removeEventListener('visibilitychange', onResume);
+          window.removeEventListener('focus', onResume);
+        };
       },
       save: async function (path, text, expectedText) {
         var response = await fetch(apiRoot + 'save', {

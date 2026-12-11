@@ -200,19 +200,29 @@
     }, { passive: false });
     var previewEl = document.getElementById("preview");
     if (previewEl) previewEl.addEventListener("contextmenu", function (event) {
-      if (event.target !== previewEl || !root.UrhoxContextMenu || !app.tree) return;
+      if (event.target !== previewEl || !root.UrhoxContextMenu) return;
       event.preventDefault();
+      if (!app.tree) {
+        if (root.UrhoxContextMenu.emptyCanvas) root.UrhoxContextMenu.emptyCanvas(event.clientX, event.clientY);
+        return;
+      }
       root.UrhoxContextMenu.nodes([], event.clientX, event.clientY, true);
     });
     canvas.addEventListener("contextmenu",function (event) {
-      if (!app.tree || !root.UrhoxWorkbench) return;
+      if (!root.UrhoxContextMenu) return;
+      if (!app.tree) {
+        event.preventDefault(); event.stopPropagation();
+        if (root.UrhoxContextMenu.emptyCanvas) root.UrhoxContextMenu.emptyCanvas(event.clientX, event.clientY);
+        return;
+      }
+      if (!root.UrhoxWorkbench) return;
       event.preventDefault(); event.stopPropagation();
       var p=canvasPoint(app,event),nodes=[];
       pickHits(app,p.x,p.y).forEach(function (n) {
         var source=app.sourceNode ? app.sourceNode(n) : n;
         if (nodes.indexOf(source)<0) nodes.push(source);
       });
-      if (root.UrhoxContextMenu) root.UrhoxContextMenu.nodes(nodes,event.clientX,event.clientY,true);
+      root.UrhoxContextMenu.nodes(nodes,event.clientX,event.clientY,true);
     });
     function beginMarquee(event) {
       var p = canvasPoint(app, event);

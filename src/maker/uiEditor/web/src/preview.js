@@ -830,9 +830,14 @@
     var root = (options && options.assetRoot) || DEFAULT_ASSET_ROOT;
     if (CFG.ownsAssetRoot && CFG.ownsAssetRoot(root)) {
       var relative = rel.replace(/^assets\//, '');
+      var url = root + relative.split('/').map(encodeURIComponent).join('/');
       var text;
-      try { text = await CFG.readText(root + relative.split('/').map(encodeURIComponent).join('/')); }
-      catch (err) { return null; }
+      try { text = await CFG.readText(url); }
+      catch (err) {
+        if (options && options.dependencyTexts) options.dependencyTexts[url] = null;
+        return null;
+      }
+      if (options && options.dependencyTexts) options.dependencyTexts[url] = text;
       return JSON.parse(text);
     }
     var urls = keys.slice();
@@ -902,6 +907,7 @@
     app.modifiedNodes = new Set();
     app.components = options.components || {};
     app.missingComponents = options.missingComponents || [];
+    app.dependencyTexts = options.dependencyTexts ? Object.assign({}, options.dependencyTexts) : {};
     app.editMode = isScreenDoc(candidate) ? "screen" : "prefab";
     app.componentPreview = false;
     var numericDesign = typeof candidate.width === "number" && typeof candidate.height === "number" && isScreenDoc(candidate) ? size : null;
@@ -1198,12 +1204,48 @@
     applyLegacyAdaptation: applyLegacyAdaptation,
     loadTreeAsync: async function (tree, options) {
       options = options || {};
+      options.dependencyTexts = {};
       window.UrhoxDoc.validateTree(tree);
       options.templates = await loadTemplates(tree, options);
       var componentResult = await loadComponents(tree, options);
+      if (typeof options.shouldAbort === "function" && options.shouldAbort()) return false;
       options.components = componentResult.components;
       options.missingComponents = componentResult.missing;
       loadTree(tree, options);
+      return true;
+    },
+    isInteracting: function () { return !!app.drag; },
+    getDependencySnapshot: function () { return Object.assign({}, app.dependencyTexts || {}); },
+    getSelectionSnapshot: function () {
+      if (!app.sourceTree || !app.selectedNodes.length) return [];
+      return app.selectedNodes.map(function (node) {
+        return {
+          id: typeof node.id === "string" && node.id ? node.id : null,
+          path: window.UrhoxDoc.pathOf(app.sourceTree, node),
+        };
+      });
+    },
+    restoreSelectionSnapshot: function (snapshot) {
+      if (!app.sourceTree || !Array.isArray(snapshot) || !snapshot.length) return false;
+      var nodes = [];
+      snapshot.forEach(function (entry) {
+        if (!entry) return;
+        var found = null;
+        if (entry.id) found = window.UrhoxDoc.findById(app.sourceTree, entry.id);
+        if (!found && Array.isArray(entry.path)) found = window.UrhoxDoc.atPath(app.sourceTree, entry.path);
+        if (found && found !== app.sourceTree && nodes.indexOf(found) < 0) nodes.push(found);
+      });
+      if (!nodes.length) return false;
+      app.selectedNodes = nodes;
+      app.selected = nodes[nodes.length - 1];
+      app.hover = null;
+      app.lockedFromTree = false;
+      renderTreePanel();
+      renderInspector();
+      draw();
+      updateMeta();
+      updateToolbarState();
+      return true;
     },
     get currentPath() { return app.path; },
     get selected() { return app.selected; },

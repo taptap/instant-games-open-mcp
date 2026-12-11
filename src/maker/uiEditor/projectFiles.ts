@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ConsoleError, type ConsoleProject } from '../console/types.js';
 import { claimUiSaveLock } from './saveLock.js';
 
@@ -249,6 +249,69 @@ export async function uiEditorManifest(project: Pick<ConsoleProject, 'path' | 'k
   return { name: project.name, projectKey: project.key, ui, assets, config };
 }
 
+/**
+ * Lightweight stat-only fingerprint for local UI editor auto-refresh.
+ * Avoids holding OS file-watch handles (Windows-safe) and reads no file contents.
+ */
+export async function uiEditorWatchSignature(project: Pick<ConsoleProject, 'path'>): Promise<{
+  signature: string;
+  assetsSignature: string;
+}> {
+  const root = await fs.realpath(project.path);
+  const allEntries: string[] = [];
+  const assetEntries: string[] = [];
+  let count = 0;
+
+  async function walk(relative: string, depth: number): Promise<void> {
+    if (depth > 64) return;
+    const directory = path.join(root, relative);
+    const dirStat = await fs.lstat(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' && relative === 'assets') return null;
+      throw error;
+    });
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+    const entries = await fs.readdir(directory, { withFileTypes: true });
+    for (const entry of entries) {
+      if (++count > 20000) return;
+      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      const filename = relative + '/' + entry.name;
+      if (entry.isDirectory()) {
+        await walk(filename, depth + 1);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const extension = path.extname(entry.name).toLowerCase();
+      const isUiOrLayout = entry.name.endsWith('.ui.json') || entry.name === 'layout.json';
+      const isAsset = imageExtensions.has(extension) || fontExtensions.has(extension);
+      if (!isUiOrLayout && !isAsset) continue;
+      const fullPath = path.join(root, filename);
+      const stat = await fs.lstat(fullPath, { bigint: true }).catch(() => null);
+      if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
+      const stamp = `${filename}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
+      allEntries.push(stamp);
+      if (isAsset) assetEntries.push(stamp);
+    }
+  }
+
+  await walk('assets', 0);
+  const configPath = path.join(root, '.project', 'project.json');
+  const configStat = await fs.lstat(configPath, { bigint: true }).catch(() => null);
+  if (configStat && !configStat.isSymbolicLink() && configStat.isFile()) {
+    allEntries.push(
+      `.project/project.json:${configStat.mtimeNs}:${configStat.ctimeNs}:${configStat.size}`
+    );
+  }
+
+  allEntries.sort();
+  assetEntries.sort();
+  const hashOf = (lines: string[]) =>
+    createHash('sha256').update(lines.join('\n')).digest('hex').slice(0, 24);
+  return {
+    signature: hashOf(allEntries),
+    assetsSignature: hashOf(assetEntries),
+  };
+}
+
 export async function saveUiFile(root: string, body: Record<string, unknown>) {
   if (
     typeof body.path !== 'string' ||
@@ -279,7 +342,11 @@ export async function saveUiFile(root: string, body: Record<string, unknown>) {
     const filename = await resolveUiFile(root, body.path);
     const original = (await readUiFile(root, body.path)).toString('utf8');
     if (original !== body.expectedText)
-      throw new ConsoleError('文件已被外部修改，未覆盖。请保留当前修改后重新打开文档合并。', 409);
+      throw new ConsoleError(
+        '文件已被外部修改，未覆盖。请保留当前修改后重新打开文档合并。',
+        409,
+        'DOCUMENT_CHANGED'
+      );
     const stat = await fs.stat(filename);
     temporary = filename + '.' + randomUUID() + '.tmp';
     await fs.writeFile(temporary, body.content, { flag: 'wx', mode: stat.mode & 0o777 });
@@ -287,7 +354,7 @@ export async function saveUiFile(root: string, body: Record<string, unknown>) {
       (await resolveUiFile(root, body.path)) !== filename ||
       (await readUiFile(root, body.path)).toString('utf8') !== original
     )
-      throw new ConsoleError('保存期间文件已变化，未覆盖。', 409);
+      throw new ConsoleError('保存期间文件已变化，未覆盖。', 409, 'DOCUMENT_CHANGED');
     await fs.rename(temporary, filename);
     temporary = undefined;
     return { ok: true };

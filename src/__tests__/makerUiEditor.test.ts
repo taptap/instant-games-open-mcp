@@ -93,12 +93,50 @@ describe('Maker integrated UI editor', () => {
     const saved = await save({ path: 'assets/ui/main.ui.json', expectedText: original, content });
     expect({ status: saved.status, body: await saved.text() }).toMatchObject({ status: 200 });
     expect(fs.readFileSync(path.join(root, 'assets/ui/main.ui.json'), 'utf8')).toBe(content);
-    expect(
-      (await save({ path: 'assets/ui/main.ui.json', expectedText: original, content: original }))
-        .status
-    ).toBe(409);
+    const stale = await save({
+      path: 'assets/ui/main.ui.json',
+      expectedText: original,
+      content: original,
+    });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: 'DOCUMENT_CHANGED' });
     expect(fs.readFileSync(path.join(root, 'assets/ui/main.ui.json'), 'utf8')).toBe(content);
     expect(fs.readdirSync(path.join(root, 'assets/ui'))).toEqual(['main.ui.json']);
+  });
+
+  test('reports lightweight watch signatures and disables HTTP caching on UI editor reads', async () => {
+    const manifestRes = await fetch(api() + 'manifest');
+    expect(manifestRes.headers.get('cache-control')).toBe('no-store');
+    const fileRes = await fetch(api() + 'files/assets/ui/main.ui.json');
+    expect(fileRes.headers.get('cache-control')).toBe('no-store');
+
+    const watch1Res = await fetch(api() + 'watch');
+    expect(watch1Res.status).toBe(200);
+    expect(watch1Res.headers.get('cache-control')).toBe('no-store');
+    const watch1 = (await watch1Res.json()) as { signature: string; assetsSignature: string };
+    expect(watch1.signature).toMatch(/^[a-f0-9]{24}$/);
+    expect(watch1.assetsSignature).toMatch(/^[a-f0-9]{24}$/);
+
+    // Updating a .ui.json changes the main signature without changing assetsSignature.
+    fs.writeFileSync(
+      path.join(root, 'assets/ui/main.ui.json'),
+      JSON.stringify({ type: 'Panel', width: 640, height: 960 })
+    );
+    const watch2 = (await (await fetch(api() + 'watch')).json()) as {
+      signature: string;
+      assetsSignature: string;
+    };
+    expect(watch2.signature).not.toBe(watch1.signature);
+    expect(watch2.assetsSignature).toBe(watch1.assetsSignature);
+
+    // Adding an image changes both signatures.
+    fs.writeFileSync(path.join(root, 'assets/icon.png'), Buffer.from([137, 80, 78, 71]));
+    const watch3 = (await (await fetch(api() + 'watch')).json()) as {
+      signature: string;
+      assetsSignature: string;
+    };
+    expect(watch3.signature).not.toBe(watch2.signature);
+    expect(watch3.assetsSignature).not.toBe(watch2.assetsSignature);
   });
 
   test('rejects foreign origins, traversal, invalid documents and symlinks', async () => {

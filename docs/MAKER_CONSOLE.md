@@ -272,9 +272,13 @@ JSON/TOML 仅基础识别，不解析完整客户端继承、覆盖或实际生�
 
 「UI 编辑器」与「自由画布」并列，直接使用控制台已选择的本地项目，不再显示独立编辑器的欢迎页或目录选择器。
 底部「UI 文档」平铺展示当前项目 assets 内的 .ui.json，可按名称和相对路径搜索；
-「项目资源」保留目录、图片/字体列表、缩略图、拖入与替换图片。两者共用「刷新文件」，
-只更新索引，保留当前文档、撤销历史和保存基线，不重载编辑器或丢弃草稿。
-在当前文档上右键「重新从磁盘加载」可读取外部修改，切换或重新加载均保留未保存确认。
+「项目资源」保留目录、图片/字体列表、缩略图、拖入与替换图片。两者共用「刷新文件」：
+文档有未保存修改时只更新索引并保留草稿、撤销历史和保存基线（若外部修改了当前文件，顶部显示冲突条）；
+文档无未保存修改时顺带同步磁盘最新内容。
+在画布、节点树根节点右键「刷新当前文档」（空项目画布右键「刷新项目文档」），或在当前文档上右键「重新从磁盘加载」，
+均可手动重载最新文档、依赖组件与图片资源；切换或放弃未保存修改前均保留确认。
+编辑器支持自动同步外部修改：本地控制台在页面可见时轮询轻量 `watch` 文件指纹，并在切回页签/聚焦时自动检查；
+未修改文档静默原地重载并保留视口与选区，有未保存修改时绝不覆盖，仅弹出顶部冲突条供选择「重新加载」或「覆盖保存」。
 UI 文档和项目资源均可右键「拷贝路径」，复制以 assets/ 开头的项目相对路径；
 图片和字体原有「复制资源路径」仍复制 assets 内的引用路径，供 UI 属性使用。
 没有 UI 文档时提供可复制的 AI 指令：已有 Lua UI 使用 lua-ui-to-json 提取与检查，设计稿和切图使用 maker-ui-workflow。
@@ -548,8 +552,8 @@ Maker MCP 内置生成接口的默认落盘保持原样。
 
 其他宿主（Web）用 scripts/build-maker-ui-editor-page.mjs 生成单页 HTML，以 srcdoc 嵌入：
 脚本与 Yoga 内联并降级到 Chrome 74，宿主脚本先定义 window.UrhoxHost
-（fileRoot、initialUi、manifest、readText、save，可选 assetUrl、替换 AI 指引文案的 guidance（prompt、description、steps），以及 wheel: "pan"（双指滑动与滚轮平移、捏合或 Ctrl/⌘+滚轮缩放，同 Web 画布；默认滚轮缩放）），编辑器只经它读写文件；
-未定义时使用控制台路由。控制台仍按原目录提供，行为不变。
+（fileRoot、initialUi、manifest、readText、save，可选 assetUrl(assetRoot, encoded, { revision })、替换 AI 指引文案的 guidance（prompt、description、steps）、subscribeExternalChanges(listener)（主动推送外部文件变更通知，返回取消订阅函数）、autoSync（默认 true，设为 false 可关闭未订阅时的标签页切回自动检查），以及 wheel: "pan"（双指滑动与滚轮平移、捏合或 Ctrl/⌘+滚轮缩放，同 Web 画布；默认滚轮缩放）），编辑器只经它读写文件；
+未定义时使用控制台路由。控制台仍按原目录提供，行为不变。宿主也可主动调用 `UrhoxProject.syncFromDisk()` 或 `UrhoxProject.refreshCurrent()`。
 宿主可设置 layout.inspectorTransforms: true，将现有选区旋转 / 缩放输入移入 Rect Transform；
 保留单选绝对值、多选增量和禁用条件，未设置时继续使用画布工具行。
 宿主可用 layout.maxRightWidth 限制右侧属性栏的最大拖动宽度，已有布局恢复时也会受此上限约束。

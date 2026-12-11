@@ -531,17 +531,18 @@
     }, 150);
   }
 
-  function setOpening(value, message) {
+  function setOpening(value, message, silent) {
     opening = value;
     if (openProjectBtn) openProjectBtn.disabled = value || refreshing || !!saving;
     var workspace = document.querySelector('.workspace');
-    if (workspace) workspace.inert = value;
-    if (projectFilesEl) projectFilesEl.inert = value;
-    if (projectDirsEl) projectDirsEl.inert = value;
+    if (workspace) workspace.inert = value && !silent;
+    if (projectFilesEl) projectFilesEl.inert = value && !silent;
+    if (projectDirsEl) projectDirsEl.inert = value && !silent;
     var status = document.getElementById('sessionStatus');
-    if (status) status.textContent = value && message ? message : '';
-    showDocumentLoading(value ? message : '');
+    if (status && !silent) status.textContent = value && message ? message : '';
+    showDocumentLoading(value && !silent ? message : '');
     updateDirtyUi();
+    if (!value) flushPendingAutoSync();
   }
 
   function exportJSON(tree) {
@@ -598,6 +599,7 @@
       .finally(function () {
         saving = null;
         updateDirtyUi();
+        flushPendingAutoSync();
       });
     updateDirtyUi();
     return saving;
@@ -649,6 +651,7 @@
       if (!(await allowLeave())) return false;
       setOpening(true, '正在打开「' + file.name + '」…');
       var oldPath = currentFilePath();
+      if (reload && window.UrhoxConfig.bumpAssetRevision) window.UrhoxConfig.bumpAssetRevision();
       var draft = !reload && window.UrhoxConfig.draftFor ? await window.UrhoxConfig.draftFor(file.path) : null;
       var restoredDraft = !!(draft && typeof draft.text === 'string');
       if (restoredDraft)
@@ -717,6 +720,7 @@
         projectConfig: targetProject.config || null,
         designDraft: await readDesignDraft(file.path),
         comparisonKey: targetProject.name + ':' + file.path,
+        shouldAbort: extra && typeof extra.shouldAbort === 'function' ? extra.shouldAbort : null,
         referenceImage: (function () {
           var companion = file.path.replace(/\.ui\.json$/i, '.reference.png');
           if (
@@ -730,7 +734,8 @@
         })(),
       };
       if (window.UrhoxPreview.loadTreeAsync) {
-        await window.UrhoxPreview.loadTreeAsync(json, opts);
+        var applied = await window.UrhoxPreview.loadTreeAsync(json, opts);
+        if (applied === false) return false;
       } else {
         window.UrhoxPreview.loadTree(json, opts);
       }
@@ -745,6 +750,7 @@
     hideExternalChange();
     updateDirtyUi();
     promptLegacyAdaptation();
+    return true;
   }
 
   async function readDesignDraft(filePath) {
@@ -832,7 +838,7 @@
           return;
         }
         if (!isDirty()) {
-          void reloadFromDisk(target);
+          void reloadFromDisk(target, undefined, { preserveSelection: true, bumpAssets: true });
           return;
         }
         void askConfirm({
@@ -841,7 +847,9 @@
           confirmLabel: '重新加载',
           danger: true,
         }).then(function (ok) {
-          if (ok && target.path === currentFilePath()) void reloadFromDisk(target);
+          if (ok && target.path === currentFilePath()) {
+            void reloadFromDisk(target, undefined, { preserveSelection: true, bumpAssets: true });
+          }
         });
       });
       // Keep my version: save over the file as it is on disk now, dropping the other edits.
@@ -875,23 +883,169 @@
       : '文档有新版本。';
     externalBar.hidden = false;
   }
-  async function reloadFromDisk(file, text) {
+  var statusClearTimer = null;
+  var syncTask = null;
+  var queuedSyncOptions = null;
+  var autoSyncTimer = null;
+  var parseRetryTimer = null;
+  var lastParseErrorText = null;
+  var parseErrorRetries = 0;
+  var lastVisibilitySyncAt = 0;
+  var pendingAutoSync = false;
+  var pendingAutoAssetsChanged = false;
+  var lastManifestSignature = '';
+
+  function flashStatus(message, durationMs) {
+    var status = document.getElementById('sessionStatus');
+    if (!status) return;
+    if (statusClearTimer) clearTimeout(statusClearTimer);
+    status.textContent = message;
+    if (durationMs > 0) {
+      statusClearTimer = setTimeout(function () {
+        statusClearTimer = null;
+        if (status.textContent === message) status.textContent = '';
+      }, durationMs);
+    }
+  }
+
+  function isUserBusyEditing() {
+    if (window.UrhoxPreview && window.UrhoxPreview.isInteracting && window.UrhoxPreview.isInteracting())
+      return true;
+    var openDialogs = document.querySelectorAll('dialog[open]');
+    if (openDialogs.length) {
+      var allowEmptyProjectGuide =
+        !window.UrhoxPreview?.tree &&
+        openDialogs.length === 1 &&
+        openDialogs[0].id === 'missingUiDialog';
+      if (!allowEmptyProjectGuide) return true;
+    }
+    var active = document.activeElement;
+    if (active && window.UrhoxPreview && window.UrhoxPreview.tree) {
+      var tag = (active.tagName || '').toLowerCase();
+      if (tag === 'textarea' || active.isContentEditable) return true;
+      if (tag === 'input') {
+        var inputType = (active.type || 'text').toLowerCase();
+        if (
+          inputType !== 'checkbox' &&
+          inputType !== 'radio' &&
+          inputType !== 'button' &&
+          inputType !== 'submit' &&
+          inputType !== 'reset' &&
+          inputType !== 'range' &&
+          inputType !== 'color' &&
+          inputType !== 'file'
+        )
+          return true;
+      }
+    }
+    return false;
+  }
+
+  async function hasDependencyChanges() {
+    var preview = window.UrhoxPreview;
+    if (!preview || typeof preview.getDependencySnapshot !== 'function') return false;
+    var deps = preview.getDependencySnapshot();
+    var urls = Object.keys(deps);
+    for (var i = 0; i < urls.length; i++) {
+      var url = urls[i];
+      var expected = deps[url];
+      var existsInManifest = project.files.some(function (entry) {
+        return entry.path === url;
+      });
+      if (expected === null) {
+        if (existsInManifest) return true;
+        continue;
+      }
+      if (!existsInManifest) return true;
+      var nextText = null;
+      try {
+        nextText = await window.UrhoxConfig.readText(url);
+      } catch (_) {
+        nextText = null;
+      }
+      if (nextText !== expected) return true;
+    }
+    return false;
+  }
+
+  function mergeSyncOptions(prev, next) {
+    if (!prev) return Object.assign({}, next);
+    return {
+      force: !!(prev.force || next.force),
+      reason: prev.reason === 'manual' || next.reason === 'manual' ? 'manual' : 'auto',
+      assetsChanged: !!(prev.assetsChanged || next.assetsChanged),
+    };
+  }
+
+  async function reloadFromDisk(file, text, options) {
+    options = options || {};
     if (opening || saving) return false;
-    setOpening(true, '正在重新加载「' + file.name + '」…');
-    // Same document: keep the user's pan and zoom across the reload (loading refits the view).
+    var silent = !!options.silent;
+    if (parseRetryTimer) {
+      clearTimeout(parseRetryTimer);
+      parseRetryTimer = null;
+    }
+    setOpening(true, '正在重新加载「' + file.name + '」…', silent);
+    // Same document: keep the user's pan, zoom and selection across the reload (loading refits the view).
     var view = window.UrhoxView && window.UrhoxView.getView ? window.UrhoxView.getView() : null;
+    var selection =
+      options.preserveSelection &&
+      window.UrhoxPreview &&
+      window.UrhoxPreview.getSelectionSnapshot
+        ? window.UrhoxPreview.getSelectionSnapshot()
+        : null;
+    if (options.bumpAssets && window.UrhoxConfig.bumpAssetRevision) {
+      window.UrhoxConfig.bumpAssetRevision();
+    }
     try {
-      await loadUiFile(file, null, { text: text });
+      var loaded = await loadUiFile(file, null, {
+        text: text,
+        shouldAbort: silent
+          ? function () {
+              return isDirty() || isUserBusyEditing() || file.path !== currentFilePath();
+            }
+          : null,
+      });
+      if (loaded === false) {
+        if (silent) {
+          pendingAutoSync = true;
+          if (options.bumpAssets) pendingAutoAssetsChanged = true;
+        }
+        return false;
+      }
+      lastParseErrorText = null;
+      parseErrorRetries = 0;
+      if (selection && selection.length && window.UrhoxPreview && window.UrhoxPreview.restoreSelectionSnapshot) {
+        window.UrhoxPreview.restoreSelectionSnapshot(selection);
+      }
       if (view)
         requestAnimationFrame(function () {
           window.UrhoxView.setView(view);
         });
+      if (options.statusMessage) flashStatus(options.statusMessage, 2500);
       return true;
     } catch (err) {
+      if (silent) {
+        if (text === lastParseErrorText) parseErrorRetries += 1;
+        else {
+          lastParseErrorText = text;
+          parseErrorRetries = 1;
+        }
+        if (parseErrorRetries <= 2) {
+          flashStatus('检测到文件变更，JSON 暂未就绪，稍后自动重试…', 3000);
+          parseRetryTimer = setTimeout(function () {
+            parseRetryTimer = null;
+            scheduleAutoSync(!!options.bumpAssets, 0);
+          }, 800);
+        } else {
+          flashStatus('检测到外部修改，但 JSON 暂不可解析，修复后会自动同步。', 5000);
+        }
+        return false;
+      }
       notify('无法重新加载「' + file.name + '」：' + (err.message || String(err)));
       return false;
     } finally {
-      setOpening(false);
+      setOpening(false, '', silent);
     }
   }
   async function overwriteDisk(file) {
@@ -909,9 +1063,28 @@
     loadedText[file.path] = text;
     return saveCurrent();
   }
-  async function syncFromDisk() {
-    if (opening || saving || refreshing) return false;
-    await loadProjectFiles(false);
+  async function runSyncFromDisk(options) {
+    var force = !!(options && options.force);
+    var reason = (options && options.reason) || 'auto';
+    var assetsChanged = !!(options && options.assetsChanged);
+    if (reason === 'auto') {
+      if (!resourceIndexReady) return false;
+      if (opening || saving || refreshing || isUserBusyEditing()) {
+        pendingAutoSync = true;
+        if (assetsChanged) pendingAutoAssetsChanged = true;
+        return false;
+      }
+    } else if (opening || saving || refreshing) {
+      return false;
+    }
+    var hadTree = !!(window.UrhoxPreview && window.UrhoxPreview.tree);
+    await loadProjectFiles(false, reason === 'auto');
+    if (!hadTree && window.UrhoxPreview && window.UrhoxPreview.tree) {
+      var guide = document.getElementById('missingUiDialog');
+      if (guide && guide.open) guide.close();
+      flashStatus(reason === 'auto' ? '已自动加载新生成的 UI 文档' : '已加载 UI 文档', 2500);
+      return true;
+    }
     var path = currentFilePath();
     var file = project.files.find(function (entry) {
       return entry.path === path;
@@ -921,26 +1094,119 @@
     var text;
     try {
       text = await window.UrhoxConfig.readText(path);
-    } catch (_) {
+    } catch (err) {
+      if (reason === 'manual' && force) {
+        notify('无法重新加载「' + file.name + '」：' + (err.message || String(err)));
+      }
+      return false;
+    }
+    if (path !== currentFilePath() || loadedText[path] !== baseline || saving || opening)
+      return false;
+    var mainChanged = text !== loadedText[path];
+    var depsChanged = !mainChanged ? await hasDependencyChanges() : false;
+    if (path !== currentFilePath() || loadedText[path] !== baseline || saving || opening)
+      return false;
+    if (reason === 'auto' && isUserBusyEditing()) {
+      pendingAutoSync = true;
+      if (assetsChanged) pendingAutoAssetsChanged = true;
       return false;
     }
     if (
-      path !== currentFilePath() ||
-      loadedText[path] !== baseline ||
-      saving ||
-      opening ||
-      text === loadedText[path]
-    )
+      reason === 'auto' &&
+      !force &&
+      mainChanged &&
+      !depsChanged &&
+      !assetsChanged &&
+      text === lastParseErrorText &&
+      parseErrorRetries > 2
+    ) {
       return false;
-    if (isDirty()) {
-      showExternalChange(file, false);
-      return true;
     }
-    return reloadFromDisk(file, text);
+    if (!mainChanged && !depsChanged && !assetsChanged && !force) {
+      if (externalBar && !externalBar.hidden) hideExternalChange();
+      if (reason === 'manual') flashStatus('已是最新内容', 2000);
+      return false;
+    }
+    if (isDirty()) {
+      if (mainChanged) {
+        showExternalChange(file, false);
+        return true;
+      }
+      if (force) {
+        var ok = await askConfirm({
+          title: '重新加载当前文档？',
+          message: '当前文档有未保存的修改。重新加载会放弃这些修改，并载入最新文件与资源。',
+          confirmLabel: '重新加载',
+          danger: true,
+        });
+        if (!ok || path !== currentFilePath()) return false;
+        return reloadFromDisk(file, text, {
+          preserveSelection: true,
+          bumpAssets: true,
+          silent: false,
+          statusMessage: '已刷新当前文档',
+        });
+      }
+      if (depsChanged || assetsChanged) {
+        flashStatus('关联资源已更新，保存或重新加载后可查看最新效果。', 3000);
+      }
+      return false;
+    }
+    return reloadFromDisk(file, text, {
+      preserveSelection: true,
+      bumpAssets: assetsChanged || force,
+      silent: reason === 'auto',
+      statusMessage: reason === 'auto' ? '已自动同步最新修改' : '已刷新当前文档',
+    });
+  }
+  function syncFromDisk(options) {
+    var normalized = {
+      force: !!(options && options.force),
+      reason: (options && options.reason) || 'auto',
+      assetsChanged: !!(options && options.assetsChanged),
+    };
+    if (syncTask) {
+      queuedSyncOptions = mergeSyncOptions(queuedSyncOptions, normalized);
+      return syncTask;
+    }
+    syncTask = runSyncFromDisk(normalized).finally(function () {
+      syncTask = null;
+      if (queuedSyncOptions) {
+        var next = queuedSyncOptions;
+        queuedSyncOptions = null;
+        void syncFromDisk(next);
+      }
+    });
+    return syncTask;
+  }
+  function refreshCurrent() {
+    if (!window.UrhoxPreview || !window.UrhoxPreview.tree) {
+      return syncFromDisk({ force: false, reason: 'manual', assetsChanged: true });
+    }
+    return syncFromDisk({ force: true, reason: 'manual', assetsChanged: true });
+  }
+  function scheduleAutoSync(assetsChanged, delayMs) {
+    if (!window.UrhoxConfig.AUTO_SYNC) return;
+    if (assetsChanged) pendingAutoAssetsChanged = true;
+    if (autoSyncTimer) clearTimeout(autoSyncTimer);
+    autoSyncTimer = setTimeout(function () {
+      autoSyncTimer = null;
+      var changedAssets = pendingAutoAssetsChanged;
+      pendingAutoAssetsChanged = false;
+      void syncFromDisk({ reason: 'auto', assetsChanged: changedAssets });
+    }, delayMs == null ? 250 : delayMs);
+  }
+  function flushPendingAutoSync() {
+    if (!pendingAutoSync || !window.UrhoxConfig.AUTO_SYNC) return;
+    if (opening || saving || refreshing || isUserBusyEditing()) return;
+    var changedAssets = pendingAutoAssetsChanged;
+    pendingAutoSync = false;
+    pendingAutoAssetsChanged = false;
+    scheduleAutoSync(changedAssets, 150);
   }
 
   openProjectBtn.addEventListener('click', function () {
-    loadProjectFiles(false);
+    void syncFromDisk({ force: false, reason: 'manual' });
   });
 
   viewListBtn.addEventListener('click', function () {
@@ -998,39 +1264,52 @@
   });
 
   var refreshTask = null;
-  function loadProjectFiles(initial) {
+  function loadProjectFiles(initial, silent) {
     if (refreshTask) return refreshTask;
     if (opening || saving) return Promise.resolve();
-    refreshTask = readProjectFiles(initial).finally(function () { refreshTask = null; });
+    refreshTask = readProjectFiles(initial, !!silent).finally(function () { refreshTask = null; });
     return refreshTask;
   }
 
-  async function readProjectFiles(initial) {
+  async function readProjectFiles(initial, silent) {
     refreshing = true;
-    openProjectBtn.disabled = true;
-    openProjectBtn.textContent = '刷新中…';
+    if (!silent) {
+      openProjectBtn.disabled = true;
+      openProjectBtn.textContent = '刷新中…';
+    }
     var status = document.getElementById('sessionStatus');
     var loadingFirstDocument = !window.UrhoxPreview?.tree;
-    if (status) status.textContent = loadingFirstDocument ? '正在查找 UI 文档…' : '';
-    if (loadingFirstDocument) showDocumentLoading('正在查找 UI 文档…');
+    if (!silent && status) status.textContent = loadingFirstDocument ? '正在查找 UI 文档…' : '';
+    if (!silent && loadingFirstDocument) showDocumentLoading('正在查找 UI 文档…');
     try {
       var data = await window.UrhoxConfig.loadManifest();
       if (!data || typeof data !== 'object') throw new Error('项目文件清单格式无效');
       if (!Array.isArray(data.ui) || !Array.isArray(data.assets))
         throw new Error('项目文件清单格式无效');
-      if (data.name) project.name = data.name;
-      project.config =
-        data.config && window.UrhoxProjectConfig
-          ? window.UrhoxProjectConfig.normalize(data.config, data.config.source)
-          : data.config || null;
-      project.configError = project.config && project.config.error ? project.config.error : '';
-      project.files = data.ui.filter(function (file) {
+      var nextFiles = data.ui.filter(function (file) {
         return /\.ui\.json$/i.test(file.path);
       });
-      assets = data.assets.map(function (asset) {
+      var nextAssets = data.assets.map(function (asset) {
         if (asset.hasMeta == null) asset.hasMeta = true;
         return asset;
       });
+      var nextConfig =
+        data.config && window.UrhoxProjectConfig
+          ? window.UrhoxProjectConfig.normalize(data.config, data.config.source)
+          : data.config || null;
+      var manifestSignature = JSON.stringify({
+        name: data.name || project.name,
+        config: nextConfig,
+        ui: nextFiles.map(function (f) { return f.path; }),
+        assets: nextAssets.map(function (a) { return a.path; }),
+      });
+      var manifestChanged = manifestSignature !== lastManifestSignature;
+      lastManifestSignature = manifestSignature;
+      if (data.name) project.name = data.name;
+      project.config = nextConfig;
+      project.configError = project.config && project.config.error ? project.config.error : '';
+      project.files = nextFiles;
+      assets = nextAssets;
       resourceIndexReady = true;
       writeReady = true;
       if (window.UrhoxPreview?.tree) {
@@ -1058,17 +1337,20 @@
           setOpening(false);
         }
       } else {
-        if (status) status.textContent = '';
+        if (!silent && status) status.textContent = '';
         if (initial) showMissingUiGuide(project.name);
       }
-      updateDirtyUi();
+      if (!silent || manifestChanged) updateDirtyUi();
     } catch (error) {
-      if (status) status.textContent = '文件列表加载失败：' + (error.message || String(error));
+      if (!silent && status) status.textContent = '文件列表加载失败：' + (error.message || String(error));
     } finally {
-      if (loadingFirstDocument) showDocumentLoading('');
+      if (!silent && loadingFirstDocument) showDocumentLoading('');
       refreshing = false;
-      openProjectBtn.disabled = opening || !!saving;
-      openProjectBtn.textContent = '刷新文件';
+      if (!silent) {
+        openProjectBtn.disabled = opening || !!saving;
+        openProjectBtn.textContent = '刷新文件';
+      }
+      flushPendingAutoSync();
     }
   }
 
@@ -1260,6 +1542,34 @@
   setBottomTab('ui');
   loadProjectFiles(true);
 
+  var renderOnly = typeof location !== 'undefined' && new URLSearchParams(location.search).has('render');
+  if (window.UrhoxConfig.AUTO_SYNC && !renderOnly) {
+    var unsubscribeExternal = window.UrhoxConfig.subscribeExternalChanges(function (event) {
+      scheduleAutoSync(!!(event && event.assetsChanged), 250);
+    });
+    // Hosts without push/watch subscription fall back to tab-return visibility checks (not every iframe focus,
+    // which would trigger redundant cloud manifest requests when moving between Web sidebar and canvas).
+    if (!unsubscribeExternal) {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) return;
+        var now = Date.now();
+        if (now - lastVisibilitySyncAt < 3000) return;
+        lastVisibilitySyncAt = now;
+        scheduleAutoSync(false, 150);
+      });
+    }
+    document.addEventListener('pointerup', flushPendingAutoSync, true);
+    document.addEventListener('focusout', function () {
+      setTimeout(flushPendingAutoSync, 0);
+    }, true);
+    document.addEventListener('close', flushPendingAutoSync, true);
+    window.addEventListener('pagehide', function () {
+      if (autoSyncTimer) clearTimeout(autoSyncTimer);
+      if (parseRetryTimer) clearTimeout(parseRetryTimer);
+      if (typeof unsubscribeExternal === 'function') unsubscribeExternal();
+    });
+  }
+
   window.UrhoxProject = {
     render: renderAll,
     get: function () {
@@ -1304,6 +1614,7 @@
     refreshFiles: function () {
       return loadProjectFiles(false);
     },
+    refreshCurrent: refreshCurrent,
     syncFromDisk: syncFromDisk,
     findAsset: findAsset,
     bindAssetThumb: bindAssetThumb,

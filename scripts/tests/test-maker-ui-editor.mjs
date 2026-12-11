@@ -297,9 +297,28 @@ try {
   );
   assert.equal(await editor.locator('#changesDialog').evaluate((d) => d.open), false);
   assert.equal(await editor.locator('#saveStatus').innerText(), '已保存');
+  // Auto-refresh: external edits to a clean document reload automatically without page refresh.
+  const autoUpdated = JSON.parse(fs.readFileSync(path.join(first.root, 'assets/ui/main.ui.json')));
+  autoUpdated.children[0].left = 66;
+  fs.writeFileSync(path.join(first.root, 'assets/ui/main.ui.json'), JSON.stringify(autoUpdated));
+  await frame.waitForFunction(() => window.UrhoxPreview.tree.children[0].left === 66, null, {
+    timeout: 8000,
+  });
+  assert.equal(await frame.evaluate(() => window.UrhoxProject.isDirty()), false);
+  // Canvas right-click refresh menu reloads external changes immediately.
+  const menuUpdated = JSON.parse(fs.readFileSync(path.join(first.root, 'assets/ui/main.ui.json')));
+  menuUpdated.children[0].left = 72;
+  fs.writeFileSync(path.join(first.root, 'assets/ui/main.ui.json'), JSON.stringify(menuUpdated));
+  await editor.locator('#preview').click({ button: 'right', position: { x: 12, y: 12 } });
+  await editor.getByRole('menuitem', { name: '刷新当前文档', exact: true }).click();
+  await frame.waitForFunction(
+    () => window.UrhoxPreview.tree.children[0].left === 72 && !window.UrhoxProject.isBusy()
+  );
+  assert.equal(await frame.evaluate(() => window.UrhoxProject.isDirty()), false);
   // A second editor with a stale baseline must not overwrite external edits.
   await frame.evaluate(() => {
     const p = window.UrhoxPreview;
+    p.selectNode(p.tree.children[0], true);
     p.nudge(24, 0);
   });
   const external = JSON.parse(fs.readFileSync(path.join(first.root, 'assets/ui/main.ui.json')));
@@ -307,14 +326,10 @@ try {
   fs.writeFileSync(path.join(first.root, 'assets/ui/main.ui.json'), JSON.stringify(external));
   await editor.locator('#openProjectBtn').click();
   await frame.waitForFunction(() => !window.UrhoxProject.isBusy());
-  let conflict = '';
-  page.once('dialog', async (d) => {
-    conflict = d.message();
-    await d.accept();
-  });
+  await editor.locator('.external-change').waitFor({ state: 'visible' });
   await editor.getByRole('button', { name: '保存', exact: true }).click();
   await frame.waitForFunction(() => !window.UrhoxProject.isBusy());
-  assert.match(conflict, /外部修改/);
+  assert.match(await editor.locator('.external-change-text').textContent(), /没有保存/);
   assert.equal(
     JSON.parse(fs.readFileSync(path.join(first.root, 'assets/ui/main.ui.json'))).children[0].left,
     88

@@ -690,13 +690,14 @@ export async function startConsoleServer(options: {
       if (suffix?.startsWith('ui-editor/')) {
         const release =
           request.method === 'POST' && suffix === 'ui-editor/save' ? tasks.occupy(key) : undefined;
+        const isStaticRead = suffix.startsWith('ui-editor/files/') || suffix === 'ui-editor/watch';
         try {
-          // Image loads are static reads, not expensive project queries; still await them on close.
+          // Image loads and lightweight watch polls are not expensive project queries; still await them on close.
           await read(
             () => handleUiEditorRoute(request, response, options.registry, key, suffix, uiRender),
-            !suffix.startsWith('ui-editor/files/')
+            !isStaticRead
           );
-          touch();
+          if (suffix !== 'ui-editor/watch') touch();
         } finally {
           release?.();
         }
@@ -933,6 +934,7 @@ export async function startConsoleServer(options: {
           error: sanitizeDiagnosticValue(
             error instanceof Error ? error.message : 'Unexpected console error.'
           ),
+          ...(error instanceof ConsoleError && error.code ? { code: error.code } : {}),
         });
     }
   });

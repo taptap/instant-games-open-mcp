@@ -15,6 +15,14 @@ window.UrhoxHost = {
   layout: { inspectorOnSelection: verifyDocumentLoading },
   fileRoot: "/files?path=",
   initialUi: "assets/ui/main.ui.json",
+  assetUrl: function (assetRoot, encoded, options) {
+    window.__lastAssetRevision = options && options.revision ? options.revision : 0;
+    return assetRoot + encoded + (options && options.revision ? "&rev=" + options.revision : "");
+  },
+  subscribeExternalChanges: function (listener) {
+    window.__emitExternalChange = listener;
+    return function () { window.__externalUnsubscribed = true; };
+  },
   manifest: async function () {
     function item(p, kind) {
       return { path: "/files?path=" + p.split("/").map(encodeURIComponent).join("/"), name: p.split("/").pop(),
@@ -106,6 +114,7 @@ const documentText = JSON.stringify({
     },
   ],
 });
+let liveDocumentText = documentText;
 const requested = [];
 const server = http.createServer((request, response) => {
   const url = new URL(request.url, 'http://localhost');
@@ -117,7 +126,7 @@ const server = http.createServer((request, response) => {
   if (file) requested.push(file);
   if (file === 'assets/ui/main.ui.json') {
     response.setHeader('Content-Type', 'application/json');
-    return response.end(documentText);
+    return response.end(liveDocumentText);
   }
   if (file === 'assets/image/a b.png' || file === 'assets/ui/main.reference.png') {
     response.setHeader('Content-Type', 'image/png');
@@ -728,8 +737,52 @@ try {
   for (let tries = 0; tries < 50 && requested.length < 3; tries++) await page.waitForTimeout(100);
   assert.ok(requested.includes('assets/image/a b.png'), 'host asset URL resolves encoded paths');
   assert.ok(requested.includes('assets/ui/main.reference.png'), 'reference image loads');
+
+  // Dual-platform refresh on Web host: push subscription auto-reloads clean doc and preserves selection,
+  // while dirty doc shows external-change banner without overwriting user edits; canvas context menu refreshes + bumps asset revision.
+  await page.evaluate(async () => {
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    if (window.UrhoxProject.isDirty()) await window.UrhoxProject.saveCurrent();
+    window.UrhoxPreview.selectNode(window.UrhoxPreview.tree.children[0], true);
+  });
+  await page.waitForFunction(() => !window.UrhoxProject.isDirty() && !window.UrhoxProject.isBusy());
+  const pushedDoc = JSON.parse(documentText);
+  pushedDoc.children[0].left = 42;
+  liveDocumentText = JSON.stringify(pushedDoc);
+  await page.evaluate(() => window.__emitExternalChange({ assetsChanged: true }));
+  await page.waitForFunction(() => window.UrhoxPreview.tree.children[0].left === 42);
+  assert.equal(await page.evaluate(() => window.UrhoxPreview.selected?.id), 'hero');
+  assert.ok(await page.evaluate(() => window.__lastAssetRevision >= 1), 'asset revision bumped on asset change');
+
+  const menuDoc = JSON.parse(documentText);
+  menuDoc.children[0].left = 55;
+  liveDocumentText = JSON.stringify(menuDoc);
+  const revBeforeMenu = await page.evaluate(() => window.__lastAssetRevision);
+  await page.locator('#preview').click({ button: 'right', position: { x: 12, y: 12 } });
+  await page.getByRole('menuitem', { name: '刷新当前文档', exact: true }).click();
+  await page.waitForFunction(
+    () => window.UrhoxPreview.tree.children[0].left === 55 && !window.UrhoxProject.isBusy()
+  );
+  assert.ok(
+    (await page.evaluate(() => window.__lastAssetRevision)) > revBeforeMenu,
+    'manual canvas refresh bumps asset revision'
+  );
+
+  // Dirty edits are never overwritten by external push; external-change banner appears instead.
+  await page.evaluate(() => {
+    window.UrhoxPreview.selectNode(window.UrhoxPreview.tree.children[0], true);
+    window.UrhoxPreview.nudge(10, 0);
+  });
+  await page.waitForFunction(() => window.UrhoxProject.isDirty());
+  const conflictDoc = JSON.parse(documentText);
+  conflictDoc.children[0].left = 99;
+  liveDocumentText = JSON.stringify(conflictDoc);
+  await page.evaluate(() => window.__emitExternalChange({ assetsChanged: false }));
+  await page.locator('.external-change').waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => window.UrhoxPreview.tree.children[0].left), 65);
+  assert.deepEqual(errors, []);
   console.log(
-    'PASS: single-page host, document loading and recovery, inspector visibility, document snapshots, inspector transforms, NanoVG blur/validation/undo, safe fit, asset URLs'
+    'PASS: single-page host, document loading and recovery, inspector visibility, document snapshots, inspector transforms, NanoVG blur/validation/undo, safe fit, asset URLs, dual-platform auto-sync & context-menu refresh'
   );
 } finally {
   await browser.close();

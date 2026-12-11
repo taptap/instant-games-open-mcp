@@ -88,7 +88,22 @@
       var remove = action("删除", "confirmDelete", state.remove); remove.danger = true;
       items.push(null, remove);
     } else items.push({ label: "适应画布", run: function () { root.UrhoxView.fit(); } });
+    if ((canvas || target === api.tree) && root.UrhoxProject && typeof root.UrhoxProject.refreshCurrent === "function") {
+      items.push(null, {
+        label: "刷新当前文档",
+        enabled: !root.UrhoxProject.isBusy(),
+        run: function () { return root.UrhoxProject.refreshCurrent(); },
+      });
+    }
     open(items, x, y);
+  }
+  function emptyCanvas(x, y) {
+    if (!root.UrhoxProject || typeof root.UrhoxProject.refreshCurrent !== "function") return;
+    open([{
+      label: "刷新项目文档",
+      enabled: !root.UrhoxProject.isBusy(),
+      run: function () { return root.UrhoxProject.refreshCurrent(); },
+    }], x, y);
   }
   document.addEventListener("pointerdown", function (event) {
     if (!menu.contains(event.target)) hide();
@@ -115,5 +130,5 @@
     }
   }, true);
   window.addEventListener("resize", function () { hide(); });
-  root.UrhoxContextMenu = { open: open, nodes: nodes };
+  root.UrhoxContextMenu = { open: open, nodes: nodes, emptyCanvas: emptyCanvas };
 })(window);
