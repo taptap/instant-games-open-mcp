@@ -124,13 +124,21 @@ export function createAnimationCards(
           )
           .join(';'),
       ].join('|');
+      const autoPlay = info.autoPlay === true;
       let entry = reused.get(node.id);
-      // A new card starts paused. Re-renders keep the playing set and the current frame.
+      // Normal cards start paused; autoPlay cards start playing automatically while visible.
       if (!entry || entry.key !== key || entry.failed) {
         const canvas = document.createElement('canvas');
         canvas.className = 'animation-preview checkerboard';
-        canvas.width = 320;
-        canvas.height = 240;
+        if (autoPlay && info.frames[0]) {
+          const fw = info.frames[0].sourceWidth || info.frames[0].width;
+          const fh = info.frames[0].sourceHeight || info.frames[0].height;
+          canvas.width = Math.max(160, Math.min(480, fw));
+          canvas.height = Math.max(90, Math.min(360, fh));
+        } else {
+          canvas.width = 320;
+          canvas.height = 240;
+        }
         entry = {
           key,
           canvas,
@@ -144,6 +152,7 @@ export function createAnimationCards(
           visible: !observer,
         };
         reused.set(node.id, entry);
+        if (autoPlay && info.frames.length > 1) playing.add(node.id);
       }
       const item = entry;
       item.version = generation;
@@ -153,17 +162,22 @@ export function createAnimationCards(
         observer.observe(card);
       }
       const canvas = item.canvas;
+      card.classList?.toggle('animation-autoplay', autoPlay);
+      canvas.classList?.toggle('animation-preview-fill', autoPlay);
       const label = document.createElement('span');
       label.className = 'animation-caption';
       const controls = document.createElement('div');
-      controls.className = 'animation-controls';
+      controls.className = autoPlay
+        ? 'animation-controls animation-controls-overlay'
+        : 'animation-controls';
       const play = document.createElement('button');
       play.type = 'button';
       play.textContent = playing.has(node.id) ? '暂停' : '播放';
       play.disabled = true;
       item.label = label;
-      item.play = play;
-      controls.append(play, label);
+      item.play = autoPlay ? undefined : play;
+      if (autoPlay) controls.append(label);
+      else controls.append(play, label);
       card.append(canvas, controls);
       if (source && isCanvasNodeStale(node, source)) {
         const stale = document.createElement('small');
@@ -201,6 +215,7 @@ export function createAnimationCards(
         const boxWidth = frame.sourceWidth || frame.width;
         const boxHeight = frame.sourceHeight || frame.height;
         const scale = Math.min(canvas.width / boxWidth, canvas.height / boxHeight);
+        if (autoPlay) context.imageSmoothingEnabled = false;
         context.clearRect(0, 0, canvas.width, canvas.height);
         context.drawImage(
           frame.atlasPath ? item.atlases.get(frame.atlasPath)! : item.atlas,

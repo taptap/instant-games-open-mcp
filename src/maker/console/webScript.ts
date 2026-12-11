@@ -34,6 +34,9 @@ const workbenchTabId =
 let page = selected ? 'overview' : 'projects';
 let otherTab = 'motion';
 let motionFrame;
+let stackFrame;
+let pixelFrame;
+const otherTitle = () => document.querySelector('[data-other-tab="' + otherTab + '"]')?.textContent || '其他';
 let selectionEpoch = 0;
 let viewEpoch = 0;
 let projectNotice = '';
@@ -1390,7 +1393,7 @@ function updateChrome() {
     documents: ['资料与工具', '文档 / Skill'],
     canvas: ['创作台', '自由画布'],
     'ui-editor': ['创作台', 'UI 编辑器'],
-    other: ['其他', otherTab === 'motion' ? 'UI 动效' : '项目检查'],
+    other: ['其他', otherTitle()],
     projects: ['工作区', '本地项目'],
     settings: ['系统', '设置'],
   };
@@ -3904,14 +3907,18 @@ function renderCanvas() {
 }
 ${modelSettingsScript}
 function setMotionVisible(visible) {
+  stackFrame?.contentWindow?.postMessage({type:'maker:sprite-stacking-visibility',visible:page === 'other' && otherTab === 'stack' && !document.hidden},location.origin);
+  pixelFrame?.contentWindow?.postMessage({type:'maker:sprite-stacking-visibility',visible:page === 'other' && otherTab === 'pixel' && !document.hidden},location.origin);
   architectureFrame?.contentWindow?.postMessage({type:'maker:architecture-visibility',visible:false},location.origin);
   motionFrame?.contentWindow?.postMessage({type:'maker:motion-visibility',visible:visible && !document.hidden},location.origin);
 }
 function renderOther() {
   const motion = otherTab === 'motion';
-  setStageBreadcrumb('其他', motion ? 'UI 动效' : '项目检查');
+  setStageBreadcrumb('其他', otherTitle());
+  $('other-stack').hidden = otherTab !== 'stack';
+  $('other-pixel').hidden = otherTab !== 'pixel';
   $('other-motion').hidden = !motion;
-  $('other-architecture').hidden = motion;
+  $('other-architecture').hidden = otherTab !== 'architecture';
   document.querySelectorAll('[data-other-tab]').forEach(tab => {
     tab.setAttribute('aria-selected',String(tab.dataset.otherTab === otherTab));
     tab.tabIndex = tab.dataset.otherTab === otherTab ? 0 : -1;
@@ -3925,6 +3932,22 @@ function renderOther() {
       $('other-motion').append(motionFrame);
     }
     setMotionVisible(true);
+  } else if (otherTab === 'stack') {
+    if (!stackFrame) {
+      stackFrame = node('iframe',undefined,'motion-library-frame');
+      stackFrame.title = '精灵堆叠'; stackFrame.src = '/sprite-stacking';
+      stackFrame.addEventListener('load',() => setMotionVisible(page === 'other' && otherTab === 'motion'));
+      $('other-stack').append(stackFrame);
+    }
+    setMotionVisible(false);
+  } else if (otherTab === 'pixel') {
+    if (!pixelFrame) {
+      pixelFrame = node('iframe',undefined,'motion-library-frame');
+      pixelFrame.title = '横版景深光影'; pixelFrame.src = '/pixel-scene';
+      pixelFrame.addEventListener('load',() => setMotionVisible(false));
+      $('other-pixel').append(pixelFrame);
+    }
+    setMotionVisible(false);
   } else {
     setMotionVisible(false);
     renderProjectCheck();
@@ -4268,9 +4291,10 @@ document.addEventListener('DOMContentLoaded',async () => {
     tab.addEventListener('keydown',event => {
       if (!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
       event.preventDefault();
-      const next = event.key === 'Home' ? 'architecture' : event.key === 'End' ? 'motion'
-        : otherTab === 'motion' ? 'architecture' : 'motion';
-      const target = document.querySelector('[data-other-tab="' + next + '"]');
+      const tabs = [...document.querySelectorAll('[data-other-tab]')];
+      const delta = ['ArrowUp','ArrowLeft'].includes(event.key) ? -1 : 1;
+      const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length-1 : (tabs.indexOf(tab)+tabs.length+delta)%tabs.length;
+      const target = tabs[index];
       target.click(); target.focus();
     });
   });

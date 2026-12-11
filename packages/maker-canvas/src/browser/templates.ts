@@ -241,10 +241,16 @@ export function createCanvasTemplateModel(createId: () => string = () => crypto.
   }
   function instantiate(template: CanvasWorkflowTemplate, position: { x: number; y: number }) {
     const nodes: CanvasNode[] = JSON.parse(JSON.stringify(template.nodes));
-    // Chaptered examples and the furniture demo ship ready-to-use results.
+    // Chaptered examples, the furniture demo, and 2.5D showcase templates ship ready-to-use results.
+    const sampleReadyBuiltinIds = new Set([
+      '7e1cb6ad-732f-4dc3-a951-000000000016',
+      '7e1cb6ad-732f-4dc3-a951-000000000028',
+      '7e1cb6ad-732f-4dc3-a951-000000000029',
+      '7e1cb6ad-732f-4dc3-a951-000000000030',
+    ]);
     const reuseSampleAssets =
       Boolean(template.previewChapters?.length) ||
-      (template.builtin && template.id === '7e1cb6ad-732f-4dc3-a951-000000000016');
+      (Boolean(template.builtin) && sampleReadyBuiltinIds.has(template.id));
     const modelWorkflow = nodes.some((node) => node.type === 'model-views');
     const ids = new Map(nodes.map((node) => [node.id, createId()]));
     for (const node of nodes) {

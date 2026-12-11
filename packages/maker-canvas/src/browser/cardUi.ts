@@ -155,8 +155,13 @@ export const CANVAS_CARD_UI_STYLES = `
 .card.image .canvas-card-content, .card.animation .animation-preview, .sequence-result-grid canvas { background:repeating-conic-gradient(#252c30 0% 25%,#20262a 0% 50%) 0/16px 16px; }
 .card.video-source .canvas-card-content > video { flex:1; min-height:0; width:100%; height:100%; object-fit:contain; }
 .card.sequence .canvas-card-content, .card.animation .canvas-card-content, .card.note .canvas-card-content, .card.video .canvas-card-content { padding:10px; gap:8px; }
+.card.animation.animation-autoplay .canvas-card-content, .card.animation .canvas-card-content.animation-autoplay { padding:0; gap:0; }
+.card.animation .animation-preview-fill { width:100%; height:100%; border-radius:0; image-rendering:pixelated; }
 .card.note .canvas-card-content textarea { height:100%; }
 .card.animation .animation-controls { flex:none; }
+.card.animation .animation-controls-overlay { position:absolute; left:8px; bottom:8px; z-index:2; padding:2px 8px; border-radius:6px; background:rgba(12,16,22,.72); backdrop-filter:blur(4px); pointer-events:none; }
+.card.animation .animation-controls-overlay .animation-caption { color:#e2eaef; font-size:11px; line-height:16px; }
+.card.animation .animation-controls-overlay button { pointer-events:auto; }
 .card.sequence .sequence-edit-button { top:8px; right:8px; }
 .card.sequence .sequence-result-grid { padding-bottom:34px; }
 .card.sequence .sequence-result-empty { padding-bottom:0; }
