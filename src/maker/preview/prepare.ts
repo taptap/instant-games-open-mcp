@@ -20,6 +20,13 @@ import {
   LOCAL_PREVIEW_BUILDER_NAME,
   LOCAL_PREVIEW_BUILDER_SOURCE,
 } from './localBuilder.js';
+import {
+  LIVE_DEV_BRIDGE_FILE,
+  LIVE_DEV_ENTRY_FILE,
+  MAKER_LIVE_DEV_BRIDGE_DIGEST,
+  MAKER_LIVE_DEV_BRIDGE_LUA,
+  renderLiveDevEntryShim,
+} from './liveDevBridge.js';
 import { readPreparedAssetMap, resolveMappedProjectRoot } from './assets.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import { trimPreviewCache, UNVERIFIED_CLEANUP_MARKER } from './cache.js';
@@ -411,12 +418,13 @@ export async function preparePreviewProject(
   directory: string,
   signal?: AbortSignal,
   entry?: string,
-  privateWorkspace?: string
+  privateWorkspace?: string,
+  liveDev = false
 ): Promise<Record<string, unknown>> {
   let result: Record<string, unknown> | undefined;
   try {
     if (entry !== undefined) projectEntry(project, entry);
-    result = await prepareProjectCopy(project, directory, signal, entry, privateWorkspace);
+    result = await prepareProjectCopy(project, directory, signal, entry, privateWorkspace, liveDev);
     return result;
   } finally {
     const preparations = path.join(previewDirectory(project), 'preparations');
@@ -434,7 +442,8 @@ async function prepareProjectCopy(
   directory: string,
   signal?: AbortSignal,
   entry?: string,
-  privateWorkspace?: string
+  privateWorkspace?: string,
+  liveDev = false
 ): Promise<Record<string, unknown>> {
   if (signal?.aborted) throw new Error('CANCELLED');
   const projectConfig = readPreviewConfiguration(project, 'project');
@@ -460,6 +469,12 @@ async function prepareProjectCopy(
   if (projectDefaults['entry@client'] === undefined && projectDefaults.entry === undefined)
     projectDefaults.entry = previewEntryName(projectConfig, resourcesConfig);
   if (entry !== undefined) projectDefaults['entry@client'] = entry;
+  const resolvedOriginalEntry = String(
+    projectDefaults['entry@client'] ?? projectDefaults.entry ?? 'main.lua'
+  );
+  if (liveDev) {
+    projectDefaults['entry@client'] = LIVE_DEV_ENTRY_FILE;
+  }
   const projectJsonText = JSON.stringify(projectDefaults);
   const resourcesJsonText = resourcesConfig
     ? undefined
@@ -503,6 +518,7 @@ async function prepareProjectCopy(
   const hash = createHash('sha256');
   hash.update(PREVIEW_BUILDER_DIGEST + '\n');
   hash.update(LOCAL_PREVIEW_BUILDER_DIGEST + '\n');
+  hash.update((liveDev ? 'liveDev:' + MAKER_LIVE_DEV_BRIDGE_DIGEST : 'standard') + '\n');
   hash.update(String(entry ?? '') + '\n');
   hash.update(projectJsonText + '\n');
   hash.update((resourcesJsonText ?? '') + '\n');
@@ -553,6 +569,18 @@ async function prepareProjectCopy(
           maxRetries: 5,
           retryDelay: 100,
         });
+  if (liveDev) {
+    const liveDevDir = path.join(build, 'live-dev');
+    fs.mkdirSync(liveDevDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(liveDevDir, LIVE_DEV_BRIDGE_FILE), MAKER_LIVE_DEV_BRIDGE_LUA, {
+      mode: 0o600,
+    });
+    fs.writeFileSync(
+      path.join(liveDevDir, LIVE_DEV_ENTRY_FILE),
+      renderLiveDevEntryShim(resolvedOriginalEntry),
+      { mode: 0o600 }
+    );
+  }
   // Only sync tiny config/i18n metadata directories so temporary overrides stay isolated.
   for (const name of ['.project', 'i18n']) {
     const original = path.join(project, name);

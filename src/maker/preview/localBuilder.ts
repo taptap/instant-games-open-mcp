@@ -273,6 +273,8 @@ def main() -> None:
     import project_builder
 
     # 1. Redirect asset_dirs directly to --source-root while keeping original prefix for fs_path.
+    live_dev_dir = os.path.join(workspace_source_abs, '.build', 'live-dev')
+
     def patched_parse_asset_dirs(self, ctx, asset_dirs_raw):
         result = []
         source_config_dir = Path(source_root_abs) / '.project'
@@ -282,6 +284,8 @@ def main() -> None:
                 result.append(AssetDir(path=resolved, prefix=item))
             else:
                 ctx.log(f'  警告: 无效的 asset_dirs 项: {item}', 'warn')
+        if os.path.isdir(live_dev_dir):
+            result.append(AssetDir(path=live_dev_dir, prefix='../scripts'))
         return result
 
     LoadConfigStep._parse_asset_dirs = patched_parse_asset_dirs

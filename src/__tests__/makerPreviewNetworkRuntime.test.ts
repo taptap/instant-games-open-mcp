@@ -266,7 +266,14 @@ test.each(['win32', 'darwin'])(
     let cache: string | undefined;
     try {
       await instance.start('main.lua', root);
-      expect(preparePreviewProject).toHaveBeenCalledWith(root, root, expect.any(AbortSignal));
+      expect(preparePreviewProject).toHaveBeenCalledWith(
+        root,
+        root,
+        expect.any(AbortSignal),
+        undefined,
+        undefined,
+        true
+      );
       expect(preparePreviewServer).toHaveBeenCalledWith(root, root, expect.any(AbortSignal), false);
       expect(startPreviewAssetServer).toHaveBeenCalledWith(root, expect.any(AbortSignal));
       const args = jest.mocked(spawn).mock.calls.at(-1)![1] as string[];

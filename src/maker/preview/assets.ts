@@ -15,6 +15,10 @@ import {
   rewriteEngineManifestForLocalWebRuntime,
   type LoadedWebRuntimeBundle,
 } from './webRuntime.js';
+import { createLiveDevHub, type LiveDevHub } from './liveDevWatcher.js';
+import { LIVE_UI_OVERLAY_CSS, LIVE_UI_OVERLAY_JS } from './liveUiOverlay.js';
+
+const MAX_LIVE_EDITS_BODY_BYTES = 1024 * 1024;
 
 function contentTypeForAsset(filename: string): string {
   const lower = filename.toLowerCase();
@@ -87,6 +91,7 @@ export interface WebPreviewAssetOptions {
   directConnectParams?: string;
   projectRoot?: string;
   webRuntimeDir?: string;
+  enableLiveDev?: boolean;
 }
 
 // Only the prepared client manifest and its local files are exposed, never source or credentials.
@@ -170,6 +175,7 @@ export async function startPreviewAssetServer(
 
   let engineManifestKey: string | undefined;
   let webRuntimeBundle: LoadedWebRuntimeBundle | undefined;
+  let liveDevHub: LiveDevHub | undefined;
   if (web) {
     if (typeof latest.engine !== 'string' || !/^[a-f0-9]+$/i.test(latest.engine))
       throw new Error('Invalid Web preview engine manifest.');
@@ -181,6 +187,9 @@ export async function startPreviewAssetServer(
     allow(latest.version + '/project.json');
     if (web.webRuntimeDir) {
       webRuntimeBundle = loadLocalWebRuntimeBundle(web.webRuntimeDir);
+    }
+    if (web.enableLiveDev !== false && mappedProjectRoot) {
+      liveDevHub = createLiveDevHub(mappedProjectRoot);
     }
   }
   const prefix = web ? '/game/' : '/' + randomBytes(32).toString('hex') + '/';
@@ -270,7 +279,9 @@ export async function startPreviewAssetServer(
       response.writeHead(403).end();
       return;
     }
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
+    const allowPostEdits =
+      Boolean(web && liveDevHub) && pathname === '/ui-live/edits' && request.method === 'POST';
+    if (request.method !== 'GET' && request.method !== 'HEAD' && !allowPostEdits) {
       response.writeHead(405, { Allow: 'GET, HEAD' }).end();
       return;
     }
@@ -283,6 +294,77 @@ export async function startPreviewAssetServer(
       if (pathname === '/env.json') {
         response.setHeader('Content-Type', 'application/json');
         response.end(request.method === 'HEAD' ? undefined : JSON.stringify({ env: 'production' }));
+        return;
+      }
+      if (pathname === '/web-runtime/live-ui/overlay.css' && !closing) {
+        const body = Buffer.from(LIVE_UI_OVERLAY_CSS, 'utf8');
+        response.setHeader('Content-Type', 'text/css; charset=utf-8');
+        response.setHeader('Content-Length', body.length);
+        response.end(request.method === 'HEAD' ? undefined : body);
+        return;
+      }
+      if (pathname === '/web-runtime/live-ui/overlay.js' && !closing) {
+        const body = Buffer.from(LIVE_UI_OVERLAY_JS, 'utf8');
+        response.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        response.setHeader('Content-Length', body.length);
+        response.end(request.method === 'HEAD' ? undefined : body);
+        return;
+      }
+      if (liveDevHub && !closing && pathname === '/ui-live/events') {
+        const parsedUrl = new URL(request.url || '/ui-live/events', 'http://localhost');
+        const since = Number(parsedUrl.searchParams.get('since') || '0');
+        const body = Buffer.from(JSON.stringify(liveDevHub.eventsSince(since)), 'utf8');
+        response.setHeader('Content-Type', 'application/json; charset=utf-8');
+        response.setHeader('Content-Length', body.length);
+        response.end(request.method === 'HEAD' ? undefined : body);
+        return;
+      }
+      if (liveDevHub && !closing && pathname === '/ui-live/edits') {
+        if (request.method === 'POST') {
+          let bytes = 0;
+          const chunks: Buffer[] = [];
+          let failed = false;
+          request.on('data', (chunk: Buffer) => {
+            if (failed) return;
+            bytes += chunk.length;
+            if (bytes > MAX_LIVE_EDITS_BODY_BYTES) {
+              failed = true;
+              response.writeHead(413).end();
+              request.destroy();
+              return;
+            }
+            chunks.push(chunk);
+          });
+          request.on('end', () => {
+            if (failed || closing || response.writableEnded) return;
+            try {
+              const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+                edits?: unknown;
+              };
+              const saved = liveDevHub!.saveEdits(parsed.edits);
+              const body = Buffer.from(JSON.stringify(saved), 'utf8');
+              response.setHeader('Content-Type', 'application/json; charset=utf-8');
+              response.setHeader('Content-Length', body.length);
+              response.end(body);
+            } catch (error) {
+              response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(
+                JSON.stringify({
+                  ok: false,
+                  error: error instanceof Error ? error.message : 'Invalid edits payload.',
+                })
+              );
+            }
+          });
+          return;
+        }
+        const existing = liveDevHub.readEdits();
+        const body = Buffer.from(
+          JSON.stringify(existing ?? { schema: 1, edits: [], prompt: '' }),
+          'utf8'
+        );
+        response.setHeader('Content-Type', 'application/json; charset=utf-8');
+        response.setHeader('Content-Length', body.length);
+        response.end(request.method === 'HEAD' ? undefined : body);
         return;
       }
       if (pathname === '/' && !closing) {
@@ -388,13 +470,18 @@ export async function startPreviewAssetServer(
   server.headersTimeout = 5000;
   server.keepAliveTimeout = 1000;
   server.setTimeout(web ? 300000 : 30000, (socket) => socket.destroy());
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(web?.port ?? 0, '127.0.0.1', () => {
-      server.removeListener('error', reject);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(web?.port ?? 0, '127.0.0.1', () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
     });
-  });
+  } catch (error) {
+    liveDevHub?.close();
+    throw error;
+  }
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Preview assets did not start.');
   host = (web?.hostname ?? '127.0.0.1') + ':' + address.port;
@@ -429,6 +516,7 @@ export async function startPreviewAssetServer(
   const close = (): Promise<void> => {
     if (!closing) {
       signal?.removeEventListener('abort', onAbort);
+      liveDevHub?.close();
       closing = new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();

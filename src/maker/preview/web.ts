@@ -17,6 +17,8 @@ export const WEB_PLAYER_TEMPLATE_URL =
 
 const WEB_GUEST_SKIP_LOGIN_SNIPPET =
   "<script>window.Module=Object.assign(window.Module||{},{arguments:['-skip_login']});</script>";
+const WEB_LIVE_UI_CSS_TAG = '<link rel="stylesheet" href="/web-runtime/live-ui/overlay.css">';
+const WEB_LIVE_UI_JS_TAG = '<script src="/web-runtime/live-ui/overlay.js"></script>';
 
 const WEB_PLAYER_HTML_CACHE_MS = 5 * 60 * 1000;
 let cachedWebPlayerHtml: { html: string; fetchedAt: number } | undefined;
@@ -76,6 +78,35 @@ export function injectWebGuestSkipLogin(playerHtml: string): string {
   return WEB_GUEST_SKIP_LOGIN_SNIPPET + '\n' + playerHtml;
 }
 
+/** Inject Maker Live UI 3-column workbench and hot-reload overlay assets into local Web preview HTML. */
+export function injectWebLiveUiOverlay(playerHtml: string): string {
+  if (playerHtml.includes('/web-runtime/live-ui/overlay.js')) return playerHtml;
+  let html = playerHtml;
+  const headClose = /<\/head>/i.exec(html);
+  if (headClose) {
+    html =
+      html.slice(0, headClose.index) +
+      '\n' +
+      WEB_LIVE_UI_CSS_TAG +
+      '\n' +
+      html.slice(headClose.index);
+  } else {
+    html = WEB_LIVE_UI_CSS_TAG + '\n' + html;
+  }
+  const bodyClose = /<\/body>/i.exec(html);
+  if (bodyClose) {
+    html =
+      html.slice(0, bodyClose.index) +
+      '\n' +
+      WEB_LIVE_UI_JS_TAG +
+      '\n' +
+      html.slice(bodyClose.index);
+  } else {
+    html = html + '\n' + WEB_LIVE_UI_JS_TAG;
+  }
+  return html;
+}
+
 /** Keep the browser storage origin stable across launches and distinct across project checkouts. */
 export function webPreviewAddress(project: string) {
   const digest = createHash('sha256').update(project).digest('hex');
@@ -128,10 +159,18 @@ export class WebPreviewRuntime {
         localBundle
           ? Promise.resolve(localBundle.playerHtml)
           : this.loadPlayerHtml(this.abort.signal),
-        preparePreviewProject(project, previewPreparationDirectory(project), this.abort.signal),
+        preparePreviewProject(
+          project,
+          previewPreparationDirectory(project),
+          this.abort.signal,
+          undefined,
+          undefined,
+          true
+        ),
       ]);
       if (this.stopping) throw new Error('CANCELLED');
-      const playerHtml = authMode === 'guest' ? injectWebGuestSkipLogin(rawHtml) : rawHtml;
+      const baseHtml = authMode === 'guest' ? injectWebGuestSkipLogin(rawHtml) : rawHtml;
+      const playerHtml = injectWebLiveUiOverlay(baseHtml);
       this.preparation = preparation;
       if (this.stopping) throw new Error('CANCELLED');
       const source = String(this.preparation.source_directory);
@@ -151,6 +190,8 @@ export class WebPreviewRuntime {
         ...address,
         playerHtml,
         authMode,
+        projectRoot: project,
+        enableLiveDev: true,
         ...(game ? { game } : {}),
         ...(directConnectParams ? { directConnectParams } : {}),
         ...(localBundle ? { webRuntimeDir: localBundle.directory } : {}),

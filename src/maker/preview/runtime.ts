@@ -123,7 +123,14 @@ export class PreviewRuntime {
     const game = playerLogin ? playerPreviewProjectId(project, classification) : undefined;
     const requiresPreparation = classification.preparation_required;
     if (requiresPreparation)
-      this.preparation = await preparePreviewProject(project, this.directory, this.abort.signal);
+      this.preparation = await preparePreviewProject(
+        project,
+        this.directory,
+        this.abort.signal,
+        undefined,
+        undefined,
+        true
+      );
     else await requirePlainPreviewSource(project, this.abort.signal);
     if (this.stopping) throw new Error('CANCELLED');
     const source = requiresPreparation ? String(this.preparation!.source_directory) : project;
