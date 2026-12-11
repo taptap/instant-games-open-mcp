@@ -1,3 +1,8 @@
+import {
+  uiSplitArrivals,
+  uiSplitGridSize,
+  type CutView,
+} from '../../../../packages/maker-canvas/src/browser/uiSplitView.js';
 import { createCanvasUiSplitController } from '../../../../packages/maker-canvas/src/browser/uiSplit.js';
 
 function fixture(
@@ -34,36 +39,126 @@ function fixture(
   const remember = jest.fn();
   const error = jest.fn();
   let id = 0;
-  const controller = createCanvasUiSplitController({
+  const options = {
     current: () => doc,
     blocked,
     paused,
     store: { readUiSplitProgress, prepareMedia },
-    host: {},
+    host: { startUiSplit: jest.fn(async () => ({ chatId: 'chat' })) },
     save,
     changed: jest.fn(),
     render: jest.fn(),
     remember,
     createId: () => 'node-' + ++id,
     error,
-  });
-  return { doc, group, progress, controller, save, remember, error, readUiSplitProgress };
+  };
+  const controller = createCanvasUiSplitController(options);
+  return { doc, group, progress, controller, options, save, remember, error, readUiSplitProgress };
 }
 
-test('UI slicing sync keeps moved and dismissed results and does not write unchanged progress', async () => {
-  const { doc, controller, save } = fixture();
+test('start creates a split/composed chain and avoids the adjacent image as one native task group', async () => {
+  const { doc, group, controller, readUiSplitProgress } = fixture();
+  const source = {
+    id: 'design',
+    type: 'image',
+    assetPath: group.uiSplit.sourcePath,
+    x: 0,
+    y: 0,
+    width: 300,
+    height: 400,
+  };
+  const neighbor = {
+    ...source,
+    id: 'existing',
+    x: 365,
+    y: 10,
+    assetPath: 'assets/image/other.png',
+  };
+  doc.nodes = [source, neighbor];
+  const neighborBefore = { ...neighbor };
+  await controller.start(source.id, 'inventory');
+  const [, , task, split, composed] = doc.nodes;
+  expect(neighbor).toEqual(neighborBefore);
+  expect(task).toMatchObject({
+    type: 'section',
+    uiSplit: { layout: 'group', chatId: 'chat', sourceId: source.id },
+  });
+  expect([source, split, composed].map((n) => n.sectionId)).toEqual([task.id, task.id, task.id]);
+  expect([split, composed].map((n) => [n.type, n.uiSplitRole, n.uiSplit])).toEqual([
+    ['note', 'split', undefined],
+    ['note', 'composed', undefined],
+  ]);
+  expect(task.y).toBeGreaterThanOrEqual(neighbor.y + neighbor.height + 16);
+  expect(split.x).toBe(source.x + source.width + 32);
+  expect(composed.x).toBe(split.x + split.width + 32);
+  expect(doc.edges.map((e: any) => [e.from, e.to])).toEqual([
+    [source.id, split.id],
+    [split.id, composed.id],
+  ]);
+  split.x = 999;
+  controller.fitGroups();
+  expect(task.x + task.width).toBe(split.x + split.width + 24);
   await controller.sync();
-  expect(doc.nodes).toHaveLength(3);
-  doc.nodes[1].x = 900;
+  expect(split.x).toBe(999);
+  expect(readUiSplitProgress).toHaveBeenCalledTimes(1);
+  expect(controller.view(task)?.progress.phase).toBe('review');
+  await controller.sync(task.id);
+  expect(split.x).toBe(source.x + source.width + 32);
+  await controller.start(source.id, 'second');
+  const next = doc.nodes.find((n: any) => n.uiSplit?.name === 'second');
+  expect(doc.nodes.filter((n: any) => n.sectionId === next.id)).toHaveLength(3);
+  expect(doc.nodes.filter((n: any) => n.sectionId === task.id)).toHaveLength(3);
+});
+
+test.each(['same task', 'other canvas', 'removed', 'other source', 'already linked'])(
+  'binds the chat only to the original live task after the host refreshes (%s)',
+  async (scenario) => {
+    const { doc, controller, options } = fixture();
+    let active = doc;
+    doc.nodes = [
+      {
+        id: 'source',
+        type: 'image',
+        assetPath: 'assets/image/design.png',
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+      },
+    ];
+    options.current = () => active;
+    options.save.mockImplementationOnce(async () => {
+      active = JSON.parse(JSON.stringify(active));
+      return true;
+    });
+    options.host.startUiSplit.mockImplementationOnce(async () => {
+      active = JSON.parse(JSON.stringify(active));
+      if (scenario === 'other canvas') active.id = 'elsewhere';
+      if (scenario === 'removed') active.nodes.splice(1);
+      if (scenario === 'other source') active.nodes[1].uiSplit.sourceId = 'other';
+      if (scenario === 'already linked') active.nodes[1].uiSplit.chatId = 'existing';
+      return { chatId: 'created' };
+    });
+    await controller.start('source', 'inventory');
+    expect(options.host.startUiSplit).toHaveBeenCalledTimes(1);
+    expect(active.nodes[1]?.uiSplit?.chatId).toBe(
+      scenario === 'same task' ? 'created' : scenario === 'already linked' ? 'existing' : undefined
+    );
+    expect(options.save).toHaveBeenCalledTimes(scenario === 'same task' ? 2 : 1);
+  }
+);
+
+test.each([
+  ['separate', '分离与切图'],
+  ['review', '待对话确认'],
+  ['done', '已完成'],
+])('projects %s without saving unchanged progress', async (phase, label) => {
+  const { controller, save, group, progress } = fixture();
+  progress.phase = phase;
   await controller.sync();
-  expect(doc.nodes[1].x).toBe(900);
-  const writes = save.mock.calls.length;
   await controller.sync();
-  expect(save).toHaveBeenCalledTimes(writes);
-  controller.dismiss([doc.nodes[1].id]);
-  doc.nodes.splice(1, 1);
-  await controller.sync();
-  expect(doc.nodes).toHaveLength(2);
+  expect(group.uiSplit).toHaveProperty('phase', label);
+  expect(save).toHaveBeenCalledTimes(1);
 });
 
 test('UI slicing rejects cross-run paths and mismatched original designs', async () => {
@@ -75,38 +170,172 @@ test('UI slicing rejects cross-run paths and mismatched original designs', async
   await expect(controller.sync()).rejects.toThrow('原稿不匹配');
 });
 
-test('UI slicing adopts the source once and centers it with the text-free card across batches', async () => {
-  const { doc, group, progress, controller, save } = fixture();
-  const source = {
-    id: 'design',
-    type: 'image',
-    assetPath: group.uiSplit.sourcePath,
-    x: -400,
-    y: -100,
-    width: 320,
-    height: 320,
-  };
-  doc.nodes.push(source);
-  for (let index = 0; index < 4; index++) {
-    progress.artifacts.push({
-      key: 'prelayout-' + index,
-      title: 'reference',
-      path: 'assets/image/ui-split/inventory/prelayout-' + index + '.png',
-    });
+test('tidy removes pristine legacy mirrors and preserves edited mirrors and user edge endpoints', async () => {
+  const { doc, group, progress, controller } = fixture();
+  function sheet(i: number) {
+    const key = 'prelayout-' + i,
+      path = 'assets/image/ui-split/inventory/' + key + '.png';
+    progress.artifacts.push({ key, path, title: key });
+    return {
+      id: key,
+      type: 'image',
+      assetPath: path,
+      width: 224,
+      height: 264,
+      title: '预排参考图 · 批次 ' + (i + 1),
+      x: 820,
+      y: 68 + 328 * i,
+      sectionId: group.id,
+      mirror: {
+        source: 'ui-split',
+        name: 'inventory',
+        key,
+        placed: { x: 820, y: 68 + 328 * i },
+        linked: true,
+      },
+    };
   }
-
+  const sheets = Array.from({ length: 7 }, (_, i) => sheet(i));
+  sheets[1].width++;
+  sheets[2].title = '我的批注';
+  sheets[3].x++;
+  const separated = {
+    ...sheets[0],
+    id: 'separated-0',
+    x: 1108,
+    title: '分离图 · 批次 1',
+    assetPath: 'assets/image/ui-split/inventory/result.png',
+    mirror: { ...sheets[0].mirror, key: 'separated-0', placed: { x: 1108, y: 68 } },
+  };
+  Object.assign(progress, { batches: [{ slots: [], result: { path: separated.assetPath } }] });
+  doc.nodes.push(
+    ...sheets,
+    separated,
+    { id: 'ordinary', type: 'image', sectionId: group.id },
+    { id: 'outside', type: 'note' }
+  );
+  const edge = (from: string, to: string) => ({ from, to, kind: 'image-variant' });
+  const userEdges = [
+    edge(sheets[4].id, 'ordinary'),
+    edge('outside', sheets[5].id),
+    edge(sheets[6].id, sheets[1].id),
+  ];
+  doc.edges.push(edge(sheets[0].id, separated.id), ...userEdges);
+  group.uiSplit.dismissed.push('removed');
   await controller.sync();
-  const cut = doc.nodes.find((node: any) => node.mirror?.key === 'cut');
-  const refs = doc.nodes.filter((node: any) => node.mirror?.key.startsWith('prelayout-'));
-  const center = (card: { y: number; height: number }) => card.y + card.height / 2;
-  expect(doc.nodes.filter((node: any) => node.assetPath === source.assetPath)).toEqual([source]);
-  expect(source).toMatchObject({ sectionId: group.id });
-  expect(center(source)).toBe(center(cut));
-  expect(center(cut)).toBe((center(refs[0]) + center(refs[3])) / 2);
-  expect(doc.edges).toContainEqual(expect.objectContaining({ from: source.id, to: cut.id }));
-  await controller.sync();
-  expect(save).toHaveBeenCalledTimes(1);
+  expect(doc.nodes).toHaveLength(11);
+  await controller.sync(group.id);
+  expect(doc.nodes.map((n: any) => n.id)).toEqual([
+    'group',
+    ...sheets.slice(1).map((n) => n.id),
+    'ordinary',
+    'outside',
+  ]);
+  expect(doc.edges).toEqual(userEdges);
+  expect(group.uiSplit.dismissed).toEqual(['removed']);
 });
+
+test.each([
+  [397, 798, true],
+  [398, 798, false],
+  [399, 798, false],
+  [398, 799, false],
+  [400, 800, false],
+])('pair creation checks both capacities (%i nodes, %i edges)', async (nodes, edges, allowed) => {
+  const { doc, controller, options } = fixture();
+  const source = {
+    id: 'source',
+    type: 'image',
+    assetPath: 'assets/image/design.png',
+    x: 0,
+    y: 0,
+    width: 200,
+    height: 200,
+  };
+  doc.nodes = [
+    source,
+    ...Array.from({ length: Number(nodes) - 1 }, (_, i) => ({ id: 'other' + i, type: 'note' })),
+  ];
+  doc.edges = Array.from({ length: Number(edges) }, (_, i) => ({
+    id: 'e' + i,
+    kind: 'image-variant',
+    from: 'a',
+    to: 'b',
+  }));
+  if (allowed) {
+    await controller.start('source', 'inventory');
+    await controller.sync();
+    expect(doc.edges).toHaveLength(800);
+    expect(doc.nodes).toHaveLength(400);
+  } else {
+    await expect(controller.start('source', 'inventory')).rejects.toThrow('容量');
+    expect(doc.edges).toHaveLength(Number(edges));
+    expect(doc.nodes).toHaveLength(Number(nodes));
+    expect(options.host.startUiSplit).not.toHaveBeenCalled();
+  }
+});
+
+test('a replacement binding retains its last readable preview until ready, independently per state', async () => {
+  const path = (name: string) => 'assets/image/ui-split/inventory/' + name + '.png';
+  let missing = true;
+  const { controller, progress, group } = fixture(async (p) => {
+    if (p === path('new') && missing) throw Object.assign(new Error('missing'), { status: 404 });
+  });
+  const normal = { elementId: 'E001', state: 'normal', width: 80, height: 80, path: path('old') };
+  const pressed = { ...normal, state: 'pressed', path: path('pressed') };
+  Object.assign(progress, { revision: 1, bindings: [normal, pressed] });
+  await controller.sync();
+  const replacement = { ...normal, path: path('new'), width: 100 };
+  Object.assign(progress, { revision: 2, bindings: [replacement, pressed] });
+  await controller.sync();
+  const view = controller.view(group)!;
+  expect(view.progress.bindings[0]).toEqual(replacement);
+  expect(view.previews.get('E001-normal')).toEqual(normal);
+  expect(view.ready.has(normal.path)).toBe(true);
+  expect(view.previews.get('E001-pressed')).toEqual(pressed);
+  missing = false;
+  await controller.refresh();
+  expect(controller.view(group)?.previews.get('E001-normal')).toEqual(replacement);
+  expect(controller.view(group)?.ready.has(normal.path)).toBe(false);
+  Object.assign(progress, { revision: 3, bindings: [pressed] });
+  await controller.sync();
+  expect(controller.view(group)?.previews.has('E001-normal')).toBe(false);
+});
+
+test('copy creates an editable native image from a ready binding', async () => {
+  const { doc, group, progress, controller } = fixture();
+  const binding = {
+    elementId: 'E001',
+    path: progress.artifacts[1].path,
+    state: 'normal',
+    width: 80,
+    height: 80,
+  };
+  Object.assign(progress, { bindings: [binding] });
+  await controller.sync();
+  await controller.copy(group, controller.view(group)!.progress.bindings[0]);
+  expect(doc.nodes[1]).toMatchObject({ type: 'image', assetPath: binding.path });
+  expect(doc.nodes[1]).not.toHaveProperty('mirror');
+});
+
+test.each(['../outside.png', 'bad.svg', 'part%2fother.png'])(
+  'rejects invalid binding paths %s',
+  async (suffix) => {
+    const { progress, controller } = fixture();
+    Object.assign(progress, {
+      bindings: [
+        {
+          elementId: 'E001',
+          state: 'normal',
+          width: 100,
+          height: 100,
+          path: 'assets/image/ui-split/inventory/' + suffix,
+        },
+      ],
+    });
+    await expect(controller.sync()).rejects.toThrow('路径无效');
+  }
+);
 
 test('a stalled file cannot hold other results or a queued tidy; late completion cannot add a card', async () => {
   jest.useFakeTimers();
@@ -122,13 +351,13 @@ test('a stalled file cannot hold other results or a queued tidy; late completion
     const tidy = controller.sync('group');
     await jest.advanceTimersByTimeAsync(24001);
     await Promise.all([sync, tidy]);
-    expect(doc.nodes.map((node: any) => node.mirror?.key)).toEqual([undefined, 'original']);
+    expect(controller.view(doc.nodes[0])?.ready.size).toBe(1);
     expect(controller.needsSync()).toBe(true);
     late();
     await Promise.resolve();
-    expect(doc.nodes).toHaveLength(2);
+    expect(doc.nodes).toHaveLength(1);
     await controller.sync();
-    expect(doc.nodes).toHaveLength(3);
+    expect(controller.view(doc.nodes[0])?.ready.size).toBe(2);
   } finally {
     jest.useRealTimers();
   }
@@ -143,17 +372,15 @@ test('a missing replacement keeps the existing card and retries without moving i
         throw Object.assign(new Error('not found'), { status: 404 });
     });
     await controller.sync();
-    const card = doc.nodes.find((node: any) => node.mirror?.key === 'cut');
-    const oldPath = card.assetPath;
-    card.x = 900;
-    progress.artifacts[1].path = 'assets/image/ui-split/inventory/replacement.png';
+    const replacement = 'assets/image/ui-split/inventory/replacement.png';
+    progress.artifacts[1].path = replacement;
     await controller.sync();
-    expect(card.assetPath).toBe(oldPath);
+    expect(controller.view(doc.nodes[0])?.ready.has(replacement)).toBe(false);
     expect(controller.needsSync()).toBe(true);
     available = true;
     jest.setSystemTime(Date.now() + 10000);
     await controller.sync();
-    expect(card).toMatchObject({ x: 900, assetPath: progress.artifacts[1].path });
+    expect(controller.view(doc.nodes[0])?.ready.has(replacement)).toBe(true);
     expect(controller.needsSync()).toBe(false);
   } finally {
     jest.useRealTimers();
@@ -183,7 +410,7 @@ test.each(['delete', 'drag'])(
       expect(controller.needsSync()).toBe(true);
       dragging = false;
       await controller.sync();
-      expect(doc.nodes).toHaveLength(3);
+      expect(controller.view(doc.nodes[0])?.ready.size).toBe(2);
     }
   }
 );
@@ -226,29 +453,16 @@ test('UI slicing still mirrors results when the host has no prepareMedia', async
     error: jest.fn(),
   });
   await controller.sync();
-  expect(doc.nodes.map((node: any) => node.mirror?.key)).toEqual([undefined, 'original', 'cut']);
+  expect(controller.view(group)?.ready.size).toBe(2);
+  expect(doc.nodes).toHaveLength(1);
 });
 
-test('UI slicing leaves a full canvas unchanged until a card slot is available', async () => {
-  const { doc, group, controller, save, remember, error } = fixture();
-  const original = { id: 'source', type: 'image', assetPath: group.uiSplit.sourcePath };
-  doc.nodes.push(original);
-  for (let i = doc.nodes.length; i < 400; i++)
-    doc.nodes.push({ type: 'image', id: 'existing-' + i });
-  const before = JSON.stringify(doc);
-
+test('sync reads all assets even on a full canvas', async () => {
+  const { doc, controller, group } = fixture();
+  while (doc.nodes.length < 400) doc.nodes.push({ id: 'other-' + doc.nodes.length, type: 'note' });
   await controller.sync();
-  expect(error).toHaveBeenCalledWith(expect.stringContaining('400'));
-  expect(JSON.stringify(doc)).toBe(before);
-  await expect(controller.sync('group')).rejects.toThrow('400');
-  expect(remember).not.toHaveBeenCalled();
-  expect(save).not.toHaveBeenCalled();
-
-  doc.nodes.pop();
-  await controller.sync();
+  expect(controller.view(group)?.ready.size).toBe(2);
   expect(doc.nodes).toHaveLength(400);
-  expect(original).toHaveProperty('sectionId', group.id);
-  expect(save).toHaveBeenCalledTimes(1);
 });
 
 test.each([404, 503, undefined])(
@@ -341,11 +555,11 @@ test('host UI sync recovers a finished manifest and its late asset after polling
   await controller.refresh();
   expect(readUiSplitProgress).toHaveBeenCalledTimes(2);
   expect(controller.needsPoll()).toBe(false);
-  expect(doc.nodes.some((node: any) => node.mirror?.key === 'cut')).toBe(false);
+  expect(controller.view(doc.nodes[0])?.ready.has(progress.artifacts[1].path)).toBe(false);
 
   prepareMedia.mockResolvedValue(undefined);
   await controller.refresh();
-  expect(doc.nodes.some((node: any) => node.mirror?.key === 'cut')).toBe(true);
+  expect(controller.view(doc.nodes[0])?.ready.has(progress.artifacts[1].path)).toBe(true);
   expect(controller.needsPoll()).toBe(false);
 });
 
@@ -377,6 +591,68 @@ test('host refresh during a force sync rereads the latest manifest after it sett
   release();
   await Promise.all([initial, queued]);
   expect(readUiSplitProgress).toHaveBeenCalledTimes(2);
-  expect(doc.nodes.some((node: any) => node.mirror?.key === 'late')).toBe(true);
+  expect(controller.view(doc.nodes[0])?.ready.has('assets/image/ui-split/inventory/late.png')).toBe(
+    true
+  );
   expect(controller.needsPoll()).toBe(false);
 });
+
+test.each([
+  [18, 3, 6, 18],
+  [19, 4, 5, 19],
+  [24, 4, 6, 24],
+  [25, 4, 5, 19],
+  [38, 4, 5, 19],
+])('compact grid for %i components', (count, columns, rows, visibleCount) => {
+  expect(uiSplitGridSize(count)).toEqual({ columns, rows, visibleCount });
+});
+
+test('a replacement group continues revealing only newly readable paths on each card', () => {
+  const task = { name: 'inventory', sourcePath: 'assets/image/design.png' };
+  const view: CutView = {
+    progress: {
+      phase: 'separate',
+      design: { path: task.sourcePath },
+      artifacts: [],
+      batches: [],
+      bindings: [],
+    },
+    ready: new Set(),
+    previews: new Map(),
+  };
+  const binding = { elementId: 'E001', state: 'normal', path: 'first.png', width: 4, height: 4 };
+  const cache = new Map<string, Set<string>>();
+  view.previews.set('E001-normal', binding);
+  for (const role of ['split', 'composed'])
+    expect([...uiSplitArrivals(cache, task, role, view)]).toEqual(['first.png']);
+  view.previews.set('E002-normal', { ...binding, elementId: 'E002', path: 'second.png' });
+  for (const role of ['split', 'composed']) {
+    expect([...uiSplitArrivals(cache, { ...task }, role, view)]).toEqual(['second.png']);
+    expect(uiSplitArrivals(cache, { ...task }, role, view).size).toBe(0);
+  }
+});
+
+test.each([
+  [2720, 1530, 520, 440, 520, 380],
+  [1752, 2336, 420, 520, 380, 520],
+])(
+  'uses original image proportions for %i x %i delivery cards',
+  async (width, height, sw, sh, cw, ch) => {
+    const { doc, group, controller } = fixture();
+    const source = {
+      id: 'source',
+      type: 'image',
+      assetPath: group.uiSplit.sourcePath,
+      imageInfo: { width, height },
+      x: 20,
+      y: 42,
+      width: 300,
+      height: 360,
+    };
+    doc.nodes = [source];
+    await controller.start(source.id, 'inventory');
+    expect(doc.nodes[2]).toMatchObject({ uiSplitRole: 'split', width: sw, height: sh });
+    expect(doc.nodes[3]).toMatchObject({ uiSplitRole: 'composed', width: cw, height: ch });
+    expect(source).toMatchObject({ width: 300, height: 360 });
+  }
+);

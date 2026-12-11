@@ -1,3 +1,5 @@
+import { readCutProgress, uiSplitVacancy, type CutProgress, type CutView } from './uiSplitView.js';
+import { createUiSplitStudio } from './uiSplitStudio.js';
 import { canvasFeatureEnabled } from './capabilities.js';
 import { createCanvasPollReads } from './pollReads.js';
 
@@ -14,6 +16,7 @@ export function createCanvasUiSplitController(options: {
   changed(): void;
   render(): void;
   remember(): void;
+  selectGroup?(id: string): void;
   createId(): string;
   error(message: string): void;
 }) {
@@ -24,6 +27,14 @@ export function createCanvasUiSplitController(options: {
   const stopped = new WeakSet<object>();
   const starting = new WeakSet<object>();
   const readyByGroup = new WeakMap<object, { revision: unknown; paths: Set<string> }>();
+  const views = new Map<string, CutView>();
+  const viewKey = (g: any) =>
+    JSON.stringify([
+      options.current()?.id,
+      g.uiSplit.role ? g.uiSplit.sourceId : g.id,
+      g.uiSplit.name,
+      g.uiSplit.sourcePath,
+    ]);
   const needsSync = () => Boolean(retryDocument && retryDocument === options.current());
   function waitFor<T>(operation: Promise<T>, ms: number): Promise<T> {
     let timer: ReturnType<typeof setTimeout>;
@@ -38,6 +49,73 @@ export function createCanvasUiSplitController(options: {
     doc.nodes.filter(
       (item: any) => item.type === 'section' && item.uiSplit && validName(item.uiSplit.name)
     );
+  function taskCards(doc: any, group: any): any[] {
+    return groups(doc).filter((n: any) => viewKey(n) === viewKey(group));
+  }
+  function placeCards(doc: any, source: any, cards: any[]) {
+    const composed = cards.find((n) => n.uiSplit.role === 'composed');
+    const split = cards.find((n) => n.uiSplit.role === 'split');
+    const width = (split ? 420 : 0) + (composed ? 380 : 0) + (split && composed ? 48 : 0);
+    let x = source.x + source.width + 48;
+    const y = source.y;
+    for (const n of doc.nodes.slice().sort((a: any, b: any) => a.x - b.x)) {
+      if (
+        !cards.includes(n) &&
+        n.y < y + 520 + 32 &&
+        n.y + n.height + 32 > y &&
+        n.x < x + width + 32 &&
+        n.x + n.width + 32 > x
+      )
+        x = n.x + n.width + 32;
+    }
+    if (split) Object.assign(split, { x, y, width: 420, height: 520 });
+    if (composed) Object.assign(composed, { x: x + (split ? 468 : 0), y, width: 380, height: 520 });
+  }
+  function fitGroup(group: any, members: any[]) {
+    if (!members.length) return;
+    group.x = Math.min(...members.map((n) => n.x)) - 24;
+    group.y = Math.min(...members.map((n) => n.y)) - 48;
+    group.width = Math.max(...members.map((n) => n.x + n.width)) + 24 - group.x;
+    group.height = Math.max(...members.map((n) => n.y + n.height)) + 24 - group.y;
+  }
+  function fitGroups() {
+    const doc = options.current();
+    if (doc)
+      for (const g of groups(doc))
+        if (g.uiSplit.layout === 'group')
+          fitGroup(
+            g,
+            doc.nodes.filter((n: any) => n.sectionId === g.id)
+          );
+  }
+  function arrangeGroup(doc: any, group: any, source: any, members: any[]) {
+    const landscape =
+      (source.imageInfo?.width || source.width) > (source.imageInfo?.height || source.height);
+    let x = source.x + source.width + 32;
+    for (const role of ['split', 'composed']) {
+      const card = members.find((n) => n.uiSplitRole === role);
+      if (!card) continue;
+      const width = landscape ? 520 : role === 'split' ? 420 : 380;
+      const height = landscape ? (role === 'split' ? 440 : 380) : 520;
+      Object.assign(card, { x, y: source.y, width, height });
+      x += card.width + 32;
+    }
+    fitGroup(group, members);
+    const initialY = group.y;
+    for (const n of doc.nodes.slice().sort((a: any, b: any) => a.y - b.y)) {
+      if (
+        n !== group &&
+        !members.includes(n) &&
+        n.x < group.x + group.width + 16 &&
+        n.x + n.width + 16 > group.x &&
+        n.y < group.y + group.height + 16 &&
+        n.y + n.height + 16 > group.y
+      )
+        group.y = n.y + n.height + 16;
+    }
+    const delta = group.y - initialY;
+    if (delta) for (const member of members) member.y += delta;
+  }
   const needsPoll = () => {
     const doc = options.current();
     return Boolean(doc && groups(doc).some((group: any) => !stopped.has(group.uiSplit)));
@@ -50,6 +128,19 @@ export function createCanvasUiSplitController(options: {
     review: '待对话确认',
     done: '已完成',
   };
+  // Saving and opening the chat can each refresh the active canvas document.
+  function findTask(canvasId: string, group: any) {
+    const current = options.current();
+    if (current?.id !== canvasId) return;
+    return current.nodes.find(
+      (n: any) =>
+        n.type === 'section' &&
+        n.id === group.id &&
+        n.uiSplit?.name === group.uiSplit.name &&
+        n.uiSplit.sourceId === group.uiSplit.sourceId &&
+        n.uiSplit.sourcePath === group.uiSplit.sourcePath
+    );
+  }
   async function startChat(doc: any, group: any, nodeId: string) {
     const run = group.uiSplit;
     starting.add(run);
@@ -62,8 +153,13 @@ export function createCanvasUiSplitController(options: {
         name: run.name,
         sourcePath: run.sourcePath,
       });
-      if (result?.chatId && options.current() === doc) {
-        run.chatId = result.chatId;
+      const active = findTask(doc.id, group)?.uiSplit;
+      if (active && !active.chatId && result?.chatId) {
+        for (const peer of taskCards(options.current(), findTask(doc.id, group))) {
+          if (!peer.uiSplit.chatId) peer.uiSplit.chatId = result.chatId;
+          stopped.delete(peer.uiSplit);
+        }
+        stopped.delete(active);
         options.changed();
         options.render();
         await options.save();
@@ -71,6 +167,96 @@ export function createCanvasUiSplitController(options: {
     } finally {
       starting.delete(run);
     }
+  }
+  function ensureSourceEdge(doc: any, from: string, to: string) {
+    if (
+      doc.edges.length >= 800 ||
+      doc.edges.some((e: any) => e.from === from && e.to === to && e.kind === 'image-variant')
+    )
+      return;
+    doc.edges.push({ id: options.createId(), from, to, kind: 'image-variant' });
+  }
+  // Old mirrors recorded only their automatic position. Verify the published
+  // dimensions, title and link topology before removing anything on tidy.
+  function tidyLegacy(doc: any, group: any, source: any, members: any[], progress: CutProgress) {
+    const candidates = new Map<string, string>();
+    const byKey = new Map(progress.artifacts.map((a) => [a.key, a]));
+    progress.batches.forEach((batch, i) => {
+      const key = 'separated-' + i;
+      if (batch.result && !byKey.has(key))
+        byKey.set(key, { key, path: batch.result.path, title: '分离图 · 批次 ' + (i + 1) });
+    });
+    const cutKey = members.some((n) => n.mirror?.key === 'text-free') ? 'text-free' : 'cut';
+    for (const n of members) {
+      const m = n.mirror;
+      if (
+        n === source ||
+        n.type !== 'image' ||
+        m?.source !== 'ui-split' ||
+        m.name !== group.uiSplit.name ||
+        !m.placed ||
+        m.placed.x !== n.x ||
+        m.placed.y !== n.y
+      )
+        continue;
+      const a = byKey.get(m.key);
+      if (!a || a.path !== n.assetPath) continue;
+      let title = a.title || a.key;
+      let width, height;
+      const sheet = /^(prelayout|separated)-([0-9]+)$/.exec(a.key);
+      if (sheet) {
+        width = 224;
+        height = 264;
+        if (sheet[1] === 'prelayout') title = '预排参考图 · 批次 ' + (Number(sheet[2]) + 1);
+      } else if (a.key === 'original' || a.key === cutKey) {
+        width = 260;
+        height = 300;
+      } else {
+        const b = progress.bindings.find(
+          (b) => b.path === a.path && b.elementId + '-' + b.state === a.key
+        );
+        if (!b) continue;
+        const scale = 118 / Math.max(b.width, b.height);
+        width = Math.max(48, Math.round(b.width * scale) + 2);
+        height = Math.max(2, 2 * Math.round((b.height * scale) / 2)) + 42;
+      }
+      if (n.width === width && n.height === height && n.title === title)
+        candidates.set(n.id, a.key);
+    }
+    const removable = new Set(candidates.keys());
+    const parents = new Map<string, string>([[cutKey, 'original']]);
+    progress.batches.forEach((batch, i) => {
+      const ref = 'prelayout-' + i,
+        sheet = 'separated-' + i;
+      parents.set(ref, cutKey);
+      parents.set(sheet, ref);
+      const batchKeys = new Set(batch.slots.map((s) => s.elementId + '-' + s.state));
+      const first = progress.artifacts.find(
+        (a) => batchKeys.has(a.key) && members.some((n) => n.mirror?.key === a.key)
+      );
+      if (first) parents.set(first.key, sheet);
+    });
+    for (const e of doc.edges) {
+      const from = candidates.get(e.from),
+        to = candidates.get(e.to);
+      if (
+        from &&
+        to &&
+        parents.get(to) === from &&
+        e.kind === 'image-variant' &&
+        members.find((n) => n.id === e.to)?.mirror.linked === true
+      )
+        continue;
+      removable.delete(e.from);
+      removable.delete(e.to);
+    }
+    doc.nodes = doc.nodes.filter((n: any) => !removable.has(n.id));
+    doc.edges = doc.edges.filter((e: any) => !removable.has(e.from) && !removable.has(e.to));
+    for (const n of members)
+      if (!removable.has(n.id)) {
+        delete n.sectionId;
+        if (n.mirror?.source === 'ui-split') delete n.mirror;
+      }
   }
   async function start(nodeId: string, name: string) {
     if (!validName(name)) throw new Error('UI 切分名称无效。');
@@ -88,22 +274,54 @@ export function createCanvasUiSplitController(options: {
       await startChat(doc, previous, node.id);
       return;
     }
+    const cloneSource = Boolean(node.sectionId);
+    if (doc.nodes.length + (cloneSource ? 4 : 3) > 400 || doc.edges.length > 798)
+      throw new Error('画布容量不足，无法创建完整切分分组。');
     options.remember();
+    const source = cloneSource
+      ? {
+          id: options.createId(),
+          type: 'image',
+          title: node.title,
+          assetPath: node.assetPath,
+          imageInfo: node.imageInfo,
+          x: node.x,
+          y: node.y,
+          width: node.width,
+          height: node.height,
+        }
+      : node;
     const group = {
       id: options.createId(),
       type: 'section',
-      title: 'UI 切分：' + name,
-      x: node.x + node.width + 64,
-      y: node.y,
-      width: 360,
-      height: 420,
-      uiSplit: { name, sourcePath: node.assetPath, sourceId: node.id, dismissed: [] as string[] },
+      title: 'UI 切分 · ' + name,
+      uiSplit: {
+        layout: 'group',
+        name,
+        sourcePath: node.assetPath,
+        sourceId: source.id,
+        dismissed: [],
+      },
     };
-    doc.nodes.push(group);
+    const [split, composed] = ['split', 'composed'].map((role) => ({
+      id: options.createId(),
+      type: 'note',
+      title: role === 'split' ? '拆分图' : '合成图',
+      uiSplitRole: role,
+      sectionId: group.id,
+    }));
+    source.sectionId = group.id;
+    if (cloneSource) doc.nodes.push(source);
+    doc.nodes.push(group, split, composed);
+    arrangeGroup(doc, group, source, [source, split, composed]);
+    ensureSourceEdge(doc, source.id, split.id);
+    ensureSourceEdge(doc, split.id, composed.id);
+    options.selectGroup?.(group.id);
     options.changed();
     options.render();
     if (!(await options.save())) throw new Error('请先保存画布再开始。');
-    if (options.current() === doc) await startChat(doc, group, node.id);
+    const active = findTask(doc.id, group);
+    if (active && !active.uiSplit.chatId) await startChat(doc, active, source.id);
   }
   function sync(tidyId?: string, polling = false, retryMissing = Boolean(tidyId)): Promise<void> {
     if (options.paused?.()) return Promise.resolve();
@@ -141,9 +359,15 @@ export function createCanvasUiSplitController(options: {
     let recoveredMedia = false;
     let layoutSaveFailed = false;
     try {
+      const visited = new Set<string>();
       for (const group of groups(doc)) {
+        const peers = taskCards(doc, group);
+        const key = viewKey(group);
+        if (visited.has(key)) continue;
+        visited.add(key);
         const run = group.uiSplit;
-        if ((tidyId && group.id !== tidyId) || (polling && stopped.has(run))) continue;
+        if ((tidyId && !peers.some((n) => n.id === tidyId)) || (polling && stopped.has(run)))
+          continue;
         if (options.paused?.() || options.current() !== doc) break;
         const remaining = deadline - Date.now();
         if (remaining <= 0 || options.blocked?.()) {
@@ -157,7 +381,7 @@ export function createCanvasUiSplitController(options: {
             doc.nodes
               .filter(
                 (node: any) =>
-                  node === group || node.sectionId === group.id || node.id === run.sourceId
+                  peers.includes(node) || node.sectionId === group.id || node.id === run.sourceId
               )
               .map((node: any) => [node.id, node.x, node.y, node.width, node.height])
           );
@@ -175,7 +399,7 @@ export function createCanvasUiSplitController(options: {
         } catch (error: any) {
           if (!tidyId) {
             const inactive = !starting.has(run) && (run.phase === labels.done || !run.chatId);
-            if (error?.status === 404 && inactive) stopped.add(run);
+            if (error?.status === 404 && inactive) peers.forEach((n) => stopped.add(n.uiSplit));
             else {
               stopped.delete(run);
               retryDocument = doc;
@@ -187,103 +411,23 @@ export function createCanvasUiSplitController(options: {
         }
         if (options.current() !== doc || options.paused?.()) return;
         if (!live()) continue;
-        if (
-          !progress ||
-          progress.version !== 1 ||
-          progress.name !== group.uiSplit.name ||
-          progress.design?.path !== group.uiSplit.sourcePath ||
-          !Array.isArray(progress.artifacts)
-        )
-          throw new Error('UI 切分进度格式或原稿不匹配。');
-        const artifacts = progress.artifacts.slice(0, 500);
-        const batches = Array.isArray(progress.batches) ? progress.batches.slice(0, 100) : [];
-        const partBatch = new Map<string, number>();
-        batches.forEach((batch: any, index: number) => {
-          if (!batch || typeof batch !== 'object') return;
-          if (batch.result?.path) {
-            artifacts.push({
-              key: 'separated-' + index,
-              path: batch.result.path,
-              title: '分离图 · 批次 ' + (index + 1),
-            });
-          }
-          if (Array.isArray(batch.slots)) {
-            for (const slot of batch.slots) {
-              if (
-                slot &&
-                !slot.reserve &&
-                typeof slot.elementId === 'string' &&
-                typeof slot.state === 'string'
-              )
-                partBatch.set(slot.elementId + '-' + slot.state, index);
-            }
-          }
-        });
-        const partDimensions = new Map<string, { width: number; height: number }>();
-        if (Array.isArray(progress.bindings)) {
-          for (const binding of progress.bindings.slice(0, 1000)) {
-            if (
-              binding &&
-              typeof binding.path === 'string' &&
-              Number.isInteger(binding.width) &&
-              Number.isInteger(binding.height) &&
-              binding.width > 0 &&
-              binding.height > 0
-            )
-              partDimensions.set(binding.path, { width: binding.width, height: binding.height });
-          }
-        }
-        const prefix = 'assets/image/ui-split/' + group.uiSplit.name + '/';
-        for (const artifact of artifacts) {
-          if (
-            typeof artifact.key !== 'string' ||
-            typeof artifact.path !== 'string' ||
-            !/\.(png|jpe?g|webp)$/i.test(artifact.path) ||
-            artifact.path
-              .split('/')
-              .some((part: string) => !part || part === '.' || part === '..') ||
-            /[\\?#%:]/.test(artifact.path) ||
-            (artifact.path !== group.uiSplit.sourcePath && !artifact.path.startsWith(prefix))
-          )
-            throw new Error('UI 切分产物路径无效。');
-        }
-        const sourceCandidate = () => {
-          const sources = doc.nodes.filter(
-            (node: any) =>
-              node.type === 'image' &&
-              !node.mirror &&
-              (!node.sectionId || node.sectionId === group.id) &&
-              node.assetPath === run.sourcePath
-          );
-          return sources.find((node: any) => node.id === run.sourceId) || sources[0];
-        };
-        const findCard = (key: string) =>
-          doc.nodes.find(
-            (node: any) =>
-              node.sectionId === group.id &&
-              node.mirror?.source === 'ui-split' &&
-              node.mirror.key === key
-          );
-        const sourceBefore = sourceCandidate();
+        const validated = readCutProgress(progress, run.name, run.sourcePath);
         const previous = readyByGroup.get(group);
         const ready =
-          previous && previous.revision === progress.revision ? previous.paths : new Set<string>();
-        readyByGroup.set(group, { revision: progress.revision, paths: ready });
+          previous && previous.revision === progress.revision
+            ? new Set(previous.paths)
+            : new Set<string>();
+        const mediaPaths = new Set<string>([
+          run.sourcePath,
+          ...validated.artifacts.map((a) => a.path),
+          ...validated.bindings.map((b) => b.path),
+          ...validated.batches.flatMap((b) => (b.result ? [b.result.path] : [])),
+        ]);
+        if (validated.bbox) mediaPaths.add(validated.bbox.cutSource.path);
         const paths = new Map<string, boolean>();
-        for (const { key, path } of artifacts) {
-          if (
-            run.dismissed.includes(key) ||
-            (key === 'original' && sourceBefore?.assetPath === path)
-          )
-            continue;
-          const card = findCard(key);
-          if (
-            !options.needsMediaRead?.(path) &&
-            (ready.has(path) || (card?.assetPath === path && run.revision === progress.revision))
-          )
-            continue;
-          paths.set(path, Boolean(paths.get(path) || card?.assetPath === path));
-        }
+        for (const path of mediaPaths)
+          if (!ready.has(path) || options.needsMediaRead?.(path))
+            paths.set(path, Boolean(previous?.paths.has(path)));
         const queue = [...paths];
         const failed = new Set<string>();
         const terminal = progress.phase === 'done' && !progress.error;
@@ -326,240 +470,91 @@ export function createCanvasUiSplitController(options: {
           if (!failed.has(path) && options.recoverMedia?.(path)) recoveredMedia = true;
         }
         const before = JSON.stringify(doc);
-        const source = sourceCandidate();
-        const adoptSource = source && !source.sectionId;
-        const original = doc.nodes.find(
-          (node: any) =>
-            node.sectionId === group.id &&
-            node.mirror?.source === 'ui-split' &&
-            node.mirror.key === 'original' &&
-            node.assetPath === group.uiSplit.sourcePath
-        );
-        const keep = new Set<string>();
-        const cards = new Map<string, any>();
-        const auto = new Set<string>();
-        const additions: any[] = [];
-        let missing = failed.size > 0 || cursor < queue.length;
-        const updates = new Map<any, string>();
-        for (const artifact of artifacts) {
-          const key = artifact.key;
-          if (key === 'original' && source && artifact.path === source.assetPath) continue;
-          keep.add(key);
-          if (group.uiSplit.dismissed.includes(key)) continue;
-          let card = findCard(key);
-          const available =
-            ready.has(artifact.path) ||
-            (card?.assetPath === artifact.path && run.revision === progress.revision);
-          if (!available) missing = true;
-          if (!card) {
-            if (!available) continue;
-            auto.add(key);
-            card = {
-              id: options.createId(),
-              type: 'image',
-              title: artifact.title || key,
-              x: group.x + 24,
-              y: group.y + 64,
-              width: 260,
-              height: 240,
-              assetPath: artifact.path,
-              sectionId: group.id,
-              mirror: { source: 'ui-split', name: group.uiSplit.name, key },
-            };
-            additions.push(card);
-          } else if (available && card.assetPath !== artifact.path) {
-            updates.set(card, artifact.path);
-          }
-          const placed = card.mirror.placed;
-          const legacyCol = (card.x - group.x - 24) / 284;
-          const legacyRow = (card.y - group.y - 64) / 280;
-          if (
-            placed
-              ? card.x === placed.x && card.y === placed.y
-              : Number.isInteger(legacyCol) &&
-                legacyCol >= 0 &&
-                legacyCol < 3 &&
-                Number.isInteger(legacyRow) &&
-                legacyRow >= 0
-          )
-            auto.add(key);
-          cards.set(key, card);
-        }
-        const nodes = doc.nodes.filter(
-          (item: any) =>
-            !(
-              item.sectionId === group.id &&
-              item.mirror?.source === 'ui-split' &&
-              !keep.has(item.mirror.key)
-            )
-        );
-        if (nodes.length + additions.length > 400) {
-          const message = '画布容量不足（最多 400 张卡片），请清理卡片后重新同步 UI 切分。';
-          if (tidyId) throw new Error(message);
-          options.error(message);
-          continue;
-        }
-        if (tidyId) options.remember();
-        for (const [card, path] of updates) {
-          card.assetPath = path;
-          delete card.imageInfo;
-        }
-        if (source) source.sectionId = group.id;
-        nodes.push(...additions);
-        doc.nodes = nodes;
-        const ids = new Set(nodes.map((item: any) => item.id));
-        if (source && original) {
-          for (const edge of doc.edges) {
-            if (
-              edge.from === original.id &&
-              edge.kind === 'image-variant' &&
-              ['text-free', 'cut'].some((key) => cards.get(key)?.id === edge.to)
-            )
-              edge.from = source.id;
-          }
-        }
-        doc.edges = doc.edges.filter((edge: any) => ids.has(edge.from) && ids.has(edge.to));
+        const source =
+          doc.nodes.find(
+            (n: any) =>
+              n.id === run.sourceId && n.type === 'image' && n.assetPath === run.sourcePath
+          ) ||
+          doc.nodes.find(
+            (n: any) => n.type === 'image' && !n.mirror && n.assetPath === run.sourcePath
+          );
+        const members = doc.nodes.filter((n: any) => n.sectionId === group.id);
         if (tidyId) {
-          const cardIds = new Set([...cards.values()].map((card) => card.id));
-          doc.edges = doc.edges.filter(
-            (edge: any) =>
-              edge.kind !== 'image-variant' ||
-              (!cardIds.has(edge.from) && edge.from !== source?.id) ||
-              !cardIds.has(edge.to)
-          );
-          for (const card of cards.values()) delete card.mirror.linked;
+          options.remember();
+          if (run.layout !== 'group') tidyLegacy(doc, group, source, members, validated);
         }
-        const layout = (
-          key: string,
-          x: number,
-          y: number,
-          width: number,
-          height: number,
-          title?: string
-        ) => {
-          const card = cards.get(key);
-          if (!card) return;
-          if (title) card.title = title;
-          if (!tidyId && !auto.has(key)) return;
-          Object.assign(card, { x: group.x + x, y: group.y + y, width, height });
-          card.mirror.placed = { x: card.x, y: card.y };
-        };
-        const link = (fromKey: string, toKey: string) => {
-          const from = fromKey === 'original' && source ? source : cards.get(fromKey);
-          const to = cards.get(toKey);
-          if (!from || !to || to.mirror.linked) return;
-          if (!doc.edges.some((edge: any) => edge.to === to.id))
-            doc.edges.push({
-              id: options.createId(),
-              from: from.id,
-              to: to.id,
-              kind: 'image-variant',
-            });
-          to.mirror.linked = true;
-        };
-        const cutKey = cards.has('text-free') ? 'text-free' : 'cut';
-        link('original', cutKey);
-        const rows = new Map<number, string[]>();
-        const rowFor = (index: number) => {
-          if (!rows.has(index)) rows.set(index, []);
-          return rows.get(index)!;
-        };
-        for (const key of cards.keys()) {
-          const batchKey = /^(?:prelayout|separated)-(\d+)$/.exec(key);
-          if (batchKey) rowFor(Number(batchKey[1]));
-          else if (key !== 'original' && key !== cutKey) rowFor(partBatch.get(key) ?? -1).push(key);
-        }
-        const cut = cards.get(cutKey);
-        const sourceWasAligned = source && cut && source.x === group.x + 24 && source.y === cut.y;
-        let firstReference: number | undefined;
-        let lastReference: number | undefined;
-        const cutX = 336;
-        const cutWidth = 260;
-        const referenceX = cutX + cutWidth + 224;
-        const sheetWidth = 224;
-        const sheetHeight = 264;
-        const separatedX = referenceX + sheetWidth + 64;
-        const partsX = separatedX + sheetWidth + 64;
-        const partFrameLimit = 118;
-        const partMaxHeight = partFrameLimit + 42;
-        const partRowStep = partMaxHeight + 44;
-        let top = 68;
-        for (const [index, parts] of [...rows].sort(
-          ([left], [right]) => (left < 0 ? Infinity : left) - (right < 0 ? Infinity : right)
-        )) {
-          const reference = 'prelayout-' + index;
-          const separated = 'separated-' + index;
-          const suffix = ' · 批次 ' + (index + 1);
-          layout(reference, referenceX, top, sheetWidth, sheetHeight, '预排参考图' + suffix);
-          layout(separated, separatedX, top, sheetWidth, sheetHeight);
-          const ref = cards.get(reference);
-          if (ref) {
-            const center = ref.y - group.y + ref.height / 2;
-            firstReference =
-              firstReference === undefined ? center : Math.min(firstReference, center);
-            lastReference = lastReference === undefined ? center : Math.max(lastReference, center);
-          }
-          link(cutKey, reference);
-          link(reference, separated);
-          const partCenter = cards.has(separated) ? sheetHeight / 2 : partMaxHeight / 2;
-          parts.forEach((key, position) => {
-            const card = cards.get(key);
-            const dimensions = partDimensions.get(card.assetPath) || card.imageInfo;
-            let width = 120;
-            let height = 120;
-            if (dimensions?.width > 0 && dimensions?.height > 0) {
-              const scale = partFrameLimit / Math.max(dimensions.width, dimensions.height);
-              width = Math.max(48, Math.round(dimensions.width * scale) + 2);
-              height = Math.max(2, 2 * Math.round((dimensions.height * scale) / 2)) + 42;
-            }
-            layout(
-              key,
-              (index < 0 ? referenceX : partsX) + (position % 5) * 144,
-              top + partCenter + Math.floor(position / 5) * partRowStep - height / 2,
-              width,
-              height
+        if (run.layout === 'group') {
+          if (tidyId && source && members.includes(source))
+            arrangeGroup(doc, group, source, members);
+        } else if (run.role) {
+          if (tidyId && source) placeCards(doc, source, taskCards(doc, group));
+        } else if (tidyId || (!members.length && group.width === 360 && group.height === 420)) {
+          Object.assign(group, { width: 450, height: 590 });
+          if (source)
+            Object.assign(
+              group,
+              uiSplitVacancy(
+                doc.nodes.filter((n: any) => n !== group),
+                source,
+                450,
+                590
+              )
             );
-            if (position === 0) link(separated, key);
-          });
-          const partHeight = parts.length
-            ? partCenter + (Math.ceil(parts.length / 5) - 1) * partRowStep + partMaxHeight / 2
-            : 0;
-          top += Math.max(sheetHeight, partHeight) + 64;
         }
-        const sourceTop =
-          firstReference === undefined || lastReference === undefined
-            ? 68
-            : Math.max(68, Math.round((firstReference + lastReference) / 2 - 150));
-        layout(cutKey, cutX, sourceTop, cutWidth, 300);
-        layout('original', 24, sourceTop, 260, 300);
-        if (source && (adoptSource || tidyId || sourceWasAligned)) {
-          Object.assign(source, {
-            x: group.x + 24,
-            y: group.y + sourceTop,
-            width: 260,
-            height: 300,
-          });
+        const livePeers = taskCards(doc, group);
+        const split =
+          members.find((n: any) => n.uiSplitRole === 'split') ||
+          livePeers.find((n) => n.uiSplit.role === 'split');
+        const composed =
+          members.find((n: any) => n.uiSplitRole === 'composed') ||
+          livePeers.find((n) => n.uiSplit.role === 'composed');
+        if (source && (split || (!run.role && !run.layout)))
+          ensureSourceEdge(doc, source.id, split?.id || group.id);
+        if (split && composed) ensureSourceEdge(doc, split.id, composed.id);
+        run.phase = validated.error
+          ? '待对话处理：' + validated.error
+          : labels[validated.phase] || '等待对话开始';
+        const missing = failed.size > 0 || cursor < queue.length;
+        const old = views.get(viewKey(group));
+        const available = new Set(
+          [...ready].filter((path) => mediaPaths.has(path) && !failed.has(path))
+        );
+        readyByGroup.set(group, { revision: progress.revision, paths: available });
+        const displayPaths = new Set(available);
+        const previews: CutView['previews'] = new Map();
+        for (const binding of validated.bindings) {
+          const key = binding.elementId + '-' + binding.state;
+          const prior = old?.previews.get(key);
+          const preview = available.has(binding.path)
+            ? binding
+            : prior && prior.path !== binding.path
+              ? prior
+              : undefined;
+          if (preview) {
+            previews.set(key, preview);
+            displayPaths.add(preview.path);
+          }
         }
-        const members = doc.nodes.filter((item: any) => item.sectionId === group.id);
-        if (members.length && (tidyId || auto.size || adoptSource)) {
-          group.width = Math.max(
-            360,
-            ...members.map((item: any) => item.x + item.width - group.x + 24)
-          );
-          group.height = Math.max(
-            420,
-            ...members.map((item: any) => item.y + item.height - group.y + 24)
-          );
+        if (
+          !old ||
+          JSON.stringify(old.progress) !== JSON.stringify(validated) ||
+          displayPaths.size !== old.ready.size ||
+          [...displayPaths].some((path) => !old.ready.has(path)) ||
+          [...previews].some(([key, b]) => old.previews.get(key)?.path !== b.path) ||
+          previews.size !== old.previews.size
+        ) {
+          views.set(viewKey(group), { progress: validated, ready: displayPaths, previews });
+          recoveredMedia = true;
         }
-        group.uiSplit.phase = progress.error
-          ? '待对话处理：' +
-            (typeof progress.error === 'string' ? progress.error : '原请求尚未完成')
-          : labels[progress.phase] || '等待对话开始';
         const retry = retryMedia || cursor < queue.length;
         if (retry) retryDocument = doc;
         if (!missing) run.revision = progress.revision;
-        if (terminal && !retry) stopped.add(run);
-        else stopped.delete(run);
+        for (const peer of livePeers) {
+          peer.uiSplit.phase = run.phase;
+          if (!missing) peer.uiSplit.revision = progress.revision;
+          if (terminal && !retry) stopped.add(peer.uiSplit);
+          else stopped.delete(peer.uiSplit);
+        }
         if (JSON.stringify(doc) !== before) edited = true;
       }
     } finally {
@@ -579,7 +574,7 @@ export function createCanvasUiSplitController(options: {
     );
   const tidyBusy = new Set<string>();
   const editorBusy = new Set<string>();
-  const downloadBusy = new Set<string>();
+
   function actions(node: any) {
     if (!node?.uiSplit) return undefined;
     const done = node.uiSplit.phase === labels.done;
@@ -629,6 +624,46 @@ export function createCanvasUiSplitController(options: {
       if (options.current() === doc) options.render();
     }
   }
+  function copy(group: any, binding: CutProgress['bindings'][number]) {
+    const doc = options.current(),
+      view = views.get(viewKey(group));
+    if (
+      !doc?.nodes.includes(group) ||
+      !view?.ready.has(binding.path) ||
+      view.previews.get(binding.elementId + '-' + binding.state)?.path !== binding.path
+    )
+      return;
+    if (doc.nodes.length >= 400) throw new Error('画布容量不足（最多 400 张卡片）。');
+    const width = 200,
+      height = (198 * binding.height) / binding.width + 42;
+    options.remember();
+    doc.nodes.push({
+      id: options.createId(),
+      type: 'image',
+      title:
+        view.progress.bbox?.elements.find((e) => e.id === binding.elementId)?.name ||
+        binding.elementId,
+      assetPath: binding.path,
+      imageInfo: { width: binding.width, height: binding.height },
+      width,
+      height,
+      ...uiSplitVacancy(doc.nodes, group, width, height),
+    });
+    options.changed();
+    options.render();
+    return options.save();
+  }
+  const studio = createUiSplitStudio({
+    view: (group: any) => views.get(viewKey(group)),
+    media: (p: string) => options.store.mediaUrl(p),
+    copy,
+    host: options.host,
+    current: options.current,
+    openEditor,
+    error: options.error,
+    refresh,
+  });
+  const downloadBusy = new Set<string>();
   function resultButton(label: string, className: string, disabled: boolean, run: () => void) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -642,13 +677,14 @@ export function createCanvasUiSplitController(options: {
     });
     return button;
   }
-  function decorate(world: HTMLElement) {
+  function decorateLegacy(world: HTMLElement) {
     const doc = options.current();
     if (!doc) return;
     const paintIcon = (
       globalThis as { canvasWebIconAction?: (button: HTMLElement, icon: string) => void }
     ).canvasWebIconAction;
-    for (const group of doc.nodes.filter((item: any) => item.uiSplit)) {
+    for (const group of groups(doc)) {
+      if (!doc.nodes.some((member: any) => member.sectionId === group.id)) continue;
       const badge = world.querySelector(
         '.card[data-id="' + CSS.escape(group.id) + '"] .canvas-group-state'
       ) as HTMLElement | null;
@@ -658,7 +694,37 @@ export function createCanvasUiSplitController(options: {
       if (!card || !row) continue;
       card.classList.add('canvas-sprite-group');
       badge.classList.add('canvas-sprite-stage');
-      badge.textContent = group.uiSplit.phase || '等待对话开始';
+      const view = views.get(viewKey(group));
+      const p = view?.progress;
+      const currentBatch =
+        p?.batches.filter((b) => b.result && view?.ready.has(b.result.path)).length || 0;
+      const label =
+        p && !p.error
+          ? (
+              {
+                remove_text: '正在去文字…',
+                recognize_elements: '正在识别元素…',
+                recognize_text: '正在识别文字…',
+                separate: '分离切图中 (' + currentBatch + '/' + p.batches.length + ')…',
+              } as Record<string, string>
+            )[p.phase]
+          : '';
+      badge.dataset.state = label
+        ? 'loading'
+        : p?.error
+          ? 'failed'
+          : p?.phase === 'done'
+            ? 'ready'
+            : 'waiting';
+      if (group.uiSplit.layout === 'group') card.classList.add('ui-split-task');
+      row.querySelector('.ui-split-count')?.remove();
+      if (group.uiSplit.layout === 'group') {
+        const count = document.createElement('small');
+        count.className = 'ui-split-count';
+        count.textContent = (p?.bbox?.elements.length || 0) + ' 组件';
+        row.append(count);
+      }
+      badge.textContent = label || group.uiSplit.phase || '等待对话开始';
       row.querySelectorAll('.canvas-sprite-chat').forEach((button) => button.remove());
       card.querySelectorAll(':scope > .ui-split-actions').forEach((node) => node.remove());
       if (group.uiSplit.chatId && options.host.openSpriteChat) {
@@ -680,6 +746,7 @@ export function createCanvasUiSplitController(options: {
         badge.after(open);
         if (typeof paintIcon === 'function') paintIcon(open, 'openChat');
       }
+      if (group.uiSplit.layout === 'group') continue;
       const done = group.uiSplit.phase === labels.done;
       const allowUiSplit = uiSplitEnabled();
       const showEditor = allowUiSplit && Boolean(options.host.openUiSplitEditor) && done;
@@ -702,26 +769,38 @@ export function createCanvasUiSplitController(options: {
       }
       if (showDownload) {
         actionsRow.append(
-          resultButton('下载 UI 资源包', '', downloadBusy.has(group.id), () => {
-            downloadBusy.add(group.id);
-            options.render();
-            void options.host
-              .downloadUiSplit(group.uiSplit.name, group.uiSplit.sourcePath, {
-                canvasId: doc.id,
-                groupId: group.id,
-                title: doc.title,
-              })
-              .catch((error: Error) => options.error(error.message))
-              .finally(() => {
-                downloadBusy.delete(group.id);
-                if (options.current() === doc) options.render();
-              });
-          })
+          resultButton(
+            group.uiSplit.layout === 'group' ? '下载 ZIP' : '下载 UI 资源包',
+            '',
+            downloadBusy.has(group.id),
+            () => {
+              downloadBusy.add(group.id);
+              options.render();
+              void options.host
+                .downloadUiSplit(group.uiSplit.name, group.uiSplit.sourcePath, {
+                  canvasId: doc.id,
+                  groupId: group.id,
+                  title: doc.title,
+                })
+                .catch((error: Error) => options.error(error.message))
+                .finally(() => {
+                  downloadBusy.delete(group.id);
+                  if (options.current() === doc) options.render();
+                });
+            }
+          )
         );
       }
       bar.append(actionsRow);
       card.append(bar);
     }
+  }
+  function decorate(world: HTMLElement) {
+    decorateLegacy(world);
+    const doc = options.current();
+    const keys = new Set(doc ? groups(doc).map(viewKey) : []);
+    for (const key of views.keys()) if (!keys.has(key)) views.delete(key);
+    studio.decorate(world);
   }
   function dismiss(nodeIds: string[]) {
     const doc = options.current();
@@ -740,7 +819,11 @@ export function createCanvasUiSplitController(options: {
     needsSync,
     needsPoll,
     decorate,
+    openStudio: studio.open,
+    copy,
+    view: (group: object) => views.get(viewKey(group)),
     dismiss,
+    fitGroups,
     actions,
     tidy,
     openEditor,

@@ -455,6 +455,8 @@ function testHostScript() {
       store,
       features: config.features,
       appearance: config.appearance,
+      openUiSplitEditor: config.uiSplitDelivery ? async () => {} : undefined,
+      downloadUiSplit: config.uiSplitDelivery ? async () => {} : undefined,
       readOnly: config.readOnly === true,
       recoverDraft: config.recoveredDraft
         ? async (loaded) =>
@@ -712,6 +714,193 @@ try {
       await card.getByText('已有请求结果待确认，暂不能重复生成。', { exact: false }).waitFor();
       await card.locator('.model-footer').getByRole('button', { name: '刷新本地状态' }).waitFor();
       assert.equal(await card.getByRole('button', { name: '生成多视图' }).count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+  await check('Web UI 切分：两张结果卡打开同一任务，三栏联动与拖动叠影', async () => {
+    const sourcePath = 'assets/image/design.png',
+      path = 'assets/image/ui-split/inventory/gem.png';
+    const design = { path: sourcePath, width: 120, height: 120, sha256: 'a'.repeat(64) };
+    const bbox = {
+      version: 1,
+      coordinateSpace: 'design-pixels',
+      bboxFormat: 'xywh',
+      design,
+      cutSource: design,
+      elements: [
+        { id: 'E001', name: '宝石', type: 'icon', bbox: [0, 0, 50, 50], parent: null },
+        {
+          id: 'E002',
+          name: '第二颗',
+          type: 'icon',
+          bbox: [60, 60, 50, 50],
+          parent: null,
+          duplicateOf: 'E001',
+        },
+      ],
+      texts: [
+        {
+          id: 'T001',
+          text: '行囊',
+          bbox: [0, 85, 40, 14],
+          parentId: null,
+          role: 'title',
+          align: 'center',
+          color: '#ffffff',
+          bold: true,
+          cutout: false,
+        },
+      ],
+    };
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      seedMedia: { [sourcePath]: '#234', [path]: '#4ab' },
+      uiSplitProgress: {
+        version: 1,
+        name: 'inventory',
+        phase: 'review',
+        revision: 1,
+        design,
+        artifacts: [],
+        bbox,
+        bindings: [{ elementId: 'E001', state: 'normal', path, width: 50, height: 50 }],
+      },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: '行囊',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 0.65 },
+          edges: [],
+          nodes: ['split', 'composed'].map((role, i) => ({
+            id: role,
+            type: 'section',
+            x: 40 + 468 * i,
+            y: 30,
+            width: i ? 380 : 420,
+            height: 520,
+            uiSplit: { name: 'inventory', sourceId: 'src', sourcePath, role, dismissed: [] },
+          })),
+        },
+      ],
+    });
+    try {
+      const studio = page.locator('#ui-split-studio');
+      for (const role of ['split', 'composed']) {
+        const card = page.locator('.ui-split-result[data-role=' + role + ']');
+        await card.locator(role === 'split' ? '[data-item=E001]' : '[data-element=E001]').click();
+        assert.equal(await studio.locator('.marker').count(), 2);
+        await studio.locator('.left [data-element=E002]').click();
+        assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'E002');
+        await studio.locator('.left [data-text-id=T001]').click();
+        assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'T001');
+        const slider = studio.locator('input[type=range]');
+        await slider.focus();
+        assert.ok(
+          await slider.evaluate(async (n) => {
+            const root = n.getRootNode();
+            await window.__canvasEditor.syncSprites();
+            return n.isConnected && root.activeElement === n;
+          })
+        );
+        await page.keyboard.press('Escape');
+        await studio.waitFor({ state: 'detached' });
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+  await check('Web UI 切分：宽版分组的收口格与确认前后的卡片操作', async () => {
+    const sourcePath = 'assets/image/design.png';
+    const design = { path: sourcePath, width: 1920, height: 1080, sha256: 'a'.repeat(64) };
+    const elements = Array.from({ length: 38 }, (_, i) => ({
+      id: 'E' + String(i + 1).padStart(3, '0'),
+      name: '组件 ' + (i + 1),
+      type: 'icon',
+      bbox: [i * 12, 20, 12, 12],
+      parent: null,
+    }));
+    const group = {
+      id: 'group',
+      type: 'section',
+      x: 0,
+      y: 0,
+      width: 1090,
+      height: 510,
+      uiSplit: { name: 'inventory', sourcePath, layout: 'group', dismissed: [] },
+    };
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      uiSplitDelivery: true,
+      seedMedia: { [sourcePath]: '#234' },
+      uiSplitProgress: {
+        version: 1,
+        name: 'inventory',
+        design,
+        phase: 'review',
+        revision: 1,
+        artifacts: [],
+        bindings: [],
+        bbox: {
+          version: 1,
+          coordinateSpace: 'design-pixels',
+          bboxFormat: 'xywh',
+          design,
+          cutSource: design,
+          elements,
+          texts: [],
+        },
+      },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: '英雄养成',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 0.65 },
+          edges: [],
+          nodes: [
+            group,
+            ...['split', 'composed'].map((role, i) => ({
+              id: role,
+              type: 'note',
+              sectionId: group.id,
+              uiSplitRole: role,
+              x: 24 + i * 552,
+              y: 42,
+              width: 520,
+              height: i ? 380 : 440,
+            })),
+          ],
+        },
+      ],
+    });
+    try {
+      const split = page.locator('.ui-split-result[data-role=split]');
+      const composed = page.locator('.ui-split-result[data-role=composed]');
+      await split.locator('.more').waitFor();
+      assert.equal(await split.locator('.compact .tile').count(), 20);
+      assert.match(await split.locator('.more').textContent(), /[+]19 个组件/);
+      assert.deepEqual(await split.locator('.actions button').allTextContents(), ['整理与返修']);
+      assert.deepEqual(await composed.locator('.actions button').allTextContents(), [
+        '打开 UI 编辑器',
+        '下载 ZIP',
+      ]);
+      assert.equal(await composed.locator('.actions button:disabled').count(), 2);
+      assert.equal(await page.locator('[data-id=group] .ui-split-actions').count(), 0);
+      await split.locator('.more').click();
+      assert.equal(await page.locator('#ui-split-studio .middle .tile').count(), 38);
+      await page.keyboard.press('Escape');
+      await page.evaluate(async () => {
+        const p = window.__canvasTestConfig.uiSplitProgress;
+        p.phase = 'done';
+        p.revision++;
+        await window.__canvasEditor.syncSprites();
+      });
+      await composed.getByRole('button', { name: '打开 UI 编辑器' }).waitFor();
+      assert.equal(await composed.locator('.actions button:disabled').count(), 0);
       assert.deepEqual(errors, []);
     } finally {
       await page.close();

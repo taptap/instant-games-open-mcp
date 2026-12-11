@@ -12,12 +12,11 @@ class El {
   }
   className = '';
   get classList() {
-    const el = this;
     return {
-      add(...names: string[]) {
-        const have = new Set(el.className.split(' ').filter(Boolean));
+      add: (...names: string[]) => {
+        const have = new Set(this.className.split(' ').filter(Boolean));
         for (const name of names) have.add(name);
-        el.className = Array.from(have).join(' ');
+        this.className = Array.from(have).join(' ');
       },
     };
   }
@@ -46,7 +45,8 @@ class El {
     parent.children.splice(index + 1, 0, node);
   }
   closest(selector: string) {
-    let current: El | null = this;
+    if (this.matches(selector)) return this;
+    let current: El | null = this.parent;
     while (current) {
       if (current.matches(selector)) return current;
       current = current.parent;
@@ -140,7 +140,7 @@ function installDom() {
 test('sprite preview opens paused on the first frame and re-renders keep playback', async () => {
   installDom();
   const { createAnimationCards } = await import('./src/browser/animation.ts');
-  const frames = [0, 1, 2, 3].map((index) => ({
+  const frames = [0, 1, 2, 3].map(() => ({
     x: 0,
     y: 0,
     width: 8,
@@ -195,7 +195,7 @@ test('sprite preview opens paused on the first frame and re-renders keep playbac
   assert.equal(fresh.children.find((child) => child.tag === 'canvas')!.dataset.frameIndex, '0');
 });
 
-test('ui split header follows the sprite cluster and keeps the editor out of it', async () => {
+test('legacy ui split header follows the sprite cluster and keeps the editor out of it', async () => {
   installDom();
   const root = (globalThis as any).document.body as El;
   const { createCanvasUiSplitController } = await import('./src/browser/uiSplit.ts');
@@ -250,6 +250,7 @@ test('ui split header follows the sprite cluster and keeps the editor out of it'
       nodes: [
         {
           id: 'group-1',
+          type: 'section',
           uiSplit: {
             name: 'inventory',
             sourcePath: 'assets/a.png',
@@ -257,6 +258,7 @@ test('ui split header follows the sprite cluster and keeps the editor out of it'
             chatId: 'chat-1',
           },
         },
+        { id: 'old-mirror', sectionId: 'group-1' },
       ],
     }),
     store: {},
@@ -357,7 +359,7 @@ test('host sync requested while hidden resumes both mirrors on visibility', asyn
   const { getCanvasPageHtml } = await import('./src/browser/page.ts');
   const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
   const block = html.match(
-    /  var uiSplitController;[^]*?(?=  function uiSplitSectionEntries)/u
+    / {2}var uiSplitController;[^]*?(?= {2}function uiSplitSectionEntries)/u
   )?.[0];
   assert.ok(block);
 
