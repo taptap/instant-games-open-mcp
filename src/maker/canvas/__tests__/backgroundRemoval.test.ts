@@ -70,6 +70,19 @@ describe('automatic solid background removal', () => {
     expect(complexError?.message).toContain('背景过于复杂');
     expect(complexError?.code).toBe('BACKGROUND_NOT_DETECTED');
     expect(noise).toEqual(noiseBefore);
+
+    // Translucent photo (e.g. 90% opacity) is not an already-transparent background.
+    const translucentNoise = new Uint8ClampedArray(400 * 4);
+    for (let pixel = 0; pixel < 400; pixel++)
+      translucentNoise.set([pixel % 256, (pixel * 13) % 256, (pixel * 37) % 256, 230], pixel * 4);
+    let translucentError: (Error & { code?: string }) | undefined;
+    try {
+      removal.process(translucentNoise, 20, 20, defaults);
+    } catch (error) {
+      translucentError = error as Error & { code?: string };
+    }
+    expect(translucentError?.code).toBe('BACKGROUND_NOT_DETECTED');
+    expect(translucentError?.message).toContain('背景过于复杂');
   });
   test('matches small per-frame shifts but rejects a different background', () => {
     expect(() =>

@@ -63,14 +63,14 @@ export function createBackgroundRemoval() {
     const stride = Math.max(1, Math.floor(Math.sqrt((width * height) / 16000)));
     let samples = 0;
     let transparentSamples = 0;
+    const transparentAlphaThreshold = 16;
     for (let row = 0; row < height; row += stride) {
       for (let column = 0; column < width; column += stride) {
         samples++;
         const offset = (row * width + column) * 4;
-        if (data[offset + 3] < 240) {
-          transparentSamples++;
-          continue;
-        }
+        const alpha = data[offset + 3];
+        if (alpha <= transparentAlphaThreshold) transparentSamples++;
+        if (alpha < 240) continue;
         const color = Array.from(data.slice(offset, offset + 3));
         const key = color.map((channel) => Math.round(channel / 24)).join(',');
         const bucket = buckets.get(key) || { count: 0, color: [0, 0, 0] };
@@ -91,7 +91,7 @@ export function createBackgroundRemoval() {
       pixels.forEach((pixel, side) => {
         if (pixel < 0) return;
         edgeTotals[side]++;
-        if (data[pixel * 4 + 3] < 240) edgeTransparent[side]++;
+        if (data[pixel * 4 + 3] <= transparentAlphaThreshold) edgeTransparent[side]++;
       });
     }
     const transparentEdges = edgeTransparent.filter(
