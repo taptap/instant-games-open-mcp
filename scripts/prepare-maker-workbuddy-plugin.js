@@ -333,6 +333,35 @@ async function main() {
         .replaceAll('scripts/scene_assets.py', 'scene_assets.py')
     );
   }
+  for (const [skillName, rewrites] of [
+    [
+      'maker-sprite-stack-workflow',
+      [
+        ['scripts/slice_sprite_stack.py', 'slice_sprite_stack.py'],
+        ['assets/SpriteStackTopDown.lua', 'SpriteStackTopDown.lua'],
+        ['assets/SideStackVehicle.lua', 'SideStackVehicle.lua'],
+      ],
+    ],
+    [
+      'maker-hd2d-scene-workflow',
+      [
+        ['scripts/build_hd2d_assets.py', 'build_hd2d_assets.py'],
+        ['assets/HD2DStage.lua', 'HD2DStage.lua'],
+      ],
+    ],
+  ]) {
+    const skillDir = join(pluginRoot, 'skills', skillName);
+    for (const directory of ['assets', 'scripts']) {
+      for (const name of readdirSync(join(skillDir, directory))) {
+        renameSync(join(skillDir, directory, name), join(skillDir, name));
+      }
+      rmSync(join(skillDir, directory), { recursive: true });
+    }
+    const entry = join(skillDir, 'SKILL.md');
+    let content = readFileSync(entry, 'utf8');
+    for (const [from, to] of rewrites) content = content.replaceAll(from, to);
+    writeFileSync(entry, content);
+  }
   const uiSkill = join(pluginRoot, 'skills/maker-ui-workflow');
   renameSync(join(uiSkill, 'scripts/assemble-ui.mjs'), join(uiSkill, 'assemble-ui.mjs'));
   renameSync(join(uiSkill, 'references/workflow.md'), join(uiSkill, 'workflow.md'));
