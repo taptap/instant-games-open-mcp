@@ -101,6 +101,7 @@ export function templateCoverAnimation(
   let sourceIndex = 0;
   return {
     fps: (1000 * count) / durationMs,
+    ...(info.autoPlay ? { pixelated: true } : {}),
     frames: Array.from({ length: count }, (_, index) => {
       const at = (index * durationMs) / count;
       while (sourceIndex < ends.length - 1 && at >= ends[sourceIndex]) sourceIndex++;
@@ -242,6 +243,8 @@ export function createCanvasTemplateModel(createId: () => string = () => crypto.
   function instantiate(template: CanvasWorkflowTemplate, position: { x: number; y: number }) {
     const nodes: CanvasNode[] = JSON.parse(JSON.stringify(template.nodes));
     // Chaptered examples, the furniture demo, and 2.5D showcase templates ship ready-to-use results.
+    // TODO(web): Templates 028/029/030 currently require local CLI/Python skills (platforms: ['local']);
+    // enable on Web once Web hosts equivalent sprite-stacking and HD-2D asset pipelines.
     const sampleReadyBuiltinIds = new Set([
       '7e1cb6ad-732f-4dc3-a951-000000000016',
       '7e1cb6ad-732f-4dc3-a951-000000000028',

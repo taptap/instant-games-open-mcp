@@ -162,8 +162,13 @@ export function createAnimationCards(
         observer.observe(card);
       }
       const canvas = item.canvas;
-      card.classList?.toggle('animation-autoplay', autoPlay);
-      canvas.classList?.toggle('animation-preview-fill', autoPlay);
+      if (autoPlay) {
+        card.classList?.add?.('animation-autoplay');
+        canvas.classList?.add?.('animation-preview-fill');
+      } else {
+        card.classList?.remove?.('animation-autoplay');
+        canvas.classList?.remove?.('animation-preview-fill');
+      }
       const label = document.createElement('span');
       label.className = 'animation-caption';
       const controls = document.createElement('div');
