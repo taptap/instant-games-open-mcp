@@ -5,19 +5,21 @@
 
 ## 清单
 
-| Skill                            | 用途                                                        |
-| -------------------------------- | ----------------------------------------------------------- |
-| `taptap-maker-local`             | 初始化、克隆、检查、预览、同步、提交 Maker 游戏；打开控制台 |
-| `taptap-maker-dev-kit-guide`     | 解释克隆项目时安装的本地 AI dev kit 内容与用法              |
-| `taptap-maker-plugin-lifecycle`  | 插件与旧独立 MCP 的迁移、恢复、验证流程                     |
-| `update-taptap-mcp`              | 升级本地 Maker MCP 包与客户端配置                           |
-| `maker-project-check`            | 检查本地 Maker 项目的架构与资源，再发布                     |
-| `maker-ui-workflow`              | UI 设计稿拆解、切图、布局复原                               |
-| `maker-ui-bbox-workflow`         | 「UI 拆分和拼装」流程的执行与复核                           |
-| `maker-scene-furniture-workflow` | 场景家具独立入场模板：首尾帧动作参考                        |
-| `seedream-ui-workflow`           | 用 Seedream 图层分离把 UI 设计稿切成独立 PNG                |
-| `ui-split`                       | 把 UI 设计稿切分为独立透明素材，保留 Bbox 与文字            |
-| `lua-ui-to-json`                 | 把 UrhoX Lua UI 提取为 `.ui.json` 并诊断                    |
+| Skill                            | 用途                                                             |
+| -------------------------------- | ---------------------------------------------------------------- |
+| `taptap-maker-local`             | 初始化、克隆、检查、预览、同步、提交 Maker 游戏；打开控制台      |
+| `taptap-maker-dev-kit-guide`     | 解释克隆项目时安装的本地 AI dev kit 内容与用法                   |
+| `taptap-maker-plugin-lifecycle`  | 插件与旧独立 MCP 的迁移、恢复、验证流程                          |
+| `update-taptap-mcp`              | 升级本地 Maker MCP 包与客户端配置                                |
+| `maker-project-check`            | 检查本地 Maker 项目的架构与资源，再发布                          |
+| `maker-ui-workflow`              | UI 设计稿拆解、切图、布局复原                                    |
+| `maker-ui-bbox-workflow`         | 「UI 拆分和拼装」流程的执行与复核                                |
+| `maker-scene-furniture-workflow` | 场景家具独立入场模板：首尾帧动作参考                             |
+| `maker-sprite-stack-workflow`    | 精灵堆叠伪 3D 模板：四视图切层（俯视/横版车轮分离）与 UrhoX 接入 |
+| `maker-hd2d-scene-workflow`      | 横版 2.5D 景深光影模板：6 层 Plane.mdl + Zone 雾与实时光影       |
+| `seedream-ui-workflow`           | 用 Seedream 图层分离把 UI 设计稿切成独立 PNG                     |
+| `ui-split`                       | 把 UI 设计稿切分为独立透明素材，保留 Bbox 与文字                 |
+| `lua-ui-to-json`                 | 把 UrhoX Lua UI 提取为 `.ui.json` 并诊断                         |
 
 ## 构建期依赖（不只是一份说明）
 

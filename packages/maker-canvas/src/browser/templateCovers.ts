@@ -94,6 +94,19 @@ export function createTemplateCovers(store: CanvasTemplateStore) {
       const scale = Math.min(1, 768 / Math.max(bitmap.width, bitmap.height));
       const canvas = document.createElement('canvas');
       if (animation) {
+        // Keep opt-in pixel-art animation covers at full native resolution so
+        // template library cards stay razor-sharp without affecting smooth covers.
+        const maxFrame = Math.max(
+          ...animation.frames.map((frame) => Math.max(frame.width, frame.height))
+        );
+        if (
+          animation.pixelated &&
+          maxFrame <= 360 &&
+          bitmap.width <= 2048 &&
+          bitmap.height <= 2048
+        ) {
+          return { blob: result.blob, animation };
+        }
         canvas.width = Math.min(8, animation.frames.length) * 128;
         canvas.height = Math.ceil(animation.frames.length / 8) * 128;
         const context = canvas.getContext('2d')!;
@@ -205,10 +218,13 @@ export function createTemplateCovers(store: CanvasTemplateStore) {
             const canvas = document.createElement('canvas');
             canvas.width = Math.round(Math.max(...animation.frames.map((frame) => frame.width)));
             canvas.height = Math.round(Math.max(...animation.frames.map((frame) => frame.height)));
+            const isPixelArt = animation.pixelated === true;
+            if (isPixelArt) canvas.classList.add('cover-pixelated');
             canvas.tabIndex = 0;
             canvas.setAttribute('role', 'img');
             canvas.setAttribute('aria-label', summary.name + '动画结果预览，悬停或聚焦播放');
             const context = canvas.getContext('2d')!;
+            if (isPixelArt) context.imageSmoothingEnabled = false;
             let current = -1;
             let poster = showLastFrame ? animation.frames.length - 1 : 0;
             if (!summary.builtin) {

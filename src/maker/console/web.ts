@@ -92,7 +92,9 @@ export function getConsoleHtml(): string {
         <aside class="other-tabs" role="tablist" aria-label="其他工具页签" aria-orientation="horizontal">
           <button id="other-architecture-tab" role="tab" aria-controls="other-architecture" data-other-tab="architecture">项目检查</button>
           <button id="other-motion-tab" role="tab" aria-controls="other-motion" data-other-tab="motion">UI 动效</button>
+          <button id="other-stack-tab" role="tab" aria-controls="other-stack" data-other-tab="stack">精灵堆叠</button>
         </aside>
+        <div id="other-stack" role="tabpanel" aria-labelledby="other-stack-tab" hidden></div>
         <div id="other-motion" role="tabpanel" aria-labelledby="other-motion-tab"></div>
         <div id="other-architecture" role="tabpanel" aria-labelledby="other-architecture-tab" hidden></div>
       </section>

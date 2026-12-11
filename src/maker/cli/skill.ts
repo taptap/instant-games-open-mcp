@@ -21,6 +21,8 @@ const BUNDLED_SKILLS = [
   { name: 'maker-ui-workflow' },
   { name: 'maker-ui-bbox-workflow' },
   { name: 'maker-scene-furniture-workflow' },
+  { name: 'maker-sprite-stack-workflow' },
+  { name: 'maker-hd2d-scene-workflow' },
   { name: 'lua-ui-to-json' },
   { name: 'maker-project-check' },
   {
