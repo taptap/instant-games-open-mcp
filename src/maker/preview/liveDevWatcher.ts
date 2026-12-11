@@ -29,18 +29,73 @@ export type LiveUiEditsPayload = {
   prompt: string;
 };
 
+export type LiveUiSnapshotPayload = {
+  updatedAt: string;
+  revision: number;
+  viewport?: Record<string, unknown> | null;
+  nvgViewport?: Record<string, unknown> | null;
+  root?: Record<string, unknown> | null;
+  nvgNodes?: Record<string, unknown>[];
+  hotReloadEvents?: Record<string, unknown>[];
+};
+
+export type LiveDevQueuedCommand = {
+  seq: number;
+  type: string;
+  at: string;
+  [key: string]: unknown;
+};
+
 export interface LiveDevHub {
-  eventsSince(since: number): { seq: number; events: LiveDevFileEvent[] };
+  eventsSince(
+    since: number,
+    cmdSince?: number
+  ): {
+    seq: number;
+    events: LiveDevFileEvent[];
+    cmdSeq?: number;
+    commands?: LiveDevQueuedCommand[];
+  };
   saveEdits(edits: unknown): { ok: true; file: string; count: number; prompt: string };
   readEdits(): LiveUiEditsPayload | null;
+  clearEdits(): { ok: true; file: string; cleared: boolean };
+  updateSnapshot(raw: unknown): { ok: true; revision: number; updatedAt: string };
+  getSnapshot(): LiveUiSnapshotPayload | null;
+  enqueueCommand(raw: unknown): { ok: true; cmdSeq: number; command: LiveDevQueuedCommand };
   pushManualEvent(kind: 'lua' | 'ui_json', relPath: string, content: string): LiveDevFileEvent;
   close(): void;
 }
 
 const MAX_WATCHED_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_RETAINED_EVENTS = 30;
+const MAX_RETAINED_COMMANDS = 40;
 const DEBOUNCE_MS = 140;
 const IGNORED_SEGMENTS = new Set(['.git', '.maker-preview', 'node_modules', 'urhox-libs', 'dist']);
+
+export function liveUiEditsFilePath(projectRoot: string): string {
+  return path.join(fs.realpathSync(projectRoot), '.maker-preview', 'live-ui-edits.json');
+}
+
+export function readSavedLiveUiEdits(projectRoot: string): LiveUiEditsPayload | null {
+  try {
+    const file = liveUiEditsFilePath(projectRoot);
+    if (!fs.existsSync(file)) return null;
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as LiveUiEditsPayload;
+  } catch {
+    return null;
+  }
+}
+
+export function clearSavedLiveUiEdits(projectRoot: string): {
+  ok: true;
+  file: string;
+  cleared: boolean;
+} {
+  const file = liveUiEditsFilePath(projectRoot);
+  if (!fs.existsSync(file)) return { ok: true, file, cleared: false };
+  fs.rmSync(file, { force: true });
+  return { ok: true, file, cleared: true };
+}
 
 function isInsideRoot(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
@@ -125,7 +180,10 @@ export function formatLiveUiEditsPrompt(edits: LiveUiPendingEdit[]): string {
 export function createLiveDevHub(projectRoot: string): LiveDevHub {
   const realRoot = fs.realpathSync(projectRoot);
   const events: LiveDevFileEvent[] = [];
+  const commands: LiveDevQueuedCommand[] = [];
   let seq = 0;
+  let cmdSeq = 0;
+  let latestSnapshot: LiveUiSnapshotPayload | null = null;
   let closed = false;
   const watchers: fs.FSWatcher[] = [];
   const timers = new Map<string, NodeJS.Timeout>();
@@ -203,11 +261,18 @@ export function createLiveDevHub(projectRoot: string): LiveDevHub {
   }
 
   return {
-    eventsSince(since: number) {
+    eventsSince(since: number, cmdSince?: number) {
       const safeSince = Number.isFinite(since) && since >= 0 ? since : 0;
-      return {
+      const base = {
         seq,
         events: events.filter((ev) => ev.seq > safeSince),
+      };
+      if (cmdSince === undefined) return base;
+      const safeCmdSince = Number.isFinite(cmdSince) && cmdSince >= 0 ? cmdSince : 0;
+      return {
+        ...base,
+        cmdSeq,
+        commands: commands.filter((cmd) => cmd.seq > safeCmdSince),
       };
     },
     saveEdits(rawEdits: unknown) {
@@ -229,12 +294,67 @@ export function createLiveDevHub(projectRoot: string): LiveDevHub {
       return { ok: true, file: editsFile, count: edits.length, prompt };
     },
     readEdits() {
-      try {
-        if (!fs.existsSync(editsFile)) return null;
-        return JSON.parse(fs.readFileSync(editsFile, 'utf8')) as LiveUiEditsPayload;
-      } catch {
-        return null;
+      return readSavedLiveUiEdits(realRoot);
+    },
+    clearEdits() {
+      return clearSavedLiveUiEdits(realRoot);
+    },
+    updateSnapshot(raw: unknown) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error('Invalid UI snapshot payload.');
       }
+      const obj = raw as Record<string, unknown>;
+      const revision =
+        typeof obj.revision === 'number' && Number.isFinite(obj.revision) ? obj.revision : 0;
+      const updatedAt = new Date().toISOString();
+      latestSnapshot = {
+        updatedAt,
+        revision,
+        viewport:
+          obj.viewport && typeof obj.viewport === 'object' && !Array.isArray(obj.viewport)
+            ? (obj.viewport as Record<string, unknown>)
+            : null,
+        nvgViewport:
+          obj.nvgViewport && typeof obj.nvgViewport === 'object' && !Array.isArray(obj.nvgViewport)
+            ? (obj.nvgViewport as Record<string, unknown>)
+            : null,
+        root:
+          obj.root && typeof obj.root === 'object' && !Array.isArray(obj.root)
+            ? (obj.root as Record<string, unknown>)
+            : null,
+        nvgNodes: Array.isArray(obj.nvgNodes)
+          ? (obj.nvgNodes.filter((n) => n && typeof n === 'object') as Record<string, unknown>[])
+          : [],
+        hotReloadEvents: Array.isArray(obj.hotReloadEvents)
+          ? (obj.hotReloadEvents.filter((n) => n && typeof n === 'object') as Record<
+              string,
+              unknown
+            >[])
+          : [],
+      };
+      return { ok: true, revision, updatedAt };
+    },
+    getSnapshot() {
+      return latestSnapshot;
+    },
+    enqueueCommand(raw: unknown) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error('Invalid live command payload.');
+      }
+      const obj = raw as Record<string, unknown>;
+      if (typeof obj.type !== 'string' || !obj.type.trim()) {
+        throw new Error('Live command requires a non-empty type.');
+      }
+      cmdSeq += 1;
+      const entry: LiveDevQueuedCommand = {
+        ...obj,
+        type: obj.type.trim().slice(0, 64),
+        seq: cmdSeq,
+        at: new Date().toISOString(),
+      };
+      commands.push(entry);
+      if (commands.length > MAX_RETAINED_COMMANDS) commands.shift();
+      return { ok: true, cmdSeq, command: entry };
     },
     pushManualEvent(kind, relPath, content) {
       lastContentByPath.set(relPath, content);

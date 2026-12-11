@@ -1233,6 +1233,9 @@ local function processCommands()
                 state.nvgHidden[cmd.callKey] = cmd.hidden == true or nil
                 state.nvgSampleRequested = true
                 changed = true
+            elseif cmd.type == "nvg.sample" then
+                state.nvgSampleRequested = true
+                changed = true
             elseif cmd.type == "nvg.temp_hide_batch" and type(cmd.callKeys) == "table" then
                 local h = cmd.hidden == true or nil
                 for _, ck in ipairs(cmd.callKeys) do

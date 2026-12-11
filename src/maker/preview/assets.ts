@@ -280,9 +280,20 @@ export async function startPreviewAssetServer(
       response.writeHead(403).end();
       return;
     }
-    const allowPostEdits =
-      Boolean(web && liveDevHub) && pathname === '/ui-live/edits' && request.method === 'POST';
-    if (request.method !== 'GET' && request.method !== 'HEAD' && !allowPostEdits) {
+    const allowLivePost =
+      Boolean(web && liveDevHub) &&
+      request.method === 'POST' &&
+      (pathname === '/ui-live/edits' ||
+        pathname === '/ui-live/snapshot' ||
+        pathname === '/ui-live/cmd');
+    const allowLiveDelete =
+      Boolean(web && liveDevHub) && request.method === 'DELETE' && pathname === '/ui-live/edits';
+    if (
+      request.method !== 'GET' &&
+      request.method !== 'HEAD' &&
+      !allowLivePost &&
+      !allowLiveDelete
+    ) {
       response.writeHead(405, { Allow: 'GET, HEAD' }).end();
       return;
     }
@@ -311,61 +322,83 @@ export async function startPreviewAssetServer(
         response.end(request.method === 'HEAD' ? undefined : body);
         return;
       }
+      const sendJson = (payload: unknown, statusCode = 200): void => {
+        const body = Buffer.from(JSON.stringify(payload), 'utf8');
+        response.writeHead(statusCode, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': String(body.length),
+        });
+        response.end(request.method === 'HEAD' ? undefined : body);
+      };
+      const readJsonBody = (maxBytes: number, onParsed: (parsed: unknown) => void): void => {
+        let bytes = 0;
+        const chunks: Buffer[] = [];
+        let failed = false;
+        request.on('data', (chunk: Buffer) => {
+          if (failed) return;
+          bytes += chunk.length;
+          if (bytes > maxBytes) {
+            failed = true;
+            response.writeHead(413).end();
+            request.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        request.on('end', () => {
+          if (failed || closing || response.writableEnded) return;
+          try {
+            onParsed(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          } catch (error) {
+            sendJson(
+              {
+                ok: false,
+                error: error instanceof Error ? error.message : 'Invalid JSON payload.',
+              },
+              400
+            );
+          }
+        });
+      };
       if (liveDevHub && !closing && pathname === '/ui-live/events') {
         const parsedUrl = new URL(request.url || '/ui-live/events', 'http://localhost');
         const since = Number(parsedUrl.searchParams.get('since') || '0');
-        const body = Buffer.from(JSON.stringify(liveDevHub.eventsSince(since)), 'utf8');
-        response.setHeader('Content-Type', 'application/json; charset=utf-8');
-        response.setHeader('Content-Length', body.length);
-        response.end(request.method === 'HEAD' ? undefined : body);
+        const rawCmdSince = parsedUrl.searchParams.get('cmdSince');
+        const cmdSince = rawCmdSince === null ? undefined : Number(rawCmdSince);
+        sendJson(liveDevHub.eventsSince(since, cmdSince));
+        return;
+      }
+      if (liveDevHub && !closing && pathname === '/ui-live/snapshot') {
+        if (request.method === 'POST') {
+          readJsonBody(4 * 1024 * 1024, (parsed) => {
+            sendJson(liveDevHub!.updateSnapshot(parsed));
+          });
+          return;
+        }
+        const snap = liveDevHub.getSnapshot();
+        sendJson(snap ? { ok: true, available: true, ...snap } : { ok: true, available: false });
+        return;
+      }
+      if (liveDevHub && !closing && pathname === '/ui-live/cmd') {
+        readJsonBody(256 * 1024, (parsed) => {
+          sendJson(liveDevHub!.enqueueCommand(parsed));
+        });
         return;
       }
       if (liveDevHub && !closing && pathname === '/ui-live/edits') {
+        if (request.method === 'DELETE') {
+          sendJson(liveDevHub.clearEdits());
+          return;
+        }
         if (request.method === 'POST') {
-          let bytes = 0;
-          const chunks: Buffer[] = [];
-          let failed = false;
-          request.on('data', (chunk: Buffer) => {
-            if (failed) return;
-            bytes += chunk.length;
-            if (bytes > MAX_LIVE_EDITS_BODY_BYTES) {
-              failed = true;
-              response.writeHead(413).end();
-              request.destroy();
-              return;
-            }
-            chunks.push(chunk);
-          });
-          request.on('end', () => {
-            if (failed || closing || response.writableEnded) return;
-            try {
-              const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-                edits?: unknown;
-              };
-              const saved = liveDevHub!.saveEdits(parsed.edits);
-              const body = Buffer.from(JSON.stringify(saved), 'utf8');
-              response.setHeader('Content-Type', 'application/json; charset=utf-8');
-              response.setHeader('Content-Length', body.length);
-              response.end(body);
-            } catch (error) {
-              response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(
-                JSON.stringify({
-                  ok: false,
-                  error: error instanceof Error ? error.message : 'Invalid edits payload.',
-                })
-              );
-            }
+          readJsonBody(MAX_LIVE_EDITS_BODY_BYTES, (parsed) => {
+            const edits = (parsed as { edits?: unknown } | null)?.edits;
+            sendJson(liveDevHub!.saveEdits(edits));
           });
           return;
         }
         const existing = liveDevHub.readEdits();
-        const body = Buffer.from(
-          JSON.stringify(existing ?? { schema: 1, edits: [], prompt: '' }),
-          'utf8'
-        );
-        response.setHeader('Content-Type', 'application/json; charset=utf-8');
-        response.setHeader('Content-Length', body.length);
-        response.end(request.method === 'HEAD' ? undefined : body);
+        sendJson(existing ?? { schema: 1, edits: [], prompt: '' });
         return;
       }
       if (pathname === '/' && !closing) {

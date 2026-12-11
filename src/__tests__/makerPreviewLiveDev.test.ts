@@ -10,10 +10,13 @@ import {
   renderLiveDevEntryShim,
 } from '../maker/preview/liveDevBridge.js';
 import {
+  clearSavedLiveUiEdits,
   createLiveDevHub,
   formatLiveUiEditsPrompt,
+  readSavedLiveUiEdits,
   type LiveUiPendingEdit,
 } from '../maker/preview/liveDevWatcher.js';
+import { handlePreviewUiCommand } from '../maker/preview/liveUiCli.js';
 import { LIVE_UI_OVERLAY_CSS, LIVE_UI_OVERLAY_JS } from '../maker/preview/liveUiOverlay.js';
 import { startPreviewAssetServer } from '../maker/preview/assets.js';
 import { injectWebLiveUiOverlay } from '../maker/preview/web.js';
@@ -291,8 +294,93 @@ describe('Maker preview live UI & hot reload', () => {
       const getEdits = await requestHttp(`${origin}/ui-live/edits`);
       expect(getEdits.status).toBe(200);
       expect(JSON.parse(getEdits.body).edits[0].after).toEqual({ left: 42 });
+
+      // Snapshot relay & command queue endpoints
+      const snapEmpty = await requestHttp(`${origin}/ui-live/snapshot`);
+      expect(snapEmpty.status).toBe(200);
+      expect(JSON.parse(snapEmpty.body)).toMatchObject({ ok: true, available: false });
+
+      const snapPost = await requestHttp(`${origin}/ui-live/snapshot`, {
+        method: 'POST',
+        headers: {
+          Origin: origin,
+          'Sec-Fetch-Site': 'same-origin',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          revision: 7,
+          viewport: { width: 720, height: 1280 },
+          root: { id: 'root:1', type: 'Panel', name: 'root', visible: true, children: [] },
+          nvgNodes: [],
+        }),
+      });
+      expect(snapPost.status).toBe(200);
+      const snapGet = await requestHttp(`${origin}/ui-live/snapshot`);
+      expect(JSON.parse(snapGet.body)).toMatchObject({ ok: true, available: true, revision: 7 });
+
+      // Cross-origin POST to /ui-live/cmd must be blocked with 403
+      const cmdCsrf = await requestHttp(`${origin}/ui-live/cmd`, {
+        method: 'POST',
+        headers: { Origin: 'http://evil.example', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'viewport.set', preset: 'iphone_16' }),
+      });
+      expect(cmdCsrf.status).toBe(403);
+
+      // Loopback CLI POST to /ui-live/cmd (no Origin header) succeeds and is drained via cmdSince
+      const cmdPost = await requestHttp(`${origin}/ui-live/cmd`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'viewport.set', preset: 'iphone_16' }),
+      });
+      expect(cmdPost.status).toBe(200);
+      expect(JSON.parse(cmdPost.body)).toMatchObject({ ok: true, cmdSeq: 1 });
+
+      const evWithCmd = await requestHttp(`${origin}/ui-live/events?since=0&cmdSince=0`);
+      expect(evWithCmd.status).toBe(200);
+      expect(JSON.parse(evWithCmd.body)).toMatchObject({
+        seq: 0,
+        cmdSeq: 1,
+        commands: [expect.objectContaining({ seq: 1, type: 'viewport.set', preset: 'iphone_16' })],
+      });
+
+      // DELETE /ui-live/edits clears saved edits
+      const delRes = await requestHttp(`${origin}/ui-live/edits`, { method: 'DELETE' });
+      expect(delRes.status).toBe(200);
+      expect(JSON.parse(delRes.body)).toMatchObject({ ok: true, cleared: true });
+      expect(readSavedLiveUiEdits(root)).toBeNull();
     } finally {
       await server.close();
     }
+  });
+
+  test('handlePreviewUiCommand reads and clears saved edits without requiring active preview', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-cli-'));
+    dirs.push(root);
+    const hub = createLiveDevHub(root);
+    try {
+      hub.saveEdits([
+        {
+          nodeId: 'id:back_btn:1',
+          type: 'Button',
+          name: 'back_btn',
+          source: { file: 'scripts/ui/GameView.lua', line: 310 },
+          before: { top: 1120 },
+          after: { top: 1140 },
+        },
+      ]);
+    } finally {
+      hub.close();
+    }
+    const readRes = await handlePreviewUiCommand(root, 'edits', {});
+    expect(readRes.ok).toBe(true);
+    expect(readRes.count).toBe(1);
+    expect(String(readRes.prompt)).toContain('scripts/ui/GameView.lua:310');
+
+    const clearRes = await handlePreviewUiCommand(root, 'edits', { clear: true });
+    expect(clearRes).toMatchObject({ ok: true, cleared: true });
+    expect(clearSavedLiveUiEdits(root)).toMatchObject({ ok: true, cleared: false });
+    await expect(handlePreviewUiCommand(root, 'unknown', {})).rejects.toThrow(
+      'Use preview ui edits|tree|apply.'
+    );
   });
 });

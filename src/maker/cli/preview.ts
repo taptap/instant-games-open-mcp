@@ -42,6 +42,7 @@ import { readStoredPreviewLogs } from '../preview/evidence.js';
 import { preparePreviewProject, previewPreparationDirectory } from '../preview/prepare.js';
 import { launchPreviewSupervisorProcess } from '../preview/processLauncher.js';
 import { runSkillValidation } from '../preview/validation.js';
+import { handlePreviewUiCommand } from '../preview/liveUiCli.js';
 
 const ACTIONS = [
   'install',
@@ -57,6 +58,7 @@ const ACTIONS = [
   'screenshot',
   'validate',
   'check',
+  'ui',
 ];
 
 function resolvePreviewTarget(
@@ -123,17 +125,39 @@ function isRetiredFailure(
 
 export async function runPreviewCli(
   action: string | undefined,
-  options: Record<string, string | boolean>
+  options: Record<string, string | boolean>,
+  positionals: string[] = []
 ): Promise<void> {
   const controller = new AbortController();
   const abort = (): void => controller.abort();
   process.once('SIGINT', abort);
   process.once('SIGTERM', abort);
   try {
-    const result = await executePreviewOperation(action, options, controller.signal);
+    const result = await executePreviewOperation(
+      action,
+      options,
+      controller.signal,
+      undefined,
+      undefined,
+      positionals
+    );
     if ((action === 'player' || action === 'web') && !options.json && result.ok)
       process.stdout.write(action === 'web' ? 'Web 预览已结束。\n' : '桌面玩家预览已结束。\n');
-    else process.stdout.write(JSON.stringify(result, null, options.json ? undefined : 2) + '\n');
+    else if (action === 'ui' && !options.json && result.ok) {
+      if (result.action === 'ui.edits' && typeof result.prompt === 'string') {
+        process.stdout.write(result.prompt + '\n');
+      } else if (result.action === 'ui.tree' && typeof result.tree_text === 'string') {
+        const vp = result.viewport as { width?: number; height?: number } | null;
+        const header = `Live UI Tree (rev=${String(result.revision)}, ui=${String(result.ui_count)}, nvg=${String(result.nvg_count)}${vp?.width ? `, viewport=${vp.width}x${vp.height}` : ''})\n`;
+        const issues = Array.isArray(result.issues) ? (result.issues as string[]) : [];
+        const issueBlock = issues.length
+          ? `\nIssues (${issues.length}):\n- ${issues.join('\n- ')}\n`
+          : '';
+        process.stdout.write(header + result.tree_text + '\n' + issueBlock);
+      } else {
+        process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      }
+    } else process.stdout.write(JSON.stringify(result, null, options.json ? undefined : 2) + '\n');
     if (!result.ok || ['FAIL', 'TIMEOUT', 'CANCELLED'].includes(String(result.result)))
       process.exitCode = 1;
   } finally {
@@ -147,7 +171,8 @@ export async function executePreviewOperation(
   options: Record<string, string | boolean>,
   signal?: AbortSignal,
   owner?: PreviewOwner,
-  onOutput?: (text: string) => void
+  onOutput?: (text: string) => void,
+  positionals: string[] = []
 ): Promise<Record<string, unknown>> {
   const controller = new AbortController();
   const abort = (): void => controller.abort();
@@ -158,7 +183,7 @@ export async function executePreviewOperation(
     if (controller.signal.aborted) throw new Error('CANCELLED');
     if (!action || !ACTIONS.includes(action))
       throw new Error(
-        'Use preview install|prepare|start|run|player|web|status|refresh|stop|logs|screenshot|validate|check.'
+        'Use preview install|prepare|start|run|player|web|status|refresh|stop|logs|screenshot|validate|check|ui.'
       );
     const target = resolvePreviewTarget(action, options);
     const authMode = resolvePreviewAuthMode(action, options);
@@ -169,7 +194,9 @@ export async function executePreviewOperation(
     const project = previewProject(
       typeof options.target_dir === 'string' ? options.target_dir : ''
     );
-    if (action === 'prepare')
+    if (action === 'ui') {
+      result = await handlePreviewUiCommand(project, positionals[0], options);
+    } else if (action === 'prepare')
       result = await withPreviewLock(project, async () => {
         await requireNoActiveValidationRuntime(project);
         const state = await previewStatus(project);

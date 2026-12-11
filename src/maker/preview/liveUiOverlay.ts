@@ -1184,6 +1184,9 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     lastFlushedCmdId: 0,
     commandLog: [],
     eventSeq: 0,
+    serverCmdSeq: 0,
+    lastSnapshotPostedAt: 0,
+    forceSnapshotPost: false,
     seenHotReloadIds: new Set(),
     lastHotStatus: 'ready',
     drag: null,
@@ -3081,6 +3084,93 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
   }
 
+  let snapshotPostInFlight = false;
+  function maybePostSnapshotToServer(snap) {
+    if (snapshotPostInFlight || !snap) return;
+    const now = Date.now();
+    if (!state.forceSnapshotPost && now - state.lastSnapshotPostedAt < 650) return;
+    state.forceSnapshotPost = false;
+    state.lastSnapshotPostedAt = now;
+    snapshotPostInFlight = true;
+    fetch('/ui-live/snapshot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        revision: snap.revision || 0,
+        viewport: snap.viewport || null,
+        nvgViewport: snap.nvgViewport || null,
+        root: snap.root || null,
+        nvgNodes: Array.isArray(snap.nvgNodes) ? snap.nvgNodes : [],
+        hotReloadEvents: Array.isArray(snap.hotReloadEvents) ? snap.hotReloadEvents : [],
+      }),
+    })
+      .catch(() => {})
+      .finally(() => {
+        snapshotPostInFlight = false;
+      });
+  }
+
+  function findNodeByIdOrName(queryId) {
+    if (!queryId) return null;
+    const direct = state.nodeById.get(queryId);
+    if (direct) return direct;
+    for (const node of state.nodeById.values()) {
+      if (node.kind === 'nvg-group') continue;
+      if (node.name === queryId || (node.props && node.props.id === queryId) || node.callKey === queryId) {
+        return node;
+      }
+    }
+    return null;
+  }
+
+  function handleServerCommand(cmd) {
+    if (!cmd || typeof cmd.type !== 'string') return;
+    if (cmd.type === 'viewport.set') {
+      applyViewportPreset(cmd.preset || state.vpPreset, cmd.orientation || state.vpOrientation, true);
+      state.forceSnapshotPost = true;
+      return;
+    }
+    if (cmd.type === 'ui.external_mode') {
+      setEditing(cmd.enabled === true);
+      state.forceSnapshotPost = true;
+      return;
+    }
+    if (cmd.type === 'ui.revert_all') {
+      revertAll();
+      state.tempHiddenIds.clear();
+      sendCommand({ type: 'ui.restore_temp_hidden' });
+      updateTreeHeaderTools();
+      state.forceSnapshotPost = true;
+      return;
+    }
+    if (cmd.type === 'ui.patch' && cmd.nodeId) {
+      const node = findNodeByIdOrName(cmd.nodeId);
+      if (node && cmd.props && typeof cmd.props === 'object') {
+        applyPatchToNode(node, cmd.props, false);
+        renderInspector();
+        renderTree();
+      } else {
+        sendCommand(cmd);
+      }
+      state.forceSnapshotPost = true;
+      return;
+    }
+    if (cmd.type === 'ui.temp_hide' && cmd.nodeId) {
+      const node = findNodeByIdOrName(cmd.nodeId);
+      if (node) {
+        const wantHidden = cmd.hidden === true;
+        const curHidden = state.tempHiddenIds.has(node.id);
+        if (wantHidden !== curHidden) toggleTempHide(node.id);
+      } else {
+        sendCommand(cmd);
+      }
+      state.forceSnapshotPost = true;
+      return;
+    }
+    sendCommand(cmd);
+    state.forceSnapshotPost = true;
+  }
+
   function pollTreeLoop() {
     if (state.commandLog.length && getFS()) {
       flushCommandsToFS();
@@ -3089,7 +3179,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (snap) {
       state.bridgeReady = true;
       handleHotReloadFeedback(snap.hotReloadEvents);
-      if (snap.revision !== state.lastTreeRevision) {
+      if (snap.revision !== state.lastTreeRevision || state.forceSnapshotPost) {
+        const revChanged = snap.revision !== state.lastTreeRevision;
         state.lastTreeRevision = snap.revision;
         state.viewport = snap.viewport || null;
         state.nvgViewport = snap.nvgViewport || null;
@@ -3101,7 +3192,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         state.nvgLayerNode = null;
         if (state.tree) indexTree(state.tree, null, 0);
         if (state.nvgNodes.length) indexNvgNodes(state.nvgNodes);
-        if (state.editing) {
+        maybePostSnapshotToServer(snap);
+        if (revChanged && state.editing) {
           syncOverlayPosition();
           renderTree();
           renderBreadcrumb();
@@ -3122,11 +3214,17 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (eventsPollActive) return;
     eventsPollActive = true;
     try {
-      const res = await fetch('/ui-live/events?since=' + state.eventSeq, { cache: 'no-store' });
+      const res = await fetch(
+        '/ui-live/events?since=' + state.eventSeq + '&cmdSince=' + state.serverCmdSeq,
+        { cache: 'no-store' }
+      );
       if (res.ok) {
         const data = await res.json();
         if (typeof data.seq === 'number' && data.seq > state.eventSeq) {
           state.eventSeq = data.seq;
+        }
+        if (typeof data.cmdSeq === 'number' && data.cmdSeq > state.serverCmdSeq) {
+          state.serverCmdSeq = data.cmdSeq;
         }
         if (Array.isArray(data.events) && data.events.length) {
           for (let i = 0; i < data.events.length; i++) {
@@ -3136,6 +3234,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
             } else if (ev.kind === 'ui_json') {
               sendCommand({ type: 'ui_json.hotreload', relPath: ev.relPath, content: ev.content });
             }
+          }
+        }
+        if (Array.isArray(data.commands) && data.commands.length) {
+          for (let i = 0; i < data.commands.length; i++) {
+            handleServerCommand(data.commands[i]);
           }
         }
       }
