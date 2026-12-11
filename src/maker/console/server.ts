@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { getCanvasModelPreviewHtml } from '../canvas/modelPreviewPage.js';
 import { getPixelSceneHtml } from './pixelScene/page.js';
-import { getSpriteStackingHtml } from './spriteStacking/page.js';
+import { getSpriteStackingHtml, serveSpriteStackingResource } from './spriteStacking/page.js';
 import { getUiMotionHtml, getUiMotionReference } from './uiMotion/page.js';
 import { serveUiMotionSample } from './uiMotion/sample.js';
 import { bundledRuntimeReference, serveMotionResource } from './uiMotion/bundled.js';
@@ -255,6 +255,10 @@ export async function startConsoleServer(options: {
       }
       if (request.method === 'GET' && url.pathname === '/ui-motion/resource') {
         await serveMotionResource(url, response);
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/sprite-stacking/resource') {
+        await serveSpriteStackingResource(response);
         return;
       }
       if (request.method === 'GET' && url.pathname === '/ui-motion/vector-sample') {

@@ -1,8 +1,17 @@
+import type { ServerResponse } from 'node:http';
+import { demoResourceInfo, readDemoResource } from '../../demoResources.js';
 import coupe from './coupe.json';
 import { createCarFactory } from './car.js';
 import { makeStudio } from './studio.js';
 import { makeSideStack } from './sideStack.js';
 import { makeFleet, type VehicleSpec } from './fleet.js';
+
+export async function serveSpriteStackingResource(response: ServerResponse): Promise<void> {
+  const info = demoResourceInfo(coupe.resourceId);
+  const bytes = await readDemoResource(coupe.resourceId);
+  response.writeHead(200, { 'Content-Type': info.type, 'Cache-Control': 'public, max-age=3600' });
+  response.end(bytes);
+}
 
 async function runDemo(
   sheetUrl: string,
@@ -11,13 +20,50 @@ async function runDemo(
   sideFactory: typeof makeSideStack,
   fleet: ReturnType<typeof makeFleet>
 ) {
-  const original = new Image();
-  original.src = sheetUrl;
-  await original.decode();
-  const specs = fleet.specs,
-    id = <T extends HTMLElement>(name: string) => document.getElementById(name) as T;
+  const id = <T extends HTMLElement>(name: string) => document.getElementById(name) as T;
+  const openCanvasTemplate = (category: string, q: string) => {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(
+        { type: 'maker:open-canvas-template', category, q },
+        location.origin
+      );
+      return;
+    }
+    const query = new URLSearchParams({ page: 'canvas', category, template_q: q });
+    location.href = '/?' + query.toString();
+  };
+  document.querySelectorAll<HTMLButtonElement>('[data-open-template]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openCanvasTemplate(btn.dataset.category || '3D 模型', btn.dataset.openTemplate || '精灵堆叠');
+    });
+  });
+
+  const loader = id('cdn-loading');
+  const loadText = id('cdn-loading-text');
+  const retryBtn = id<HTMLButtonElement>('cdn-retry');
+  let original: HTMLImageElement | null = null;
+  async function loadCoupeSheet(): Promise<HTMLImageElement | null> {
+    loader.hidden = false;
+    loader.classList.remove('is-error');
+    retryBtn.hidden = true;
+    loadText.textContent = '正在加载示例四视图素材…';
+    try {
+      const im = new Image();
+      im.src = sheetUrl + (sheetUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
+      await im.decode();
+      loader.hidden = true;
+      return im;
+    } catch {
+      loader.classList.add('is-error');
+      loadText.textContent = '小跑车示例图加载失败，可点重试或先切换其它 4 款内置模型。';
+      retryBtn.hidden = false;
+      return null;
+    }
+  }
+  original = await loadCoupeSheet();
+  const specs = fleet.specs;
   function assetFor(target: VehicleSpec) {
-    if (target.id !== 'coupe') return fleet.build(target.id);
+    if (target.id !== 'coupe' || !original) return fleet.build(target.id);
     const canvas = factory.surface(
       target.w * 3 + target.length + 12,
       Math.max(target.length, target.height)
@@ -25,12 +71,14 @@ async function runDemo(
     canvas.getContext('2d')!.drawImage(original, 0, 0);
     return factory.cut(canvas, target);
   }
-  const coupeSpec = specs.find((s) => s.id === 'coupe') ?? specs[0];
-  const coupeAsset = assetFor(coupeSpec);
-  const studio = studioFactory(id<HTMLCanvasElement>('studio'), coupeAsset),
-    side = sideFactory(id<HTMLCanvasElement>('side-canvas'), coupeAsset, coupeSpec);
-  let asset = coupeAsset,
-    spec = coupeSpec;
+  const initialSpec =
+    (original ? specs.find((s) => s.id === 'coupe') : specs.find((s) => s.id === 'police')) ??
+    specs[0];
+  const initialAsset = assetFor(initialSpec);
+  const studio = studioFactory(id<HTMLCanvasElement>('studio'), initialAsset),
+    side = sideFactory(id<HTMLCanvasElement>('side-canvas'), initialAsset, initialSpec);
+  let asset = initialAsset,
+    spec = initialSpec;
   const source = id<HTMLCanvasElement>('sheet');
   const sourceCtx = source.getContext('2d')!;
   function showViews() {
@@ -161,7 +209,19 @@ async function runDemo(
       upload.disabled = false;
     }
   };
-  useVehicle(coupeSpec);
+  retryBtn.onclick = async () => {
+    const loaded = await loadCoupeSheet();
+    if (!loaded) return;
+    original = loaded;
+    const target = specs.find((s) => s.id === 'coupe') ?? specs[0];
+    asset = assetFor(target);
+    spec = target;
+    studio.refresh(asset);
+    side.refresh(asset, target);
+    showViews();
+    useVehicle(target);
+  };
+  useVehicle(initialSpec);
   select('studio');
 }
 
@@ -172,7 +232,7 @@ export function getSpriteStackingHtml(): string {
     'const __name = (fn) => fn;\n(' +
     runDemo.toString() +
     ')(' +
-    JSON.stringify(coupe.png) +
+    JSON.stringify('/sprite-stacking/resource') +
     ',(' +
     createCarFactory.toString() +
     ')(),' +
@@ -183,8 +243,10 @@ export function getSpriteStackingHtml(): string {
     makeFleet.toString() +
     ')());';
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>精灵堆叠 · 俯视与横版双视角</title><style>
-*{box-sizing:border-box}body{margin:0;background:#182029;color:#fff3db;font:15px/1.5 system-ui,"PingFang SC",sans-serif}main{max-width:1190px;margin:auto;padding:16px clamp(10px,3vw,32px) 28px}header,.bar,.label{display:flex;align-items:center;gap:12px}header{justify-content:space-between;margin-bottom:12px;flex-wrap:wrap}h1,h2,p,figure{margin:0}h1{font:700 clamp(20px,3vw,30px)/1.2 Georgia,"Songti SC",serif;letter-spacing:.04em}h2{font-size:15px}.sub,small,figcaption,output{color:#c0c3b9;font-size:13px}button,.upload{font:inherit;cursor:pointer;color:inherit;border:1px solid #536065;background:#25323a;border-radius:5px;padding:6px 12px;font-size:13px}button:hover,.upload:hover{border-color:#e5b992}button:focus-visible,input:focus-visible,.upload:focus-within{outline:2px solid #ffd09f;outline-offset:2px}button:disabled{opacity:.54;cursor:default}button[aria-pressed=true]{background:#f1bc91;border-color:#f1bc91;color:#272b36}nav{display:flex;gap:5px;flex-wrap:wrap}.bar{padding:8px 0;flex-wrap:wrap;justify-content:space-between}.buttons{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.studio{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(240px,1fr);gap:14px}.bench,aside{background:#202d32;border:1px solid #46565b;border-radius:8px;padding:12px}.bench>canvas{width:100%;image-rendering:pixelated;background:#233538;display:block;border-radius:4px}.label{justify-content:space-between;margin-bottom:6px}.sliders label{display:flex;gap:8px;align-items:center;margin:8px 0;font-size:13px}.sliders input{flex:1;min-width:0;accent-color:#ed987a}.views{width:100%;image-rendering:pixelated;margin:10px 0 0;background:#162327;border-radius:4px}.selected{height:90px;width:auto;image-rendering:pixelated;background:repeating-conic-gradient(#364448 0% 25%,#2e393d 0% 50%) 0 0/12px 12px}.frames{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0 12px;overflow:auto}.frames button{padding:3px;flex:1;min-width:24px;background-color:#344349}.frames button[aria-pressed=true]{background-color:#ebb88d}.frames canvas{display:block;width:100%;image-rendering:pixelated}.upload{display:inline-block;position:relative;overflow:hidden}.upload input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}aside p{margin:8px 0 12px;font-size:13px;color:#d0d6d4}#file-status{min-height:18px;display:block;margin-top:6px}#fleet{padding:0}.recipe{margin-top:12px;padding:10px 12px;border-radius:6px;background:#162127;border:1px solid #35474f;font-size:12px;color:#c8d3d8}.recipe b{color:#ffd29d}.recipe ul{margin:6px 0 0 16px;padding:0}.recipe li{margin-bottom:4px}.strip-wrap{margin-top:10px;padding:8px;background:#141e24;border-radius:6px;overflow-x:auto}.strip-wrap canvas{height:56px;width:auto;image-rendering:pixelated;display:block}body [hidden]{display:none!important}@media(max-width:740px){.studio{grid-template-columns:1fr}}
+*{box-sizing:border-box}body{margin:0;background:#182029;color:#fff3db;font:15px/1.5 system-ui,"PingFang SC",sans-serif}main{max-width:1190px;margin:auto;padding:16px clamp(10px,3vw,32px) 28px}header,.bar,.label{display:flex;align-items:center;gap:12px}header{justify-content:space-between;margin-bottom:12px;flex-wrap:wrap}h1,h2,p,figure{margin:0}h1{font:700 clamp(20px,3vw,30px)/1.2 Georgia,"Songti SC",serif;letter-spacing:.04em}h2{font-size:15px}.sub,small,figcaption,output{color:#c0c3b9;font-size:13px}button,.upload{font:inherit;cursor:pointer;color:inherit;border:1px solid #536065;background:#25323a;border-radius:5px;padding:6px 12px;font-size:13px}button:hover,.upload:hover{border-color:#e5b992}button:focus-visible,input:focus-visible,.upload:focus-within{outline:2px solid #ffd09f;outline-offset:2px}button:disabled{opacity:.54;cursor:default}button[aria-pressed=true]{background:#f1bc91;border-color:#f1bc91;color:#272b36}nav{display:flex;gap:5px;flex-wrap:wrap}.cta-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 10px;padding:10px 14px;border-radius:8px;background:linear-gradient(90deg,#1f3138,#233a3d);border:1px solid #3f666c}.cta-bar strong{color:#ffd6a3;font-size:13.5px}.cta-bar span{color:#cbd8da;font-size:12.5px}.cta-actions{display:flex;gap:8px;flex-wrap:wrap}.cta-primary{background:#18a999;border-color:#18a999;color:#0b1a1c;font-weight:600}.cta-primary:hover{background:#24bda9;border-color:#24bda9}.cdn-banner{display:flex;align-items:center;gap:10px;margin:0 0 10px;padding:8px 12px;border-radius:6px;background:#1c2a31;border:1px solid #3a4f59;font-size:12.5px;color:#d6e0e3}.cdn-banner.is-error{background:#2d1f24;border-color:#74404d;color:#f5cad3}.spinner{width:14px;height:14px;border:2px solid rgba(255,214,163,.3);border-top-color:#ffd6a3;border-radius:50%;animation:spin .8s linear infinite}.cdn-banner.is-error .spinner{display:none}@keyframes spin{to{transform:rotate(360deg)}}.bar{padding:8px 0;flex-wrap:wrap;justify-content:space-between}.buttons{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.studio{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(240px,1fr);gap:14px}.bench,aside{background:#202d32;border:1px solid #46565b;border-radius:8px;padding:12px}.bench>canvas{width:100%;image-rendering:pixelated;background:#233538;display:block;border-radius:4px}.label{justify-content:space-between;margin-bottom:6px}.sliders label{display:flex;gap:8px;align-items:center;margin:8px 0;font-size:13px}.sliders input{flex:1;min-width:0;accent-color:#ed987a}.views{width:100%;image-rendering:pixelated;margin:10px 0 0;background:#162327;border-radius:4px}.selected{height:90px;width:auto;image-rendering:pixelated;background:repeating-conic-gradient(#364448 0% 25%,#2e393d 0% 50%) 0 0/12px 12px}.frames{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0 12px;overflow:auto}.frames button{padding:3px;flex:1;min-width:24px;background-color:#344349}.frames button[aria-pressed=true]{background-color:#ebb88d}.frames canvas{display:block;width:100%;image-rendering:pixelated}.upload{display:inline-block;position:relative;overflow:hidden}.upload input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}aside p{margin:8px 0 12px;font-size:13px;color:#d0d6d4}#file-status{min-height:18px;display:block;margin-top:6px}#fleet{padding:0}.recipe{margin-top:12px;padding:10px 12px;border-radius:6px;background:#162127;border:1px solid #35474f;font-size:12px;color:#c8d3d8}.recipe b{color:#ffd29d}.recipe ul{margin:6px 0 0 16px;padding:0}.recipe li{margin-bottom:4px}.strip-wrap{margin-top:10px;padding:8px;background:#141e24;border-radius:6px;overflow-x:auto}.strip-wrap canvas{height:56px;width:auto;image-rendering:pixelated;display:block}body [hidden]{display:none!important}@media(max-width:740px){.studio{grid-template-columns:1fr}}
 </style></head><body><main><header><div><h1>精灵堆叠工作台</h1><div class="sub">同一套四视图素材 · 俯视 45° 分层 + 横版 2.5D 部件分离（5 款模型）</div></div><nav aria-label="视角"><button data-view="studio">俯视 45° 分层拆解</button><button data-view="side">横版 2.5D（车轮分离）</button></nav></header>
+<div class="cta-bar"><div><strong>想替换成自己的车型 / 机甲并直接产出切片资产？</strong><br><span>前往自由画布套用官方模板，换首图即可配合 <code>maker-sprite-stack-workflow</code> 产出切片与 manifest.json。</span></div><div class="cta-actions"><button type="button" class="cta-primary" data-category="3D 模型" data-open-template="俯视 45° 伪 3D">使用俯视 45° 模板</button><button type="button" data-category="3D 模型" data-open-template="车轮分离">使用横版 2.5D 模板</button></div></div>
+<div id="cdn-loading" class="cdn-banner" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span id="cdn-loading-text">正在加载示例四视图素材…</span><button type="button" id="cdn-retry" hidden>重新加载</button></div>
 <div class="bar"><div class="buttons" id="fleet" role="group" aria-label="模型切换"></div><small id="fleet-note"></small></div>
 
 <section id="studio-pane"><div class="studio"><div class="bench"><div class="label"><h2>俯视 45° · 沿高度轴（Z）逐层合拢</h2><span id="film" class="sub"></span></div><canvas id="studio" width="520" height="270" aria-label="像素模型从透明薄片合拢到 360° 旋转"></canvas><div class="sliders"><label>合成进度<input id="timeline" type="range" min="0" max="18" value="0" step=".01"></label><label>展开层距<input id="spacing" type="range" min="0" max="9" value="0" step=".1"></label><label>手动转角<input id="rotation" type="range" min="0" max="360" value="27"></label></div><div class="buttons"><button id="play">暂停</button><button id="replay">重播组装</button></div></div><aside><h2>原始四视图</h2><canvas class="views" id="sheet" width="126" height="39"></canvas><figcaption>顶视 · 侧视 · 正视 · 后视</figcaption><p id="stack-note">顶视给出占地轮廓，侧视与正后视决定每个高度保留的像素。</p><div class="buttons"><button id="save-sheet">下载四视图</button><label class="upload">换入四视图<input type="file" id="upload" accept="image/png" aria-label="换入四视图 PNG"></label></div><small id="file-status" role="status">沿用原图尺寸、排列和透明背景。</small></aside></div><div class="bar"><h2>透明切片条带（底盘 → 顶部）</h2><button id="save-atlas">下载切片 PNG</button></div><div id="frames" class="frames"></div><div class="buttons"><canvas class="selected" id="selected-layer" width="25" height="39"></canvas><span>当前切片 &nbsp; <b id="layer-number"></b><br><small>点选薄片，查看它在立体模型上的位置。</small></span></div></section>

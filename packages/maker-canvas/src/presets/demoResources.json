@@ -17967,6 +17967,17 @@
         "pixelSha256": "4a9279881421683c8a66ef96c6d1ff7e5a662bfa45527a82cd6475a2fc7aa8a4"
       },
       "cdn": "https://app-res.tapimg.com/img/2026-12-11/8fc79dc3d134cc06b047fd72e277c27c.png"
+    },
+    "22fdc911b22555cdb11f311cbf7da0b806e3c7f72d842336650f4270c8ba6ff6": {
+      "file": "22fdc911b22555cdb11f311cbf7da0b806e3c7f72d842336650f4270c8ba6ff6.png",
+      "size": 548,
+      "sha256": "22fdc911b22555cdb11f311cbf7da0b806e3c7f72d842336650f4270c8ba6ff6",
+      "type": "image/png",
+      "lossless": {
+        "sourceSize": 1204,
+        "pixelSha256": "d63d56c9d9d5ff269e43a1ea1f729602bd8e90b66c53030eeccc2f3bbdd7ec78"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-11/807194868a30bfcfdb8f93555b0dd178.png"
     }
   }
 }

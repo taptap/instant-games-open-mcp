@@ -4165,6 +4165,25 @@ document.addEventListener('DOMContentLoaded',async () => {
     makerMarkTimer = setTimeout(() => { makerMarkClicks = 0; },1000);
   });
   window.addEventListener('message',event => {
+    if (
+      event.origin === location.origin &&
+      event.data?.type === 'maker:open-canvas-template' &&
+      (event.source === stackFrame?.contentWindow || event.source === pixelFrame?.contentWindow)
+    ) {
+      if (!selected || !currentProject()?.valid) {
+        notify('请先在左侧选择或添加一个本地项目，再打开自由画布使用模板。', 'warning');
+        navigate('projects');
+        return;
+      }
+      pendingCanvasTemplateHint = {
+        category: typeof event.data.category === 'string' ? event.data.category : '',
+        q: typeof event.data.q === 'string' ? event.data.q : '',
+      };
+      closedCanvasFrames.delete(selected);
+      if (page !== 'canvas') navigate('canvas');
+      else renderCanvas();
+      return;
+    }
     for (const session of pluginSessions.values()) {
       if (!pluginMessageMatches(event,session)) continue;
       if (event.data.type === 'maker-console:plugin-ready') {
