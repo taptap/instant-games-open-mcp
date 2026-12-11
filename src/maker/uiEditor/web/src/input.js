@@ -200,7 +200,7 @@
     }, { passive: false });
     var previewEl = document.getElementById("preview");
     if (previewEl) previewEl.addEventListener("contextmenu", function (event) {
-      if (event.target !== previewEl || !root.UrhoxContextMenu) return;
+      if (event.target === canvas || !root.UrhoxContextMenu) return;
       event.preventDefault();
       if (!app.tree) {
         if (root.UrhoxContextMenu.emptyCanvas) root.UrhoxContextMenu.emptyCanvas(event.clientX, event.clientY);

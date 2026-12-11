@@ -88,9 +88,9 @@
       var remove = action("删除", "confirmDelete", state.remove); remove.danger = true;
       items.push(null, remove);
     } else items.push({ label: "适应画布", run: function () { root.UrhoxView.fit(); } });
-    if ((canvas || target === api.tree) && root.UrhoxProject && typeof root.UrhoxProject.refreshCurrent === "function") {
+    if (canvas && root.UrhoxProject && typeof root.UrhoxProject.refreshCurrent === "function") {
       items.push(null, {
-        label: "刷新当前文档",
+        label: "刷新",
         enabled: !root.UrhoxProject.isBusy(),
         run: function () { return root.UrhoxProject.refreshCurrent(); },
       });
@@ -100,7 +100,7 @@
   function emptyCanvas(x, y) {
     if (!root.UrhoxProject || typeof root.UrhoxProject.refreshCurrent !== "function") return;
     open([{
-      label: "刷新项目文档",
+      label: "刷新",
       enabled: !root.UrhoxProject.isBusy(),
       run: function () { return root.UrhoxProject.refreshCurrent(); },
     }], x, y);

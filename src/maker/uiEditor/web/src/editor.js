@@ -3,7 +3,10 @@
 (function () {
   'use strict';
 
-  var openProjectBtn = document.getElementById('openProjectBtn');
+  var refreshButtons = [
+    document.getElementById('canvasRefreshBtn'),
+    document.getElementById('treeRefreshBtn'),
+  ].filter(Boolean);
   var documentNameEl = document.getElementById('currentDocument');
   var projectDirsEl = document.getElementById('projectDirs');
   var projectFilesEl = document.getElementById('projectFiles');
@@ -29,6 +32,7 @@
   var saveBtn = document.getElementById('saveBtn');
   var saveStatus = document.getElementById('saveStatus');
   var refreshing = false;
+  var manualRefreshing = false;
   var writeReady = false;
   var saving = null;
   var lastSaveError = null;
@@ -316,15 +320,15 @@
           },
         });
       } else {
-        var reload = file.path === currentFilePath();
-        items = [
-          {
-            label: reload ? '重新从磁盘加载' : '打开',
+        items = [];
+        if (file.path !== currentFilePath()) {
+          items.push({
+            label: '打开',
             run: function () {
-              if (project === origin) return openUiFile(file, reload);
+              if (project === origin) return openUiFile(file, false);
             },
-          },
-        ];
+          });
+        }
       }
       items.push({
         label: '拷贝路径',
@@ -454,9 +458,17 @@
     return !!dirtyPaths[path || currentFilePath()];
   }
 
+  function updateRefreshButtons(isBusy, isSpinning) {
+    refreshButtons.forEach(function (button) {
+      button.disabled = !!isBusy;
+      button.classList.toggle('is-refreshing', !!isSpinning);
+      button.setAttribute('aria-busy', String(!!isSpinning));
+    });
+  }
+
   function updateDirtyUi() {
     var dirty = isDirty();
-    if (openProjectBtn) openProjectBtn.disabled = refreshing || opening || !!saving;
+    updateRefreshButtons(manualRefreshing || opening || !!saving, manualRefreshing);
     if (saveBtn) {
       saveBtn.disabled = !writeReady || !dirty || !!saving || opening;
       saveBtn.textContent = saving ? '保存中…' : '保存';
@@ -533,7 +545,7 @@
 
   function setOpening(value, message, silent) {
     opening = value;
-    if (openProjectBtn) openProjectBtn.disabled = value || refreshing || !!saving;
+    updateRefreshButtons(value || manualRefreshing || !!saving, manualRefreshing);
     var workspace = document.querySelector('.workspace');
     if (workspace) workspace.inert = value && !silent;
     if (projectFilesEl) projectFilesEl.inert = value && !silent;
@@ -552,7 +564,7 @@
   function saveCurrent() {
     if (saving) return saving;
     if (!writeReady) {
-      notify('当前项目文件尚未就绪，请刷新文件后再保存。');
+      notify('当前项目文件尚未就绪，请点击「刷新」后再保存。');
       return Promise.resolve(false);
     }
     var preview = window.UrhoxPreview;
@@ -1134,9 +1146,9 @@
       }
       if (force) {
         var ok = await askConfirm({
-          title: '重新加载当前文档？',
-          message: '当前文档有未保存的修改。重新加载会放弃这些修改，并载入最新文件与资源。',
-          confirmLabel: '重新加载',
+          title: '刷新当前文档？',
+          message: '当前文档有未保存的修改。刷新会放弃这些修改，并载入最新文件与资源。',
+          confirmLabel: '刷新',
           danger: true,
         });
         if (!ok || path !== currentFilePath()) return false;
@@ -1144,11 +1156,11 @@
           preserveSelection: true,
           bumpAssets: true,
           silent: false,
-          statusMessage: '已刷新当前文档',
+          statusMessage: '已刷新',
         });
       }
       if (depsChanged || assetsChanged) {
-        flashStatus('关联资源已更新，保存或重新加载后可查看最新效果。', 3000);
+        flashStatus('关联资源已更新，保存或刷新后可查看最新效果。', 3000);
       }
       return false;
     }
@@ -1156,7 +1168,7 @@
       preserveSelection: true,
       bumpAssets: assetsChanged || force,
       silent: reason === 'auto',
-      statusMessage: reason === 'auto' ? '已自动同步最新修改' : '已刷新当前文档',
+      statusMessage: reason === 'auto' ? '已自动同步最新修改' : '已刷新',
     });
   }
   function syncFromDisk(options) {
@@ -1205,8 +1217,10 @@
     scheduleAutoSync(changedAssets, 150);
   }
 
-  openProjectBtn.addEventListener('click', function () {
-    void syncFromDisk({ force: false, reason: 'manual' });
+  refreshButtons.forEach(function (button) {
+    button.addEventListener('click', function () {
+      void refreshCurrent();
+    });
   });
 
   viewListBtn.addEventListener('click', function () {
@@ -1274,8 +1288,8 @@
   async function readProjectFiles(initial, silent) {
     refreshing = true;
     if (!silent) {
-      openProjectBtn.disabled = true;
-      openProjectBtn.textContent = '刷新中…';
+      manualRefreshing = true;
+      updateRefreshButtons(true, true);
     }
     var status = document.getElementById('sessionStatus');
     var loadingFirstDocument = !window.UrhoxPreview?.tree;
@@ -1347,8 +1361,8 @@
       if (!silent && loadingFirstDocument) showDocumentLoading('');
       refreshing = false;
       if (!silent) {
-        openProjectBtn.disabled = opening || !!saving;
-        openProjectBtn.textContent = '刷新文件';
+        manualRefreshing = false;
+        updateRefreshButtons(opening || !!saving, false);
       }
       flushPendingAutoSync();
     }
@@ -1461,7 +1475,7 @@
     if (viewListBtn) viewListBtn.classList.remove('active');
     if (!assets.length) {
       notify(
-        '当前项目里还没有图片。请把 png/jpg 放到当前项目的 assets 目录后点击「刷新文件」。只能使用项目内的图片。',
+        '当前项目里还没有图片。请把 png/jpg 放到当前项目的 assets 目录后点击「刷新」。只能使用项目内的图片。',
         'warning'
       );
       cancelReplaceImage();

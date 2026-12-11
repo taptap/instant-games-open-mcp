@@ -101,8 +101,9 @@ export async function precompilePageParts() {
         '} catch (error) {\n' +
         'console.error(error);\n' +
         'document.getElementById("sessionStatus").textContent = "编辑器加载失败，请刷新重试。";\n' +
-        '["openProjectBtn", "saveBtn", "checkUiBtn"].forEach(function (id) {\n' +
-        '  document.getElementById(id).disabled = true;\n' +
+        '["canvasRefreshBtn", "treeRefreshBtn", "saveBtn", "checkUiBtn"].forEach(function (id) {\n' +
+        '  var button = document.getElementById(id);\n' +
+        '  if (button) button.disabled = true;\n' +
         '});\n' +
         '}\n})();\n',
       { loader: 'js', target, charset: 'utf8', legalComments: 'none' }

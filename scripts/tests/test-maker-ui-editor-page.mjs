@@ -754,12 +754,37 @@ try {
   assert.equal(await page.evaluate(() => window.UrhoxPreview.selected?.id), 'hero');
   assert.ok(await page.evaluate(() => window.__lastAssetRevision >= 1), 'asset revision bumped on asset change');
 
+  assert.equal(await page.locator('#openProjectBtn').count(), 0, 'legacy bottom refresh button removed');
+  assert.equal(await page.locator('#canvasRefreshBtn').isVisible(), true, 'canvas toolbar refresh button visible');
+  assert.equal(await page.locator('#treeRefreshBtn').isVisible(), true, 'tree panel refresh icon visible');
+
+  const btnDoc = JSON.parse(documentText);
+  btnDoc.children[0].left = 48;
+  liveDocumentText = JSON.stringify(btnDoc);
+  const revBeforeBtn = await page.evaluate(() => window.__lastAssetRevision);
+  await page.locator('#canvasRefreshBtn').click();
+  await page.waitForFunction(
+    () => window.UrhoxPreview.tree.children[0].left === 48 && !window.UrhoxProject.isBusy()
+  );
+  assert.ok(
+    (await page.evaluate(() => window.__lastAssetRevision)) > revBeforeBtn,
+    'canvas toolbar refresh button bumps asset revision'
+  );
+
+  const treeBtnDoc = JSON.parse(documentText);
+  treeBtnDoc.children[0].left = 51;
+  liveDocumentText = JSON.stringify(treeBtnDoc);
+  await page.locator('#treeRefreshBtn').click();
+  await page.waitForFunction(
+    () => window.UrhoxPreview.tree.children[0].left === 51 && !window.UrhoxProject.isBusy()
+  );
+
   const menuDoc = JSON.parse(documentText);
   menuDoc.children[0].left = 55;
   liveDocumentText = JSON.stringify(menuDoc);
   const revBeforeMenu = await page.evaluate(() => window.__lastAssetRevision);
   await page.locator('#preview').click({ button: 'right', position: { x: 12, y: 12 } });
-  await page.getByRole('menuitem', { name: '刷新当前文档', exact: true }).click();
+  await page.getByRole('menuitem', { name: '刷新', exact: true }).click();
   await page.waitForFunction(
     () => window.UrhoxPreview.tree.children[0].left === 55 && !window.UrhoxProject.isBusy()
   );
@@ -767,6 +792,15 @@ try {
     (await page.evaluate(() => window.__lastAssetRevision)) > revBeforeMenu,
     'manual canvas refresh bumps asset revision'
   );
+
+  // Bottom UI document right-click menu no longer includes legacy reload-from-disk item.
+  await page.locator('.file-item').filter({ hasText: 'main.ui.json' }).click({ button: 'right' });
+  assert.equal(
+    await page.getByRole('menuitem', { name: '重新从磁盘加载', exact: true }).count(),
+    0,
+    'legacy reload-from-disk menu item removed'
+  );
+  await page.keyboard.press('Escape');
 
   // Dirty edits are never overwritten by external push; external-change banner appears instead.
   await page.evaluate(() => {

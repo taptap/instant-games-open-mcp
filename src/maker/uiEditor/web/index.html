@@ -62,6 +62,7 @@
           <div class="add-menu" id="treeAddMenu">
             <button type="button" class="add-toggle" id="treeAddBtn" title="在选中节点下添加子节点">＋ 添加</button>
             <button type="button" class="add-toggle ghost" id="treeDeleteBtn" title="删除选中节点">删除</button>
+            <button type="button" class="add-toggle ghost refresh-icon-btn" id="treeRefreshBtn" title="刷新" aria-label="刷新"><svg class="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
             <div class="add-pop hidden" id="treeAddPop">
               <button type="button" data-create="Panel">容器 Panel</button>
               <button type="button" data-create="Image">图片 Image</button>
@@ -109,6 +110,7 @@
           </div>
           <button id="compareToggle" type="button" class="ghost" aria-expanded="false">设计稿对照</button>
           <span id="meta" class="muted truncate meta-path"></span>
+          <button id="canvasRefreshBtn" type="button" class="ghost refresh-btn" title="刷新" aria-label="刷新"><svg class="refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>刷新</span></button>
         </div>
         <div class="transform-toolbar">
           <button id="overlapBtn" type="button" class="ghost" title="列出选中位置的重叠节点">重叠节点</button>
@@ -159,7 +161,6 @@
       <div class="bottom-tabs">
         <button type="button" class="tab-btn active" data-tab="ui">UI 文档</button>
         <button type="button" class="tab-btn" data-tab="project">项目资源</button>
-        <button id="openProjectBtn" type="button" class="ghost refresh-files" title="更新当前项目的文件列表，保留正在编辑的内容">刷新文件</button>
       </div>
       <div class="bottom-body">
         <div class="project-dirs">
@@ -229,7 +230,7 @@
       <p id="missingUiDescription" class="muted">当前选中的项目还没有 UI 文档。可从设计稿生成，或让 AI 将已有 Lua UI 转换为 .ui.json。</p>
       <ol class="guide-list">
         <li>已有 Lua UI：让 AI 使用 lua-ui-to-json 提取可编辑文档；设计稿或切图：使用 maker-ui-workflow。</li>
-        <li>生成项目 assets 内的 .ui.json 后，点击「刷新文件」。</li>
+        <li>生成项目 assets 内的 .ui.json 后，点击「刷新」。</li>
         <li>用「设计稿对照」左右参考或重叠调整，点击「保存」直接写入当前项目。</li>
       </ol>
       <label for="skillPrompt">给 AI 的指令</label>

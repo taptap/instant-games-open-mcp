@@ -53,7 +53,10 @@ describe('Maker integrated UI editor', () => {
     const page = await fetch(server.origin + '/ui-editor/?project=' + key);
     const html = await page.text();
     expect(html).not.toContain('welcomeScreen');
-    expect(html).toContain('刷新文件');
+    expect(html).toContain('id="canvasRefreshBtn"');
+    expect(html).toContain('id="treeRefreshBtn"');
+    expect(html).not.toContain('id="openProjectBtn"');
+    expect(html).not.toContain('刷新文件');
     expect(html).toContain('src="/console-theme.js"');
     const theme = await fetch(server.origin + '/console-theme.js');
     expect(theme.headers.get('content-type')).toContain('text/javascript');

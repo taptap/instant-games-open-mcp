@@ -167,6 +167,10 @@ mark { background:#ddbc59; color:#191c20; border-radius:2px; }
 #currentDocument .doc-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 #currentDocument .doc-file { flex: none; font-weight: 600; color: var(--text); }
 .meta-path { margin-left: auto; max-width: 42%; }
+.refresh-btn { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.refresh-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; }
+.refresh-icon { flex: none; display: block; }
+.is-refreshing .refresh-icon { animation: document-loading-spin 0.8s linear infinite; }
 
 .toolbar button, .ghost, .menubar button {
   background: var(--panel);
@@ -581,7 +585,6 @@ body.picking-image #bottomListTitle { color: var(--accent); }
   min-height: 0;
   flex: 1;
 }
-.refresh-files { margin-left: auto; }
 .ui-documents .bottom-body { grid-template-columns: minmax(0, 1fr); }
 .ui-documents .project-dirs, .ui-documents .split-v[data-split="project"] { display: none; }
 .asset-thumb {

@@ -262,7 +262,8 @@ try {
     path.join(first.root, 'assets/image/button #1.png'),
     path.join(first.root, 'assets/image/new #2.png')
   );
-  await editor.locator('#openProjectBtn').click();
+  await editor.locator('#canvasRefreshBtn').click();
+  await editor.getByRole('button', { name: '取消', exact: true }).click();
   await editor.locator('.file-item').filter({ hasText: 'secondary.ui.json' }).waitFor();
   assert.equal(await frame.evaluate(() => window.UrhoxProject.isDirty()), true);
   assert.equal(await frame.evaluate(() => window.UrhoxPreview.tree.children[0].left), 75);
@@ -310,7 +311,7 @@ try {
   menuUpdated.children[0].left = 72;
   fs.writeFileSync(path.join(first.root, 'assets/ui/main.ui.json'), JSON.stringify(menuUpdated));
   await editor.locator('#preview').click({ button: 'right', position: { x: 12, y: 12 } });
-  await editor.getByRole('menuitem', { name: '刷新当前文档', exact: true }).click();
+  await editor.getByRole('menuitem', { name: '刷新', exact: true }).click();
   await frame.waitForFunction(
     () => window.UrhoxPreview.tree.children[0].left === 72 && !window.UrhoxProject.isBusy()
   );
@@ -324,7 +325,7 @@ try {
   const external = JSON.parse(fs.readFileSync(path.join(first.root, 'assets/ui/main.ui.json')));
   external.children[0].left = 88;
   fs.writeFileSync(path.join(first.root, 'assets/ui/main.ui.json'), JSON.stringify(external));
-  await editor.locator('#openProjectBtn').click();
+  await editor.locator('#canvasRefreshBtn').click();
   await frame.waitForFunction(() => !window.UrhoxProject.isBusy());
   await editor.locator('.external-change').waitFor({ state: 'visible' });
   await editor.getByRole('button', { name: '保存', exact: true }).click();
@@ -334,9 +335,7 @@ try {
     JSON.parse(fs.readFileSync(path.join(first.root, 'assets/ui/main.ui.json'))).children[0].left,
     88
   );
-  await editor.locator('.file-item').filter({ hasText: 'main.ui.json' }).click({ button: 'right' });
-  await editor.getByRole('menuitem', { name: '重新从磁盘加载', exact: true }).click();
-  await editor.locator('#saveDialogDiscard').click();
+  await editor.locator('.external-change').getByRole('button', { name: '重新加载', exact: true }).click();
   await frame.waitForFunction(() => !window.UrhoxProject.isBusy());
   assert.equal(await frame.evaluate(() => window.UrhoxPreview.tree.children[0].left), 88);
   assert.equal(await frame.evaluate(() => window.UrhoxProject.isDirty()), false);
