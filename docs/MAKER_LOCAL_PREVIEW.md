@@ -7,9 +7,8 @@
 公共资源由 manifest 加载链路下载和缓存，首次可能下载公共整包。
 
 仅有 .meta、默认全量资源组、空预加载列表或常规 build 输出字段不会触发复制。
-需要副本时，固定使用项目内 .maker-preview/source；所有预览入口和验证重试共用这一份。
-每次准备先清除副本的 scripts/assets/.project/dist，再从原项目覆盖复制，保留公共索引缓存。
-不复制项目根目录、用户 dist、Git 或缓存自身；旧文件删除、测试入口恢复均随覆盖同步完成。
+需要准备产物时，固定使用项目内 `.maker-preview/source`；所有预览入口和验证重试共用这一份。
+准备阶段采用零拷贝机制：不复制原项目 `scripts/` 和 `assets/`，仅同步轻量的 `.project/` 与 `i18n/`，自动补齐的 `.meta` 重定向到 `.maker-preview/source/.build/meta-overlay/`，并在 `dist/asset-map.json` 记录资产映射；未改动项目文件时基于指纹直接复用已有产物，不修改原项目目录、用户 dist、Git 或缓存自身。
 准备失败不启动 Runtime，不使用上次产物；刷新先等待旧 Runtime 退出，显式 prepare 拒绝活动预览。
 Builder 复用已有 Python 子进程回收机制；启动前写入 .cleanup-unverified，确认回收后移除。
 中断后标记仍在时，下一轮和清理按钮均保留副本；须确认构建进程已退出后才能移除该标记。
@@ -40,14 +39,25 @@ Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止
 
 ## 桌面玩家登录模式
 
-单机 `production` 项目（`.project/project.json` 含有效 `p_*` 引擎项目 ID）可在默认桌面免登录之外，显式启用桌面玩家登录预览：
+`production` 项目（`.project/project.json` 含有效 `p_*` 或 `m_*` 引擎项目 ID）可在默认桌面免登录之外，显式启用桌面玩家登录预览：
 
-- 控制台：直接点击「本地预览」仍走原桌面免登录；点击按钮右侧下拉箭头可选择「玩家登录预览」，运行中也可切换模式（重启并丢失内存状态）或停止。
+- 控制台：首次默认桌面免登录；点击「本地预览」右侧下拉箭头可在紧凑弹层中选择「运行位置（本地桌面 / Web 浏览器）」与「玩家身份（免登录 / 玩家登录）」，按项目持久记忆选择并作用于主按钮，运行中也可切换模式或停止。
 - CLI / AI 入口：
   - `taptap-maker preview start --player --target-dir <PROJECT> --json`（或 `--auth player`）：由控制台托管启动，支持 `status` / `refresh` / `logs` / `stop` 与模式切换。
   - `taptap-maker preview run --player --target-dir <PROJECT> --json [--duration-ms 1000..600000]`：前台 Agent 托管，结束自动退出。
   - `taptap-maker preview player --target-dir <PROJECT> --json`：前台便捷入口，未传 `--duration-ms` 时等待窗口关闭或 Ctrl+C。
-- 边界与限制：使用国内生产入口旧别名 `e.production.spark.xd.com` 与 `-tag=debug` 存档，沿用 Runtime 自身玩家登录缓存或 TapTap 扫码（不使用开发者 PAT 冒充玩家）；仅保留脱敏后的 `[lua]` 日志，不采集引擎底层认证响应。**多人/含服务端入口项目不支持玩家登录模式，不承诺玩家登录与直连组合**，请沿用默认联机预览。
+- 边界与说明：使用国内生产入口旧别名 `e.production.spark.xd.com` 与 `-tag=debug` 存档，沿用 Runtime 自身玩家登录缓存或 TapTap 扫码（不使用开发者 PAT 冒充玩家）；仅保留脱敏后的 `[lua]` 日志。多人项目在玩家登录模式下走线上大厅正常匹配（不传直连测试房参数）；本地有未提交的服务器代码修改时，控制台会提示需推送并远端构建后才会生效。
+
+## Web Runtime 预览（显式指定）
+
+单机与多人项目均可通过显式指定启用浏览器 Web Runtime 预览（默认仍为桌面免登录，不把 Web 设为默认）：
+
+- 控制台：在「本地预览」右侧展开弹层，将「运行位置」选为「Web 浏览器」并选择「免登录」或「玩家登录」，点击应用后在新标签打开项目专属本机地址，并在「构建与测试」面板展示状态、打开链接、刷新构建和停止操作（不新增工作台大页签）。
+- CLI / AI 入口：
+  - `taptap-maker preview start --web [--player] --target-dir <PROJECT> --json`（或 `--target web --auth guest|player`）：由控制台托管启动并返回 `preview_url`，支持 `status` / `refresh` / `stop` 与桌面/Web 互切。
+  - `taptap-maker preview run --web [--player] --target-dir <PROJECT> --json`：前台 Agent 托管 Web 资产服务，退出自动回收。
+  - `taptap-maker preview web [--player] [--no-open] --target-dir <PROJECT> [--json]`：前台便捷入口。
+- 隔离与边界：每个项目绑定独立稳定的 `http://maker-<sha256[:24]>.localhost:<port>/` 源（隔离浏览器 `localStorage` 会话），仅放行本轮 prepare 客户端 manifest 白名单文件，使用官方 Web 播放器模板。免登录模式单机预置 `-skip_login`，多人项目自动申请线上测试房并透传 `directConnectParams`；玩家模式走生产旧别名 `e.production.spark.xd.com` + `debug` 云档（多人项目走线上大厅正常匹配）。改动本地客户端 Lua 后须执行 `preview refresh` 重新 prepare 再刷新标签页；服务器代码修改需推送并远端构建后生效。
 
 ## 使用
 

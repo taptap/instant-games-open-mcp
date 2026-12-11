@@ -98,9 +98,9 @@ describe('desktop player preview mode (P1)', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  test('validates single-player production project_id and rejects multiplayer/non-production projects', () => {
+  test('validates p_* and m_* production project_id and rejects non-production or missing ID projects', () => {
     const single = createBoundProject(root, 'single', { projectId: 'p_xzoc' });
-    const multi = createBoundProject(root, 'multi', { projectId: 'p_multi', multiplayer: true });
+    const multi = createBoundProject(root, 'multi', { projectId: 'm_uxk3', multiplayer: true });
     const rnd = createBoundProject(root, 'rnd', { projectId: 'p_rnd', env: 'rnd' });
     const missingId = createBoundProject(root, 'noid', {});
 
@@ -108,16 +108,23 @@ describe('desktop player preview mode (P1)', () => {
     expect(inspectPlayerPreviewSupport(single)).toEqual({
       supported: true,
       project_id: 'p_xzoc',
+      network_required: false,
       gateway: PLAYER_PREVIEW_GATEWAY,
       save_tag: PLAYER_PREVIEW_TAG,
     });
 
-    expect(inspectPlayerPreviewSupport(multi).supported).toBe(false);
-    expect(inspectPlayerPreviewSupport(multi).reason).toMatch(/仅支持单机客户端/);
+    expect(playerPreviewProjectId(multi)).toBe('m_uxk3');
+    expect(inspectPlayerPreviewSupport(multi)).toEqual({
+      supported: true,
+      project_id: 'm_uxk3',
+      network_required: true,
+      gateway: PLAYER_PREVIEW_GATEWAY,
+      save_tag: PLAYER_PREVIEW_TAG,
+    });
     expect(inspectPlayerPreviewSupport(rnd).supported).toBe(false);
     expect(inspectPlayerPreviewSupport(rnd).reason).toMatch(/production/);
     expect(inspectPlayerPreviewSupport(missingId).supported).toBe(false);
-    expect(inspectPlayerPreviewSupport(missingId).reason).toMatch(/p_ 开头/);
+    expect(inspectPlayerPreviewSupport(missingId).reason).toMatch(/p_ 或 m_ 开头/);
     expect(() => normalizePreviewAuthMode('invalid')).toThrow(/guest.*player/);
   });
 
@@ -255,21 +262,21 @@ describe('desktop player preview mode (P1)', () => {
     await tasks.settled();
     expect(seen).toEqual([{ action: 'preview.start', previewAuthMode: 'player' }]);
 
-    // Verify in-process console executor forwards previewAuthMode and surfaces multiplayer restriction
-    const multi = createBoundProject(root, 'console-multi', {
-      projectId: 'p_multi',
-      multiplayer: true,
+    // Verify in-process console executor forwards previewAuthMode and surfaces non-production error
+    const rndProj = createBoundProject(root, 'console-rnd', {
+      projectId: 'p_rnd',
+      env: 'rnd',
     });
     const owner = new PreviewOwner();
     const executor = createConsoleExecutor({ entry: process.argv[1], previewOwner: owner });
     const res = await executor({
-      project: multi,
+      project: rndProj,
       action: 'preview.start',
       previewAuthMode: 'player',
       onOutput: () => {},
     });
     expect(res.ok).toBe(false);
-    expect(String(res.error)).toMatch(/仅支持单机客户端/);
+    expect(String(res.error)).toMatch(/production/);
     await owner.close();
   });
 });

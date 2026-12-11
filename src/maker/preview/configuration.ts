@@ -6,6 +6,7 @@ const STANDARD_PREVIEW_CONFIGS = ['project', 'resources', 'settings'] as const;
 
 export type PreviewProjectKind = 'single_player' | 'network' | 'server' | 'new_project';
 export type PreviewAuthMode = 'guest' | 'player';
+export type PreviewTarget = 'desktop' | 'web';
 
 // The desktop Runtime selects the public QR application by this production gateway alias.
 export const PLAYER_PREVIEW_GATEWAY = 'e.production.spark.xd.com';
@@ -23,8 +24,18 @@ export type PlayerPreviewSupport = {
   supported: boolean;
   reason?: string;
   project_id?: string;
+  network_required?: boolean;
   gateway: string;
   save_tag: string;
+};
+
+export type WebPreviewSupport = {
+  network_required?: boolean;
+  guest: {
+    supported: boolean;
+    reason?: string;
+  };
+  player: PlayerPreviewSupport;
 };
 
 export function normalizePreviewAuthMode(value: unknown): PreviewAuthMode {
@@ -33,37 +44,45 @@ export function normalizePreviewAuthMode(value: unknown): PreviewAuthMode {
   throw new Error('预览身份参数仅支持 guest（免登录）或 player（玩家登录）。');
 }
 
+export function normalizePreviewTarget(value: unknown): PreviewTarget {
+  if (value === undefined || value === '' || value === 'desktop') return 'desktop';
+  if (value === 'web') return 'web';
+  throw new Error('预览运行方式仅支持 desktop（桌面窗口）或 web（浏览器 Web Runtime）。');
+}
+
 export function hasStandardPreviewConfiguration(project: string): boolean {
   return STANDARD_PREVIEW_CONFIGS.every((name) =>
     fs.existsSync(path.join(project, '.project', name + '.json'))
   );
 }
 
-/** The player service scopes cloud data by the engine project ID. */
+/** The player service scopes cloud data and lobby match by the engine project ID. */
 export function playerPreviewProjectId(
   project: string,
-  classification = classifyPreviewProject(project)
+  _classification = classifyPreviewProject(project)
 ): string {
   if (getMakerEnvironment(undefined, project) !== 'production')
     throw new Error(
       '玩家登录预览仅支持国内生产账号的 debug 存档，请使用 production 环境下的项目。'
     );
-  if (classification.network_required)
-    throw new Error(
-      '玩家登录预览目前仅支持单机客户端，不支持多人/服务端项目及玩家登录与直连组合；含服务端入口或联机项目请使用默认联机预览。'
-    );
   const id = readPreviewConfiguration(project, 'project')?.project_id;
-  if (typeof id !== 'string' || !/^p_[a-zA-Z0-9_-]+$/.test(id))
-    throw new Error('玩家登录预览需要 .project/project.json 中有效的引擎项目 ID（p_ 开头）。');
+  if (typeof id !== 'string' || !/^[pm]_[a-zA-Z0-9_-]+$/.test(id))
+    throw new Error(
+      '玩家登录预览需要 .project/project.json 中有效的引擎项目 ID（p_ 或 m_ 开头）。'
+    );
   return id;
 }
 
 export function inspectPlayerPreviewSupport(project: string): PlayerPreviewSupport {
+  let networkRequired = false;
   try {
-    const project_id = playerPreviewProjectId(project);
+    const classification = classifyPreviewProject(project);
+    networkRequired = classification.network_required;
+    const project_id = playerPreviewProjectId(project, classification);
     return {
       supported: true,
       project_id,
+      network_required: networkRequired,
       gateway: PLAYER_PREVIEW_GATEWAY,
       save_tag: PLAYER_PREVIEW_TAG,
     };
@@ -71,10 +90,60 @@ export function inspectPlayerPreviewSupport(project: string): PlayerPreviewSuppo
     return {
       supported: false,
       reason: error instanceof Error ? error.message : String(error),
+      network_required: networkRequired,
       gateway: PLAYER_PREVIEW_GATEWAY,
       save_tag: PLAYER_PREVIEW_TAG,
     };
   }
+}
+
+export function requireWebPreviewProject(
+  project: string,
+  authMode: PreviewAuthMode,
+  classification = classifyPreviewProject(project)
+): string | undefined {
+  if (authMode === 'player') {
+    return playerPreviewProjectId(project, classification);
+  }
+  return undefined;
+}
+
+export function inspectWebPreviewSupport(project: string): WebPreviewSupport {
+  let networkRequired = false;
+  let guest: { supported: boolean; reason?: string };
+  try {
+    const classification = classifyPreviewProject(project);
+    networkRequired = classification.network_required;
+    requireWebPreviewProject(project, 'guest', classification);
+    guest = { supported: true };
+  } catch (error) {
+    guest = {
+      supported: false,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+  let player: PlayerPreviewSupport;
+  try {
+    const classification = classifyPreviewProject(project);
+    networkRequired = classification.network_required;
+    const project_id = requireWebPreviewProject(project, 'player', classification);
+    player = {
+      supported: true,
+      project_id,
+      network_required: networkRequired,
+      gateway: PLAYER_PREVIEW_GATEWAY,
+      save_tag: PLAYER_PREVIEW_TAG,
+    };
+  } catch (error) {
+    player = {
+      supported: false,
+      reason: error instanceof Error ? error.message : String(error),
+      network_required: networkRequired,
+      gateway: PLAYER_PREVIEW_GATEWAY,
+      save_tag: PLAYER_PREVIEW_TAG,
+    };
+  }
+  return { network_required: networkRequired, guest, player };
 }
 
 function configuredServerEntry(

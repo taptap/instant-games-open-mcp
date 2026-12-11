@@ -1,0 +1,190 @@
+import { createHash } from 'node:crypto';
+import {
+  classifyPreviewProject,
+  requireWebPreviewProject,
+  type PreviewAuthMode,
+} from './configuration.js';
+import { type PreviewIdentity } from './protocol.js';
+import { preparePreviewProject, previewPreparationDirectory } from './prepare.js';
+import { preparePreviewServer } from './network.js';
+import { startPreviewAssetServer, type PreviewAssetServer } from './assets.js';
+import { PreviewLogs } from './evidence.js';
+import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
+
+export const WEB_PLAYER_TEMPLATE_URL =
+  'https://tapcode-sce.spark.xd.com/src/web/remote-src-index.html';
+
+const WEB_GUEST_SKIP_LOGIN_SNIPPET =
+  "<script>window.Module=Object.assign(window.Module||{},{arguments:['-skip_login']});</script>";
+
+const WEB_PLAYER_HTML_CACHE_MS = 5 * 60 * 1000;
+let cachedWebPlayerHtml: { html: string; fetchedAt: number } | undefined;
+
+export async function loadOfficialWebPlayerHtml(signal?: AbortSignal): Promise<string> {
+  if (
+    cachedWebPlayerHtml &&
+    Date.now() - cachedWebPlayerHtml.fetchedAt < WEB_PLAYER_HTML_CACHE_MS
+  ) {
+    return cachedWebPlayerHtml.html;
+  }
+  const download = new AbortController();
+  const cancel = () => download.abort();
+  const deadline = setTimeout(cancel, 30000);
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
+  try {
+    const response = await fetch(WEB_PLAYER_TEMPLATE_URL, {
+      redirect: 'error',
+      signal: download.signal,
+    });
+    if (!response.ok) throw new Error('无法加载官方 Web 播放器，HTTP ' + response.status);
+    const html = await response.text();
+    cachedWebPlayerHtml = { html, fetchedAt: Date.now() };
+    return html;
+  } finally {
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
+/**
+ * Inject -skip_login before official index.min.js reads and freezes window.Module.arguments.
+ * Used only when the local server explicitly launches guest (anonymous) Web preview.
+ */
+export function injectWebGuestSkipLogin(playerHtml: string): string {
+  if (playerHtml.includes("arguments:['-skip_login']")) return playerHtml;
+  const headOpen = /<head(?:\s[^>]*)?>/i.exec(playerHtml);
+  if (headOpen) {
+    const insertAt = headOpen.index + headOpen[0].length;
+    return (
+      playerHtml.slice(0, insertAt) +
+      '\n' +
+      WEB_GUEST_SKIP_LOGIN_SNIPPET +
+      playerHtml.slice(insertAt)
+    );
+  }
+  const firstScript = /<script\b/i.exec(playerHtml);
+  if (firstScript) {
+    return (
+      playerHtml.slice(0, firstScript.index) +
+      WEB_GUEST_SKIP_LOGIN_SNIPPET +
+      '\n' +
+      playerHtml.slice(firstScript.index)
+    );
+  }
+  return WEB_GUEST_SKIP_LOGIN_SNIPPET + '\n' + playerHtml;
+}
+
+/** Keep the browser storage origin stable across launches and distinct across project checkouts. */
+export function webPreviewAddress(project: string) {
+  const digest = createHash('sha256').update(project).digest('hex');
+  return {
+    hostname: 'maker-' + digest.slice(0, 24) + '.localhost',
+    port: 20000 + (parseInt(digest.slice(0, 4), 16) % 20000),
+  };
+}
+
+export class WebPreviewRuntime {
+  private assets?: PreviewAssetServer;
+  private stopping = false;
+  private running = false;
+  private readonly abort = new AbortController();
+  readonly errors: string[] = [];
+  readonly logs: PreviewLogs;
+  readonly artifacts: Record<string, unknown>[] = [];
+  preparation?: Record<string, unknown>;
+  url?: string;
+
+  constructor(
+    readonly identity: PreviewIdentity,
+    readonly directory: string,
+    private readonly changed: (state: 'running' | 'failed' | 'stopped') => void,
+    private readonly loadPlayerHtml: (
+      signal?: AbortSignal
+    ) => Promise<string> = loadOfficialWebPlayerHtml
+  ) {
+    this.logs = new PreviewLogs(directory);
+  }
+
+  get processAlive(): boolean {
+    return this.running && Boolean(this.assets);
+  }
+
+  get launchMode(): 'web_loopback' {
+    return 'web_loopback';
+  }
+
+  async start(authMode: PreviewAuthMode): Promise<void> {
+    const project = this.identity.project_realpath;
+    const classification = classifyPreviewProject(project);
+    const game = requireWebPreviewProject(project, authMode, classification);
+    try {
+      const [rawHtml, preparation] = await Promise.all([
+        this.loadPlayerHtml(this.abort.signal),
+        preparePreviewProject(project, previewPreparationDirectory(project), this.abort.signal),
+      ]);
+      if (this.stopping) throw new Error('CANCELLED');
+      const playerHtml = authMode === 'guest' ? injectWebGuestSkipLogin(rawHtml) : rawHtml;
+      this.preparation = preparation;
+      if (this.stopping) throw new Error('CANCELLED');
+      const source = String(this.preparation.source_directory);
+      const server =
+        authMode === 'guest' && classification.network_required
+          ? await preparePreviewServer(source, project, this.abort.signal, true)
+          : undefined;
+      if (server) {
+        this.logs.append('已获取线上测试服连接信息，Web 免登录客户端将通过直连参数接入。');
+      }
+      if (this.stopping) throw new Error('CANCELLED');
+      const directConnectParams = server
+        ? Buffer.from(JSON.stringify(server)).toString('base64')
+        : undefined;
+      const address = webPreviewAddress(project);
+      this.assets = await startPreviewAssetServer(source, this.abort.signal, {
+        ...address,
+        playerHtml,
+        authMode,
+        ...(game ? { game } : {}),
+        ...(directConnectParams ? { directConnectParams } : {}),
+      });
+      if (this.stopping) {
+        await this.cleanupResources();
+        throw new Error('CANCELLED');
+      }
+      this.url = new URL('/', this.assets.url).href;
+      this.running = true;
+      this.logs.append(
+        authMode === 'player'
+          ? `Web 玩家登录预览服务已就绪（debug 云档）：${this.url}`
+          : server
+            ? `Web 免登录联机预览服务已就绪（直连线上测试房）：${this.url}`
+            : `Web 免登录预览服务已就绪（-skip_login）：${this.url}`
+      );
+      this.changed('running');
+    } catch (error) {
+      this.recordError(error instanceof Error ? error.message : String(error));
+      await this.cleanupResources();
+      throw error;
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    this.abort.abort();
+    await this.cleanupResources();
+  }
+
+  private async cleanupResources(): Promise<void> {
+    this.running = false;
+    const assets = this.assets;
+    this.assets = undefined;
+    if (assets) {
+      await assets.close();
+    }
+  }
+
+  private recordError(message: string): void {
+    this.errors.push(String(sanitizeDiagnosticValue(message)).slice(0, 16384));
+    if (this.errors.length > 100) this.errors.shift();
+  }
+}

@@ -19,10 +19,13 @@ import {
 } from '../preview/installation.js';
 import {
   normalizePreviewAuthMode,
+  normalizePreviewTarget,
   PLAYER_PREVIEW_GATEWAY,
   PLAYER_PREVIEW_TAG,
   playerPreviewProjectId,
+  requireWebPreviewProject,
   type PreviewAuthMode,
+  type PreviewTarget,
 } from '../preview/configuration.js';
 import { probeRuntime } from '../preview/runtime.js';
 import { ensurePreviewRuntimeResources } from '../preview/runtimeResources.js';
@@ -41,6 +44,7 @@ const ACTIONS = [
   'start',
   'run',
   'player',
+  'web',
   'status',
   'refresh',
   'stop',
@@ -50,15 +54,37 @@ const ACTIONS = [
   'check',
 ];
 
+function resolvePreviewTarget(
+  action: string,
+  options: Record<string, string | boolean>
+): PreviewTarget {
+  const webFlag = options.web === true;
+  const rawTarget = options.target;
+  if (action !== 'start' && action !== 'run' && action !== 'web') {
+    if (webFlag || rawTarget !== undefined) {
+      throw new Error('--web / --target 仅可用于 preview start、preview run 或 preview web。');
+    }
+    return 'desktop';
+  }
+  const normalizedTarget = rawTarget === undefined ? undefined : normalizePreviewTarget(rawTarget);
+  if ((action === 'web' || webFlag) && normalizedTarget === 'desktop') {
+    throw new Error('不能同时指定 Web Runtime 与 --target desktop。');
+  }
+  if (action === 'web' || webFlag) return 'web';
+  return normalizedTarget ?? 'desktop';
+}
+
 function resolvePreviewAuthMode(
   action: string,
   options: Record<string, string | boolean>
 ): PreviewAuthMode {
   const playerFlag = options.player === true;
   const rawAuth = options.auth;
-  if (action !== 'start' && action !== 'run' && action !== 'player') {
+  if (action !== 'start' && action !== 'run' && action !== 'player' && action !== 'web') {
     if (playerFlag || rawAuth !== undefined) {
-      throw new Error('--player / --auth 仅可用于 preview start、preview run 或 preview player。');
+      throw new Error(
+        '--player / --auth 仅可用于 preview start、preview run、preview player 或 preview web。'
+      );
     }
     return 'guest';
   }
@@ -98,8 +124,8 @@ export async function runPreviewCli(
   process.once('SIGTERM', abort);
   try {
     const result = await executePreviewOperation(action, options, controller.signal);
-    if (action === 'player' && !options.json && result.ok)
-      process.stdout.write('桌面玩家预览已结束。\n');
+    if ((action === 'player' || action === 'web') && !options.json && result.ok)
+      process.stdout.write(action === 'web' ? 'Web 预览已结束。\n' : '桌面玩家预览已结束。\n');
     else process.stdout.write(JSON.stringify(result, null, options.json ? undefined : 2) + '\n');
     if (!result.ok || ['FAIL', 'TIMEOUT', 'CANCELLED'].includes(String(result.result)))
       process.exitCode = 1;
@@ -124,8 +150,9 @@ export async function executePreviewOperation(
     if (controller.signal.aborted) throw new Error('CANCELLED');
     if (!action || !ACTIONS.includes(action))
       throw new Error(
-        'Use preview install|prepare|start|run|player|status|refresh|stop|logs|screenshot|validate|check.'
+        'Use preview install|prepare|start|run|player|web|status|refresh|stop|logs|screenshot|validate|check.'
       );
+    const target = resolvePreviewTarget(action, options);
     const authMode = resolvePreviewAuthMode(action, options);
     if (options.script)
       throw new Error(
@@ -163,24 +190,27 @@ export async function executePreviewOperation(
           };
         })
       );
-    } else if (action === 'run' || action === 'player') {
+    } else if (action === 'run' || action === 'player' || action === 'web') {
       result = await runAgentPreview(
         project,
         options,
         controller.signal,
         authMode === 'player',
-        action === 'player'
+        action === 'player' || action === 'web',
+        target,
+        action === 'web' && options.no_open !== true
       );
     } else if (action === 'start') {
-      if (authMode === 'player') playerPreviewProjectId(project);
+      if (target === 'web') requireWebPreviewProject(project, authMode);
+      else if (authMode === 'player') playerPreviewProjectId(project);
       if (owner || options.legacy_wmi === true)
         result = await withPreviewLock(project, () =>
-          startPreview(project, options, controller.signal, owner, authMode === 'player')
+          startPreview(project, options, controller.signal, owner, authMode === 'player', target)
         );
       else {
         if (options.runtime) throw new Error('Use preview run for an external --runtime.');
         const { startConsolePreview } = await import('../console/cli.js');
-        result = await startConsolePreview(project, controller.signal, { authMode });
+        result = await startConsolePreview(project, controller.signal, { target, authMode });
       }
     } else {
       const record = readPreviewRecord(project);
@@ -303,12 +333,16 @@ async function runAgentPreview(
   options: Record<string, string | boolean>,
   signal: AbortSignal,
   playerLogin = false,
-  waitUntilClosed = false
+  waitUntilClosed = false,
+  target: PreviewTarget = 'desktop',
+  openBrowserOnReady = false
 ): Promise<Record<string, unknown>> {
   const duration = options.duration_ms === undefined ? 600000 : Number(options.duration_ms);
   if (!Number.isSafeInteger(duration) || duration < 1000 || duration > 600000)
     throw new Error('--duration-ms must be 1000..600000.');
-  if (playerLogin) playerPreviewProjectId(project);
+  const authMode: PreviewAuthMode = playerLogin ? 'player' : 'guest';
+  if (target === 'web') requireWebPreviewProject(project, authMode);
+  else if (playerLogin) playerPreviewProjectId(project);
   let started: Record<string, unknown> | undefined;
   let current: Record<string, unknown> | undefined;
   let record: PreviewRecord | undefined;
@@ -318,7 +352,7 @@ async function runAgentPreview(
       const existing = await previewStatus(project);
       if (existing.process_alive !== false)
         throw new Error('An existing preview cannot be taken over by an Agent run.');
-      return startPreview(project, options, signal, owner, playerLogin);
+      return startPreview(project, options, signal, owner, playerLogin, target);
     });
     if (!started.ok) return started;
     record = readPreviewRecord(project);
@@ -331,11 +365,31 @@ async function runAgentPreview(
         'Agent preview identity changed; refusing to take ownership of another session.'
       );
     current = started;
-    process.stderr.write(
-      waitUntilClosed && !options.json
-        ? '桌面玩家预览已启动。关闭游戏窗口可结束预览。\n'
-        : JSON.stringify({ event: 'preview.started', ...started }) + '\n'
-    );
+    if (target === 'web' && typeof started.preview_url === 'string') {
+      if (waitUntilClosed && !options.json) {
+        process.stderr.write(
+          (playerLogin ? 'Web 玩家预览已就绪' : 'Web 免登录预览已就绪') +
+            '，按 Ctrl+C 可停止预览。\n' +
+            started.preview_url +
+            '\n'
+        );
+      } else {
+        process.stderr.write(JSON.stringify({ event: 'preview.started', ...started }) + '\n');
+      }
+      if (openBrowserOnReady) {
+        const { openBrowser } = await import('../console/cli.js');
+        const opened = await openBrowser(started.preview_url);
+        if (!opened.ok && !options.json) {
+          process.stderr.write('请在浏览器中打开上面的链接。\n');
+        }
+      }
+    } else {
+      process.stderr.write(
+        waitUntilClosed && !options.json
+          ? '桌面玩家预览已启动。关闭游戏窗口可结束预览。\n'
+          : JSON.stringify({ event: 'preview.started', ...started }) + '\n'
+      );
+    }
     const deadline =
       waitUntilClosed && options.duration_ms === undefined ? Infinity : Date.now() + duration;
     while (!signal.aborted && Date.now() < deadline) {
@@ -361,7 +415,8 @@ async function runAgentPreview(
   return {
     ...current,
     protocol_version: 1,
-    mode: playerLogin ? 'player' : 'agent',
+    mode: target === 'web' ? 'web' : playerLogin ? 'player' : 'agent',
+    target,
     auth_mode: playerLogin ? 'player' : 'guest',
     started,
     evidence: readStoredPreviewLogs(
@@ -404,10 +459,19 @@ async function startPreview(
   options: Record<string, string | boolean>,
   signal: AbortSignal,
   owner?: PreviewOwner,
-  playerLogin = false
+  playerLogin = false,
+  target: PreviewTarget = 'desktop'
 ): Promise<Record<string, unknown>> {
   if (!owner && options.legacy_wmi !== true) throw new Error('A preview owner is required.');
-  const gameId = playerLogin ? playerPreviewProjectId(project) : undefined;
+  if (target === 'web' && options.runtime)
+    throw new Error('Web Runtime 预览不支持外置桌面 --runtime 参数。');
+  const authMode: PreviewAuthMode = playerLogin ? 'player' : 'guest';
+  const gameId =
+    target === 'web'
+      ? requireWebPreviewProject(project, authMode)
+      : playerLogin
+        ? playerPreviewProjectId(project)
+        : undefined;
   await requireNoActiveValidationRuntime(project);
   const sessionId = randomUUID();
   const supervisorId = randomUUID();
@@ -431,8 +495,9 @@ async function startPreview(
       throw new Error(
         'Preview belongs to another owner. Stop that session explicitly before starting a user preview.'
       );
+    const previousTarget: PreviewTarget = previous.target === 'web' ? 'web' : 'desktop';
     const previousPlayerLogin = previous.player_login === true || previous.auth_mode === 'player';
-    if (previousPlayerLogin === playerLogin) {
+    if (previousTarget === target && previousPlayerLogin === playerLogin) {
       return requestPreview(previous, 'start', {}, 360000, signal);
     }
     const stopped = await requestPreview(previous, 'stop', {}, 10000, signal);
@@ -452,27 +517,39 @@ async function startPreview(
       }
     }
   }
-  const installation = previewInstallation(project);
-  const externalRuntime = typeof options.runtime === 'string';
-  const configured =
-    typeof options.runtime === 'string' ? options.runtime : installation.executable;
-  if (!configured)
-    return {
-      ok: false,
-      protocol_version: 1,
-      project_realpath: project,
-      state: 'stopped',
-      install_state: 'missing',
-      error:
-        'Runtime is missing. With host approval, run taptap-maker preview install --target-dir <PROJECT_ABSOLUTE_PATH>, then retry start.',
+  let executable: string;
+  let resourceWarnings: string[] = [];
+  let runtime: PreviewRecord['runtime'];
+  if (target === 'web') {
+    executable = fs.realpathSync(process.execPath);
+    runtime = {
+      protocol_version: 0,
+      runtime_version: 'web-wasm',
+      platform: process.platform,
+      arch: process.arch,
+      capabilities: ['web'],
     };
-  if (!path.isAbsolute(configured))
-    throw new Error('--runtime must be an absolute executable path.');
-  const executable = fs.realpathSync(configured);
-  const resourceWarnings = externalRuntime
-    ? []
-    : ensurePreviewRuntimeResources(executable).warnings;
-  const runtime = await probeRuntime(executable, signal);
+  } else {
+    const installation = previewInstallation(project);
+    const externalRuntime = typeof options.runtime === 'string';
+    const configured =
+      typeof options.runtime === 'string' ? options.runtime : installation.executable;
+    if (!configured)
+      return {
+        ok: false,
+        protocol_version: 1,
+        project_realpath: project,
+        state: 'stopped',
+        install_state: 'missing',
+        error:
+          'Runtime is missing. With host approval, run taptap-maker preview install --target-dir <PROJECT_ABSOLUTE_PATH>, then retry start.',
+      };
+    if (!path.isAbsolute(configured))
+      throw new Error('--runtime must be an absolute executable path.');
+    executable = fs.realpathSync(configured);
+    resourceWarnings = externalRuntime ? [] : ensurePreviewRuntimeResources(executable).warnings;
+    runtime = await probeRuntime(executable, signal);
+  }
   checkCancelled();
   const record: PreviewRecord = {
     protocol_version: 1,
@@ -487,7 +564,8 @@ async function startPreview(
     token: randomBytes(32).toString('hex'),
     port: 0,
     executable,
-    auth_mode: playerLogin ? 'player' : 'guest',
+    target,
+    auth_mode: authMode,
     ...(playerLogin
       ? {
           player_login: true,

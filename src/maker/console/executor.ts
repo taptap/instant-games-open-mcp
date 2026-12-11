@@ -22,6 +22,7 @@ export function createConsoleExecutor(options: {
     confirmedOrientation,
     publication,
     confirmedBuild,
+    previewTarget,
     previewAuthMode,
     reportContext,
   }) => {
@@ -38,6 +39,7 @@ export function createConsoleExecutor(options: {
           target_dir: project,
           ...(updateRuntime ? { update: true } : {}),
           ...(action === 'preview.logs' ? { tail: true } : {}),
+          ...(action === 'preview.start' && previewTarget ? { target: previewTarget } : {}),
           ...(action === 'preview.start' && previewAuthMode ? { auth: previewAuthMode } : {}),
         },
         signal,
@@ -62,6 +64,7 @@ export function createConsoleExecutor(options: {
           : ['preview', previewAction];
     if (updateRuntime) command.push('--update');
     if (action === 'preview.start' && options.legacyPreviewLaunch) command.push('--legacy-wmi');
+    if (action === 'preview.start' && previewTarget) command.push('--target', previewTarget);
     if (action === 'preview.start' && previewAuthMode) command.push('--auth', previewAuthMode);
     if (action === 'preview.logs') command.push('--tail');
     if (action === 'qrcode' && confirmedOrientation)

@@ -14,8 +14,10 @@ import {
   type PreviewState,
 } from './protocol.js';
 import { preflightPreview, PreviewRuntime } from './runtime.js';
+import { WebPreviewRuntime } from './web.js';
 import {
   inspectPlayerPreviewSupport,
+  inspectWebPreviewSupport,
   PLAYER_PREVIEW_GATEWAY,
   PLAYER_PREVIEW_TAG,
 } from './configuration.js';
@@ -32,6 +34,7 @@ function previewErrorMessage(error: unknown): string {
 
 export class PreviewSession {
   private runtime?: PreviewRuntime;
+  private webRuntime?: WebPreviewRuntime;
   private operation?: Promise<Record<string, unknown>>;
   private queuedRefresh = false;
   private stopping = false;
@@ -50,8 +53,19 @@ export class PreviewSession {
       this.record.state === 'failed' &&
       !this.operation &&
       !this.pendingStops &&
-      !this.runtime?.processAlive
+      !this.runtime?.processAlive &&
+      !this.webRuntime?.processAlive
     );
+  }
+
+  private get isWeb(): boolean {
+    return this.record.target === 'web';
+  }
+
+  private get activeAlive(): boolean {
+    return this.isWeb
+      ? (this.webRuntime?.processAlive ?? false)
+      : (this.runtime?.processAlive ?? false);
   }
 
   private setState(state: PreviewState): void {
@@ -88,15 +102,19 @@ export class PreviewSession {
   }
 
   status(): Record<string, unknown> {
+    const isWeb = this.isWeb;
     const playerLogin = this.record.player_login === true || this.record.auth_mode === 'player';
+    const previewUrl = isWeb ? (this.webRuntime?.url ?? this.record.preview_url) : undefined;
     return {
       protocol_version: this.record.protocol_version,
       project_realpath: this.record.project_realpath,
       session_id: this.record.session_id,
       reload_id: this.record.reload_id,
       state: this.record.state,
-      process_alive: this.runtime?.processAlive ?? false,
-      runtime_pid: this.runtime?.pid ?? (this.record.runtime_pid || undefined),
+      process_alive: this.activeAlive,
+      runtime_pid: isWeb
+        ? undefined
+        : (this.runtime?.pid ?? (this.record.runtime_pid || undefined)),
       supervisor_id: this.record.supervisor_id,
       supervisor_pid: process.pid,
       supervisor_log_path: previewSupervisorLogPath(this.record.project_realpath),
@@ -104,9 +122,11 @@ export class PreviewSession {
       executable: this.record.executable,
       runtime_version: this.record.runtime.runtime_version,
       capabilities: this.record.runtime.capabilities,
-      launch_mode: this.runtime?.launchMode ?? 'local_manifest',
+      target: isWeb ? 'web' : 'desktop',
+      launch_mode: isWeb ? 'web_loopback' : (this.runtime?.launchMode ?? 'local_manifest'),
       auth_mode: playerLogin ? 'player' : 'guest',
       player_login: playerLogin,
+      ...(previewUrl ? { preview_url: previewUrl } : {}),
       ...(playerLogin
         ? {
             ...(this.record.game_id ? { game_id: this.record.game_id } : {}),
@@ -114,17 +134,21 @@ export class PreviewSession {
             save_tag: this.record.save_tag ?? PLAYER_PREVIEW_TAG,
           }
         : {}),
-      preparation: this.runtime?.preparation,
+      preparation: isWeb ? this.webRuntime?.preparation : this.runtime?.preparation,
       ready: false,
       screenshots_supported: false,
-      message: playerLogin
-        ? 'Desktop player preview running against production debug cloud save; only redacted Lua logs are collected.'
-        : 'Process status only; game loading, visuals and cloud/server features are not verified.',
+      message: isWeb
+        ? playerLogin
+          ? 'Web Runtime player preview server is ready (production debug cloud save). Open or refresh the preview URL in a browser tab.'
+          : 'Web Runtime guest preview server is ready (-skip_login). Open or refresh the preview URL in a browser tab.'
+        : playerLogin
+          ? 'Desktop player preview running against production debug cloud save; only redacted Lua logs are collected.'
+          : 'Process status only; game loading, visuals and cloud/server features are not verified.',
       install_state: 'ready',
       ok: !this.failure && this.record.state !== 'failed',
       error: this.failure,
-      errors: this.runtime?.errors ?? [],
-      artifacts: this.runtime?.artifacts ?? [],
+      errors: isWeb ? (this.webRuntime?.errors ?? []) : (this.runtime?.errors ?? []),
+      artifacts: isWeb ? (this.webRuntime?.artifacts ?? []) : (this.runtime?.artifacts ?? []),
       preflight: this.preflight,
     };
   }
@@ -137,7 +161,7 @@ export class PreviewSession {
         error: 'Preview is stopped. Explicitly start a new session.',
       };
     if (this.operation) return this.operation;
-    if (this.runtime) return this.status();
+    if (this.runtime || this.webRuntime) return this.status();
     return this.launchLoop(false);
   }
 
@@ -147,7 +171,7 @@ export class PreviewSession {
       this.queuedRefresh = true;
       return this.operation;
     }
-    if (!this.runtime?.processAlive)
+    if (!this.activeAlive)
       return {
         ...this.status(),
         ok: false,
@@ -163,7 +187,7 @@ export class PreviewSession {
         this.queuedRefresh = false;
         result = await this.launch(reload);
         reload = true;
-      } while (this.queuedRefresh && !this.stopping && this.runtime?.processAlive);
+      } while (this.queuedRefresh && !this.stopping && this.activeAlive);
       return result;
     })().finally(() => {
       this.operation = undefined;
@@ -178,16 +202,52 @@ export class PreviewSession {
       if (reload) {
         await this.runtime?.stop();
         this.runtime = undefined;
+        await this.webRuntime?.stop();
+        this.webRuntime = undefined;
       }
       if (this.stopping) throw new Error('CANCELLED');
       if (reload) this.record.reload_id++;
+      const directory = previewRoundDirectory(this.record);
+      if (this.isWeb) {
+        const authMode =
+          this.record.player_login === true || this.record.auth_mode === 'player'
+            ? 'player'
+            : 'guest';
+        const webRuntime = new WebPreviewRuntime(
+          {
+            protocol_version: this.record.protocol_version,
+            project_realpath: this.record.project_realpath,
+            session_id: this.record.session_id,
+            reload_id: this.record.reload_id,
+          },
+          directory,
+          (state) => {
+            if (this.webRuntime !== webRuntime || this.stopping) return;
+            if (state === 'stopped' && this.record.state === 'reloading') return;
+            if (state === 'running') {
+              this.record.preview_url = webRuntime.url;
+              this.setState(state);
+            } else {
+              this.setTerminalState(state);
+            }
+          }
+        );
+        this.webRuntime = webRuntime;
+        await webRuntime.start(authMode);
+        if (this.stopping) throw new Error('CANCELLED');
+        return {
+          ...this.status(),
+          ...(reload
+            ? { warning: 'Web 预览产物已重新准备，请刷新浏览器标签页以加载最新代码。' }
+            : {}),
+        };
+      }
       this.preflight = await preflightPreview(
         this.record.executable,
         this.record.project_realpath,
         this.abort.signal
       );
       if (this.stopping) throw new Error('CANCELLED');
-      const directory = previewRoundDirectory(this.record);
       const runtime = new PreviewRuntime(
         this.record.executable,
         {
@@ -249,6 +309,7 @@ export class PreviewSession {
     this.pendingStops++;
     try {
       await this.runtime?.stop();
+      await this.webRuntime?.stop();
       await this.operation;
     } catch (error) {
       this.failure = previewErrorMessage(error);
@@ -277,7 +338,10 @@ export class PreviewSession {
         );
       return {
         ...this.status(),
-        ...this.runtime?.logs.read(Number(options.cursor ?? 0), Number(options.limit ?? 100)),
+        ...(this.isWeb ? this.webRuntime : this.runtime)?.logs.read(
+          Number(options.cursor ?? 0),
+          Number(options.limit ?? 100)
+        ),
       };
     }
     if (action === 'screenshot') {
@@ -588,15 +652,18 @@ export async function runPreviewSupervisor(
 export async function previewStatus(project: string): Promise<Record<string, unknown>> {
   const installation = previewInstallation(project);
   const playerPreview = inspectPlayerPreviewSupport(project);
+  const webPreview = inspectWebPreviewSupport(project);
   const record = readPreviewRecord(project);
   if (!record)
     return {
       protocol_version: 1,
       project_realpath: project,
       ...installation,
+      target: 'desktop',
       auth_mode: 'guest',
       player_login: false,
       player_preview: playerPreview,
+      web_preview: webPreview,
       state: 'stopped',
       process_alive: false,
       ok: true,
@@ -607,6 +674,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
       ...status,
       ...installation,
       player_preview: playerPreview,
+      web_preview: webPreview,
       // The control handshake describes the active session; installation describes the shared Runtime.
       executable: status.executable,
       runtime_version: status.runtime_version,
@@ -679,6 +747,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
       };
     }
     const recordPlayerLogin = record.player_login === true || record.auth_mode === 'player';
+    const recordTarget = record.target === 'web' ? 'web' : 'desktop';
     return {
       protocol_version: 1,
       project_realpath: project,
@@ -686,8 +755,10 @@ export async function previewStatus(project: string): Promise<Record<string, unk
       reload_id: record.reload_id,
       ...evidence,
       ...installation,
+      target: recordTarget,
       auth_mode: recordPlayerLogin ? 'player' : 'guest',
       player_login: recordPlayerLogin,
+      ...(recordTarget === 'web' && record.preview_url ? { preview_url: record.preview_url } : {}),
       ...(recordPlayerLogin
         ? {
             ...(record.game_id ? { game_id: record.game_id } : {}),
@@ -696,6 +767,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
           }
         : {}),
       player_preview: playerPreview,
+      web_preview: webPreview,
       // Installation metadata may describe a different binary than this session's --runtime.
       executable: record.executable,
       state: stopped ? 'stopped' : 'failed',

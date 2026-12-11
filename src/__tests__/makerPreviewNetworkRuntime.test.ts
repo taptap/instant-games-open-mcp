@@ -515,21 +515,33 @@ test('player login uses the game identity and legacy production gateway without 
   }
 });
 
-test('player login rejects multiplayer/server projects and never allocates a direct room', async () => {
+test('player login supports multiplayer m_* projects via normal lobby match without allocating direct room', async () => {
   fs.writeFileSync(
     path.join(root, '.project/project.json'),
-    JSON.stringify({ project_id: 'p_multi' })
+    JSON.stringify({ project_id: 'm_multi' })
   );
   fs.writeFileSync(
     path.join(root, '.project/settings.json'),
     JSON.stringify({ '@runtime': { multiplayer: { enabled: true } } })
   );
   const instance = runtime();
-  await expect(instance.start('main.lua', root, undefined, true)).rejects.toThrow(
-    /仅支持单机客户端/
-  );
-  expect(preparePreviewServer).not.toHaveBeenCalled();
-  expect(spawn).not.toHaveBeenCalled();
+  try {
+    await instance.start('main.lua', root, undefined, true);
+    const args = jest.mocked(spawn).mock.calls.at(-1)![1] as string[];
+    expect(args).toEqual(
+      expect.arrayContaining([
+        '-production',
+        '-server=e.production.spark.xd.com',
+        '-game=m_multi',
+        '-tag=debug',
+      ])
+    );
+    expect(args).not.toContain('-skip_login');
+    expect(args.some((arg) => arg.startsWith('-directConnectParams='))).toBe(false);
+    expect(preparePreviewServer).not.toHaveBeenCalled();
+  } finally {
+    await instance.stop();
+  }
 });
 
 test('player login drops non-lua engine auth logs and redacts sensitive fields in lua logs', async () => {

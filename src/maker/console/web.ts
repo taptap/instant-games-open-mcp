@@ -111,6 +111,7 @@ export function getConsoleHtml(): string {
 <div id="fortune-panel" hidden>
   <iframe id="fortune-frame" title="gDEV日签 · 独立游戏开发者老黄历" sandbox="allow-scripts allow-same-origin" loading="eager" referrerpolicy="no-referrer"></iframe>
 </div>
+<div id="preview-mode-menu" class="preview-mode-menu" role="dialog" aria-label="本地预览方式设置" hidden></div>
 <dialog id="confirm" class="console-modal" aria-labelledby="confirm-title" aria-describedby="confirm-message">
   <form method="dialog" class="console-modal-form">
     <header class="dialog-title-row console-modal-head">

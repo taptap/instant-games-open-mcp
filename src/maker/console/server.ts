@@ -59,20 +59,58 @@ import {
   isWorkbenchPage,
 } from './workbenchState.js';
 
-function readSelectedProjectKey(filename?: string): string | null {
-  if (!filename) return null;
+interface PreviewModePreference {
+  target: 'desktop' | 'web';
+  authMode: 'guest' | 'player';
+}
+
+interface ConsolePreferencesData {
+  selectedProjectKey: string | null;
+  previewModes: Record<string, PreviewModePreference>;
+}
+
+function normalizePreviewModePreference(value: unknown): PreviewModePreference | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as { target?: unknown; authMode?: unknown };
+  if (
+    (record.target !== 'desktop' && record.target !== 'web') ||
+    (record.authMode !== 'guest' && record.authMode !== 'player')
+  ) {
+    return null;
+  }
+  return { target: record.target, authMode: record.authMode };
+}
+
+function readConsolePreferences(filename?: string): ConsolePreferencesData {
+  const empty: ConsolePreferencesData = { selectedProjectKey: null, previewModes: {} };
+  if (!filename) return empty;
   try {
     const stat = fs.lstatSync(filename);
-    if (!stat.isFile() || stat.size > 16 * 1024) return null;
+    if (!stat.isFile() || stat.size > 64 * 1024) return empty;
     const value = JSON.parse(fs.readFileSync(filename, 'utf8')) as {
       schema?: unknown;
       selectedProjectKey?: unknown;
+      previewModes?: unknown;
     };
-    return value.schema === 1 && typeof value.selectedProjectKey === 'string'
-      ? value.selectedProjectKey
-      : null;
+    if (value.schema !== 1) return empty;
+    const selectedProjectKey =
+      typeof value.selectedProjectKey === 'string' ? value.selectedProjectKey : null;
+    const previewModes: Record<string, PreviewModePreference> = {};
+    if (
+      value.previewModes &&
+      typeof value.previewModes === 'object' &&
+      !Array.isArray(value.previewModes)
+    ) {
+      for (const [key, item] of Object.entries(value.previewModes as Record<string, unknown>)) {
+        if (Object.keys(previewModes).length >= 64) break;
+        if (!key || key.length > 128) continue;
+        const normalized = normalizePreviewModePreference(item);
+        if (normalized) previewModes[key] = normalized;
+      }
+    }
+    return { selectedProjectKey, previewModes };
   } catch {
-    return null;
+    return empty;
   }
 }
 
@@ -116,7 +154,11 @@ export async function startConsoleServer(options: {
   });
   const uiRender = new UiRenderBridge();
   const remoteProxyManager = options.remoteProxyManager || createMakerRemoteProxyManager();
-  let selectedProjectKey = readSelectedProjectKey(options.preferencesFile);
+  const initialPreferences = readConsolePreferences(options.preferencesFile);
+  let selectedProjectKey = initialPreferences.selectedProjectKey;
+  const previewModes: Record<string, PreviewModePreference> = {
+    ...initialPreferences.previewModes,
+  };
   let luaLspCache: { at: number; value: Record<string, unknown> } | undefined;
   let luaLspPending: Promise<void> | undefined;
   const luaLspStatus = (): Record<string, unknown> => {
@@ -486,36 +528,96 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/console-preferences') {
+        const validProjects = options.registry.list().filter((item) => item.valid);
+        const validKeys = new Set(validProjects.map((item) => item.key));
         const project = selectedProjectKey
-          ? options.registry.list().find((item) => item.key === selectedProjectKey && item.valid)
+          ? validProjects.find((item) => item.key === selectedProjectKey)
           : undefined;
-        json(200, { selectedProjectKey: project?.key || null });
+        const filteredPreviewModes: Record<string, PreviewModePreference> = {};
+        for (const [key, mode] of Object.entries(previewModes)) {
+          if (validKeys.has(key)) filteredPreviewModes[key] = mode;
+        }
+        json(200, {
+          selectedProjectKey: project?.key || null,
+          ...(Object.keys(filteredPreviewModes).length > 0
+            ? { previewModes: filteredPreviewModes }
+            : {}),
+        });
         return;
       }
       if (request.method === 'PUT' && url.pathname === '/api/console-preferences') {
         const body = await bodyForMutation();
-        const value = body.selectedProjectKey;
-        if (value !== null && (typeof value !== 'string' || value.length > 128)) {
-          throw new ConsoleError('Invalid selected project preference.');
+        const hasSelected = Object.prototype.hasOwnProperty.call(body, 'selectedProjectKey');
+        const hasPreviewMode = Object.prototype.hasOwnProperty.call(body, 'previewMode');
+        if (!hasSelected && !hasPreviewMode) {
+          throw new ConsoleError('Invalid console preference.');
         }
-        if (typeof value === 'string') {
-          const project = options.registry.resolve(value);
+        let nextSelectedProjectKey = selectedProjectKey;
+        if (hasSelected) {
+          const value = body.selectedProjectKey;
+          if (value !== null && (typeof value !== 'string' || value.length > 128)) {
+            throw new ConsoleError('Invalid selected project preference.');
+          }
+          if (typeof value === 'string') {
+            const project = options.registry.resolve(value);
+            if (!project.valid)
+              throw new ConsoleError('The selected project is no longer valid.', 409);
+          }
+          nextSelectedProjectKey = typeof value === 'string' ? value : null;
+        }
+        let nextPreviewEntry: [string, PreviewModePreference] | undefined;
+        if (hasPreviewMode) {
+          const entry = body.previewMode as {
+            projectKey?: unknown;
+            target?: unknown;
+            authMode?: unknown;
+          } | null;
+          const projectKey = entry?.projectKey;
+          const normalized = normalizePreviewModePreference(entry);
+          if (
+            typeof projectKey !== 'string' ||
+            !projectKey ||
+            projectKey.length > 128 ||
+            !normalized
+          ) {
+            throw new ConsoleError('Invalid preview mode preference.');
+          }
+          const project = options.registry.resolve(projectKey);
           if (!project.valid)
             throw new ConsoleError('The selected project is no longer valid.', 409);
+          nextPreviewEntry = [projectKey, normalized];
+        }
+        const nextPreviewModes: Record<string, PreviewModePreference> = { ...previewModes };
+        if (nextPreviewEntry) {
+          nextPreviewModes[nextPreviewEntry[0]] = nextPreviewEntry[1];
+          const keys = Object.keys(nextPreviewModes);
+          while (keys.length > 64) {
+            const oldest = keys.shift();
+            if (oldest && oldest !== nextPreviewEntry[0]) delete nextPreviewModes[oldest];
+          }
         }
         if (options.preferencesFile) {
           try {
             writePrivateJson(options.preferencesFile, {
               schema: 1,
-              selectedProjectKey: value,
+              selectedProjectKey: nextSelectedProjectKey,
+              ...(Object.keys(nextPreviewModes).length > 0
+                ? { previewModes: nextPreviewModes }
+                : {}),
             });
           } catch {
             throw new ConsoleError('Could not save the console project preference.', 500);
           }
         }
-        selectedProjectKey = typeof value === 'string' ? value : null;
+        selectedProjectKey = nextSelectedProjectKey;
+        if (nextPreviewEntry) {
+          for (const key of Object.keys(previewModes)) {
+            if (!(key in nextPreviewModes)) delete previewModes[key];
+          }
+          previewModes[nextPreviewEntry[0]] = nextPreviewEntry[1];
+        }
         touch();
-        json(200, { ok: true });
+        json(200, { ok: true, selectedProjectKey, previewModes });
         return;
       }
       if (request.method === 'POST' && url.pathname === '/api/activity') {
@@ -616,7 +718,8 @@ export async function startConsoleServer(options: {
           body.publication,
           body.confirmedBuild,
           body.sourceTaskId,
-          body.previewAuthMode
+          body.previewAuthMode,
+          body.previewTarget
         );
         touch();
         json(202, task);
