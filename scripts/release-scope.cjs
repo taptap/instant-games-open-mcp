@@ -32,6 +32,8 @@ const MAKER_PATH_PREFIXES = [
   'skills/lua-ui-to-json/',
   'skills/maker-project-check/',
   'skills/maker-scene-furniture-workflow/',
+  'skills/maker-sprite-stack-workflow/',
+  'skills/maker-hd2d-scene-workflow/',
   'skills/maker-ui-bbox-workflow/',
   'skills/maker-ui-workflow/',
   'skills/seedream-ui-workflow/',

@@ -221,11 +221,12 @@ def main():
             "  fogEnd = 82.0,",
             "  layers = {",
         ]
+        prefix = (args.asset_prefix.rstrip("/") + "/") if args.asset_prefix else ""
         for idx, (_, fname, z, _, _, tech) in enumerate(processed):
             w_world = round(32.0 + max(0.0, z) * 0.9, 1)
             h_world = round(w_world * (args.height / args.width), 2)
             lua_lines.append(
-                f'    {{ name = "HD2D_L{idx + 1}", tex = "{args.asset_prefix}{fname}", z = {z}, width = {w_world}, height = {h_world}, y = 2.6, tech = "{tech}" }},'
+                f'    {{ name = "HD2D_L{idx + 1}", tex = "{prefix}layers/{fname}", z = {z}, width = {w_world}, height = {h_world}, y = 2.6, tech = "{tech}" }},'
             )
         lua_lines += ["  },", "}", ""]
         with open(os.path.join(args.out, "HD2DStageConfig.lua"), "w", encoding="utf-8") as f:

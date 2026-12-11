@@ -540,6 +540,10 @@ export function runHd2dDemo() {
   });
   window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 
+  // Reusable offscreen buffer for per-layer fog tinting (masks strictly to each layer's alpha).
+  const fogBuf = document.createElement('canvas');
+  const fogCtx = fogBuf.getContext('2d')!;
+
   // Draw a repeating pixel art layer with optional fog tint + emissive glow pass
   function drawTiledLayer(
     g: CanvasRenderingContext2D,
@@ -556,24 +560,42 @@ export function runHd2dDemo() {
     const drawW = srcW * scaleY,
       drawH = srcH * scaleY;
     const y0 = h - drawH;
+    const shift = (((camX * par) % drawW) + drawW) % drawW;
 
     g.save();
     g.imageSmoothingEnabled = false;
     if (layer.id === 'sky') {
-      const shift = (((camX * par) % drawW) + drawW) % drawW;
-      g.drawImage(layer.canvas, -shift * 0.25, 0, w * 1.15, h);
+      for (let x = -shift; x < w; x += drawW) {
+        g.drawImage(layer.canvas, x, 0, drawW, h);
+      }
+    } else if (st.fogOn && layer.fogWeight > 0) {
+      const bw = Math.max(1, Math.ceil(w));
+      const bh = Math.max(1, Math.ceil(drawH));
+      if (fogBuf.width !== bw || fogBuf.height !== bh) {
+        fogBuf.width = bw;
+        fogBuf.height = bh;
+      }
+      fogCtx.clearRect(0, 0, bw, bh);
+      fogCtx.imageSmoothingEnabled = false;
+      fogCtx.globalCompositeOperation = 'source-over';
+      for (let x = -shift; x < w; x += drawW) {
+        fogCtx.drawImage(layer.canvas, x, 0, drawW, drawH);
+      }
+      const alpha = Math.min(0.86, layer.fogWeight * st.fogDensity);
+      fogCtx.globalCompositeOperation = 'source-atop';
+      fogCtx.fillStyle = `rgba(18,32,58,${alpha.toFixed(3)})`;
+      fogCtx.fillRect(0, 0, bw, bh);
+      fogCtx.globalCompositeOperation = 'source-over';
+      g.drawImage(fogBuf, 0, y0);
+      if (st.emissiveOn && layer.emCanvas) {
+        for (let x = -shift; x < w; x += drawW) {
+          g.drawImage(layer.emCanvas, x, y0, drawW, drawH);
+        }
+      }
     } else {
-      const shift = (((camX * par) % drawW) + drawW) % drawW;
       for (let x = -shift; x < w; x += drawW) {
         g.drawImage(layer.canvas, x, y0, drawW, drawH);
       }
-      // Ambient dim + layered fog tint (masked cleanly by drawing into play/layer or alpha veil)
-      if (st.fogOn && layer.fogWeight > 0) {
-        const alpha = Math.min(0.86, layer.fogWeight * st.fogDensity);
-        g.fillStyle = `rgba(18,32,58,${alpha.toFixed(3)})`;
-        g.fillRect(0, y0, w, drawH);
-      }
-      // Emissive windows / lamps shine crisp right through night fog!
       if (st.emissiveOn && layer.emCanvas) {
         for (let x = -shift; x < w; x += drawW) {
           g.drawImage(layer.emCanvas, x, y0, drawW, drawH);

@@ -30,6 +30,7 @@ def parse_args():
     p.add_argument("--wheel-y", type=float, default=3.5, help="Wheel center height from bottom in px")
     p.add_argument("--wheel-r", type=float, default=3.6, help="Wheel radius in px")
     p.add_argument("--side-count", type=int, default=12, help="Number of resampled X-depth slices for UrhoX side view")
+    p.add_argument("--side-facing", choices=["right", "left"], default="right", help="Direction the vehicle nose faces in the side view (default right, matching top-down nose-down)")
     return p.parse_args()
 
 
@@ -177,17 +178,20 @@ def normalize_sheet(img: Image.Image, w: int, length: int, height: int, input_mo
     return sheet
 
 
-def carve_voxels(sheet: Image.Image, w: int, length: int, height: int):
+def carve_voxels(sheet: Image.Image, w: int, length: int, height: int, side_facing: str = "right"):
     top = sheet.crop((0, 0, w, length)).load()
     side = sheet.crop((w + 4, 0, w + 4 + length, height)).load()
     front = sheet.crop((w + length + 8, 0, 2 * w + length + 8, height)).load()
     back = sheet.crop((2 * w + length + 12, 0, 3 * w + length + 12, height)).load()
 
+    # Top view has nose at y = length - 1 (bottom) and rear at y = 0 (top).
+    # Side view facing right has nose at x = length - 1 (right) and rear at x = 0 (left) -> sy = y.
+    # Legacy left-facing side view has nose at x = 0 (left) -> sy = length - 1 - y.
     occ = [[[False] * w for _ in range(length)] for _ in range(height)]
     for z in range(height):
         row = height - 1 - z
         for y in range(length):
-            sy = length - 1 - y
+            sy = y if side_facing == "right" else length - 1 - y
             for x in range(w):
                 if top[x, y][3] > 0 and side[sy, row][3] > 0 and (
                     front[x, row][3] > 0 or back[w - 1 - x, row][3] > 0
@@ -200,7 +204,7 @@ def carve_voxels(sheet: Image.Image, w: int, length: int, height: int):
         row = height - 1 - z
         grid = [[(0, 0, 0, 0)] * w for _ in range(length)]
         for y in range(length):
-            sy = length - 1 - y
+            sy = y if side_facing == "right" else length - 1 - y
             for x in range(w):
                 if not occ[z][y][x]:
                     continue
@@ -395,7 +399,7 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     sheet.save(os.path.join(args.out, "four_views_clean.png"))
-    z_layers = carve_voxels(sheet, w, length, height)
+    z_layers = carve_voxels(sheet, w, length, height, side_facing=args.side_facing)
     layer_imgs = []
     for grid in z_layers:
         im = Image.new("RGBA", (w, length), (0, 0, 0, 0))

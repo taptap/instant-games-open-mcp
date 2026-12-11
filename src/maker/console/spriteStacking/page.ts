@@ -92,11 +92,13 @@ async function runDemo(
     const b = document.createElement('button');
     b.textContent = s.label;
     b.dataset.vehicle = s.id;
+    b.disabled = s.id === 'coupe' && !original;
     b.onclick = () => useVehicle(s);
     fleetBar.append(b);
     return b;
   });
   function useVehicle(next: VehicleSpec) {
+    if (next.id === 'coupe' && !original) return;
     if (next.id !== spec.id) {
       asset = assetFor(next);
       spec = next;
@@ -236,6 +238,9 @@ async function runDemo(
     const loaded = await loadCoupeSheet();
     if (!loaded) return;
     original = loaded;
+    for (const b of buttons) {
+      if (b.dataset.vehicle === 'coupe') b.disabled = false;
+    }
     const target = specs.find((s) => s.id === 'coupe') ?? specs[0];
     asset = assetFor(target);
     spec = target;

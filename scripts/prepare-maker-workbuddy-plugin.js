@@ -34,6 +34,8 @@ const SHARED_SKILLS = [
   'maker-ui-workflow',
   'maker-ui-bbox-workflow',
   'maker-scene-furniture-workflow',
+  'maker-sprite-stack-workflow',
+  'maker-hd2d-scene-workflow',
   'lua-ui-to-json',
   'maker-project-check',
   'taptap-maker-local',
