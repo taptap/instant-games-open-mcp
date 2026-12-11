@@ -721,7 +721,7 @@ body.canvas-mode .canvas-toolbar{display:flex;gap:8px;padding:10px 16px;backgrou
 .other-tabs button{border:0;border-radius:var(--radius-sm);min-height:30px;padding:4px 14px;background:transparent;color:var(--muted);font-size:13px;font-weight:500}
 .other-tabs button:hover:not(:disabled){background:var(--soft);color:var(--text)}
 .other-tabs button[aria-selected="true"]{background:var(--track-active);color:var(--text);font-weight:600}
-#other-motion,#other-stack,#other-pixel,#other-architecture{min-width:0;flex:1}
+#other-motion,#other-stack,#other-architecture{min-width:0;flex:1}
 #other-architecture{padding:24px 32px}
 [hidden]{display:none!important}
 

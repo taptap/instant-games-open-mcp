@@ -35,7 +35,6 @@ let page = selected ? 'overview' : 'projects';
 let otherTab = 'motion';
 let motionFrame;
 let stackFrame;
-let pixelFrame;
 const otherTitle = () => document.querySelector('[data-other-tab="' + otherTab + '"]')?.textContent || '其他';
 let selectionEpoch = 0;
 let viewEpoch = 0;
@@ -3908,7 +3907,6 @@ function renderCanvas() {
 ${modelSettingsScript}
 function setMotionVisible(visible) {
   stackFrame?.contentWindow?.postMessage({type:'maker:sprite-stacking-visibility',visible:page === 'other' && otherTab === 'stack' && !document.hidden},location.origin);
-  pixelFrame?.contentWindow?.postMessage({type:'maker:sprite-stacking-visibility',visible:page === 'other' && otherTab === 'pixel' && !document.hidden},location.origin);
   architectureFrame?.contentWindow?.postMessage({type:'maker:architecture-visibility',visible:false},location.origin);
   motionFrame?.contentWindow?.postMessage({type:'maker:motion-visibility',visible:visible && !document.hidden},location.origin);
 }
@@ -3916,7 +3914,6 @@ function renderOther() {
   const motion = otherTab === 'motion';
   setStageBreadcrumb('其他', otherTitle());
   $('other-stack').hidden = otherTab !== 'stack';
-  $('other-pixel').hidden = otherTab !== 'pixel';
   $('other-motion').hidden = !motion;
   $('other-architecture').hidden = otherTab !== 'architecture';
   document.querySelectorAll('[data-other-tab]').forEach(tab => {
@@ -3938,14 +3935,6 @@ function renderOther() {
       stackFrame.title = '精灵堆叠'; stackFrame.src = '/sprite-stacking';
       stackFrame.addEventListener('load',() => setMotionVisible(page === 'other' && otherTab === 'motion'));
       $('other-stack').append(stackFrame);
-    }
-    setMotionVisible(false);
-  } else if (otherTab === 'pixel') {
-    if (!pixelFrame) {
-      pixelFrame = node('iframe',undefined,'motion-library-frame');
-      pixelFrame.title = '横版景深光影'; pixelFrame.src = '/pixel-scene';
-      pixelFrame.addEventListener('load',() => setMotionVisible(false));
-      $('other-pixel').append(pixelFrame);
     }
     setMotionVisible(false);
   } else {
@@ -4168,7 +4157,7 @@ document.addEventListener('DOMContentLoaded',async () => {
     if (
       event.origin === location.origin &&
       event.data?.type === 'maker:open-canvas-template' &&
-      (event.source === stackFrame?.contentWindow || event.source === pixelFrame?.contentWindow)
+      event.source === stackFrame?.contentWindow
     ) {
       if (!selected || !currentProject()?.valid) {
         notify('请先在左侧选择或添加一个本地项目，再打开自由画布使用模板。', 'warning');
