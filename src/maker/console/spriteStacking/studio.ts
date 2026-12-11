@@ -96,8 +96,7 @@ export function makeStudio(canvas: HTMLCanvasElement, asset: CarAsset) {
   }
   function draw(dt: number) {
     if (playing) {
-      time = Math.min(duration, time + dt);
-      if (time === duration) playing = false;
+      time = (time + dt) % duration;
     }
     const L = layout(),
       { count } = L,
@@ -180,6 +179,7 @@ export function makeStudio(canvas: HTMLCanvasElement, asset: CarAsset) {
     time = 0;
     inspect = false;
     selected = -1;
+    playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
     spacing.value = '0';
     detailCanvas.width = asset.spec.w;
     detailCanvas.height = asset.spec.length;
