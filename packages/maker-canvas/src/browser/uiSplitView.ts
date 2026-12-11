@@ -123,8 +123,19 @@ export function uiSplitArrivals(
 }
 
 export function uiSplitGridSize(count: number) {
-  const columns = count > 18 ? 4 : 3;
-  const visibleCount = count > 24 ? 19 : count;
+  const columns = count > 9 ? 4 : 3;
+  const visibleCount = count > 16 ? 15 : count;
   const rows = Math.max(1, Math.ceil((visibleCount + Number(visibleCount < count)) / columns));
   return { columns, rows, visibleCount };
+}
+
+/** Rank folded running cards by the newest readable batch, then by the active queue. */
+export function uiSplitGridRank(
+  ready: boolean,
+  batch: number,
+  current: number | undefined,
+  total: number
+) {
+  if (ready) return total - batch;
+  return total + (batch === current ? 2 : 3);
 }

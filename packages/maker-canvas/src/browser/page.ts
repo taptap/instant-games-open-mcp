@@ -1,10 +1,16 @@
 import {
   readCutProgress,
   uiSplitArrivals,
+  uiSplitGridRank,
   uiSplitGridSize,
   uiSplitVacancy,
 } from './uiSplitView.js';
-import { createUiSplitStudio, uiSplitStudioCss } from './uiSplitStudio.js';
+import {
+  createUiSplitStudio,
+  uiSplitStudioCss,
+  uiSplitSteps,
+  updateUiSplitStepper,
+} from './uiSplitStudio.js';
 import { installWebToolbarDrag } from './webToolbar.js';
 import { createCanvasReferenceImages } from './referenceImages.js';
 import { canvasMediaSources, refreshCanvasMedia } from './mediaVersions.js';
@@ -5172,7 +5178,10 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       readCutProgress.toString(),
       uiSplitVacancy.toString(),
       uiSplitArrivals.toString(),
+      uiSplitGridRank.toString(),
       uiSplitGridSize.toString(),
+      uiSplitSteps.toString(),
+      updateUiSplitStepper.toString(),
       'var uiSplitStudioCss=' + JSON.stringify(uiSplitStudioCss) + ';',
       createUiSplitStudio.toString(),
       createCanvasUiSplitController.toString(),

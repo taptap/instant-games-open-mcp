@@ -765,6 +765,7 @@ try {
         design,
         artifacts: [],
         bbox,
+        batches: [{ slots: [{ elementId: 'E001', state: 'normal' }], result: { path } }],
         bindings: [{ elementId: 'E001', state: 'normal', path, width: 50, height: 50 }],
       },
       seedDocuments: [
@@ -774,8 +775,8 @@ try {
           revision: 1,
           viewport: { x: 0, y: 0, scale: 0.65 },
           edges: [],
-          nodes: ['split', 'composed'].map((role, i) => ({
-            id: role,
+          nodes: ['split', 'composed', undefined].map((role, i) => ({
+            id: role || 'legacy',
             type: 'section',
             x: 40 + 468 * i,
             y: 30,
@@ -788,13 +789,71 @@ try {
     });
     try {
       const studio = page.locator('#ui-split-studio');
-      for (const role of ['split', 'composed']) {
+      for (const role of ['split', 'composed', 'legacy']) {
         const card = page.locator('.ui-split-result[data-role=' + role + ']');
+        const bounds = card.getByRole('button', { name: '边界', exact: true });
+        if (role !== 'split') {
+          assert.equal(await bounds.getAttribute('aria-pressed'), 'false');
+          await bounds.click();
+          assert.equal(await card.locator('.imagebox.bounds .layer').count(), 2);
+          assert.equal(await card.locator('.textlayer').count(), 1);
+        } else assert.equal(await bounds.count(), 0);
         await card.locator(role === 'split' ? '[data-item=E001]' : '[data-element=E001]').click();
         assert.equal(await studio.locator('.marker').count(), 2);
-        await studio.locator('.left [data-element=E002]').click();
+        if (role !== 'split') {
+          const studioBounds = studio.getByRole('button', { name: '边界', exact: true });
+          assert.equal(await studioBounds.getAttribute('aria-pressed'), 'true');
+          await studioBounds.click();
+          assert.equal(await card.locator('.imagebox.bounds').count(), 0);
+          assert.equal(await bounds.getAttribute('aria-pressed'), 'false');
+        }
+        if (role === 'split') {
+          const viewer = studio.locator('dialog.lightbox[open]');
+          await studio.locator('.single-stage .zoom-target').click();
+          await viewer.getByRole('button', { name: '1:1', exact: true }).click();
+          assert.ok(await viewer.evaluate((n) => n.classList.contains('original')));
+          await viewer.getByRole('button', { name: '深底', exact: true }).click();
+          await page.keyboard.press('ArrowRight');
+          assert.equal(await viewer.locator('img').getAttribute('alt'), '第二颗');
+          assert.ok(
+            await viewer.evaluate(async (n) => {
+              window.__canvasTestConfig.uiSplitProgress.revision++;
+              await window.__canvasEditor.syncSprites();
+              return n.isConnected && n.open;
+            })
+          );
+          await page.keyboard.press('Escape');
+          await viewer.waitFor({ state: 'detached' });
+          assert.ok(await studio.locator('.single-stage.dark').isVisible());
+          assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'E002');
+          await studio.getByRole('button', { name: /过程批次/ }).click();
+          await studio.getByRole('button', { name: '放大批次 #1 · 分离图' }).click();
+          await viewer.waitFor();
+          assert.equal(await viewer.locator('img').getAttribute('alt'), '批次 #1 · 分离图');
+          await viewer.evaluate(async () => {
+            const p = window.__canvasTestConfig.uiSplitProgress;
+            p.batches.push(p.batches[0]);
+            p.revision++;
+            await window.__canvasEditor.syncSprites();
+          });
+          await studio
+            .locator('.batch')
+            .nth(1)
+            .locator('.zoom-target img')
+            .evaluate((img) => img.decode());
+          await page.keyboard.press('ArrowRight');
+          assert.equal(await viewer.locator('img').getAttribute('alt'), '批次 #2 · 分离图');
+
+          await page.keyboard.press('Escape');
+          await viewer.waitFor({ state: 'detached' });
+          await page.keyboard.press('Escape');
+          await studio.waitFor({ state: 'detached' });
+          await card.locator('[data-item=E001]').click();
+        }
+
+        await studio.locator('.preview-column [data-element=E002]').click();
         assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'E002');
-        await studio.locator('.left [data-text-id=T001]').click();
+        await studio.locator('.preview-column [data-text-id=T001]').click();
         assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'T001');
         const slider = studio.locator('input[type=range]');
         await slider.focus();
@@ -853,23 +912,17 @@ try {
       const studio = page.locator('#ui-split-studio');
       await studio.getByRole('button', { name: /过程批次/ }).click();
       const pair = studio.locator('.pair');
+      assert.match(await pair.textContent(), /底图预处理/);
+      assert.doesNotMatch(await pair.textContent(), /待生成|等待素材/);
       assert.deepEqual(
-        await pair.evaluate((row) =>
-          Array.from(row.childNodes, (n) => [n.nodeName, n.textContent])
-        ),
+        await pair
+          .locator('.pair-slot')
+          .evaluateAll((ns) => ns.map((n) => [n.offsetWidth, n.offsetHeight])),
         [
-          ['SPAN', '待生成'],
-          ['SPAN', '设计原稿 ↔ 去文字底图'],
-          ['SPAN', '待生成'],
+          [44, 44],
+          [44, 44],
         ]
       );
-      const slots = await pair
-        .locator('.pair-slot')
-        .evaluateAll((ns) => ns.map((n) => [n.offsetWidth, n.offsetHeight]));
-      assert.deepEqual(slots, [
-        [56, 56],
-        [56, 56],
-      ]);
       assert.deepEqual(errors, []);
     } finally {
       await page.close();
@@ -962,8 +1015,8 @@ try {
         await window.__canvasEditor.syncSprites();
       }, bbox);
       await split.locator('.more').waitFor();
-      assert.equal(await split.locator('.compact .tile').count(), 20);
-      assert.match(await split.locator('.more').textContent(), /[+]19 个组件/);
+      assert.equal(await split.locator('.compact .tile').count(), 16);
+      assert.match(await split.locator('.more').textContent(), /[+]23 个组件/);
       assert.deepEqual(await split.locator('.actions button').allTextContents(), ['整理与返修']);
       assert.deepEqual(await composed.locator('.actions button').allTextContents(), [
         '打开 UI 编辑器',
@@ -973,13 +1026,74 @@ try {
       assert.equal(await page.locator('[data-id=group] .ui-split-actions').count(), 0);
       await split.locator('.more').click();
       assert.equal(await page.locator('#ui-split-studio .middle .tile').count(), 38);
+      const studio = page.locator('#ui-split-studio');
+      assert.equal(await studio.locator('.tabs button').count(), 2);
+      assert.equal(await studio.locator('.edit.landscape').count(), 1);
+      assert.equal(await studio.locator('input[type=checkbox]').count(), 0);
+      await studio.getByRole('button', { name: '原稿叠影', exact: true }).click();
+      assert.equal(await studio.locator('input[type=range]').inputValue(), '45');
+      await studio.locator('input[type=range]').press('ArrowRight');
+      assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'E001');
+      await studio.locator('.close').press('ArrowRight');
+      assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'E002');
+      const steps = page.locator('#ui-split-studio ol.stepper');
+      assert.equal(await steps.locator('.step-node[data-state=done] svg').count(), 4);
+      assert.equal(
+        await steps.locator('.step-node[aria-current=step]').getAttribute('data-state'),
+        'review'
+      );
+      assert.equal(await steps.locator('.step-suffix').last().textContent(), '待对话确认');
+      assert.equal(await steps.locator('.step-link[data-link=leading]').count(), 0);
+      assert.doesNotMatch(await steps.textContent(), /[●◉○]/u);
+      assert.equal(
+        await steps
+          .locator('.step-node')
+          .evaluateAll((nodes) =>
+            nodes.every(
+              (node) =>
+                getComputedStyle(node).textDecorationLine === 'none' &&
+                node.children.length === 2 &&
+                getComputedStyle(node, '::after').content === 'none'
+            )
+          ),
+        true
+      );
+      await page.evaluate(async () => {
+        const p = window.__canvasTestConfig.uiSplitProgress;
+        p.batches = ['E001', 'E002'].map((elementId) => ({
+          slots: [{ elementId, state: 'normal' }],
+        }));
+        p.error = '分离结果不可用';
+        p.phase = 'separate';
+        p.revision++;
+        await window.__canvasEditor.syncSprites();
+      });
+      assert.equal(
+        await steps.locator('.step-node[data-state=error]').getAttribute('data-phase'),
+        'separate'
+      );
+      assert.equal(await steps.locator('.step-link[data-link=leading]').count(), 0);
+
+      await studio.getByRole('button', { name: '过程批次 (2)' }).click();
+      assert.deepEqual(await studio.locator('.batch .pill').allTextContents(), [
+        '组件 1',
+        '组件 2',
+      ]);
+      assert.equal(await studio.locator('.batch .pair-slot').count(), 0);
+      assert.equal(await studio.locator('.batch button').count(), 0);
+
       await page.keyboard.press('Escape');
       await page.evaluate(async () => {
         const p = window.__canvasTestConfig.uiSplitProgress;
+        delete p.error;
         p.phase = 'done';
         p.revision++;
         await window.__canvasEditor.syncSprites();
       });
+      await split.locator('.more').click();
+      assert.ok(await steps.isHidden());
+      assert.ok(await studio.locator('.primary').isEnabled());
+      await page.keyboard.press('Escape');
       await composed.getByRole('button', { name: '打开 UI 编辑器' }).waitFor();
       assert.equal(await composed.locator('.actions button:disabled').count(), 0);
       assert.deepEqual(errors, []);

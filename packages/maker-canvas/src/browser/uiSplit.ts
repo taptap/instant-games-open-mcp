@@ -87,6 +87,23 @@ export function createCanvasUiSplitController(options: {
       (source.imageInfo?.width || source.width) > (source.imageInfo?.height || source.height);
     return { width: wide ? 520 : role === 'split' ? 420 : 380, height: wide ? 420 : 520 };
   }
+  // A name-based UUIDv8 (FNV-1a-128). Every replica hashes the same immutable tuple.
+  function mirrorId(items: { id: string }[], ...parts: string[]): string {
+    const bytes = new TextEncoder().encode(JSON.stringify(['ui-split', ...parts]));
+    let hash = BigInt('0x6c62272e07bb014262b821756295c58d');
+    const prime = BigInt('0x1000000000000000000013b');
+    for (const byte of bytes) hash = BigInt.asUintN(128, (hash ^ BigInt(byte)) * prime);
+    const hex = hash.toString(16).padStart(32, '0');
+    const variant = ((parseInt(hex[16], 16) & 3) | 8).toString(16);
+    const id = [
+      hex.slice(0, 8),
+      hex.slice(8, 12),
+      '8' + hex.slice(13, 16),
+      variant + hex.slice(17, 20),
+      hex.slice(20),
+    ].join('-');
+    return items.some((item) => item.id === id) ? options.createId() : id;
+  }
   function syncGroupMembers(
     doc: any,
     group: any,
@@ -106,7 +123,7 @@ export function createCanvasUiSplitController(options: {
             : ['review', 'done'].includes(progress.phase);
         if (progress.error || !due || doc.nodes.length >= 400 || doc.edges.length >= 800) break;
         card = {
-          id: options.createId(),
+          id: mirrorId(doc.nodes, 'node', group.id, role),
           type: 'note',
           title: role === 'split' ? '拆分图' : '合成图',
           uiSplitRole: role,
@@ -117,7 +134,7 @@ export function createCanvasUiSplitController(options: {
         doc.nodes.push(card);
         members.push(card);
       } else if (tidy) Object.assign(card, cardSize(source, role), position);
-      ensureSourceEdge(doc, previous.id, card.id);
+      ensureSourceEdge(doc, previous.id, card.id, group.id);
       previous = card;
     }
     growSpriteSection(doc, group.id);
@@ -174,13 +191,15 @@ export function createCanvasUiSplitController(options: {
       starting.delete(run);
     }
   }
-  function ensureSourceEdge(doc: any, from: string, to: string) {
+  function ensureSourceEdge(doc: any, from: string, to: string, groupId?: string) {
     if (
       doc.edges.length >= 800 ||
       doc.edges.some((e: any) => e.from === from && e.to === to && e.kind === 'image-variant')
     )
       return;
-    doc.edges.push({ id: options.createId(), from, to, kind: 'image-variant' });
+    const kind = 'image-variant';
+    const id = mirrorId(doc.edges, 'edge', groupId || '', from, to, kind);
+    doc.edges.push({ id, from, to, kind });
   }
   // Old mirrors recorded only their automatic position. Verify the published
   // dimensions, title and link topology before removing anything on tidy.

@@ -1,33 +1,49 @@
-import { uiSplitArrivals, uiSplitGridSize, type CutBinding, type CutView } from './uiSplitView.js';
+import {
+  uiSplitArrivals,
+  uiSplitGridRank,
+  uiSplitGridSize,
+  type CutBinding,
+  type CutView,
+} from './uiSplitView.js';
 import type { UiBboxElement } from '../contracts/ui.js';
 
-export const uiSplitStudioCss = ` :host{display:block;height:100%;font:13px/1.4 system-ui,sans-serif;color:var(--ink);--surface:var(--canvas-panel,#fff);--sub:var(--canvas-soft,#f5f7f6);--line:var(--canvas-line,#d8e0db);--ink:var(--canvas-text,#252e29);--muted:var(--canvas-muted,#64716a);--green:#00a99d;--step:#0f766e}:host-context([data-theme="dark"]){--line:#3d434a;--step:#67d9cb} *{box-sizing:border-box} h2,h3,p{margin:0} button,input{font:inherit} button{padding:6px 9px;border:1px solid var(--line);border-radius:6px;color:inherit;background:var(--surface);cursor:pointer} button:hover{border-color:var(--green)}button.on{background:var(--ink);color:var(--surface)}button:disabled{opacity:.45}img{display:block;width:100%;height:100%;object-fit:contain}.frame,.panel,.column{display:flex;flex-direction:column;min-height:0}.frame{height:100%;background:var(--surface);border-radius:12px;overflow:hidden}.bar,.tabs,.steps,.actions,.tools,.batch,.checksrow{display:flex;align-items:center;flex-wrap:wrap}.bar>*+*,.tabs>*+*,.actions>*+*,.tools>*+*,.batch>*+*,.checksrow>*+*{margin-left:6px}.steps>*+*{margin-left:14px}.column>*+*{margin-top:8px}.bar,.actions,.steps,.tools{padding:8px 10px}.bar b,.spacer{flex:1}.bar{font-size:12px}.bar h3{font-size:14px}.badge{padding:3px 6px;border-radius:12px;background:var(--sub);color:var(--ink);font-size:10px}.actions,.steps{border-top:1px solid var(--line)}.actions{justify-content:space-between}.frame{border:1px solid var(--line)}progress{width:70px;accent-color:var(--green)}input{accent-color:var(--green)}.checker{background-color:var(--surface);background-image:linear-gradient(45deg,var(--line) 25%,transparent 25%,transparent 75%,var(--line) 75%),linear-gradient(45deg,var(--line) 25%,transparent 25%,transparent 75%,var(--line) 75%);background-position:0 0,8px 8px;background-size:16px 16px}.light{background:#f6f6f6}.dark{background:#24272a}.stage{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid var(--line);border-radius:8px}.frame>.stage{margin:0 8px}.imagebox{position:relative;flex:none}.layer,.textlayer,.ghost{position:absolute;padding:0;margin:0;border:0;border-radius:0;background:transparent}.layer:hover,.selected,.bounds .layer{outline:1.5px solid var(--green)}.layer.missing{border:1px dashed var(--muted);background:linear-gradient(115deg,var(--sub),transparent,var(--sub));opacity:.55}.layer.in-progress{border:1.5px dashed var(--green);background:rgba(0,169,157,0.12);animation:split-breathe 1.5s infinite}.textlayer{display:flex;align-items:center;line-height:1;white-space:nowrap;pointer-events:none;text-shadow:0 1px 2px #241400}.ghost{top:0;right:0;bottom:0;left:0;width:100%;height:100%;pointer-events:none}.sheet{position:fixed;top:0;right:0;bottom:0;left:0;z-index:90;display:grid;place-items:center;background:#17202245;backdrop-filter:blur(4px)}.panel{width:96vw;max-width:1320px;height:90vh;max-height:820px;background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:0 24px 64px #0f172a29}.head{padding:15px 18px 10px}.head small,.muted{color:var(--muted)}.head h2{font-size:20px}.head .tabs{margin-top:8px}.close{float:right}.steps{color:var(--step);font-size:11px;border-bottom:1px solid var(--line)}.body{min-height:0;flex:1;display:flex}.column{padding:12px;width:48%;overflow:auto}.column.left{width:52%;border-right:1px solid var(--line)}.scroll{overflow:auto;min-height:0;overscroll-behavior:contain}.grid{display:grid;grid-auto-rows:max-content;align-content:start;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:2px}.tile{min-width:0;padding:0;overflow:hidden;border-radius:9px;background:var(--sub);position:relative}.tile:hover{border-color:#94a3b8}.tile.selected{outline:2px solid var(--green);outline-offset:-2px}.thumb{height:96px;padding:6px;display:block}.caption{padding:3px;display:block;font-size:11px}.grid.compact{width:100%;height:100%;overflow:hidden;grid-template-columns:repeat(auto-fit,minmax(59px,1fr));align-content:start}.compact .thumb{height:54px}.compact .caption{font-size:9px}.note{padding:12px;background:var(--sub);border-radius:9px}.note p,.head p{font-size:12px;color:var(--muted);margin:5px 0 8px}.tools{padding:0;font-size:12px}.tools input[type=range]{width:80px}.stage>.single{max-width:86%;max-height:84%}.stage .switch{position:absolute;right:8px;top:8px}.logs{width:100%;padding:12px 18px}.batch{border-bottom:1px solid var(--line);padding:8px}.batch .batch-chat{margin-left:auto;flex-shrink:0}.batch img{width:54px;height:54px}.batch button img{width:35px;height:32px}.checksrow{border-bottom:1px solid var(--line);padding:6px}.previewtext{font-weight:600}.notice{font-size:12px;color:var(--muted)}button:focus,input:focus{outline:2px solid #64748b}button:focus:not(:focus-visible),input:focus:not(:focus-visible){outline:none}.tile.selected:focus{outline:2px solid var(--green)}@media(max-width:700px){.panel{width:98vw;height:95vh}.body{flex-direction:column}.column,.column.left{width:100%;height:50%}.head{padding:8px}.thumb{height:68px}}
-.body.edit{display:grid;grid-template-columns:29fr 38fr 33fr;overflow:hidden}
-.edit>.column{width:auto;height:auto;min-width:0;padding:12px;overflow:hidden}
-.middle{border-right:1px solid var(--line)}.edit .tools{flex-wrap:wrap}.edit .tools button,.note button{padding:4px 7px;margin-bottom:3px}.edit .stage.single-stage{flex:0 1 250px;min-height:80px}.edit .note{margin-top:auto}.edit .grid{grid-template-columns:repeat(2,minmax(0,1fr))}.panel.wide .edit .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
-.caption{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile .dimensions{display:block;font-size:10px;font-weight:normal;color:var(--muted)}.texttile{text-align:left;overflow-wrap:anywhere}.texttile.selected{border-color:var(--green)}.preview-meta{font-size:12px;color:var(--muted)}
-.grid.compact{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(48px,1fr);align-content:stretch;overflow:auto;padding:5px;gap:4px}.compact .tile{display:flex;flex-direction:column}.compact .thumb{width:100%;flex:1;min-height:0;height:auto;padding:2px}.compact .caption{align-self:center;padding:1px;line-height:1.1}.compact .dimensions{display:inline;font-size:8px;margin-left:3px}.thumb.missing{border:1px dashed var(--muted);background:var(--sub);opacity:.5}
-.marker{position:absolute;z-index:2;border:2px solid var(--green);pointer-events:none}.marker span{position:absolute;left:0;bottom:0;background:#00796f;color:white;padding:1px 4px;font-size:10px;white-space:nowrap;border-radius:2px}.batch.highlight{box-shadow:inset 3px 0 var(--green);background:var(--sub)}.textlayer.hit{pointer-events:auto;cursor:pointer}.edit .layer.selected,.edit .textlayer.selected{outline:0}.detail-title{font-size:14px}.note button{margin:3px 4px 0 0}
-.panel.narrow .body.edit{grid-template-columns:1fr 1fr;grid-template-rows:minmax(240px,1fr) auto;overflow:auto}.panel.narrow .edit>.detail{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:min-content;gap:4px}.panel.narrow .detail .stage{grid-row:1/5;height:140px;grid-column:1}.panel.narrow .detail>*{grid-column:2}.panel.narrow .detail .note{grid-column:1/-1}.panel.narrow .edit .thumb{height:60px}
-@media(max-width:520px){.panel.narrow .body.edit{display:block}.panel.narrow .edit>.left{height:240px}.panel.narrow .edit>.middle{max-height:300px}.panel.narrow .edit>.detail{display:flex}.panel.narrow .detail .stage{min-height:130px}}
-
+export const uiSplitStudioCss = ` :host{display:block;height:100%;font:13px/1.4 system-ui,sans-serif;color:var(--ink);--surface:var(--canvas-panel,#fff);--sub:var(--canvas-soft,#f5f7f6);--line:var(--canvas-line,#d8e0db);--ink:var(--canvas-text,#252e29);--muted:var(--canvas-muted,#64716a);--green:#00a99d;--step:#0f766e}:host-context([data-theme="dark"]){--line:#3d434a;--step:#67d9cb} *{box-sizing:border-box} h2,h3,p{margin:0} button,input{font:inherit} button{padding:6px 9px;border:1px solid var(--line);border-radius:6px;color:inherit;background:var(--surface);cursor:pointer} button:hover{border-color:var(--green)}button.on{background:var(--ink);color:var(--surface)}button:disabled{opacity:.45}img{display:block;width:100%;height:100%;object-fit:contain}.frame,.panel,.column{display:flex;flex-direction:column;min-height:0}.frame{height:100%;background:var(--surface);border-radius:12px;overflow:hidden}.bar,.tabs,.actions,.tools,.batch,.checksrow{display:flex;align-items:center;flex-wrap:wrap}.bar>*+*,.tabs>*+*,.actions>*+*,.tools>*+*,.batch>*+*,.checksrow>*+*{margin-left:6px}.column>*+*{margin-top:8px}.bar,.actions,.tools{padding:8px 10px}.bar b,.spacer{flex:1}.bar{font-size:12px}.bar h3{font-size:14px}.badge{padding:3px 6px;border-radius:12px;background:var(--sub);color:var(--ink);font-size:10px}.actions{border-top:1px solid var(--line)}.actions{justify-content:space-between}.frame{border:1px solid var(--line)}progress{width:70px;accent-color:var(--green)}input{accent-color:var(--green)}.checker{background-color:var(--surface);background-image:linear-gradient(45deg,var(--line) 25%,transparent 25%,transparent 75%,var(--line) 75%),linear-gradient(45deg,var(--line) 25%,transparent 25%,transparent 75%,var(--line) 75%);background-position:0 0,8px 8px;background-size:16px 16px}.light{background:#f6f6f6}.dark{background:#24272a}.stage{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid var(--line);border-radius:8px}.frame>.stage{margin:0 8px}.imagebox{position:relative;flex:none}.layer,.textlayer,.ghost{position:absolute;padding:0;margin:0;border:0;border-radius:0;background:transparent}.layer:hover,.selected,.bounds .layer{outline:1.5px solid var(--green)}.layer.missing{border:1px dashed var(--muted);background:linear-gradient(115deg,var(--sub),transparent,var(--sub));opacity:.55}.layer.in-progress{border:1.5px dashed var(--green);background:rgba(0,169,157,0.12);animation:split-breathe 1.5s infinite}.textlayer{display:flex;align-items:center;line-height:1;white-space:nowrap;pointer-events:none;text-shadow:0 1px 2px #241400}.ghost{top:0;right:0;bottom:0;left:0;width:100%;height:100%;pointer-events:none}.sheet{position:fixed;top:0;right:0;bottom:0;left:0;z-index:90;display:grid;place-items:center;background:#17202245;backdrop-filter:blur(4px)}.panel{width:96vw;max-width:1320px;height:90vh;max-height:820px;background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:0 24px 64px #0f172a29}.head{padding:15px 18px 10px}.head small,.muted{color:var(--muted)}.head h2{font-size:20px}.head .tabs{margin-top:8px}.close{float:right}.body{min-height:0;flex:1;display:flex}.column{padding:12px;width:48%;overflow:auto}.column.left{width:52%;border-right:1px solid var(--line)}.scroll{overflow:auto;min-height:0;overscroll-behavior:contain}.grid{display:grid;grid-auto-rows:max-content;align-content:start;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:2px}.tile{min-width:0;padding:0;overflow:hidden;border-radius:9px;background:var(--sub);position:relative}.tile:hover{border-color:#94a3b8}.tile.selected{outline:2px solid var(--green);outline-offset:-2px}.thumb{height:96px;padding:6px;display:block}.caption{padding:3px;display:block;font-size:11px}.grid.compact{width:100%;height:100%;overflow:hidden;grid-template-columns:repeat(auto-fit,minmax(59px,1fr));align-content:start}.compact .thumb{height:54px}.compact .caption{font-size:9px}.note{padding:12px;background:var(--sub);border-radius:9px}.note p,.head p{font-size:12px;color:var(--muted);margin:5px 0 8px}.tools{padding:0;font-size:12px}.tools input[type=range]{width:80px}.stage>.single{max-width:86%;max-height:84%}.stage .switch{position:absolute;right:8px;top:8px}.logs{width:100%;padding:12px 18px}.batch{border-bottom:1px solid var(--line);padding:8px}.batch .batch-chat{margin-left:auto;flex-shrink:0}.batch img{width:54px;height:54px}.batch button img{width:35px;height:32px}.checksrow{border-bottom:1px solid var(--line);padding:6px}.previewtext{font-weight:600}.notice{font-size:12px;color:var(--muted)}button:focus,input:focus{outline:2px solid #64748b}button:focus:not(:focus-visible),input:focus:not(:focus-visible){outline:none}.tile.selected:focus{outline:2px solid var(--green)}@media(max-width:700px){.panel{width:98vw;height:95vh}.body{flex-direction:column}.column,.column.left{width:100%;height:50%}.head{padding:8px}.thumb{height:68px}}
+.caption{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile .dimensions{display:block;font-size:10px;font-weight:normal;color:var(--muted)}
+.texttile{text-align:left;overflow-wrap:anywhere}
+.texttile.selected{border-color:var(--green)}
+.grid.compact{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(48px,1fr);align-content:stretch;overflow:auto;padding:5px;gap:4px}
+.compact .tile{display:flex;flex-direction:column}
+.compact .thumb{width:100%;flex:1;min-height:0;height:auto;padding:2px}
+.compact .caption{align-self:center;padding:1px;line-height:1.1}
+.compact .dimensions{display:inline;font-size:8px;margin-left:3px}
+.thumb.missing{border:1px dashed var(--muted);background:var(--sub);opacity:.5}
+.marker{position:absolute;z-index:2;border:2px solid var(--green);pointer-events:none}
+.marker span{position:absolute;left:0;bottom:0;background:#00796f;color:white;padding:1px 4px;font-size:10px;white-space:nowrap;border-radius:2px}
+.textlayer.hit{pointer-events:auto;cursor:pointer}
+.edit .layer.selected,.edit .textlayer.selected{outline:0}
 @keyframes split-breathe{0%,100%{opacity:.42}50%{opacity:.82}}@keyframes split-reveal{from{opacity:.6}to{opacity:1}}
 @keyframes split-shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
 @keyframes split-spin{to{transform:rotate(360deg)}}
-@keyframes split-pulse-ring{0%{transform:scale(0.92);box-shadow:0 0 0 0 rgba(0,169,157,0.5)}70%{transform:scale(1.06);box-shadow:0 0 0 5px rgba(0,169,157,0)}100%{transform:scale(0.92);box-shadow:0 0 0 0 rgba(0,169,157,0)}}
-
-.stepper{display:flex;align-items:center;justify-content:center;width:100%;padding:10px 14px;box-sizing:border-box;border-bottom:1px solid var(--line);background:var(--sub);overflow-x:auto}
-.step-node{display:flex;align-items:center;gap:6px;font-size:11px;white-space:nowrap;flex-shrink:0}
-.step-dot{width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex-shrink:0}
-.step-node.complete .step-dot{background:var(--green);color:#fff;box-shadow:0 1px 3px rgba(0,169,157,0.3)}
-.step-node.complete .step-name{color:var(--ink);font-weight:600}
-.step-node.current .step-dot{background:var(--surface);border:2px solid var(--green);color:var(--green);animation:split-pulse-ring 1.8s infinite}
-.step-node.current .step-name{color:var(--green);font-weight:700}
-.step-node.current .step-tag{padding:1px 5px;border-radius:10px;background:rgba(0,169,157,0.14);color:var(--green);font-size:9px;font-weight:600;margin-left:2px}
-.step-node.pending .step-dot{background:var(--surface);border:2px solid var(--line);color:var(--muted)}
-.step-node.pending .step-name{color:var(--muted)}
-.step-line{flex:1;min-width:14px;max-width:44px;height:2px;background:var(--line);margin:0 6px;flex-shrink:1}
-.step-line.complete{background:var(--green)}
+/* The only animated connector is the one entering the running step. */
+.stepper{--passed:#566760;--active:#00776d;--dot:#00a99d;--review:#9a6700;--error:#b91c1c;--pending:#8a9891;--wire:#dce6e1;--wired:#b8dcd4;--beam:#00776d;--track:rgba(0,169,157,.22);--halo-opacity:.62;display:flex;align-items:center;justify-content:flex-start;flex:none;height:36px;margin:0;padding:0 18px;list-style:none;border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--surface);font-size:12px;line-height:18px;white-space:nowrap}
+:host-context([data-theme="dark"]) .stepper{--passed:#aebdb6;--active:#2dd4bf;--dot:#2dd4bf;--review:#e4bd70;--error:#ff8e97;--pending:#72807a;--wire:#2e3836;--wired:#26544c;--beam:#99f6e4;--track:rgba(45,212,191,.22);--halo-opacity:.48}
+.step-node{display:flex;align-items:center;flex:none;color:var(--pending);font-weight:400}
+.step-node[data-state=done]{color:var(--passed)}.step-node[data-state=running]{color:var(--active);font-weight:650}.step-node[data-state=review]{color:var(--review);font-weight:600}.step-node[data-state=error]{color:var(--error);font-weight:650}
+.step-icon{position:relative;display:flex;align-items:center;justify-content:center;width:12px;height:12px;margin-right:6px;flex:none}.step-icon svg{width:10px;height:10px}
+.step-icon::before,.step-icon::after{position:absolute;border-radius:50%;box-sizing:border-box}
+.step-node[data-state=pending] .step-icon::before{content:"";top:3px;left:3px;width:6px;height:6px;border:1.5px solid currentColor}
+.step-node[data-state=running] .step-icon::before,.step-node[data-state=running] .step-icon::after{content:"";top:2.5px;left:2.5px;width:7px;height:7px;background:var(--dot)}
+.step-node[data-state=running] .step-icon::before{animation:step-core 1600ms ease-in-out infinite}.step-node[data-state=running] .step-icon::after{animation:step-halo 1600ms cubic-bezier(.22,1,.36,1) infinite}
+.step-node.has-batch-count{min-width:112px}.step-suffix{font-variant-numeric:tabular-nums;font-weight:400}.step-suffix:not(:empty){margin-left:4px}
+.step-link{position:relative;overflow:hidden;flex:none;width:22px;height:1.5px;margin:0 10px;border-radius:999px;background:var(--wire)}.step-link[data-link=done]{background:var(--wired)}
+.step-link[data-link=leading]{width:36px;height:2px;background:var(--track)}.step-link[data-link=leading]::after{content:"";position:absolute;top:0;left:0;width:22px;height:2px;border-radius:999px;background:linear-gradient(90deg,transparent,var(--dot) 45%,var(--beam) 55%,transparent);animation:step-flow 1500ms ease-in-out infinite}
+@keyframes step-core{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
+@keyframes step-halo{from{transform:scale(.95);opacity:var(--halo-opacity)}to{transform:scale(2.35);opacity:0}}
+@keyframes step-flow{0%{transform:translateX(-22px);opacity:0}50%{opacity:1}100%{transform:translateX(36px);opacity:0}}
+@media(prefers-reduced-motion:reduce){.stepper .step-node .step-icon::before{animation:none}.stepper .step-node .step-icon::after,.stepper .step-link::after{animation:none;display:none}}
+.step-summary{display:none}.panel.compact-head .step-node,.panel.compact-head .step-link{display:none}.panel.compact-head .step-summary{display:flex;align-items:center;justify-content:space-between;width:100%;font-variant-numeric:tabular-nums;color:var(--muted)}.step-summary strong{font-weight:600}.step-summary[data-state=running] strong{color:var(--active)}.step-summary[data-state=review] strong{color:var(--review)}.step-summary[data-state=error] strong{color:var(--error)}
+@media(max-width:700px){.stepper{padding:0 8px}.step-link{margin:0 3px}}
 
 .skeleton-stage{position:relative;width:100%;height:100%;display:flex;flex-direction:column;padding:10px;box-sizing:border-box;background:var(--surface)}
 .skeleton-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;flex:1;min-height:0;grid-template-rows:repeat(3,minmax(0,1fr))}
@@ -41,9 +57,132 @@ export const uiSplitStudioCss = ` :host{display:block;height:100%;font:13px/1.4 
 :host-context([data-theme="dark"]){--tile:#23272a;--tile-line:#3d434a;--split:#1a1d21;--empty:#30363a;--check:rgba(255,255,255,.04)}
 .checker{background-color:var(--tile);background-image:linear-gradient(45deg,var(--check) 25%,transparent 25%,transparent 75%,var(--check) 75%),linear-gradient(45deg,var(--check) 25%,transparent 25%,transparent 75%,var(--check) 75%);background-size:20px 20px;background-position:0 0,10px 10px}
 .split-stage{background:var(--split);padding:6px}.grid.compact{overflow:hidden;align-content:stretch;grid-auto-rows:unset}.tile{background:var(--tile);border-color:var(--tile-line)}.grid.compact .thumb{border-radius:4px;margin:2px;width:calc(100% - 4px)}.tile .placeholder,.skeleton-thumb,.skeleton-bar{background:var(--empty);border:0}.tile.in-progress .thumb{background:linear-gradient(100deg,var(--empty) 20%,rgba(0,169,157,.11) 50%,var(--empty) 80%);background-size:220% 100%;animation:split-shimmer 1.6s ease-in-out infinite}.pending-queue .caption{color:var(--muted)}.compact .more{align-items:center;justify-content:center;background:var(--tile);color:var(--step)}.more span{font-size:11px;margin-top:3px}.skeleton-tile{border:0;background:var(--tile)}.skeleton-stage{background:var(--split)}.skeleton-status-card{border-color:var(--line);box-shadow:0 3px 12px rgba(15,23,42,.1)}.skeleton-status-card .spinner-ring{margin-right:6px}.stage>.early-preview{width:100%;height:100%;object-fit:contain;opacity:.32}.batch.pair{flex-wrap:nowrap}.pair>*+*{margin-left:12px}.pair-slot{width:56px;height:56px;flex:0 0 56px;border-radius:8px;background:var(--sub);display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:11px;color:var(--muted)}.pair-slot img{width:100%;height:100%;object-fit:contain}.pair-label{font-weight:550}.edit .middle .tools{flex-wrap:nowrap}.edit .middle .tools button{font-size:11px;white-space:nowrap;padding:3px 5px;margin:0}.edit .middle .tools>*+*{margin-left:2px}.panel.narrow .edit .middle .tools{overflow-x:auto}.frame .actions{justify-content:flex-start}.frame .actions .meter{margin-left:auto}
-.frame .missing,.batch.current .badge,.steps .current{animation:split-breathe 1.65s ease-in-out infinite}.fresh img{animation:split-reveal 280ms ease-out}.steps .pending{color:var(--muted)}.steps .current{font-weight:650}.batch.current{box-shadow:inset 3px 0 var(--green);background:var(--sub)}.meter{display:flex;align-items:center;font-variant-numeric:tabular-nums}.meter progress{margin-right:5px}
-@media(prefers-reduced-motion:reduce){.frame .missing,.fresh img,.batch.current .badge,.steps .current,.skeleton-thumb,.skeleton-bar,.spinner-ring{animation:none}}
+.frame .missing,.batch.current .badge{animation:split-breathe 1.65s ease-in-out infinite}.fresh img{animation:split-reveal 280ms ease-out}.batch.current{box-shadow:inset 3px 0 var(--green);background:var(--sub)}.meter{display:flex;align-items:center;font-variant-numeric:tabular-nums}.meter progress{margin-right:5px}
+@media(prefers-reduced-motion:reduce){.frame .missing,.fresh img,.batch.current .badge,.skeleton-thumb,.skeleton-bar,.spinner-ring{animation:none}}
+/* Studio chrome and inspection layouts. The canvas cards share only the media primitives. */
+.panel{--pad:12px;--segment:var(--sub);--active-tab:var(--surface)}.panel button{line-height:1.35}.bar .chip{padding:3px 6px;font-size:11px;white-space:nowrap}.panel button.on,.chip.on{color:var(--step);border-color:rgba(0,169,157,.32);background:rgba(0,169,157,.12)}
+.panel .head{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(32px,1fr);align-items:center;height:48px;flex:none;padding:0 14px;border-bottom:1px solid var(--line)}.identity{display:flex;align-items:baseline;min-width:0}.filename,.detail-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.filename{font-size:15px;font-weight:600}.identity small{margin-left:8px;white-space:nowrap}.panel .head .tabs{margin:0;flex-wrap:nowrap}.head .close{justify-self:end;width:32px;height:32px;border:0;background:transparent;color:var(--muted);font-size:20px}.segmented,.chips,.swatches,.ghost-tools,.item-nav,.delivery,.footer-status,.batch-head,.batch-content,.sheets,.batch-items{display:flex;align-items:center}.segmented{padding:2px;background:var(--segment);border-radius:7px;white-space:nowrap}.segmented button{border:1px solid transparent;background:transparent;padding:4px 9px;font-size:12px;color:var(--muted);margin:0}.panel .segmented button.on{color:var(--ink);background:var(--active-tab);border-color:var(--line);box-shadow:0 1px 3px rgba(0,0,0,.09)}
+.panel .stepper{height:32px;border-top:0}.stepper[hidden]{display:none}.body.edit{display:grid;grid-template-columns:minmax(0,34fr) minmax(0,40fr) minmax(0,26fr);overflow:hidden}.body.edit.landscape{grid-template-columns:minmax(0,56fr) minmax(0,44fr)}.body.edit>*,.preview-column,.middle,.detail{min-width:0;min-height:0}.preview-column,.middle,.detail{display:flex;flex-direction:column;padding:0 var(--pad) var(--pad)}.middle,.body.edit>.detail{border-left:1px solid var(--line)}.strip{height:32px;flex:none;display:flex;align-items:center;justify-content:space-between;white-space:nowrap;margin:5px 0}.strip button{font-size:11px;padding:3px 6px}.chips>*+*,.swatches>*+*,.ghost-tools>*+*,.delivery>*+*{margin-left:4px}.ghost-tools{min-width:0}.ghost-tools button{border:0;background:transparent;color:var(--muted);padding:2px}.ghost-tools input{min-width:26px;width:58px;margin-top:0;margin-bottom:0}.opacity-value{min-width:26px;color:var(--muted);font:11px/1.2 system-ui;font-variant-numeric:tabular-nums;text-align:right}
+.strip .swatch{width:18px;height:18px;padding:0;border-radius:5px}.panel .swatch.on{outline:2px solid var(--green);outline-offset:1px}.swatches .checker,.panel .swatches .checker.on{background-color:var(--tile);background-image:linear-gradient(45deg,var(--line) 25%,transparent 25%,transparent 75%,var(--line) 75%),linear-gradient(45deg,var(--line) 25%,transparent 25%,transparent 75%,var(--line) 75%);background-size:8px 8px;background-position:0 0,4px 4px}.light,.panel .swatches .light.on{background:#f3f4f6}.dark,.panel .swatches .dark.on{background:#24272a}
+.edit .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:7px;align-content:start;padding:2px;flex:1}.panel.wide .edit .grid{grid-template-columns:repeat(3,minmax(0,1fr))}.middle .thumb{height:84px}.middle .caption{text-align:center;line-height:1.4}.detail{padding-top:12px}.detail-title{font-size:14px;min-width:0}.inspector-info{min-width:0}.inspector-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}.preview-meta{font-size:11px;color:var(--muted);margin-top:5px;overflow-wrap:anywhere}.item-nav{font-variant-numeric:tabular-nums;color:var(--muted)}.item-nav button{background:transparent;border:0;font-size:19px;padding:0 5px}.origin{border:0;color:var(--step);background:var(--sub);margin-left:4px;padding:2px 5px;font-size:11px;white-space:nowrap}.single-stage{flex:none;height:180px;margin-bottom:10px}.single-stage>img{padding:8px}.variants{position:absolute;right:5px;top:5px}.variants button{font-size:10px;padding:2px 5px}.item-actions{display:flex;flex-wrap:wrap;margin-top:10px}.item-actions button{padding:5px 8px;font-size:12px;margin:2px}.landscape .detail{flex:none;height:196px;display:grid;grid-template-columns:minmax(120px,280px) minmax(120px,1fr) auto;align-items:center;grid-column-gap:10px;padding:12px 8px;margin-top:12px;border-top:1px solid var(--line);background:var(--sub);border-radius:8px}.landscape .single-stage{height:164px;margin:0}.landscape .item-actions{flex-direction:column;margin:0}.landscape .inspector-heading{align-items:flex-start;flex-direction:column}.landscape .item-nav{margin-top:3px}.landscape .composite{flex:1;min-height:0}.stage.composite{border-color:var(--line)}
+.studio-footer{height:48px;flex:none;display:flex;justify-content:space-between;align-items:center;padding:0 14px;border-top:1px solid var(--line)}.footer-status{font-size:12px;color:var(--muted)}.chat-link{border:0;background:transparent;color:var(--step);margin-left:8px;padding:2px 0}.panel .primary{background:var(--ink);color:var(--surface);border-color:var(--ink);font-weight:600}.delivery button:disabled{opacity:.4}.compact .caption{flex-shrink:0;padding:2px 4px 3px;line-height:1.2;max-width:100%}
+.logs{width:100%;padding:12px 16px}.pair{display:flex;align-items:center;background:var(--sub);border-radius:9px;padding:6px 12px;flex-wrap:wrap;margin-bottom:10px}.pair>*+*{margin-left:8px}.pair .pair-slot{width:44px;height:44px;flex:none}.pair-slot img{object-fit:contain}.batch-count{margin-left:auto;color:var(--muted);white-space:nowrap}.batch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:8px;align-items:start}.panel.one-batch .batch-grid{grid-template-columns:minmax(0,1fr)}.batch{display:block;border:1px solid var(--line);border-radius:9px;padding:10px;min-width:0;background:var(--surface)}.batch.highlight{outline:2px solid var(--green);outline-offset:-2px}.batch.current{box-shadow:inset 2px 0 var(--green);background:var(--surface)}.batch>.batch-content{margin:8px 0 0}.batch-state{color:var(--muted);margin-left:8px;font-size:11px}.batch-state::before{content:"";display:inline-block;width:5px;height:5px;background:var(--line);border-radius:50%;vertical-align:middle;margin-right:4px}.batch-state.working::before{background:var(--green)}.batch-state.ready::before{background:#719b88}.sheets{flex:none;border-right:1px solid var(--line);padding-right:8px;margin-right:8px}.sheets .pair-slot{width:52px;height:52px;flex:none}.sheets>*+*{margin-left:4px}.batch .pair-slot img,.batch .batch-thumb img{width:100%;height:100%}.batch-items{flex-wrap:wrap;min-width:0}.batch-items .batch-thumb{width:44px;height:44px;padding:2px;margin:2px}.pill{background:var(--sub);color:var(--muted);border-radius:5px;padding:3px 6px;margin:2px;font-size:11px;overflow-wrap:anywhere}.batch.current .sheets .pair-slot:last-child:empty{background:linear-gradient(100deg,var(--sub),rgba(0,169,157,.14),var(--sub));background-size:200% 100%;animation:split-shimmer 1.6s ease-in-out infinite}@media(prefers-reduced-motion:reduce){.batch.current .sheets .pair-slot:last-child:empty{animation:none}}
+.panel.narrow .body.edit{display:flex;flex-direction:column;overflow:auto}.panel.narrow .preview-column,.panel.narrow .middle,.panel.narrow .detail{flex:none;border-left:0}.panel.narrow .composite{height:260px;flex:none}.panel.narrow .middle{height:360px}.panel.narrow .detail{padding:10px}.panel.compact-head .head{padding:0 6px}.panel.compact-head .identity small{display:none}.panel.compact-head .studio-footer{padding:0 6px}.compact-head .footer-status{display:block;font-size:10px}.compact-head .chat-link{display:block;margin:0}.compact-head .landscape .detail{grid-template-columns:minmax(65px,1fr) minmax(0,1fr) auto;grid-column-gap:4px}.compact-head .delivery button{font-size:11px;padding:4px}.compact-head .strip button{font-size:10px}
+.zoom-target{position:relative;display:block;width:100%;height:100%;padding:0;border:0;background:transparent;cursor:zoom-in;overflow:hidden}.single-stage>.zoom-target{padding:8px}.zoom-target::after{content:'';position:absolute;right:5px;bottom:5px;width:20px;height:20px;border-radius:5px;background:#26312edb url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15' viewBox='0 0 20 20' fill='none' stroke='white' stroke-width='1.6'%3E%3Ccircle cx='8' cy='8' r='5'/%3E%3Cpath d='m12 12 5 5M5.5 8h5M8 5.5v5'/%3E%3C/svg%3E") center no-repeat;opacity:0;pointer-events:none}.zoom-target:hover::after,.zoom-target:focus::after{opacity:1}
+.lightbox{position:fixed;top:0;right:0;bottom:0;left:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;padding:0;color:#f4f7f6;background:rgba(12,16,20,.78);backdrop-filter:blur(6px);z-index:120}.lightbox::backdrop{background:transparent}.lightbox[open]{display:flex;align-items:center;justify-content:center;flex-direction:column}.lightbox-stage{max-width:88vw;max-height:78vh;overflow:auto;overscroll-behavior:contain;box-shadow:0 8px 34px #0004}.lightbox-photo{display:block;height:auto;max-width:88vw;max-height:78vh;cursor:zoom-in}.lightbox.original .lightbox-photo{width:auto!important;max-width:none;max-height:none;cursor:zoom-out}.lightbox button{color:inherit;background:transparent;border:1px solid transparent;border-radius:6px}.lightbox button:hover,.lightbox button:focus{border-color:#89bdb6}.lightbox .on{background:#46524e;color:white}.lightbox-close{position:absolute;top:12px;right:14px;width:34px;height:34px;font-size:21px}.lightbox .lightbox-close,.lightbox-bar{background:#202825f2}.lightbox-bar{position:absolute;bottom:2vh;max-width:96%;padding:5px 10px;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;border:1px solid #ffffff24;border-radius:16px;box-shadow:0 3px 12px #0003}.lightbox-bar>*+*{margin-left:8px}.lightbox-label{font-size:12px;max-width:36vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lightbox .swatch{width:18px;height:18px;padding:0;border:1px solid #ffffff42;border-radius:4px}.lightbox .swatch.on{outline:2px solid #2dd4bf;outline-offset:1px}.lightbox .swatch.light{background:#f3f4f6}.lightbox .swatch.dark{background:#24272a}.lightbox .swatch.checker{background-color:#aaa;background-image:linear-gradient(45deg,#ddd 25%,transparent 25%,transparent 75%,#ddd 75%),linear-gradient(45deg,#ddd 25%,transparent 25%,transparent 75%,#ddd 75%);background-position:0 0,4px 4px;background-size:8px 8px}.lightbox .segmented{background:#171e1b}.lightbox .segmented button.on{background:#41534d;color:#fff}.lightbox-bar button{padding:3px 7px;font-size:12px}.lightbox .swatches button{padding:0}.lightbox-stage.checker{background-color:var(--tile)}
+
+
 `;
+
+export function uiSplitSteps(phase?: string, error?: string) {
+  const phases = ['remove_text', 'recognize_elements', 'recognize_text', 'separate', 'review'];
+  const labels = ['去文字', '识别元素', '识别文字', '分批分离', '裁切拼合'];
+  const index = phase === 'done' ? phases.length - 1 : phases.indexOf(phase || '');
+  const current = error ? Math.max(0, index) : index;
+  return phases.map((key, i) => {
+    let state = 'pending';
+    if (i < current) state = 'done';
+    if (i === current) {
+      if (error) state = 'error';
+      else if (phase === 'done') state = 'done';
+      else state = phase === 'review' ? 'review' : 'running';
+    }
+    const link = state === 'running' ? 'leading' : state === 'pending' ? 'pending' : 'done';
+    return { phase: key, label: labels[i], state, link: i > 0 ? link : undefined };
+  });
+}
+
+/** Keep the active icon and connector attached across manifest revisions. */
+export function updateUiSplitStepper(list: HTMLOListElement, view?: CutView) {
+  const p = view?.progress;
+  list.hidden = p?.phase === 'done' && !p.error;
+  const steps = uiSplitSteps(p?.phase, p?.error);
+  const labels = { review: '待对话确认', error: '失败', done: '已完成' };
+  const iconPaths: Record<string, string> = {
+    done: 'M2.2 6.2L4.8 8.8L9.8 3.4',
+    review: 'M4.2 3v6M7.8 3v6',
+    error: 'M6 2.8v4M6 9.2v.1',
+  };
+  if (!list.firstChild) {
+    list.className = 'stepper';
+    list.setAttribute('aria-label', '切分进度');
+    for (const step of steps) {
+      if (step.link) {
+        const line = document.createElement('li');
+        line.className = 'step-link';
+        line.setAttribute('aria-hidden', 'true');
+        list.append(line);
+      }
+      const node = document.createElement('li');
+      node.className = 'step-node';
+      node.dataset.phase = step.phase;
+      const icon = document.createElement('span'),
+        suffix = document.createElement('span');
+      icon.className = 'step-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      suffix.className = 'step-suffix';
+      node.append(icon, step.label, suffix);
+      list.append(node);
+    }
+    const summary = document.createElement('li');
+    summary.className = 'step-summary';
+    summary.append(document.createElement('strong'), document.createElement('span'));
+    list.append(summary);
+  }
+  const nodes = list.querySelectorAll<HTMLElement>('.step-node');
+  const summary = list.lastElementChild as HTMLElement;
+  let summaryText = '等待对话开始',
+    position = '0/5 步',
+    summaryState = 'pending';
+  steps.forEach(({ state, phase, label, link }, i) => {
+    const node = nodes[i];
+    if (link) (node.previousElementSibling as HTMLElement).dataset.link = link;
+    const current = ['running', 'review', 'error'].includes(state);
+    if (node.dataset.state !== state) {
+      node.dataset.state = state;
+      if (current) node.setAttribute('aria-current', 'step');
+      else node.removeAttribute('aria-current');
+      const icon = node.firstElementChild!;
+      icon.textContent = '';
+      if (iconPaths[state]) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg'),
+          path = document.createElementNS(ns, 'path');
+        svg.setAttribute('viewBox', '0 0 12 12');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '1.6');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        path.setAttribute('d', iconPaths[state]);
+        svg.append(path);
+        icon.append(svg);
+      }
+    }
+    let suffix = '';
+    if (phase === 'separate' && current && p?.batches.length) {
+      const k = p.batches.filter((b) => b.result && view?.ready.has(b.result.path)).length;
+      suffix = k + '/' + p.batches.length + ' 批';
+    }
+    node.classList.toggle('has-batch-count', Boolean(suffix));
+    if (state === 'error') suffix += (suffix ? ' · ' : '') + labels.error;
+    if (state === 'review' || (state === 'done' && i === 4)) suffix = labels[state];
+    if (node.lastElementChild!.textContent !== suffix) node.lastElementChild!.textContent = suffix;
+    if (current || (state === 'done' && i === 4)) {
+      summaryState = state;
+      summaryText = label + (current && suffix ? ' · ' + suffix : '');
+      position = state === 'done' ? '已完成 · 5/5 步' : '第 ' + (i + 1) + '/5 步';
+    }
+  });
+  summary.dataset.state = summaryState;
+  if (['running', 'review', 'error'].includes(summaryState))
+    summary.setAttribute('aria-current', 'step');
+  else summary.removeAttribute('aria-current');
+  if (summary.firstElementChild!.textContent !== summaryText)
+    summary.firstElementChild!.textContent = summaryText;
+  if (summary.lastElementChild!.textContent !== position)
+    summary.lastElementChild!.textContent = position;
+}
 
 export function createUiSplitStudio(o: {
   view: (g: any) => CutView | undefined;
@@ -72,10 +211,9 @@ export function createUiSplitStudio(o: {
       bg: 'checker',
       batch: -1,
       pressed: false,
-      ghost: false,
-      opacity: 0.45,
+      opacity: 0,
+      lastOpacity: 0.45,
       bounds: false,
-      off: new Set<string>(),
     };
   }
   const el = (tag: string, cls = '', text = '') => {
@@ -98,6 +236,156 @@ export function createUiSplitStudio(o: {
     };
     return b;
   }
+  function backgroundControls(value: string, change: (bg: string) => void) {
+    const swatches = el('div', 'swatches');
+    for (const [bg, label] of [
+      ['checker', '棋盘格'],
+      ['light', '浅底'],
+      ['dark', '深底'],
+    ]) {
+      const swatch = button('', () => change(bg), bg === value);
+      swatch.classList.add('swatch', bg);
+      swatch.title = label;
+      swatch.setAttribute('aria-label', label);
+      swatch.setAttribute('aria-pressed', String(value === bg));
+      swatches.append(swatch);
+    }
+    return swatches;
+  }
+  interface GalleryImage {
+    key: string;
+    title: string;
+    path: string;
+    pressed?: string;
+  }
+  function showLightbox(key: string, parts: boolean) {
+    const root = modal?.shadowRoot;
+    const state = active && states.get(active);
+    if (!root || !state || root.querySelector('.lightbox')) return;
+    const gallery = (): GalleryImage[] => {
+      if (!parts)
+        return Array.from(root.querySelectorAll<HTMLButtonElement>('.pair-slot .zoom-target'))
+          .filter((n) => n.querySelector('img')?.naturalWidth)
+          .map((n) => ({ key: n.dataset.key!, title: n.dataset.label!, path: n.dataset.path! }));
+      const view = o.view(active);
+      const images: GalleryImage[] = [];
+      for (const e of view?.progress.bbox?.elements || []) {
+        const id = e.duplicateOf || e.id;
+        const normal = view?.previews.get(id + '-normal');
+        if (normal)
+          images.push({
+            key: e.id,
+            title: e.name,
+            path: normal.path,
+            pressed: view?.previews.get(id + '-pressed')?.path,
+          });
+      }
+      return images;
+    };
+    const first = gallery().find((n) => n.key === key);
+    if (!first) return;
+    let current: GalleryImage = first;
+    const viewer = document.createElement('dialog');
+    viewer.className = 'lightbox';
+    viewer.setAttribute('aria-label', '高清图片预览');
+    const stage = el('div', 'lightbox-stage'),
+      photo = document.createElement('img');
+    photo.className = 'lightbox-photo';
+    photo.draggable = false;
+    stage.append(photo);
+    const closeButton = button('×', () => viewer.close());
+    closeButton.className = 'lightbox-close';
+    closeButton.setAttribute('aria-label', '关闭大图');
+    const bar = el('div', 'lightbox-bar'),
+      label = el('span', 'lightbox-label');
+    function setBackground(bg: string) {
+      state.bg = bg;
+      stage.className = 'lightbox-stage ' + bg;
+      for (const chip of Array.from(swatches.children)) {
+        const selected = chip.classList.contains(bg);
+        chip.classList.toggle('on', selected);
+        chip.setAttribute('aria-pressed', String(selected));
+      }
+    }
+    const swatches = backgroundControls(state.bg, setBackground);
+    setBackground(state.bg);
+    const zoom = button('1:1', toggleZoom);
+    function toggleZoom() {
+      const original = viewer.classList.toggle('original');
+      zoom.textContent = original ? '适应' : '1:1';
+      zoom.setAttribute('aria-pressed', String(original));
+    }
+    photo.ondblclick = toggleZoom;
+    const variants = el('div', 'segmented');
+    const variantButtons = [false, true].map((pressed) =>
+      button(pressed ? '按下' : '常态', () => {
+        state.pressed = pressed;
+        display();
+      })
+    );
+    variants.append(...variantButtons);
+    function move(delta: number) {
+      const items = gallery();
+      if (!items.length) return;
+      const index = items.findIndex((entry) => entry.key === current.key);
+      current = items[(index + delta + items.length) % items.length];
+      if (parts) {
+        state.selected = current.key;
+        state.pressed = false;
+      }
+      display();
+    }
+    const prev = button('‹', () => move(-1)),
+      next = button('›', () => move(1));
+    prev.setAttribute('aria-label', '上一张');
+    next.setAttribute('aria-label', '下一张');
+    function display() {
+      variants.style.display = current.pressed ? '' : 'none';
+      variantButtons.forEach((n, i) => {
+        n.classList.toggle('on', state.pressed === Boolean(i));
+        n.setAttribute('aria-pressed', String(state.pressed === Boolean(i)));
+      });
+      prev.disabled = next.disabled = gallery().length < 2;
+      const path = (state.pressed && current.pressed) || current.path;
+      photo.alt = current.title;
+      label.textContent = current.title;
+      photo.onload = () => {
+        photo.style.width = (78 * photo.naturalWidth) / photo.naturalHeight + 'vh';
+        label.textContent = current.title + ' · ' + photo.naturalWidth + '×' + photo.naturalHeight;
+      };
+      photo.onerror = () => {
+        label.textContent = current.title + ' · 预览不可用';
+      };
+      photo.src = o.media(path);
+      stage.scrollTop = stage.scrollLeft = 0;
+    }
+    viewer.onclick = (event) => {
+      if (event.target === viewer) viewer.close();
+    };
+    viewer.onkeydown = (event) => {
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        event.stopPropagation();
+        move(event.key === 'ArrowLeft' ? -1 : 1);
+      }
+    };
+    viewer.onclose = () => {
+      viewer.remove();
+      if (modal?.shadowRoot !== root) return;
+      refresh();
+      root
+        .querySelector<HTMLButtonElement>(
+          '.zoom-target[data-key="' + CSS.escape(current.key) + '"]'
+        )
+        ?.focus({ preventScroll: true });
+      if (parts) root.querySelector('.middle .selected')?.scrollIntoView({ block: 'nearest' });
+    };
+    bar.append(label, swatches, zoom, variants, prev, next);
+    viewer.append(closeButton, stage, bar);
+    root.append(viewer);
+    display();
+    viewer.showModal();
+  }
   function close() {
     modalObserver?.disconnect();
     modal?.remove();
@@ -109,7 +397,9 @@ export function createUiSplitStudio(o: {
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopImmediatePropagation();
-      close();
+      const viewer = modal?.shadowRoot?.querySelector<HTMLDialogElement>('dialog.lightbox[open]');
+      if (viewer) viewer.close();
+      else close();
     }
   }
   function refresh() {
@@ -176,6 +466,19 @@ export function createUiSplitStudio(o: {
       };
       return image;
     }
+    function zoomTarget(key: string, label: string, path: string | undefined, parts = false) {
+      const image = readableImage(path);
+      if (!image || !path) return;
+      const target = button('', () => showLightbox(key, parts));
+      target.className = 'zoom-target';
+      target.dataset.key = key;
+      target.dataset.path = path;
+      target.dataset.label = label;
+      target.setAttribute('aria-label', '放大' + label);
+      target.append(image);
+      image.onerror = () => target.remove();
+      return target;
+    }
     function img(path?: string) {
       return (
         readableImage(path) ||
@@ -213,16 +516,25 @@ export function createUiSplitStudio(o: {
         on
       );
     }
-    function textSwitch() {
-      return act(
-        '文字图层',
+    function previewChip(label: string, key: 'texts' | 'bounds') {
+      const chip = act(
+        label,
         () => {
-          state.texts = !state.texts;
+          state[key] = !state[key];
         },
-        state.texts
+        state[key]
       );
+      chip.classList.add('chip');
+      chip.setAttribute('aria-pressed', String(state[key]));
+      return chip;
     }
-    function assemble(stage: HTMLElement, output = false, interactive = false) {
+    function textSwitch() {
+      return previewChip('文字', 'texts');
+    }
+    function boundsSwitch() {
+      return previewChip('边界', 'bounds');
+    }
+    function assemble(stage: HTMLElement, interactive = false) {
       if (!box || !elems.length) {
         const preview = readableImage(cutPath) || readableImage(g.uiSplit.sourcePath);
         if (preview) {
@@ -233,7 +545,7 @@ export function createUiSplitStudio(o: {
         stage.append(statusIsland());
         return;
       }
-      const surface = el('div', 'imagebox' + (output && state.bounds ? ' bounds' : ''));
+      const surface = el('div', 'imagebox' + (state.bounds ? ' bounds' : ''));
       stage.append(surface);
       const labels: { node: HTMLElement; h: number }[] = [];
       function place(n: HTMLElement, r: number[]) {
@@ -252,7 +564,6 @@ export function createUiSplitStudio(o: {
       );
       const marks: { bbox: number[]; label: string }[] = [];
       for (const e of ordered) {
-        if (output && state.off.has(e.id)) continue;
         const b = bound(
           e,
           state.selected === e.id && state.pressed && dialog ? 'pressed' : 'normal'
@@ -264,26 +575,19 @@ export function createUiSplitStudio(o: {
           'layer' +
           fresh(b?.path) +
           (!b ? (isCurrentBatch ? ' in-progress' : ' missing') : '') +
-          (dialog && !output && state.selected === e.id ? ' selected' : '');
+          (dialog && state.selected === e.id ? ' selected' : '');
         n.dataset.element = e.id;
         n.title = e.name + (b ? ' · ' + b.width + '×' + b.height : ' · 待拼合');
         if (b) n.append(img(b.path));
         place(n, e.bbox);
-        if (
-          dialog &&
-          !output &&
-          !txt &&
-          item &&
-          (e.duplicateOf || e.id) === (item.duplicateOf || item.id)
-        )
+        if (dialog && !txt && item && (e.duplicateOf || e.id) === (item.duplicateOf || item.id))
           marks.push({ bbox: e.bbox, label: e.name });
       }
       if (state.texts)
         for (const t of texts) {
-          if (output && state.off.has(t.id)) continue;
           const n = el(
             'span',
-            'textlayer' + (dialog && !output && state.selected === t.id ? ' selected' : ''),
+            'textlayer' + (dialog && state.selected === t.id ? ' selected' : ''),
             t.text
           );
           n.dataset.textId = t.id;
@@ -305,7 +609,7 @@ export function createUiSplitStudio(o: {
       if (dialog) {
         const ghost = img(g.uiSplit.sourcePath);
         ghost.classList.add('ghost');
-        ghost.style.opacity = String(state.ghost ? state.opacity : 0);
+        ghost.style.opacity = String(state.opacity);
         surface.append(ghost);
         for (const mark of marks) {
           const n = el('div', 'marker');
@@ -350,31 +654,29 @@ export function createUiSplitStudio(o: {
       return n;
     }
     function ghostControls(row: HTMLElement) {
-      const check = document.createElement('input');
-      check.type = 'checkbox';
-      check.checked = state.ghost;
-      check.onchange = () => {
-        state.ghost = check.checked;
-        refresh();
-      };
-      const label = el('label');
-      label.append(check, '原稿叠影');
       const range = document.createElement('input');
       range.type = 'range';
       range.min = '0';
       range.max = '100';
-      range.value = String(state.opacity * 100);
+      range.value = String(Math.round(state.opacity * 100));
       range.setAttribute('aria-label', '原稿叠影透明度');
-      range.oninput = () => {
-        state.ghost = check.checked = true;
-        state.opacity = Number(range.value) / 100;
-        root
-          .querySelectorAll<HTMLElement>('.ghost')
-          .forEach((n) => (n.style.opacity = String(state.opacity)));
-      };
-      row.append(label, range);
+      const value = el('span', 'opacity-value', range.value + '%');
+      const toggle = button('原稿叠影', () => setOpacity(state.opacity ? 0 : state.lastOpacity));
+      function setOpacity(opacity: number) {
+        state.opacity = opacity;
+        if (opacity) state.lastOpacity = opacity;
+        range.value = String(Math.round(opacity * 100));
+        value.textContent = range.value + '%';
+        toggle.setAttribute('aria-pressed', String(opacity > 0));
+        const ghost = root.querySelector<HTMLElement>('.ghost');
+        if (ghost) ghost.style.opacity = String(opacity);
+      }
+      toggle.setAttribute('aria-pressed', String(state.opacity > 0));
+      range.oninput = () => setOpacity(Number(range.value) / 100);
+      row.append(toggle, range, value);
     }
     const prior = root.querySelector('.scroll')?.scrollTop || 0;
+    const focusBatch = !root.querySelector('.batch-grid');
     if (!dialog || !root.firstChild) {
       root.textContent = '';
       const css = document.createElement('style');
@@ -402,8 +704,11 @@ export function createUiSplitStudio(o: {
             state.grid = !state.grid;
           })
         );
-      if (texts.length)
-        top.append(split ? el('small', 'muted', texts.length + ' 文字') : textSwitch());
+      if (split && texts.length) top.append(el('small', 'muted', texts.length + ' 文字'));
+      if (!split && !(legacy && state.grid)) {
+        if (texts.length) top.append(textSwitch());
+        if (elems.length) top.append(boundsSwitch());
+      }
       const stage = el(
         'div',
         split || (legacy && state.grid) ? 'stage split-stage' : 'stage checker'
@@ -427,8 +732,7 @@ export function createUiSplitStudio(o: {
         if (compact && p?.phase === 'separate') {
           const priority = (e: UiBboxElement) => {
             const batch = batchFor.get(e.duplicateOf || e.id) ?? -1;
-            if (batch === pendingBatch) return 0;
-            return bound(e) ? 1 + (p.batches.length - batch) : p.batches.length + 3;
+            return uiSplitGridRank(Boolean(bound(e)), batch, pendingBatch, p.batches.length);
           };
           cards.sort((a, b) => priority(a) - priority(b));
         }
@@ -449,7 +753,7 @@ export function createUiSplitStudio(o: {
           grid.append(more);
         }
         stage.append(grid);
-      } else assemble(stage, false, true);
+      } else assemble(stage, true);
       if (
         (g.uiSplit.layout === 'group' ? split : !split) &&
         p?.phase === 'separate' &&
@@ -512,84 +816,34 @@ export function createUiSplitStudio(o: {
     }
     paintedView = v;
     paintedStatus = statusKey(g);
-    function renderStepper(p: any) {
-      const stepper = el('div', 'stepper');
-      const phases = [
-        'remove_text',
-        'recognize_elements',
-        'recognize_text',
-        'separate',
-        'review',
-        'done',
-      ];
-      const phaseIdx = phases.indexOf(p?.phase || '');
-      const currentBatch =
-        p?.batches?.filter((b: any) => b.result && v?.ready.has(b.result.path)).length || 0;
-      const totalBatches = p?.batches?.length || 0;
-
-      const stepDefs = [
-        { label: '去文字', phase: 'remove_text' },
-        { label: '识别元素', phase: 'recognize_elements' },
-        { label: '识别文字', phase: 'recognize_text' },
-        { label: '分批分离', phase: 'separate' },
-        { label: '裁切拼合', phase: 'review' },
-      ];
-
-      stepDefs.forEach((step, i) => {
-        const isDone = phaseIdx > i || (p?.phase === 'review' && i === 4) || p?.phase === 'done';
-        const isCurrent =
-          phaseIdx === i && p?.phase !== 'done' && (p?.phase !== 'review' || i === 4);
-
-        if (i > 0) {
-          const line = el(
-            'div',
-            'step-line' + (isDone || (isCurrent && phaseIdx >= i) ? ' complete' : '')
-          );
-          stepper.append(line);
-        }
-
-        const node = el(
-          'div',
-          'step-node ' + (isDone ? 'complete' : isCurrent ? 'current' : 'pending')
-        );
-        const dot = el('span', 'step-dot');
-        if (isDone) {
-          dot.textContent = '●';
-        } else if (isCurrent) {
-          dot.textContent = '◉';
-        } else {
-          dot.textContent = '○';
-        }
-
-        const name = el('span', 'step-name', step.label);
-        node.append(dot, name);
-
-        if (isCurrent && p?.phase !== 'done') {
-          const tag = el('span', 'step-tag');
-          if (step.phase === 'separate' && totalBatches > 0) {
-            tag.textContent = currentBatch + '/' + totalBatches + ' 批';
-          } else if (p?.phase === 'review') {
-            tag.textContent = '待确认';
-          } else {
-            tag.textContent = '进行中';
-          }
-          node.append(tag);
-        }
-        stepper.append(node);
-      });
-      return stepper;
-    }
-
     const shade = root.querySelector<HTMLElement>('.sheet') || el('div', 'sheet'),
       panel = shade.querySelector<HTMLElement>('.panel') || el('section', 'panel'),
       head = el('header', 'head'),
-      tabs = el('div', 'tabs'),
-      steps = renderStepper(p),
+      tabs = el('div', 'tabs segmented'),
+      steps = panel.querySelector<HTMLOListElement>('.stepper') || document.createElement('ol'),
       body = el('div', 'body');
+    updateUiSplitStepper(steps, v);
+    panel.dataset.aspect = box ? String(box.design.width / box.design.height) : '';
     const resize = () => {
       const w = panel.clientWidth;
-      panel.classList.toggle('wide', w >= 1120);
+      panel.classList.toggle('compact-head', w < 480);
+      panel.classList.toggle('wide', w >= 1040);
+      panel.classList.toggle('one-batch', w < 780);
       panel.classList.toggle('narrow', w < 860);
+      const composite = panel.querySelector<HTMLElement>('.landscape .composite');
+      // Fit the dialog to the design when width limits the horizontal preview.
+      // Read the live layout so the same observer handles tab and phase changes.
+      const ratio = Number(panel.dataset.aspect);
+      panel.style.maxHeight =
+        composite && w >= 860 && ratio > 0
+          ? Math.ceil(
+              Math.min(
+                820,
+                panel.offsetHeight - composite.clientHeight + composite.clientWidth / ratio
+              )
+            ) + 'px'
+          : '';
+
       panel
         .querySelectorAll('.stage')
         .forEach((n) => n.dispatchEvent(new Event('ui-split-resize')));
@@ -599,6 +853,7 @@ export function createUiSplitStudio(o: {
       observer.observe(panel);
       modalObserver = observer;
     }
+    panel.setAttribute('aria-label', 'UI 切片返修');
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-modal', 'true');
     shade.onclick = (e) => {
@@ -607,21 +862,15 @@ export function createUiSplitStudio(o: {
     const x = button('×', close);
     x.className = 'close';
     x.setAttribute('aria-label', '关闭返修页');
-    head.append(
-      x,
-      el('small', '', 'UI SPLIT STUDIO / 对话切分与返修'),
-      el('h2', '', 'UI 切片整理与返修'),
-      el(
-        'p',
-        '',
-        g.uiSplit.sourcePath + (box ? ' · ' + box.design.width + '×' + box.design.height : '')
-      ),
-      tabs
-    );
+    const file = el('strong', 'filename', g.uiSplit.sourcePath.split('/').pop() || g.uiSplit.name);
+    file.title = g.uiSplit.sourcePath;
+    const identity = el('div', 'identity');
+    identity.append(file);
+    if (box) identity.append(el('small', 'muted', box.design.width + '×' + box.design.height));
+    head.append(identity, tabs, x);
     [
       ['edit', '切片返修'],
       ['logs', '过程批次 (' + (p?.batches.length || 0) + ')'],
-      ['output', '整理与输出'],
     ].forEach(([id, label]) =>
       tabs.append(
         act(
@@ -633,51 +882,31 @@ export function createUiSplitStudio(o: {
         )
       )
     );
-    const left = el('div', 'column left'),
-      right = el('div', 'column'),
-      tools = el('div', 'tools'),
-      stage = el('div', 'stage ' + state.bg);
+    shade.onkeydown = null;
     if (state.tab === 'edit') {
-      const grid = el('div', 'grid scroll');
-      tools.append(
-        act(
-          '全部组件 / ' + elems.length,
-          () => {
-            state.listText = false;
-            if (elems[0]) state.selected = elems[0].id;
-          },
-          !state.listText
-        ),
-        act(
-          '文字图层 (' + texts.length + ')',
-          () => {
-            state.listText = true;
-            if (texts[0]) {
-              state.selected = texts[0].id;
-              state.texts = true;
-            }
-          },
-          state.listText
-        ),
-        el('span', 'spacer')
+      const isLandscape = Boolean(box && box.design.width > box.design.height * 1.15);
+      body.className = 'body edit' + (isLandscape ? ' landscape' : '');
+      const left = el('div', 'preview-column'),
+        middle = el('div', 'middle'),
+        right = el('div', 'detail');
+      const tools = el('div', 'strip'),
+        grid = el('div', 'grid scroll'),
+        modes = el('div', 'segmented');
+      const selectList = (text: boolean) => {
+        state.listText = text;
+        state.selected = (text ? texts : elems)[0]?.id || '';
+        state.pressed = false;
+        if (text) state.texts = true;
+      };
+      modes.append(
+        act('组件 ' + elems.length, () => selectList(false), !state.listText),
+        act('文字 ' + texts.length, () => selectList(true), state.listText)
       );
-      [
-        ['checker', '棋盘格'],
-        ['light', '浅底'],
-        ['dark', '深底'],
-      ].forEach(([v, l]) =>
-        tools.append(
-          act(
-            l,
-            () => {
-              state.bg = v;
-            },
-            state.bg === v
-          )
-        )
-      );
-      body.classList.add('edit');
-      right.classList.add('detail');
+      const swatches = backgroundControls(state.bg, (bg) => {
+        state.bg = bg;
+        refresh();
+      });
+      tools.append(modes, swatches);
       if (state.listText)
         for (const t of texts) {
           const n = button(t.text, () => pick(t.id));
@@ -686,36 +915,64 @@ export function createUiSplitStudio(o: {
           grid.append(n);
         }
       else elems.forEach((e) => grid.append(thumb(e)));
-      const middle = el('div', 'column middle');
       middle.append(tools, grid);
-      const composite = el('div', 'stage checker'),
-        bar = el('div', 'tools');
-      bar.append(el('strong', '', '合成预览'), textSwitch());
-      const ghostBar = el('div', 'tools');
+      const composite = el('div', 'stage checker composite'),
+        bar = el('div', 'strip preview-strip');
+      const chips = el('div', 'chips'),
+        ghostBar = el('div', 'ghost-tools');
+      chips.append(textSwitch(), boundsSwitch());
       ghostControls(ghostBar);
-      assemble(composite, false, true);
-      left.append(bar, ghostBar, composite);
-      const preview = el('div', 'detail-title', txt ? txt.text : item?.name || '等待识别');
-      stage.classList.add('single-stage');
+      bar.append(chips, ghostBar);
+      assemble(composite, true);
+      left.append(bar, composite);
+      const stage = el('div', 'stage single-stage ' + state.bg);
+      const preview = el('div', 'inspector-info'),
+        title = el('strong', 'detail-title', txt ? txt.text : item?.name || '等待识别');
+      title.title = title.textContent || '';
+      const heading = el('div', 'inspector-heading'),
+        meta = el('div', 'preview-meta');
+      const list = state.listText ? texts : elems;
+      const idx = Math.max(
+        0,
+        list.findIndex((e) => e.id === state.selected)
+      );
+      const navigate = (delta: number) => {
+        if (list.length) pick(list[(idx + delta + list.length) % list.length].id);
+      };
+      const nav = el('div', 'item-nav');
+      const arrow = (label: string, delta: number) => {
+        const n = button(delta < 0 ? '‹' : '›', () => navigate(delta));
+        n.title = label;
+        n.setAttribute('aria-label', label);
+        n.disabled = list.length < 2;
+        return n;
+      };
+      nav.append(
+        arrow('上一个', -1),
+        el('small', '', (list.length ? idx + 1 : 0) + '/' + list.length),
+        arrow('下一个', 1)
+      );
+      heading.append(title, nav);
+      preview.append(heading, meta);
+      shade.onkeydown = (e) => {
+        const target = e.target as HTMLElement;
+        if (
+          e.altKey ||
+          e.ctrlKey ||
+          e.metaKey ||
+          target.closest('input,textarea,select,[contenteditable=true]')
+        )
+          return;
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          navigate(e.key === 'ArrowLeft' ? -1 : 1);
+        }
+      };
       if (txt && box) {
         const [x, y, w, h] = txt.bbox;
-        preview.append(
-          el(
-            'div',
-            'preview-meta',
-            x +
-              ', ' +
-              y +
-              ' · ' +
-              w +
-              '×' +
-              h +
-              ' · 约 ' +
-              Math.round(h * 0.88) +
-              ' px · ' +
-              txt.color
-          )
-        );
+        meta.textContent =
+          x + ', ' + y + ' · ' + w + '×' + h + ' · ' + Math.round(h * 0.88) + ' px · ' + txt.color;
         const crop = el('div');
         crop.style.cssText = 'position:relative;overflow:hidden';
         const original = img(g.uiSplit.sourcePath);
@@ -739,12 +996,13 @@ export function createUiSplitStudio(o: {
         requestAnimationFrame(sizeCrop);
         stage.addEventListener('ui-split-resize', sizeCrop);
       } else if (binding) {
-        stage.append(img(binding.path));
-        preview.append(el('div', 'preview-meta', binding.width + '×' + binding.height + ' · PNG'));
+        const target = zoomTarget(item!.id, item!.name, binding.path, true);
+        if (target) stage.append(target);
+        meta.textContent = binding.width + '×' + binding.height + ' · PNG';
       } else stage.append(el('span', 'notice', '等待组件'));
-      const line = el('div', 'tools');
-      if (!txt && item && bound(item, 'pressed'))
-        line.append(
+      if (!txt && item && bound(item, 'pressed')) {
+        const variants = el('div', 'segmented variants');
+        variants.append(
           act(
             '常态',
             () => {
@@ -760,26 +1018,7 @@ export function createUiSplitStudio(o: {
             state.pressed
           )
         );
-      const list = state.listText ? texts : elems;
-      const idx = Math.max(
-        0,
-        list.findIndex((e) => e.id === state.selected)
-      );
-      if (list.length)
-        for (const [i, t] of [
-          [-1, '上一个'],
-          [1, '下一个'],
-        ] as const)
-          line.append(button(t, () => pick(list[(idx + i + list.length) % list.length].id)));
-      line.append(el('small', 'muted', (list.length ? idx + 1 : 0) + ' / ' + list.length));
-      const controls = el('div', 'tools');
-
-      if (binding && !txt) {
-        controls.append(button('复制为画布卡片', () => o.copy(active, binding)));
-        if (o.host.addToChat)
-          controls.append(
-            button('加入对话', () => o.host.addToChat([{ nodeId: g.id, assetPath: binding.path }]))
-          );
+        stage.append(variants);
       }
       const batch =
         p?.batches.findIndex((b) =>
@@ -787,139 +1026,134 @@ export function createUiSplitStudio(o: {
             (slot) => slot.elementId === (txt ? txt.parentId : item?.duplicateOf || item?.id)
           )
         ) ?? -1;
-      const note = el('div', 'note');
-      note.append(
-        el('strong', '', '返修当前组件'),
-        el(
-          'p',
-          '',
-          batch < 0
-            ? '核对组件与文字图层，确认后整理输出。'
-            : '来自批次 #' + (batch + 1) + ' · 如有变形或漏切，可回到原对话重做此批。'
-        )
-      );
-      if (o.host.openSpriteChat && g.uiSplit.chatId)
-        note.append(button('打开原对话返修此批', chat));
-      if (batch >= 0)
-        note.append(
-          act('查看来源批次', () => {
-            state.batch = batch;
-            state.tab = 'logs';
-          })
-        );
-      note.append(
-        act('前往整理与输出', () => {
-          state.tab = 'output';
-        })
-      );
-      right.append(preview, stage, line, controls, note);
-      body.append(left, middle, right);
-    } else if (state.tab === 'logs') {
+      if (batch >= 0) {
+        const origin = act('批次 #' + (batch + 1) + ' ↗', () => {
+          state.batch = batch;
+          state.tab = 'logs';
+        });
+        origin.className = 'origin';
+        meta.append(origin);
+      }
+      const controls = el('div', 'item-actions');
+      if (binding && !txt) {
+        if (o.host.addToChat)
+          controls.append(
+            button('发到对话', () => o.host.addToChat([{ nodeId: g.id, assetPath: binding.path }]))
+          );
+        controls.append(button('复制到画布', () => o.copy(active, binding)));
+      }
+      right.append(stage, preview, controls);
+      if (isLandscape) left.append(right);
+      body.append(left, middle);
+      if (!isLandscape) body.append(right);
+    } else {
       const logs = el('div', 'logs scroll'),
-        pair = el('div', 'batch pair');
-      const slot = (path?: string) => {
-        const cell = el('span', 'pair-slot', '待生成');
-        const image = readableImage(path);
-        if (image) {
-          cell.textContent = '';
-          image.onerror = () => {
-            cell.textContent = '待生成';
-          };
-          cell.append(image);
-        }
+        pair = el('div', 'pair');
+      const slot = (key: string, label: string, path?: string) => {
+        const cell = el('span', 'pair-slot');
+        const target = zoomTarget(key, label, path);
+        if (target) cell.append(target);
         return cell;
       };
       pair.append(
-        slot(g.uiSplit.sourcePath),
-        el('span', 'pair-label', '设计原稿 ↔ 去文字底图'),
-        slot(cutPath)
+        el('b', '', '底图预处理'),
+        slot('source', '原稿', g.uiSplit.sourcePath),
+        el('span', '', '原稿'),
+        el('span', 'muted', '→'),
+        slot('cut', '去文字底图', cutPath),
+        el('span', '', '去文字底图'),
+        el(
+          'small',
+          'batch-count',
+          '共 ' + (p?.batches.length || 0) + ' 批 · 已分离 ' + finishedBatches + ' 批'
+        )
       );
-      logs.append(pair);
+      const cards = el('div', 'batch-grid');
       p?.batches.forEach((b, i) => {
-        const current =
-          p.phase === 'separate' &&
-          i === p.batches.findIndex((b) => !b.result || !v?.ready.has(b.result.path));
+        const ready = Boolean(b.result && v?.ready.has(b.result.path));
+        const current = !p.error && p.phase === 'separate' && i === pendingBatch;
+        const ids = Array.from(new Set(b.slots.map((slot) => slot.elementId)));
         const row = el(
-          'div',
+          'section',
           'batch' + (state.batch === i ? ' highlight' : '') + (current ? ' current' : '')
         );
-        row.append(
-          el('b', '', '批次 #' + (i + 1)),
+        const header = el('div', 'batch-head');
+        header.append(
+          el('strong', '', '批次 #' + (i + 1)),
           el(
             'span',
-            'badge',
-            current ? '分离中' : b.result && v?.ready.has(b.result.path) ? '已分离' : '待分离'
+            'batch-state ' + (ready ? 'ready' : current ? 'working' : 'queued'),
+            ready ? '已分离' : current ? '分离中' : '待分离'
           ),
-          img(p.artifacts.find((a) => a.key === 'prelayout-' + i)?.path),
-          el('span', '', '→'),
-          img(b.result?.path)
+          el('small', 'batch-count', ids.length + ' 件')
         );
-        for (const id of new Set(b.slots.map((s) => s.elementId))) {
+        const content = el('div', 'batch-content'),
+          items = el('div', 'batch-items');
+        if (ready || current) {
+          const sheets = el('div', 'sheets');
+          sheets.append(
+            slot(
+              'layout-' + i,
+              '批次 #' + (i + 1) + ' · 预排图',
+              p.artifacts.find((a) => a.key === 'prelayout-' + i)?.path
+            ),
+            el('span', 'muted', '→'),
+            slot('result-' + i, '批次 #' + (i + 1) + ' · 分离图', b.result?.path)
+          );
+          content.append(sheets);
+        }
+        for (const id of ids) {
           const e = component(id);
-          if (e) {
-            const thumb = button('', () => pick(id));
-            thumb.title = e.name;
-            thumb.append(img(bound(e)?.path));
-            row.append(thumb);
-          }
+          const binding = e && bound(e);
+          if (ready && binding) {
+            const n = button('', () => pick(id));
+            n.className = 'batch-thumb checker';
+            n.title = e!.name;
+            n.setAttribute('aria-label', e!.name);
+            n.append(img(binding.path));
+            items.append(n);
+          } else items.append(el('span', 'pill', e?.name || id));
         }
-        if (o.host.openSpriteChat && g.uiSplit.chatId) {
-          const chatButton = button('打开原对话', chat);
-          chatButton.className = 'batch-chat';
-          row.append(chatButton);
-        }
-        logs.append(row);
+        content.append(items);
+        row.append(header, content);
+        cards.append(row);
       });
+      logs.append(pair, cards);
       body.append(logs);
-    } else {
-      tools.append(
-        act(
-          '显示切块边界',
-          () => {
-            state.bounds = !state.bounds;
-          },
-          state.bounds
-        ),
-        textSwitch()
-      );
-      ghostControls(tools);
-      assemble(stage, true);
-      left.append(tools, stage);
-      const list = el('div', 'scroll');
-      for (const e of [...elems, ...texts]) {
-        const label = el('label', 'checksrow'),
-          c = document.createElement('input');
-        c.type = 'checkbox';
-        c.checked = !state.off.has(e.id);
-        c.onchange = () => {
-          if (c.checked) state.off.delete(e.id);
-          else state.off.add(e.id);
-          refresh();
-        };
-        label.append(c, 'name' in e ? e.name : e.text);
-        list.append(label);
-      }
-      right.append(el('b', '', '组件与文字 · 预览显隐'), list);
-      if (o.host.downloadUiSplit) {
-        const zip = button('下载 UI 资源包 (.zip)', download, true);
-        zip.disabled = !done;
-        right.append(zip);
-      }
-      body.append(left, right);
     }
-    footer.append(
+    footer.className = 'studio-footer';
+    const summary = el('div', 'footer-status');
+    summary.append(
       el(
-        'small',
-        'spacer',
-        '已同步到画布 · ' + elems.length + ' 个组件 / ' + texts.length + ' 层文字'
+        'span',
+        '',
+        elems.length +
+          ' 组件 · ' +
+          texts.length +
+          ' 文字' +
+          (p?.phase === 'review' && !p.error ? ' · 待对话确认' : '')
       )
     );
-    if (o.host.openUiSplitEditor) {
-      const edit = button('前往 UI 编辑器', () => o.openEditor(g.id));
-      edit.disabled = !done;
-      footer.append(edit);
+    if (g.uiSplit.chatId && o.host.openSpriteChat) {
+      const link = button('回到原对话 ↗', chat);
+      link.className = 'chat-link';
+      summary.append(link);
     }
-    footer.append(button('完成并返回画布', close, true));
+    const delivery = el('div', 'delivery');
+    if (o.host.downloadUiSplit) {
+      const zip = button('下载 ZIP', download);
+      zip.disabled = !done;
+      zip.title = done ? '下载 UI 资源包' : '对话确认后可用';
+      delivery.append(zip);
+    }
+    if (o.host.openUiSplitEditor) {
+      const editor = button('打开 UI 编辑器', () => o.openEditor(g.id));
+      editor.className = 'primary';
+      editor.disabled = !done;
+      editor.title = done ? '打开 UI 编辑器' : '对话确认后可用';
+      delivery.append(editor);
+    }
+    footer.append(summary, delivery);
     const existingHead = panel.querySelector<HTMLElement>('.head');
     if (existingHead) {
       const oldClose = existingHead.querySelector('.close');
@@ -927,19 +1161,20 @@ export function createUiSplitStudio(o: {
         if (child !== oldClose) child.remove();
       });
       x.remove();
-      existingHead.append(...Array.from(head.children));
+      existingHead.prepend(...Array.from(head.children));
       Array.from(panel.children).forEach((child) => {
-        if (child !== existingHead) child.remove();
+        if (child !== existingHead && child !== steps) child.remove();
       });
-      panel.append(steps, body, footer);
+      panel.append(body, footer);
     } else {
       panel.append(head, steps, body, footer);
       shade.append(panel);
       root.append(shade);
     }
+    requestAnimationFrame(resize);
     const sc = root.querySelector('.scroll');
     if (sc) sc.scrollTop = prior;
-    if (state.tab === 'logs' && state.batch >= 0)
+    if (state.tab === 'logs' && state.batch >= 0 && focusBatch)
       root.querySelector('.batch.highlight')?.scrollIntoView({ block: 'nearest' });
   }
   function statusKey(g: any) {
@@ -1019,9 +1254,16 @@ export function createUiSplitStudio(o: {
       // control alive and paint the latest revision on blur or navigation.
       if (
         userChange ||
-        (changed && (!root.activeElement || root.activeElement.classList.contains('close')))
+        (changed &&
+          (!root.activeElement ||
+            root.activeElement.classList.contains('close') ||
+            root.querySelector('.lightbox[open]')))
       )
         paint(active, root, true);
+      else if (changed) {
+        const steps = root.querySelector<HTMLOListElement>('.stepper');
+        if (steps) updateUiSplitStepper(steps, o.view(active));
+      }
     }
   }
   return { decorate, open };

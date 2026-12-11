@@ -1,5 +1,7 @@
+import { uiSplitSteps } from '../../../../packages/maker-canvas/src/browser/uiSplitStudio.js';
 import {
   uiSplitArrivals,
+  uiSplitGridRank,
   uiSplitGridSize,
   type CutView,
 } from '../../../../packages/maker-canvas/src/browser/uiSplitView.js';
@@ -55,6 +57,70 @@ function fixture(
   const controller = createCanvasUiSplitController(options);
   return { doc, group, progress, controller, options, save, remember, error, readUiSplitProgress };
 }
+
+function replica(client: string) {
+  const f = fixture();
+  let next = 0;
+  f.options.createId = () => client + '-' + ++next;
+  Object.assign(f.group.uiSplit, { layout: 'group', sourceId: 'original', chatId: 'chat' });
+  f.doc.nodes.push({
+    id: 'original',
+    type: 'image',
+    assetPath: f.group.uiSplit.sourcePath,
+    sectionId: f.group.id,
+    x: 28,
+    y: 68,
+    width: 300,
+    height: 400,
+  });
+  return f;
+}
+
+test('independent replicas derive the same member and edge IDs across separate progress updates', async () => {
+  const a = replica('A'),
+    b = replica('B');
+  a.progress.phase = 'remove_text';
+  await a.controller.sync();
+  expect(a.doc.nodes).toHaveLength(3);
+  a.progress.phase = 'review';
+  await Promise.all([a.controller.sync(), b.controller.sync()]);
+  expect(a.doc.nodes).toEqual(b.doc.nodes);
+  expect(a.doc.edges).toEqual(b.doc.edges);
+  const [, source, split, composed] = a.doc.nodes;
+  expect([split.uiSplitRole, composed.uiSplitRole]).toEqual(['split', 'composed']);
+  expect(a.doc.edges.map((e: any) => [e.from, e.to])).toEqual([
+    [source.id, split.id],
+    [split.id, composed.id],
+  ]);
+  const ids = [split.id, composed.id, ...a.doc.edges.map((e: any) => e.id)];
+  expect(new Set(ids).size).toBe(4);
+  for (const id of ids)
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test('ID collisions preserve unrelated items; legacy duplicates do not gain extra edges', async () => {
+  const first = replica('A');
+  await first.controller.sync();
+  const f = replica('B');
+  const occupied = { ...f.doc.nodes[1], sectionId: undefined, id: first.doc.nodes[2].id };
+  f.doc.nodes.push(occupied);
+  await f.controller.sync();
+  expect(f.doc.nodes[2]).toEqual(occupied);
+  const split = f.doc.nodes[3],
+    composed = f.doc.nodes[4];
+  expect(split.id).toBe('B-1');
+  const originalEdge = f.doc.edges.shift();
+  const unrelated = { ...originalEdge, from: occupied.id, to: f.doc.nodes[1].id };
+  f.doc.edges.push(unrelated);
+  f.doc.nodes.push({ ...split, id: 'old-duplicate' }, { ...composed, id: 'another-duplicate' });
+  await f.controller.refresh();
+  expect(f.doc.edges).toHaveLength(3);
+  expect(f.doc.edges).toContainEqual(unrelated);
+  expect(f.doc.edges).toContainEqual({ ...originalEdge, id: 'B-2' });
+  expect(f.doc.edges.some((e: any) => [e.from, e.to].some((id) => id.includes('duplicate')))).toBe(
+    false
+  );
+});
 
 test('start wraps only the source; the first published stage grows the native group', async () => {
   const { doc, group, progress, controller, readUiSplitProgress } = fixture();
@@ -630,13 +696,28 @@ test('host refresh during a force sync rereads the latest manifest after it sett
 });
 
 test.each([
-  [18, 3, 6, 18],
-  [19, 4, 5, 19],
-  [24, 4, 6, 24],
-  [25, 4, 5, 19],
-  [38, 4, 5, 19],
+  [9, 3, 3, 9],
+  [10, 4, 3, 10],
+  [12, 4, 3, 12],
+  [13, 4, 4, 13],
+  [16, 4, 4, 16],
+  [17, 4, 4, 15],
+  [24, 4, 4, 15],
+  [38, 4, 4, 15],
+  [60, 4, 4, 15],
 ])('compact grid for %i components', (count, columns, rows, visibleCount) => {
   expect(uiSplitGridSize(count)).toEqual({ columns, rows, visibleCount });
+});
+
+test('folded cards show the newest available batch before active and queued slots', () => {
+  const ranks = [
+    uiSplitGridRank(true, 5, 6, 9),
+    uiSplitGridRank(true, 0, 6, 9),
+    uiSplitGridRank(true, -1, 6, 9),
+    uiSplitGridRank(false, 6, 6, 9),
+    uiSplitGridRank(false, 8, 6, 9),
+  ];
+  expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
 });
 
 test('a replacement group continues revealing only newly readable paths on each card', () => {
@@ -751,3 +832,28 @@ test.each(['review', 'done'])(
     }
   }
 );
+
+describe('studio progress steps', () => {
+  test.each([
+    [undefined, undefined, 'pending pending pending pending pending'],
+    ['init', undefined, 'pending pending pending pending pending'],
+    ['remove_text', undefined, 'running pending pending pending pending'],
+    ['recognize_elements', undefined, 'done running pending pending pending'],
+    ['recognize_text', undefined, 'done done running pending pending'],
+    ['separate', undefined, 'done done done running pending'],
+    ['review', undefined, 'done done done done review'],
+    ['done', undefined, 'done done done done done'],
+    ['separate', 'failed', 'done done done error pending'],
+    ['review', 'failed', 'done done done done error'],
+    ['done', 'failed', 'done done done done error'],
+    [undefined, 'failed', 'error pending pending pending pending'],
+    ['unknown', 'failed', 'error pending pending pending pending'],
+  ])('projects %s / %s to %s', (phase, error, expected) => {
+    const steps = uiSplitSteps(phase, error);
+    expect(steps.map((s) => s.state).join(' ')).toBe(expected);
+    expect(steps.filter((s) => s.link === 'leading')).toEqual(
+      steps.slice(1).filter((s) => s.state === 'running')
+    );
+    expect(steps.filter((s) => s.link)).toHaveLength(4);
+  });
+});
