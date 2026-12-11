@@ -251,7 +251,13 @@ main[data-view="overview"]{max-width:1440px;padding:36px 48px 56px;margin:0 auto
 .status-dot.pending::before{background:var(--warning)}
 .status-dot.bad::before{background:var(--red)}
 .runtime-detail{margin-top:4px;font-size:11px;overflow-wrap:anywhere}
-.runtime-metric button{margin-top:10px;align-self:flex-start;min-height:26px;padding:2px 11px;font-size:11px;border-radius:var(--radius-pill)}
+.runtime-metric-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.runtime-target-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:var(--radius-pill);background:var(--soft);border:1px solid var(--border);flex:none}
+.runtime-metric button.runtime-target-tab{margin-top:0;min-height:0;padding:1px 8px;border:0;border-radius:var(--radius-pill);background:transparent;color:var(--muted);font-size:11px;font-weight:500;line-height:1.45;display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.runtime-metric button.runtime-target-tab:hover{color:var(--text)}
+.runtime-metric button.runtime-target-tab.is-active{background:var(--surface-solid);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.runtime-tab-dot{width:5px;height:5px;border-radius:50%;background:var(--warning);display:inline-block;flex:none}
+.runtime-metric>button{margin-top:10px;align-self:flex-start;min-height:26px;padding:2px 11px;font-size:11px;border-radius:var(--radius-pill)}
 
 /* Editorial Flow Sections Directly on Circuit Canvas (No Boxed Grid!) */
 .overview-workbench{display:flex;flex-direction:column;gap:28px;background:transparent}

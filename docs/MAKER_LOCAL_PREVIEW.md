@@ -52,12 +52,13 @@ Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止
 
 单机与多人项目均可通过显式指定启用浏览器 Web Runtime 预览（默认仍为桌面免登录，不把 Web 设为默认）：
 
-- 控制台：在「本地预览」右侧展开弹层，将「运行位置」选为「Web 浏览器」并选择「免登录」或「玩家登录」，点击应用后在新标签打开项目专属本机地址，并在「构建与测试」面板展示状态、打开链接、刷新构建和停止操作（不新增工作台大页签）。
+- 控制台：在「本地预览」右侧展开弹层，将「运行位置」选为「Web 浏览器」并选择「免登录」或「玩家登录」；首次使用时自动引导安装本机共享 Web Runtime（约 46 MB，保存在 `~/.taptap-maker/web-runtime/`，与桌面 Runtime 同级管理、保留最近 2 版、自动检查版本与外壳更新），总览页「本地 Runtime」卡片可一键切换查看并安装/更新桌面或 Web Runtime。
 - CLI / AI 入口：
+  - `taptap-maker preview install --web [--update] --target-dir <PROJECT> --json`：安装或更新本机共享 Web Runtime（多/单线程 WASM + 播放器外壳，Safari 所需的 `UrhoXRuntime.data` 按需单飞懒缓存）。
   - `taptap-maker preview start --web [--player] --target-dir <PROJECT> --json`（或 `--target web --auth guest|player`）：由控制台托管启动并返回 `preview_url`，支持 `status` / `refresh` / `stop` 与桌面/Web 互切。
   - `taptap-maker preview run --web [--player] --target-dir <PROJECT> --json`：前台 Agent 托管 Web 资产服务，退出自动回收。
   - `taptap-maker preview web [--player] [--no-open] --target-dir <PROJECT> [--json]`：前台便捷入口。
-- 隔离与边界：每个项目绑定独立稳定的 `http://maker-<sha256[:24]>.localhost:<port>/` 源（隔离浏览器 `localStorage` 会话），仅放行本轮 prepare 客户端 manifest 白名单文件，使用官方 Web 播放器模板。免登录模式单机预置 `-skip_login`，多人项目自动申请线上测试房并透传 `directConnectParams`；玩家模式走生产旧别名 `e.production.spark.xd.com` + `debug` 云档（多人项目走线上大厅正常匹配）。改动本地客户端 Lua 后须执行 `preview refresh` 重新 prepare 再刷新标签页；服务器代码修改需推送并远端构建后生效。
+- 隔离与边界：每个项目绑定独立稳定的 `http://maker-<sha256[:24]>.localhost:<port>/` 源（隔离浏览器 `localStorage` 会话），仅放行本轮 prepare 客户端 manifest 白名单文件与本地共享 Web Runtime 资产；默认通道的 `engine-<hash>.json` 在响应内存中自动重定向到本机 `/web-runtime/engine/`，不改写原工程与引擎文件。免登录模式单机预置 `-skip_login`，多人项目自动申请线上测试房并透传 `directConnectParams`；玩家模式走生产旧别名 `e.production.spark.xd.com` + `debug` 云档（多人项目走线上大厅正常匹配）。改动本地客户端 Lua 后须执行 `preview refresh` 重新 prepare 再刷新标签页；服务器代码修改需推送并远端构建后生效。
 
 ## 使用
 

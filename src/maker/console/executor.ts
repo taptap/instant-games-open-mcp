@@ -39,11 +39,15 @@ export function createConsoleExecutor(options: {
           target_dir: project,
           ...(updateRuntime ? { update: true } : {}),
           ...(action === 'preview.logs' ? { tail: true } : {}),
-          ...(action === 'preview.start' && previewTarget ? { target: previewTarget } : {}),
+          ...(['preview.start', 'preview.install', 'preview.update'].includes(action) &&
+          previewTarget
+            ? { target: previewTarget }
+            : {}),
           ...(action === 'preview.start' && previewAuthMode ? { auth: previewAuthMode } : {}),
         },
         signal,
-        options.previewOwner
+        options.previewOwner,
+        onOutput
       );
       return { ...result, ok: result.ok === true };
     }
@@ -64,7 +68,8 @@ export function createConsoleExecutor(options: {
           : ['preview', previewAction];
     if (updateRuntime) command.push('--update');
     if (action === 'preview.start' && options.legacyPreviewLaunch) command.push('--legacy-wmi');
-    if (action === 'preview.start' && previewTarget) command.push('--target', previewTarget);
+    if (['preview.start', 'preview.install', 'preview.update'].includes(action) && previewTarget)
+      command.push('--target', previewTarget);
     if (action === 'preview.start' && previewAuthMode) command.push('--auth', previewAuthMode);
     if (action === 'preview.logs') command.push('--tail');
     if (action === 'qrcode' && confirmedOrientation)

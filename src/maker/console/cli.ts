@@ -19,6 +19,7 @@ import { ConsoleError } from './types.js';
 import { PreviewOwner } from '../preview/owner.js';
 import type { PreviewAuthMode, PreviewTarget } from '../preview/configuration.js';
 import { fetchRuntimeRelease } from '../preview/runtimeRelease.js';
+import { fetchWebRuntimeRelease } from '../preview/webRuntime.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import {
   MAKER_WORKBENCH_NAME,
@@ -243,6 +244,7 @@ export async function runConsoleSupervisor(): Promise<void> {
       hasActivePreview: () => previewOwner.active,
       closePreviews: () => previewOwner.close(),
       runtimeRelease: fetchRuntimeRelease().catch(() => undefined),
+      webRuntimeRelease: fetchWebRuntimeRelease().catch(() => undefined),
       html: getConsoleHtml(),
       version: VERSION,
       packageRoot: path.dirname(path.dirname(path.resolve(process.argv[1]))),

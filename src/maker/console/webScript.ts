@@ -364,6 +364,7 @@ let previewLoading = false;
 let previewProbeFailures = 0;
 let previewMenuOpen = false;
 let previewMenuDraft = null;
+let runtimeCardTargetOverride = null;
 const previewModePrefs = new Map();
 const pendingWebOpenTasks = new Set();
 const pendingWebOpenWindows = new Map();
@@ -1407,6 +1408,7 @@ function chooseProject(key, updateUrl = true) {
   const project = state.projects.find(p => p.key === key);
   if (key !== selected) {
     previewMenuDraft = null;
+    runtimeCardTargetOverride = null;
     closePreviewMenu(false);
   }
   selected = key;
@@ -1505,6 +1507,12 @@ function previewModeBadge(status) {
 }
 function taskActionLabel(task) {
   const base = actionLabels[task.action] || task.action;
+  if (task.action === 'preview.install') {
+    return task.previewTarget === 'web' ? '安装 Web Runtime' : base;
+  }
+  if (task.action === 'preview.update') {
+    return task.previewTarget === 'web' ? '更新 Web Runtime' : base;
+  }
   if (task.action === 'preview.start') {
     const isWeb = task.previewTarget === 'web';
     if (isWeb && task.previewAuthMode === 'player') return '启动 Web 预览（玩家登录）';
@@ -1513,6 +1521,18 @@ function taskActionLabel(task) {
     if (task.previewAuthMode === 'guest') return '启动预览（免登录）';
   }
   return base;
+}
+function runtimeActionLabel(action, target = 'desktop') {
+  if (action === 'preview.install') return target === 'web' ? '安装 Web Runtime' : '安装桌面 Runtime';
+  if (action === 'preview.update') return target === 'web' ? '更新 Web Runtime' : '更新桌面 Runtime';
+  return actionLabels[action] || action;
+}
+function activeRuntimeDisplayTarget(status = preview) {
+  if (runtimeCardTargetOverride === 'desktop' || runtimeCardTargetOverride === 'web') {
+    return runtimeCardTargetOverride;
+  }
+  if (status?.process_alive === true) return previewTargetOf(status);
+  return rememberedPreviewMode(selected).target;
 }
 function normalizePreviewModePref(value) {
   return {
@@ -1572,7 +1592,10 @@ function setPreviewMenuDraft(patch) {
   };
   if (selected && preview?.process_alive !== true) {
     savePreviewModePref(selected, previewMenuDraft);
+    runtimeCardTargetOverride = null;
     if ($('heading-actions')) replace($('heading-actions'), headingActionButtons());
+    if (page === 'overview') renderOverview();
+    if (page === 'build') updateBuild();
   }
   if (previewMenuOpen) renderPreviewMenu();
   return previewMenuDraft;
@@ -1584,7 +1607,8 @@ function evaluatePreviewDraft(status, draft) {
   const activeTarget = running ? previewTargetOf(status) : '';
   const activeAuth = running ? previewAuthModeOf(status) : '';
   const isSameAsActive = running && activeTarget === target && activeAuth === authMode;
-  const installMissing = status?.process_alive === false && status?.install_state === 'missing';
+  const desktopInstallMissing = status?.process_alive === false && status?.install_state === 'missing';
+  const webInstallMissing = status?.web_runtime?.install_state === 'missing';
   const desktopUnavailable = status?.supported === false || (status?.process_alive !== false && !running);
   const playerSupport = status?.player_preview;
   const playerSupported = playerSupport ? playerSupport.supported === true : true;
@@ -1621,15 +1645,26 @@ function evaluatePreviewDraft(status, draft) {
       reason = webPlayerReason;
     }
   }
-  const needsInstall = target === 'desktop' && installMissing && !running;
+  const needsInstall = target === 'desktop'
+    ? (desktopInstallMissing && !running)
+    : (webInstallMissing && !(running && activeTarget === 'web'));
   const action = needsInstall ? 'preview.install' : 'preview.start';
   let buttonLabel = target === 'web' ? '启动 Web 预览' : '启动预览';
-  if (running) buttonLabel = isSameAsActive ? '当前运行中' : '切换并重启';
-  else if (needsInstall) buttonLabel = '安装并启动预览';
+  if (running) {
+    if (isSameAsActive) buttonLabel = '当前运行中';
+    else if (needsInstall && target === 'web') buttonLabel = '安装 Web Runtime';
+    else buttonLabel = '切换并重启';
+  } else if (needsInstall) {
+    buttonLabel = target === 'web' ? '安装并启动 Web 预览' : '安装并启动预览';
+  }
   let hint = '';
   if (!supported) hint = reason;
   else if (isSameAsActive) hint = '当前已在此运行位置与身份下运行。';
-  else if (needsInstall) hint = '将先下载安装本地桌面 Runtime，再按所选身份启动预览。';
+  else if (needsInstall && target === 'web') {
+    hint = running
+      ? '切换到 Web 预览前需先下载共享 Web Runtime（约 46 MB，多项目共用）。'
+      : '首次使用 Web 预览将下载共享 Web Runtime（约 46 MB，多项目共用），安装完成后自动启动。';
+  } else if (needsInstall) hint = '将先下载安装本地桌面 Runtime，再按所选身份启动预览。';
   else if (target === 'web') {
     hint = authMode === 'player'
       ? (isMultiplayer
@@ -1637,7 +1672,7 @@ function evaluatePreviewDraft(status, draft) {
           : '将在浏览器新标签打开，使用生产账号与 debug 云档；改代码后需先点刷新再重载页面。')
       : (isMultiplayer
           ? '新标签打开，免登录直连线上测试房' + serverHint + '；改客户端代码后需先点刷新再重载页面。'
-          : '将在浏览器新标签打开，匿名运行（-skip_login），不连玩家账号，无需桌面 Runtime。');
+          : '将在浏览器新标签打开，匿名运行（-skip_login），使用本地共享 Web Runtime。');
   } else {
     hint = authMode === 'player'
       ? (isMultiplayer
@@ -1772,12 +1807,14 @@ function renderPreviewMenu() {
     event?.stopPropagation?.();
     const chosen = { ...currentPreviewDraft() };
     const isRunningNow = preview?.process_alive === true;
-    const webWindow = chosen.target === 'web' && !isRunningNow ? openPendingWebPreviewTab() : null;
+    const webWindow = chosen.target === 'web' && !isRunningNow && !stateInfo.needsInstall
+      ? openPendingWebPreviewTab() : null;
     closePreviewMenu(true, true);
     void runProjectAction(stateInfo.action,{
       previewTarget:chosen.target,
       previewAuthMode:chosen.authMode,
-      allowModeSwitch:isRunningNow,
+      allowModeSwitch:isRunningNow && !stateInfo.needsInstall,
+      startAfterInstall:stateInfo.needsInstall && !isRunningNow,
       webWindow,
     });
   },{
@@ -1834,13 +1871,14 @@ function headingActionButtons() {
   const webPlayerOk = preview?.web_preview?.player?.supported === true;
   const remembered = rememberedPreviewMode(selected);
   const runningPreview = preview?.process_alive === true;
+  const webRuntimeMissing = preview?.web_runtime?.install_state === 'missing';
   const rememberedWebReady = !runningPreview && remembered.target === 'web' &&
     preview?.process_alive === false &&
     (remembered.authMode === 'player' ? webPlayerOk : webGuestOk);
   const mainAction = runningPreview
     ? actions[0]
     : remembered.target === 'web'
-      ? (rememberedWebReady ? 'preview.start' : undefined)
+      ? (rememberedWebReady ? (webRuntimeMissing ? 'preview.install' : 'preview.start') : undefined)
       : actions[0];
   const menuAvailable = actions.length > 0 || runningPreview ||
     (preview?.process_alive === false && (webGuestOk || webPlayerOk));
@@ -1856,7 +1894,7 @@ function headingActionButtons() {
       const extra = {};
       if (remembered.target !== 'desktop') {
         extra.previewTarget = remembered.target;
-        extra.webWindow = openPendingWebPreviewTab();
+        if (mainAction === 'preview.start') extra.webWindow = openPendingWebPreviewTab();
       }
       if (remembered.authMode !== 'guest' || remembered.target !== 'desktop') {
         extra.previewAuthMode = remembered.authMode;
@@ -1870,7 +1908,9 @@ function headingActionButtons() {
     : mainAction
       ? '本地预览 · ' + (runningPreview
           ? actionLabels[mainAction] + '（' + previewModeBadge(preview) + '）'
-          : (remembered.target === 'web' ? '启动 Web 预览' : actionLabels[mainAction]) + '（' + previewComboLabel(remembered) + '）')
+          : (remembered.target === 'web'
+              ? (mainAction === 'preview.install' ? '安装并启动 Web 预览' : '启动 Web 预览')
+              : actionLabels[mainAction]) + '（' + previewComboLabel(remembered) + '）')
       : '本地预览 · ' + (previewError || text(preview?.error,previewLabel()));
   const toggle = button('',event => {
     event?.stopPropagation?.();
@@ -2257,14 +2297,46 @@ function renderOverview() {
   const previewTone = previewPresentation(preview,previewError).tone;
   previewMetric.append(node('div','本地预览','muted'),node('div',previewLabel(),'value status-dot ' + previewTone));
   metrics.append(previewMetric);
-  const runtime = runtimePresentation(preview,previewError);
+  const runtimeTab = activeRuntimeDisplayTarget(preview);
+  const desktopRuntime = runtimePresentation(preview,previewError,'desktop');
+  const webRuntime = runtimePresentation(preview,previewError,'web');
+  const runtime = runtimeTab === 'web' ? webRuntime : desktopRuntime;
   const runtimeMetric = node('div',undefined,'metric env-slot runtime-metric');
-  runtimeMetric.append(node('div','本地 Runtime','muted'),node('div',runtime.label,'value status-dot ' + runtime.tone));
+  const runtimeHead = node('div',undefined,'runtime-metric-head');
+  runtimeHead.append(node('div','本地 Runtime','muted'));
+  const runtimeTabs = node('div',undefined,'runtime-target-tabs');
+  runtimeTabs.setAttribute('role','tablist');
+  runtimeTabs.setAttribute('aria-label','切换查看桌面或 Web Runtime');
+  for (const tabOption of [
+    { value: 'desktop', label: '桌面', attention: Boolean(desktopRuntime.update || desktopRuntime.action === 'preview.install') },
+    { value: 'web', label: 'Web', attention: Boolean(webRuntime.update || webRuntime.action === 'preview.install') },
+  ]) {
+    const isActive = runtimeTab === tabOption.value;
+    const tabBtn = button(tabOption.label,() => {
+      runtimeCardTargetOverride = tabOption.value;
+      if (page === 'overview') renderOverview();
+    },{className:'runtime-target-tab' + (isActive ? ' is-active' : '')});
+    tabBtn.setAttribute('role','tab');
+    tabBtn.setAttribute('aria-selected',String(isActive));
+    if (!isActive && tabOption.attention) {
+      tabBtn.append(node('span',undefined,'runtime-tab-dot'));
+      tabBtn.title = tabOption.label + ' Runtime 有待安装或可用更新';
+    }
+    runtimeTabs.append(tabBtn);
+  }
+  runtimeHead.append(runtimeTabs);
+  runtimeMetric.append(runtimeHead,node('div',runtime.label,'value status-dot ' + runtime.tone));
   if (runtime.detail) runtimeMetric.append(node('div',runtime.detail,'runtime-detail muted'));
   if (runtime.update) runtimeMetric.append(node('div',runtime.update,'runtime-detail pending'));
-  if (runtime.action) runtimeMetric.append(button(actionLabels[runtime.action],() => void runProjectAction(runtime.action),{
-    disabled:offline || busy(),focus:'overview-runtime-action'
-  }));
+  if (runtime.action) {
+    const targetForAction = runtimeTab;
+    runtimeMetric.append(button(runtimeActionLabel(runtime.action, targetForAction),() => void runProjectAction(runtime.action,{
+      previewTarget: targetForAction,
+      startAfterInstall: false,
+    }),{
+      disabled:offline || busy(),focus:'overview-runtime-action'
+    }));
+  }
   metrics.append(runtimeMetric);
   const lua = luaLspPresentation(state.luaLsp);
   const luaMetric = node('div',undefined,'metric env-slot runtime-metric');
@@ -2540,9 +2612,29 @@ function previewPresentation(status, requestError = '') {
 function previewLabel() {
   return previewPresentation(preview,previewError).label;
 }
-function runtimePresentation(status, error = '') {
+function runtimePresentation(status, error = '', target = 'desktop') {
   if (error) return {label:'检测失败',detail:error,tone:'bad'};
   if (!status) return {label:'待检测',detail:'',tone:'muted'};
+  if (target === 'web') {
+    const webRuntime = status.web_runtime;
+    if (!webRuntime) return {label:'待检测',detail:'',tone:'muted'};
+    if (webRuntime.install_state === 'missing') {
+      return {label:'未安装',detail:'约 46 MB · 多项目共享',tone:'pending',action:'preview.install'};
+    }
+    if (webRuntime.install_state === 'ready') {
+      const version = webRuntime.version;
+      const detail = version ? text(version) : (webRuntime.installed_at ? date(webRuntime.installed_at) : '已就绪');
+      const presentation = {label:'已安装',detail,tone:'good'};
+      if (status.web_runtime_update_version) {
+        presentation.update = '可更新至 ' + text(status.web_runtime_update_version);
+        const webRunning = status.process_alive === true && previewTargetOf(status) === 'web';
+        if (!webRunning && status.process_alive !== null) presentation.action = 'preview.update';
+        else if (webRunning) presentation.update += '，停止 Web 预览后可更新';
+      }
+      return presentation;
+    }
+    return {label:'待检测',detail:'',tone:'muted'};
+  }
   if (status.install_state === 'missing')
     return {label:'未安装',detail:'',tone:'pending',action:'preview.install'};
   if (status.install_state === 'ready') {
@@ -2832,8 +2924,12 @@ function updateBuild() {
   replace($('build-panel'),buildChildren);
   const previewInfo = previewPresentation(preview,previewError);
   const summary = node('div',undefined,'preview-status-summary');
-  const runtime = runtimePresentation(preview,previewError);
-  summary.append(node('span','Runtime · ' + runtime.label + (runtime.detail && !previewError ? ' · ' + runtime.detail : ''),runtime.tone));
+  const buildRuntimeTarget = preview?.process_alive === true
+    ? previewTargetOf(preview)
+    : rememberedPreviewMode(selected).target;
+  const runtime = runtimePresentation(preview,previewError,buildRuntimeTarget);
+  const runtimePrefix = buildRuntimeTarget === 'web' ? 'Web Runtime' : '桌面 Runtime';
+  summary.append(node('span',runtimePrefix + ' · ' + runtime.label + (runtime.detail && !previewError ? ' · ' + runtime.detail : ''),runtime.tone));
   if (runtime.update) summary.append(node('span',runtime.update,'pending'));
   summary.append(node('span',previewLoading ? '检测中…' : previewError ? '检测失败' : previewInfo.stateLabel,
     previewLoading ? 'pending' : previewInfo.tone));
@@ -2880,11 +2976,24 @@ function updateBuild() {
   const actions = node('div',undefined,'actions preview-controls');
   if (!previewActions(preview).includes('preview.stop'))
     actions.append(button('停止预览',() => {},{disabled:true}));
-  previewActions(preview).filter(action => action !== 'preview.start').reverse().forEach(action => actions.append(button(
-    actionBusy(action) ? actionLabels[action] + '中' : actionLabels[action],() => void runAction(action),{
+  const buildActions = previewActions(preview).filter(action =>
+    action !== 'preview.start' &&
+    !(buildRuntimeTarget === 'web' && (action === 'preview.install' || action === 'preview.update'))
+  );
+  buildActions.reverse().forEach(action => actions.append(button(
+    actionBusy(action) ? actionLabels[action] + '中' : (action === 'preview.install' || action === 'preview.update' ? runtimeActionLabel(action, 'desktop') : actionLabels[action]),
+    () => void runAction(action, action === 'preview.install' || action === 'preview.update' ? {previewTarget:'desktop',startAfterInstall:false} : {}),{
     loading:actionBusy(action),disabled:offline || busy(),focus:action,
     ...(action === 'preview.refresh' ? {icon:'refresh',iconOnly:true,className:'icon-button'} : {})
   })));
+  if (buildRuntimeTarget === 'web' && runtime.action) {
+    const webAct = runtime.action;
+    actions.append(button(
+      actionBusy(webAct) ? runtimeActionLabel(webAct, 'web') + '中' : runtimeActionLabel(webAct, 'web'),
+      () => void runAction(webAct,{previewTarget:'web',startAfterInstall:false}),{
+      loading:actionBusy(webAct),disabled:offline || busy(),focus:webAct + '-web',
+    }));
+  }
   actions.append(button(previewLoading ? '检测中' : '检测预览状态',() => void refreshPreview(),{
     className:'link',loading:previewLoading,focus:'preview-status'}));
   actions.append(button('查看运行日志',() => void loadLogs(),{className:'link',focus:'preview-logs'}));
@@ -2951,22 +3060,33 @@ async function loadLogs() {
   }
 }
 function confirmAction(action, name, startAfterInstall = false, previewAuthMode = '', previewTarget = 'desktop') {
-  let title = action === 'preview.install' ? '安装本地 Runtime？' : '刷新预览？';
-  let message = action === 'preview.install' ?
-    '项目：' + name + '\n将下载并安装 Runtime。' + (startAfterInstall ? '完成后继续启动此项目预览。' : '完成后不会自动启动预览。') :
-    '项目：' + name + '\n刷新会重启预览并丢失当前内存状态。';
-  let confirmText = actionLabels[action];
+  const isWeb = previewTarget === 'web';
+  let title = action === 'preview.install'
+    ? (isWeb ? '安装 Web Runtime？' : '安装本地 Runtime？')
+    : '刷新预览？';
+  let message = action === 'preview.install'
+    ? (isWeb
+        ? '项目：' + name + '\n将下载共享 Web Runtime（约 46 MB，本机所有项目共用）。' +
+          (startAfterInstall ? '完成后继续启动此项目 Web 预览。' : '完成后不会自动启动预览。')
+        : '项目：' + name + '\n将下载并安装桌面 Runtime。' +
+          (startAfterInstall ? '完成后继续启动此项目预览。' : '完成后不会自动启动预览。'))
+    : '项目：' + name + '\n刷新会重启预览并丢失当前内存状态。';
+  let confirmText = action === 'preview.install' || action === 'preview.update'
+    ? runtimeActionLabel(action, previewTarget)
+    : actionLabels[action];
   let tone = 'primary';
   if (action === 'preview.switch') {
-    const targetPrefix = previewTarget === 'web' ? 'Web ' : '桌面';
+    const targetPrefix = isWeb ? 'Web ' : '桌面';
     const targetLabel = targetPrefix + (previewAuthMode === 'player' ? '玩家登录（生产 debug 存档）' : '免登录');
     title = '切换本地预览方式？';
     message = '项目：' + name + '\n将停止当前预览并切换为「' + targetLabel + '」，当前内存状态会丢失。';
     confirmText = '切换并重启';
   }
   if (action === 'preview.update') {
-    title = '更新本地 Runtime？';
-    message = '将下载最新发布的 Runtime。更新后，本机新启动的预览会使用新版本。';
+    title = isWeb ? '更新 Web Runtime？' : '更新本地 Runtime？';
+    message = isWeb
+      ? '将下载最新发布的 Web Runtime（增量复用未变更资源）。更新后，本机新启动的 Web 预览会使用新版本。'
+      : '将下载最新发布的桌面 Runtime。更新后，本机新启动的预览会使用新版本。';
   }
   if (action === 'preview.configuration') {
     title = '缺少发布配置';
@@ -3130,16 +3250,22 @@ async function runAction(action, options = {}) {
       const isModeSwitch = action === 'preview.start' && options.allowModeSwitch === true &&
         status.process_alive === true &&
         (previewTargetOf(status) !== requestedTarget || previewAuthModeOf(status) !== effectiveAuth);
-      const isWebStart = action === 'preview.start' && requestedTarget === 'web' && status.process_alive === false;
+      const isWebStart = action === 'preview.start' && requestedTarget === 'web' && status.process_alive === false &&
+        status.web_runtime?.install_state !== 'missing';
+      const isWebInstallOrUpdate = requestedTarget === 'web' && (
+        (action === 'preview.install' && status.web_runtime?.install_state === 'missing') ||
+        (action === 'preview.update' && status.web_runtime?.install_state === 'ready' &&
+          !(status.process_alive === true && previewTargetOf(status) === 'web'))
+      );
       if (requestedTarget === 'web') {
         const webSupport = effectiveAuth === 'player' ? status.web_preview?.player : status.web_preview?.guest;
-        if (webSupport && webSupport.supported !== true) {
+        if (action === 'preview.start' && webSupport && webSupport.supported !== true) {
           throw new Error(text(webSupport.reason,'当前项目不支持 Web Runtime 预览。'));
         }
       } else if (requestedAuth === 'player' && status.player_preview && status.player_preview.supported !== true) {
         throw new Error(text(status.player_preview.reason,'当前项目不支持玩家登录预览。'));
       }
-      if (!isModeSwitch && !isWebStart && !previewActions(status).includes(action))
+      if (!isModeSwitch && !isWebStart && !isWebInstallOrUpdate && !previewActions(status).includes(action))
         throw new Error(text(status.error,'预览状态已改变，请重新检测后操作。'));
       if (isModeSwitch) {
         if (!await confirmAction('preview.switch',project.name,false,effectiveAuth,requestedTarget)) {
@@ -3150,7 +3276,10 @@ async function runAction(action, options = {}) {
           options.webWindow = openPendingWebPreviewTab();
         }
       } else if (action === 'preview.install' || action === 'preview.update' || action === 'preview.refresh') {
-        if (!await confirmAction(action,project.name,options.startAfterInstall === true)) {
+        const confirmed = requestedTarget === 'web'
+          ? await confirmAction(action,project.name,options.startAfterInstall === true,effectiveAuth,'web')
+          : await confirmAction(action,project.name,options.startAfterInstall === true);
+        if (!confirmed) {
           closePendingWebPreviewTab(options.webWindow);
           return;
         }
@@ -3178,27 +3307,50 @@ async function runAction(action, options = {}) {
       updateChrome(); updateBuild();
     }
     if (action === 'preview.install' && options.startAfterInstall) {
-      const installed = await startTask(action,key,epoch,project);
+      const installTarget = options.previewTarget === 'web' ? 'web' : 'desktop';
+      const installed = await startTask(
+        action,
+        key,
+        epoch,
+        project,
+        installTarget === 'web' ? {previewTarget:'web'} : undefined
+      );
       if (installed?.status !== 'succeeded') return;
       const status = await api(projectPath(key,'/preview?check_server_changes=1'));
       if (selectionMatches(key,epoch)) preview = status;
-      if (!previewActions(status).includes('preview.start')) {
+      const canStartAfterInstall = installTarget === 'web'
+        ? (status.process_alive === false && status.web_runtime?.install_state === 'ready')
+        : previewActions(status).includes('preview.start');
+      if (!canStartAfterInstall) {
         if (selectionMatches(key,epoch)) notify('Runtime 安装完成，请检查预览状态后启动。');
         return;
       }
       if (selectionMatches(key,epoch) && status.server_changes?.changed)
         notify('检测到本地有服务端代码修改：服务器代码需要先推送并远端构建后才会生效，本次预览仍会正常启动。','warning');
       const extraPreviewBody = {
-        ...(options.previewTarget && options.previewTarget !== 'desktop' ? {previewTarget:options.previewTarget} : {}),
+        ...(installTarget === 'web' ? {previewTarget:'web'} : {}),
         ...(options.previewAuthMode ? {previewAuthMode:options.previewAuthMode} : {}),
       };
+      if (installTarget !== 'desktop' || options.previewAuthMode === 'player') {
+        savePreviewModePref(key, {
+          target: installTarget,
+          authMode: options.previewAuthMode || 'guest',
+        });
+      }
       pendingActions.set(key,'preview.start');
-      await startTask('preview.start',key,epoch,project,
+      const startedTask = await startTask('preview.start',key,epoch,project,
         Object.keys(extraPreviewBody).length ? extraPreviewBody : undefined);
+      if (installTarget === 'web' && startedTask?.status === 'succeeded') {
+        const url = safeLocalWebPreviewUrl(startedTask.result?.preview_url || preview?.preview_url);
+        if (url && !navigateOrOpenWebPreview(url, null)) {
+          notify('Web Runtime 安装并启动完成，请点击下方「打开 Web 预览」。','warning');
+        }
+      }
     } else if (action === 'lua-lsp.check') await startTask(action,key,epoch,project);
     else {
       const taskBody = {projectKey:key,action,
-        ...(action === 'preview.start' && options.previewTarget && options.previewTarget !== 'desktop'
+        ...(['preview.start','preview.install','preview.update'].includes(action) &&
+            options.previewTarget && options.previewTarget !== 'desktop'
           ? {previewTarget:options.previewTarget} : {}),
         ...(action === 'preview.start' && options.previewAuthMode
           ? {previewAuthMode:options.previewAuthMode} : {})};

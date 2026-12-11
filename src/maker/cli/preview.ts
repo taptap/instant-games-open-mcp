@@ -18,6 +18,11 @@ import {
   withPreviewLock,
 } from '../preview/installation.js';
 import {
+  installWebRuntime,
+  webRuntimeInstallation,
+  withWebRuntimeInstallLock,
+} from '../preview/webRuntime.js';
+import {
   normalizePreviewAuthMode,
   normalizePreviewTarget,
   PLAYER_PREVIEW_GATEWAY,
@@ -60,9 +65,11 @@ function resolvePreviewTarget(
 ): PreviewTarget {
   const webFlag = options.web === true;
   const rawTarget = options.target;
-  if (action !== 'start' && action !== 'run' && action !== 'web') {
+  if (action !== 'install' && action !== 'start' && action !== 'run' && action !== 'web') {
     if (webFlag || rawTarget !== undefined) {
-      throw new Error('--web / --target 仅可用于 preview start、preview run 或 preview web。');
+      throw new Error(
+        '--web / --target 仅可用于 preview install、preview start、preview run 或 preview web。'
+      );
     }
     return 'desktop';
   }
@@ -139,7 +146,8 @@ export async function executePreviewOperation(
   action: string | undefined,
   options: Record<string, string | boolean>,
   signal?: AbortSignal,
-  owner?: PreviewOwner
+  owner?: PreviewOwner,
+  onOutput?: (text: string) => void
 ): Promise<Record<string, unknown>> {
   const controller = new AbortController();
   const abort = (): void => controller.abort();
@@ -177,19 +185,44 @@ export async function executePreviewOperation(
     else if (action === 'validate')
       result = await runSkillValidation(project, options, controller.signal);
     else if (action === 'install') {
-      result = await withPreviewLock(project, () =>
-        withRuntimeInstallLock(async () => {
-          const state = await previewStatus(project);
-          if (state.process_alive !== false)
-            throw new Error('Stop the verified preview before installing Runtime.');
-          return {
-            ok: true,
-            protocol_version: 1,
-            project_realpath: project,
-            ...(await installPreviewRuntime(project, controller.signal, options.update === true)),
-          };
-        })
-      );
+      if (target === 'web') {
+        result = await withPreviewLock(project, () =>
+          withWebRuntimeInstallLock(async () => {
+            const state = await previewStatus(project);
+            if (state.process_alive !== false && state.target === 'web')
+              throw new Error('Stop the verified Web preview before installing Web Runtime.');
+            const webRuntime = await installWebRuntime(
+              project,
+              controller.signal,
+              options.update === true,
+              onOutput
+            );
+            return {
+              ok: true,
+              protocol_version: 1,
+              project_realpath: project,
+              target: 'web',
+              install_state: webRuntime.install_state,
+              web_runtime: webRuntime,
+            };
+          })
+        );
+      } else {
+        result = await withPreviewLock(project, () =>
+          withRuntimeInstallLock(async () => {
+            const state = await previewStatus(project);
+            if (state.process_alive !== false)
+              throw new Error('Stop the verified preview before installing Runtime.');
+            return {
+              ok: true,
+              protocol_version: 1,
+              project_realpath: project,
+              target: 'desktop',
+              ...(await installPreviewRuntime(project, controller.signal, options.update === true)),
+            };
+          })
+        );
+      }
     } else if (action === 'run' || action === 'player' || action === 'web') {
       result = await runAgentPreview(
         project,
@@ -518,13 +551,29 @@ async function startPreview(
     }
   }
   let executable: string;
+  let webRuntimeDir: string | undefined;
   let resourceWarnings: string[] = [];
   let runtime: PreviewRecord['runtime'];
   if (target === 'web') {
+    const webInstall = webRuntimeInstallation();
+    if (webInstall.install_state !== 'ready' || !webInstall.directory) {
+      return {
+        ok: false,
+        protocol_version: 1,
+        project_realpath: project,
+        target: 'web',
+        state: 'stopped',
+        install_state: 'missing',
+        web_runtime: webInstall,
+        error:
+          'Web Runtime is missing. With host approval, run taptap-maker preview install --web --target-dir <PROJECT_ABSOLUTE_PATH>, then retry start.',
+      };
+    }
+    webRuntimeDir = webInstall.directory;
     executable = fs.realpathSync(process.execPath);
     runtime = {
       protocol_version: 0,
-      runtime_version: 'web-wasm',
+      runtime_version: webInstall.version || 'web-wasm',
       platform: process.platform,
       arch: process.arch,
       capabilities: ['web'],
@@ -565,6 +614,7 @@ async function startPreview(
     port: 0,
     executable,
     target,
+    ...(webRuntimeDir ? { web_runtime_dir: webRuntimeDir } : {}),
     auth_mode: authMode,
     ...(playerLogin
       ? {

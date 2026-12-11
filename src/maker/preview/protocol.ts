@@ -38,6 +38,7 @@ export type PreviewRecord = PreviewIdentity & {
   player_login?: boolean;
   auth_mode?: PreviewAuthMode;
   preview_url?: string;
+  web_runtime_dir?: string;
   game_id?: string;
   login_gateway?: string;
   save_tag?: string;
@@ -68,6 +69,10 @@ export function runtimeDirectory(): string {
   return path.join(getMakerHome(), 'runtime');
 }
 
+export function webRuntimeDirectory(): string {
+  return path.join(getMakerHome(), 'web-runtime');
+}
+
 export function readPreviewRecord(project: string): PreviewRecord | undefined {
   const filename = path.join(previewDirectory(project), 'session.json');
   if (!fs.existsSync(filename)) return undefined;
@@ -89,6 +94,8 @@ export function readPreviewRecord(project: string): PreviewRecord | undefined {
     (record.player_login !== undefined && typeof record.player_login !== 'boolean') ||
     (record.auth_mode !== undefined && !['guest', 'player'].includes(record.auth_mode)) ||
     (record.preview_url !== undefined && typeof record.preview_url !== 'string') ||
+    (record.web_runtime_dir !== undefined &&
+      (typeof record.web_runtime_dir !== 'string' || !path.isAbsolute(record.web_runtime_dir))) ||
     (record.game_id !== undefined && typeof record.game_id !== 'string') ||
     (record.login_gateway !== undefined && typeof record.login_gateway !== 'string') ||
     (record.save_tag !== undefined && typeof record.save_tag !== 'string') ||

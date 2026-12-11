@@ -8,6 +8,7 @@ import { type PreviewIdentity } from './protocol.js';
 import { preparePreviewProject, previewPreparationDirectory } from './prepare.js';
 import { preparePreviewServer } from './network.js';
 import { startPreviewAssetServer, type PreviewAssetServer } from './assets.js';
+import { loadLocalWebRuntimeBundle } from './webRuntime.js';
 import { PreviewLogs } from './evidence.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 
@@ -101,7 +102,8 @@ export class WebPreviewRuntime {
     private readonly changed: (state: 'running' | 'failed' | 'stopped') => void,
     private readonly loadPlayerHtml: (
       signal?: AbortSignal
-    ) => Promise<string> = loadOfficialWebPlayerHtml
+    ) => Promise<string> = loadOfficialWebPlayerHtml,
+    private readonly webRuntimeDir?: string
   ) {
     this.logs = new PreviewLogs(directory);
   }
@@ -119,8 +121,13 @@ export class WebPreviewRuntime {
     const classification = classifyPreviewProject(project);
     const game = requireWebPreviewProject(project, authMode, classification);
     try {
+      const localBundle = this.webRuntimeDir
+        ? loadLocalWebRuntimeBundle(this.webRuntimeDir)
+        : undefined;
       const [rawHtml, preparation] = await Promise.all([
-        this.loadPlayerHtml(this.abort.signal),
+        localBundle
+          ? Promise.resolve(localBundle.playerHtml)
+          : this.loadPlayerHtml(this.abort.signal),
         preparePreviewProject(project, previewPreparationDirectory(project), this.abort.signal),
       ]);
       if (this.stopping) throw new Error('CANCELLED');
@@ -146,6 +153,7 @@ export class WebPreviewRuntime {
         authMode,
         ...(game ? { game } : {}),
         ...(directConnectParams ? { directConnectParams } : {}),
+        ...(localBundle ? { webRuntimeDir: localBundle.directory } : {}),
       });
       if (this.stopping) {
         await this.cleanupResources();
@@ -153,12 +161,15 @@ export class WebPreviewRuntime {
       }
       this.url = new URL('/', this.assets.url).href;
       this.running = true;
+      const runtimeTag = localBundle
+        ? `本地 Web Runtime ${localBundle.version}`
+        : '远端 Web Runtime';
       this.logs.append(
         authMode === 'player'
-          ? `Web 玩家登录预览服务已就绪（debug 云档）：${this.url}`
+          ? `Web 玩家登录预览服务已就绪（${runtimeTag} · debug 云档）：${this.url}`
           : server
-            ? `Web 免登录联机预览服务已就绪（直连线上测试房）：${this.url}`
-            : `Web 免登录预览服务已就绪（-skip_login）：${this.url}`
+            ? `Web 免登录联机预览服务已就绪（${runtimeTag} · 直连线上测试房）：${this.url}`
+            : `Web 免登录预览服务已就绪（${runtimeTag} · -skip_login）：${this.url}`
       );
       this.changed('running');
     } catch (error) {

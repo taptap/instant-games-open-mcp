@@ -22,6 +22,7 @@ import {
   PLAYER_PREVIEW_TAG,
 } from './configuration.js';
 import { previewInstallation } from './installation.js';
+import { webRuntimeInstallation } from './webRuntime.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import { trimPreviewEvidence } from './evidence.js';
 import { processPresence } from '../system/processPresence.js';
@@ -230,7 +231,9 @@ export class PreviewSession {
             } else {
               this.setTerminalState(state);
             }
-          }
+          },
+          undefined,
+          this.record.web_runtime_dir
         );
         this.webRuntime = webRuntime;
         await webRuntime.start(authMode);
@@ -651,6 +654,7 @@ export async function runPreviewSupervisor(
 
 export async function previewStatus(project: string): Promise<Record<string, unknown>> {
   const installation = previewInstallation(project);
+  const webRuntime = webRuntimeInstallation();
   const playerPreview = inspectPlayerPreviewSupport(project);
   const webPreview = inspectWebPreviewSupport(project);
   const record = readPreviewRecord(project);
@@ -659,6 +663,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
       protocol_version: 1,
       project_realpath: project,
       ...installation,
+      web_runtime: webRuntime,
       target: 'desktop',
       auth_mode: 'guest',
       player_login: false,
@@ -673,6 +678,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
     return {
       ...status,
       ...installation,
+      web_runtime: webRuntime,
       player_preview: playerPreview,
       web_preview: webPreview,
       // The control handshake describes the active session; installation describes the shared Runtime.
@@ -755,6 +761,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
       reload_id: record.reload_id,
       ...evidence,
       ...installation,
+      web_runtime: webRuntime,
       target: recordTarget,
       auth_mode: recordPlayerLogin ? 'player' : 'guest',
       player_login: recordPlayerLogin,

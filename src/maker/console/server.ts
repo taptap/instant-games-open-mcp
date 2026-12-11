@@ -16,6 +16,11 @@ import { ConsolePlugins, type ConsolePlugin } from './plugins.js';
 import { readPreviewWindowSettings, savePreviewWindowSettings } from '../preview/windowSettings.js';
 import { previewCacheUsage, clearPreviewCache } from '../preview/cacheManagement.js';
 import { runtimeUpdateVersion, type RuntimeRelease } from '../preview/runtimeRelease.js';
+import {
+  webRuntimeUpdateVersion,
+  type WebRuntimeInstallation,
+  type WebRuntimeRelease,
+} from '../preview/webRuntime.js';
 import type { RuntimeInfo } from '../preview/protocol.js';
 import {
   listValidationRuns,
@@ -133,6 +138,7 @@ export async function startConsoleServer(options: {
   onDraining?: () => void;
   closePreviews?: () => Promise<void>;
   runtimeRelease?: Promise<RuntimeRelease | undefined>;
+  webRuntimeRelease?: Promise<WebRuntimeRelease | undefined>;
   plugins?: readonly ConsolePlugin[];
   remoteProxyManager?: MakerRemoteProxyManager;
 }) {
@@ -973,6 +979,7 @@ export async function startConsoleServer(options: {
             });
             if (suffix === 'preview/logs') return status;
             const installedRuntime = status.runtime as RuntimeInfo | undefined;
+            const installedWebRuntime = status.web_runtime as WebRuntimeInstallation | undefined;
             const result = {
               ...status,
               window_settings: readPreviewWindowSettings(directory),
@@ -982,6 +989,10 @@ export async function startConsoleServer(options: {
                       await options.runtimeRelease,
                       installedRuntime?.runtime_version
                     )
+                  : undefined,
+              web_runtime_update_version:
+                installedWebRuntime?.install_state === 'ready'
+                  ? webRuntimeUpdateVersion(await options.webRuntimeRelease, installedWebRuntime)
                   : undefined,
             };
             if (!checkServerChanges) return result;

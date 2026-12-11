@@ -9,6 +9,24 @@ import {
   type PreviewAuthMode,
 } from './configuration.js';
 import { ownedPreviewWorkspace } from './workspace.js';
+import {
+  ensureWebRuntimeDataAsset,
+  loadLocalWebRuntimeBundle,
+  rewriteEngineManifestForLocalWebRuntime,
+  type LoadedWebRuntimeBundle,
+} from './webRuntime.js';
+
+function contentTypeForAsset(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.json')) return 'application/json';
+  if (lower.endsWith('.wasm')) return 'application/wasm';
+  if (lower.endsWith('.js') || lower.endsWith('.mjs'))
+    return 'application/javascript; charset=utf-8';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.css')) return 'text/css; charset=utf-8';
+  if (lower.endsWith('.html')) return 'text/html; charset=utf-8';
+  return 'application/octet-stream';
+}
 
 export function readPreparedAssetMap(distRoot: string): Record<string, string> {
   const filename = path.join(distRoot, 'asset-map.json');
@@ -68,6 +86,7 @@ export interface WebPreviewAssetOptions {
   game?: string;
   directConnectParams?: string;
   projectRoot?: string;
+  webRuntimeDir?: string;
 }
 
 // Only the prepared client manifest and its local files are exposed, never source or credentials.
@@ -149,19 +168,83 @@ export async function startPreviewAssetServer(
   }
   if (fs.existsSync(path.join(root, 'project.json'))) allow('project.json');
 
+  let engineManifestKey: string | undefined;
+  let webRuntimeBundle: LoadedWebRuntimeBundle | undefined;
   if (web) {
     if (typeof latest.engine !== 'string' || !/^[a-f0-9]+$/i.test(latest.engine))
       throw new Error('Invalid Web preview engine manifest.');
     if (web.authMode === 'player' && !web.game)
       throw new Error('Web player preview requires a valid engine project ID.');
-    allow(latest.version + '/engine-' + latest.engine + '.json');
+    engineManifestKey = latest.version + '/engine-' + latest.engine + '.json';
+    allow(engineManifestKey);
     allow(latest.version + '/version.json');
     allow(latest.version + '/project.json');
+    if (web.webRuntimeDir) {
+      webRuntimeBundle = loadLocalWebRuntimeBundle(web.webRuntimeDir);
+    }
   }
   const prefix = web ? '/game/' : '/' + randomBytes(32).toString('hex') + '/';
   let host = '';
   let playerSearch = '';
   let closing: Promise<void> | undefined;
+  const serveLocalFile = (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    filename: string,
+    immutable = false
+  ): void => {
+    let descriptor: number | undefined;
+    try {
+      if (fs.realpathSync(filename) !== filename) throw new Error('Asset changed.');
+      descriptor = fs.openSync(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      const stat = fs.fstatSync(descriptor);
+      if (!stat.isFile()) throw new Error('Asset is not a file.');
+      let start = 0;
+      let end = stat.size - 1;
+      if (request.headers.range) {
+        const match = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range);
+        start = match ? Number(match[1]) : NaN;
+        end = match?.[2] ? Math.min(Number(match[2]), end) : end;
+        if (
+          !Number.isSafeInteger(start) ||
+          !Number.isSafeInteger(end) ||
+          start > end ||
+          start < 0
+        ) {
+          fs.closeSync(descriptor);
+          descriptor = undefined;
+          response.writeHead(416, { 'Content-Range': 'bytes */' + stat.size }).end();
+          return;
+        }
+        response.statusCode = 206;
+        response.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+      }
+      if (immutable) {
+        response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+      response.setHeader('Accept-Ranges', 'bytes');
+      response.setHeader('Content-Length', Math.max(0, end - start + 1));
+      response.setHeader('Content-Type', contentTypeForAsset(filename));
+      if (request.method === 'HEAD' || stat.size === 0) {
+        fs.closeSync(descriptor);
+        descriptor = undefined;
+        response.end();
+      } else {
+        const stream = fs.createReadStream(filename, {
+          fd: descriptor,
+          autoClose: true,
+          start,
+          end,
+        });
+        descriptor = undefined;
+        pipeline(stream, response, () => {});
+      }
+    } catch {
+      if (descriptor !== undefined) fs.closeSync(descriptor);
+      if (!response.headersSent) response.writeHead(404).end();
+      else response.destroy();
+    }
+  };
   const server = http.createServer((request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -215,71 +298,96 @@ export async function startPreviewAssetServer(
         response.end(request.method === 'HEAD' ? undefined : web.playerHtml);
         return;
       }
+      if (webRuntimeBundle && !closing && pathname.startsWith('/web-runtime/')) {
+        if (pathname === '/web-runtime/shell/src/index.min.js') {
+          const body = Buffer.from(webRuntimeBundle.indexJsContent, 'utf8');
+          response.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          response.setHeader('Content-Length', body.length);
+          response.end(request.method === 'HEAD' ? undefined : body);
+          return;
+        }
+        if (pathname.startsWith('/web-runtime/shell/')) {
+          const shellRel = pathname.slice('/web-runtime/shell/'.length);
+          const shellFile = webRuntimeBundle.shellFiles.get(shellRel);
+          if (!shellFile) {
+            response.writeHead(404).end();
+            return;
+          }
+          serveLocalFile(request, response, shellFile, false);
+          return;
+        }
+        if (pathname === '/web-runtime/engine/stable.json') {
+          serveLocalFile(request, response, webRuntimeBundle.stableJsonPath, false);
+          return;
+        }
+        if (pathname === '/web-runtime/engine/' + webRuntimeBundle.manifestRoutePath) {
+          serveLocalFile(request, response, webRuntimeBundle.manifestPath, true);
+          return;
+        }
+        if (pathname.startsWith('/web-runtime/engine/assets/')) {
+          const assetName = pathname.slice('/web-runtime/engine/assets/'.length);
+          const assetEntry = webRuntimeBundle.engineAssets.get(assetName);
+          if (!assetEntry) {
+            response.writeHead(404).end();
+            return;
+          }
+          if (fs.existsSync(assetEntry.path)) {
+            serveLocalFile(request, response, assetEntry.path, true);
+            return;
+          }
+          // Single-flight lazy cache download for UrhoXRuntime.data (Safari / non-OPFS fallback)
+          request.setTimeout(300000);
+          response.setTimeout(300000);
+          const bundleDir = webRuntimeBundle.directory;
+          void ensureWebRuntimeDataAsset(bundleDir, assetEntry.file, signal)
+            .then((resolvedPath) => {
+              if (closing || response.writableEnded || response.destroyed) return;
+              serveLocalFile(request, response, resolvedPath, true);
+            })
+            .catch(() => {
+              if (!response.headersSent && !response.writableEnded && !response.destroyed) {
+                response.writeHead(502).end();
+              } else if (!response.destroyed) {
+                response.destroy();
+              }
+            });
+          return;
+        }
+        response.writeHead(404).end();
+        return;
+      }
     }
-    const filename = pathname.startsWith(prefix)
-      ? files.get(pathname.slice(prefix.length))
-      : undefined;
+    const routeRel = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : undefined;
+    const filename = routeRel ? files.get(routeRel) : undefined;
     if (!filename || closing) {
       response.writeHead(404).end();
       return;
     }
-    let descriptor: number | undefined;
-    try {
-      if (fs.realpathSync(filename) !== filename) throw new Error('Asset changed.');
-      descriptor = fs.openSync(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-      const stat = fs.fstatSync(descriptor);
-      if (!stat.isFile()) throw new Error('Asset is not a file.');
-      let start = 0;
-      let end = stat.size - 1;
-      if (request.headers.range) {
-        const match = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range);
-        start = match ? Number(match[1]) : NaN;
-        end = match?.[2] ? Math.min(Number(match[2]), end) : end;
-        if (
-          !Number.isSafeInteger(start) ||
-          !Number.isSafeInteger(end) ||
-          start > end ||
-          start < 0
-        ) {
-          fs.closeSync(descriptor);
-          descriptor = undefined;
-          response.writeHead(416, { 'Content-Range': 'bytes */' + stat.size }).end();
-          return;
-        }
-        response.statusCode = 206;
-        response.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+    if (web && webRuntimeBundle && engineManifestKey && routeRel === engineManifestKey) {
+      try {
+        if (fs.realpathSync(filename) !== filename) throw new Error('Asset changed.');
+        const raw = fs.readFileSync(filename, 'utf8');
+        const rewritten = rewriteEngineManifestForLocalWebRuntime(
+          raw,
+          'http://' + host + '/web-runtime/engine/'
+        );
+        const body = Buffer.from(rewritten, 'utf8');
+        response.setHeader('Content-Type', 'application/json');
+        response.setHeader('Content-Length', body.length);
+        response.end(request.method === 'HEAD' ? undefined : body);
+        return;
+      } catch {
+        if (!response.headersSent) response.writeHead(404).end();
+        return;
       }
-      response.setHeader('Accept-Ranges', 'bytes');
-      response.setHeader('Content-Length', Math.max(0, end - start + 1));
-      response.setHeader(
-        'Content-Type',
-        filename.endsWith('.json') ? 'application/json' : 'application/octet-stream'
-      );
-      if (request.method === 'HEAD' || stat.size === 0) {
-        fs.closeSync(descriptor);
-        descriptor = undefined;
-        response.end();
-      } else {
-        const stream = fs.createReadStream(filename, {
-          fd: descriptor,
-          autoClose: true,
-          start,
-          end,
-        });
-        descriptor = undefined;
-        pipeline(stream, response, () => {});
-      }
-    } catch {
-      if (descriptor !== undefined) fs.closeSync(descriptor);
-      if (!response.headersSent) response.writeHead(404).end();
-      else response.destroy();
     }
+    serveLocalFile(request, response, filename, false);
   });
   server.maxConnections = 32;
-  server.requestTimeout = 10000;
+  server.requestTimeout = web ? 300000 : 10000;
   server.headersTimeout = 5000;
   server.keepAliveTimeout = 1000;
-  server.setTimeout(30000, (socket) => socket.destroy());
+  server.setTimeout(web ? 300000 : 30000, (socket) => socket.destroy());
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(web?.port ?? 0, '127.0.0.1', () => {

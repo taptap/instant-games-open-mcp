@@ -219,7 +219,7 @@ export class ConsoleTasks {
       throw new ConsoleError('Invalid preview auth mode.');
     if (
       previewTarget !== undefined &&
-      (action !== 'preview.start' ||
+      (!['preview.start', 'preview.install', 'preview.update'].includes(action) ||
         typeof previewTarget !== 'string' ||
         !['desktop', 'web'].includes(previewTarget))
     )
@@ -276,7 +276,7 @@ export class ConsoleTasks {
       projectid: project.projectid,
       ...(typeof sourceTaskId === 'string' ? { sourceTaskId } : {}),
       action,
-      ...(action === 'preview.start' && previewTarget
+      ...(['preview.start', 'preview.install', 'preview.update'].includes(action) && previewTarget
         ? { previewTarget: previewTarget as PreviewTarget }
         : {}),
       ...(action === 'preview.start' && previewAuthMode

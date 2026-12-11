@@ -2985,4 +2985,52 @@ describe('Maker console standalone UI', () => {
       authMode: 'player',
     });
   });
+
+  it('presents Web Runtime installation and update status symmetrically with desktop Runtime', () => {
+    const { api } = harness();
+    expect(
+      api.runtimePresentation(
+        { process_alive: false, web_runtime: { install_state: 'missing' } },
+        '',
+        'web'
+      )
+    ).toEqual({
+      label: '未安装',
+      detail: '约 46 MB · 多项目共享',
+      tone: 'pending',
+      action: 'preview.install',
+    });
+    expect(
+      api.runtimePresentation(
+        {
+          process_alive: false,
+          web_runtime: { install_state: 'ready', version: '1.42.5' },
+          web_runtime_update_version: '1.42.6',
+        },
+        '',
+        'web'
+      )
+    ).toEqual({
+      label: '已安装',
+      detail: '1.42.5',
+      tone: 'good',
+      update: '可更新至 1.42.6',
+      action: 'preview.update',
+    });
+    const draftMissing = api.evaluatePreviewDraft(
+      {
+        process_alive: false,
+        install_state: 'ready',
+        web_runtime: { install_state: 'missing' },
+        web_preview: {
+          guest: { supported: true },
+          player: { supported: true, project_id: 'p_alpha' },
+        },
+      },
+      { target: 'web', authMode: 'guest' }
+    );
+    expect(draftMissing.needsInstall).toBe(true);
+    expect(draftMissing.action).toBe('preview.install');
+    expect(draftMissing.buttonLabel).toBe('安装并启动 Web 预览');
+  });
 });
