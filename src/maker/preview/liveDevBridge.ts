@@ -543,7 +543,44 @@ local function hasVisibleColor(colorVal)
     return true
 end
 
-local function snapshotWidget(widget, depth)
+local function stampUiJsonSubtree(widget, resourceId)
+    if type(widget) ~= "table" then return end
+    rawset(widget, "__makerUiJson", resourceId)
+    if type(widget.children) == "table" then
+        for _, ch in ipairs(widget.children) do
+            stampUiJsonSubtree(ch, resourceId)
+        end
+    end
+end
+
+local function hookUiJsonLoader(mod)
+    if type(mod) ~= "table" then return end
+    if not (rawget(mod, "GetRoot") or rawget(mod, "LoadFromFile") or rawget(mod, "Decode")) then
+        return
+    end
+    for _, fnName in ipairs({ "LoadJSON", "LoadFromFile", "Load" }) do
+        local rawFn = rawget(mod, fnName)
+        if type(rawFn) == "function" and not rawget(mod, "__makerJsonHook_" .. fnName) then
+            rawset(mod, "__makerJsonHook_" .. fnName, true)
+            rawset(mod, fnName, function(resourceId, ...)
+                local inst, err = rawFn(resourceId, ...)
+                if type(inst) == "table" and type(resourceId) == "string" and resourceId:find("%.ui%.json") then
+                    local rootW = inst
+                    if type(inst.GetRoot) == "function" then
+                        local okR, r = pcall(function() return inst:GetRoot() end)
+                        if okR and type(r) == "table" then rootW = r end
+                    elseif type(inst.root) == "table" then
+                        rootW = inst.root
+                    end
+                    stampUiJsonSubtree(rootW, resourceId)
+                end
+                return inst, err
+            end)
+        end
+    end
+end
+
+local function snapshotWidget(widget, depth, inheritedUiJson)
     if depth > 28 then return nil end
     local id = widgetId(widget)
     state.widgetById[id] = widget
@@ -576,10 +613,22 @@ local function snapshotWidget(widget, depth)
     end
     local pathStr = widgetPath(widget)
     props["$path"] = pathStr
+    local ownUiJson = rawget(widget, "__makerUiJson")
+    if type(ownUiJson) ~= "string" or ownUiJson == "" then
+        ownUiJson = nil
+    end
+    local srcFile = normalizeSourceFile(widget._sourceFile or "")
+    if not ownUiJson and not inheritedUiJson and (srcFile:find("UiJson", 1, true) or srcFile:find("UILoader", 1, true)) then
+        ownUiJson = srcFile
+    end
+    local effectiveUiJson = ownUiJson or inheritedUiJson
+    local isUiJsonRoot = (effectiveUiJson ~= nil) and (inheritedUiJson == nil)
     local children = {}
     for _, child in ipairs(structuralChildren(widget)) do
-        local snap = snapshotWidget(child, depth + 1)
-        if snap then children[#children + 1] = snap end
+        local snap = snapshotWidget(child, depth + 1, effectiveUiJson)
+        if snap then
+            children[#children + 1] = snap
+        end
     end
     local clsName = tostring(widget._className or "Widget")
     local pe = type(srcProps.pointerEvents) == "string" and srcProps.pointerEvents or ""
@@ -592,8 +641,7 @@ local function snapshotWidget(widget, depth)
         or hasVisibleColor(srcProps.backgroundColor)
         or (type(srcProps.borderWidth) == "number" and srcProps.borderWidth > 0)
     local isTransparentShell = (not hasVisual) and (pe == "none" or pe == "box-none" or #children > 0)
-    local srcFile = normalizeSourceFile(widget._sourceFile or "")
-    local origin = (srcFile:find("UiJson", 1, true) or srcFile:find("UILoader", 1, true)) and "ui_json" or "dynamic"
+    local origin = effectiveUiJson and "ui_json" or "lua"
     local label = (type(srcProps.id) == "string" and srcProps.id ~= "" and srcProps.id)
         or (type(srcProps.text) == "string" and srcProps.text ~= "" and srcProps.text:sub(1, 24))
         or (type(srcProps.title) == "string" and srcProps.title ~= "" and srcProps.title:sub(1, 24))
@@ -602,17 +650,19 @@ local function snapshotWidget(widget, depth)
         id = id,
         kind = "ui",
         origin = origin,
+        uiJsonFile = effectiveUiJson,
+        isUiJsonRoot = isUiJsonRoot or nil,
         type = clsName,
         name = label,
         path = pathStr,
         visible = srcProps.visible ~= false,
-        tempHidden = widget.__makerTempHidden == true,
+        tempHidden = rawget(widget, "__makerTempHidden") == true,
         pointerEvents = pe,
         hasVisual = hasVisual,
         isTransparentShell = isTransparentShell,
         props = props,
         source = {
-            file = srcFile,
+            file = effectiveUiJson or srcFile,
             line = tonumber(widget._sourceLine) or 0,
         },
         children = children,
@@ -1183,6 +1233,13 @@ local function processCommands()
                 state.nvgHidden[cmd.callKey] = cmd.hidden == true or nil
                 state.nvgSampleRequested = true
                 changed = true
+            elseif cmd.type == "nvg.temp_hide_batch" and type(cmd.callKeys) == "table" then
+                local h = cmd.hidden == true or nil
+                for _, ck in ipairs(cmd.callKeys) do
+                    if type(ck) == "string" then state.nvgHidden[ck] = h end
+                end
+                state.nvgSampleRequested = true
+                changed = true
             elseif cmd.type == "lua.hotreload" then
                 hotReloadLua(cmd.relPath, cmd.content)
                 changed = true
@@ -1206,6 +1263,9 @@ function Bridge.PreInit()
                 local res = origRequire(modName, ...)
                 if type(modName) == "string" and res ~= nil then
                     state.loadedModules[modName] = res
+                    if type(res) == "table" then
+                        hookUiJsonLoader(res)
+                    end
                 end
                 return res
             end)
@@ -1217,6 +1277,11 @@ function Bridge.Start()
     if state.started then return end
     state.started = true
     installNvgHooks()
+    local uiMod = getUIModule()
+    if uiMod then hookUiJsonLoader(uiMod) end
+    for _, loaded in pairs(state.loadedModules) do
+        if type(loaded) == "table" then hookUiJsonLoader(loaded) end
+    end
     UI_INSPECTOR_ENABLED = true
     local isWeb = detectWeb()
     print("[MakerLiveDev] Bridge active (web=" .. tostring(isWeb) .. ", cjson=" .. tostring(cjson ~= nil) .. ")")

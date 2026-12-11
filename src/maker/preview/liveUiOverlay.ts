@@ -474,12 +474,13 @@ html.mlui-editing #mlui-workbench {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 6px;
+  padding: 2px 6px;
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
-  min-height: 24px;
+  min-height: 25px;
+  font-size: 12px;
 }
 
 .mlui-tree-row:hover {
@@ -492,16 +493,66 @@ html.mlui-editing #mlui-workbench {
 }
 
 .mlui-tree-row.selected-nvg {
-  background: rgba(192, 132, 252, 0.24);
-  color: #faf5ff;
+  background: rgba(118, 211, 208, 0.2);
+  color: #f0fdfa;
 }
 
 .mlui-tree-row.dim {
-  opacity: 0.45;
+  opacity: 0.48;
 }
 
-.mlui-tree-row.shell .mlui-node-label {
+.mlui-tree-row.dim .mlui-tree-type {
+  opacity: 0.65;
+}
+
+.mlui-tree-row.shell .mlui-tree-id {
   color: var(--mlui-muted);
+}
+
+.mlui-tree-row.modified-node .mlui-tree-id {
+  color: #70b5ff;
+}
+
+/* UI Editor style left visibility checkbox & lock slot */
+.mlui-tree-vis {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  flex: none;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.mlui-tree-lock {
+  width: 16px;
+  height: 18px;
+  border: none;
+  background: transparent;
+  color: var(--mlui-muted);
+  border-radius: 3px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  padding: 0;
+  flex: none;
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s;
+}
+
+.mlui-tree-row:hover .mlui-tree-lock,
+.mlui-tree-lock.active {
+  opacity: 0.92;
+}
+
+.mlui-tree-lock:hover {
+  background: rgba(148, 163, 184, 0.22);
+  color: #f8fafc;
+}
+
+.mlui-tree-lock.active {
+  color: var(--mlui-amber);
 }
 
 .mlui-chevron {
@@ -510,21 +561,65 @@ html.mlui-editing #mlui-workbench {
   color: var(--mlui-muted);
   flex: none;
   font-size: 10px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.mlui-tree-type {
+  font-weight: 600;
+  font-size: 11.5px;
+  color: #a8b8cd;
+  flex: none;
+}
+
+.mlui-tree-type[data-type="Panel"],
+.mlui-tree-type[data-type="Widget"],
+.mlui-tree-type[data-type="ScrollView"] { color: #a8b8cd; }
+.mlui-tree-type[data-type="Label"],
+.mlui-tree-type[data-type="Text"] { color: #e6c879; }
+.mlui-tree-type[data-type="Button"] { color: #8fd0a5; }
+.mlui-tree-type[data-type="Image"],
+.mlui-tree-type[data-type="Sprite"] { color: #efa891; }
+.mlui-tree-type[data-type="NanoVG"],
+.mlui-tree-type[data-type="NVGRect"],
+.mlui-tree-type[data-type="NVGRoundRect"],
+.mlui-tree-type[data-type="NVGCircle"],
+.mlui-tree-type[data-type="NVGText"],
+.mlui-tree-type[data-type="NVGImage"] { color: #76d3d0; }
+
+.mlui-tree-id {
+  color: #f1f3f5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.mlui-tree-text {
+  color: var(--mlui-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
 }
 
 .mlui-origin-tag {
   font-size: 9.5px;
-  font-weight: 700;
+  font-weight: 600;
   padding: 0 4px;
   border-radius: 3px;
   flex: none;
   line-height: 15px;
 }
 
-.mlui-origin-json { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
-.mlui-origin-dyn { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
-.mlui-origin-nvg { background: rgba(192, 132, 252, 0.22); color: #d8b4fe; }
-.mlui-origin-shell { background: rgba(148, 163, 184, 0.12); color: #94a3b8; border: 1px dashed rgba(148, 163, 184, 0.35); }
+.mlui-origin-json { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
+.mlui-origin-lua { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
+.mlui-origin-dyn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+.mlui-origin-nvg { background: rgba(118, 211, 208, 0.18); color: #76d3d0; }
+.mlui-origin-shell { background: rgba(148, 163, 184, 0.1); color: #94a3b8; border: 1px dashed rgba(148, 163, 184, 0.35); }
 
 .mlui-type-tag {
   font-size: 10px;
@@ -546,7 +641,7 @@ html.mlui-editing #mlui-workbench {
 .mlui-row-tools {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex: none;
   margin-left: auto;
 }
@@ -1074,10 +1169,12 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     viewport: null,
     nvgViewport: null,
     nvgNodes: [],
+    nvgLayerNode: null,
     nodeById: new Map(),
     parentById: new Map(),
     depthById: new Map(),
     collapsed: new Set(),
+    autoCollapsedGroups: new Set(),
     lockedIds: new Set(),
     tempHiddenIds: new Set(),
     selectedId: null,
@@ -1098,16 +1195,24 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     guideAutoShown: false,
   };
 
-  function el(tag, attrs, text) {
+  function el(tag, attrs, content) {
     const node = document.createElement(tag);
     if (attrs) {
       for (const k of Object.keys(attrs)) {
-        if (k === 'className') node.className = attrs[k];
-        else if (k === 'style') Object.assign(node.style, attrs[k]);
-        else node.setAttribute(k, attrs[k]);
+        const v = attrs[k];
+        if (v === undefined || v === null) continue;
+        if (k === 'className') node.className = v;
+        else if (k === 'style') Object.assign(node.style, v);
+        else node.setAttribute(k, v);
       }
     }
-    if (text !== undefined) node.textContent = text;
+    if (Array.isArray(content)) {
+      for (let i = 0; i < content.length; i++) {
+        if (content[i]) node.appendChild(content[i]);
+      }
+    } else if (content !== undefined) {
+      node.textContent = content;
+    }
     return node;
   }
 
@@ -1335,14 +1440,89 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
   }
 
-  function indexNvgNodes(list) {
-    if (!Array.isArray(list)) return;
+  function unionNvgRect(items) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < items.length; i++) {
+      const r = items[i] && items[i].rect;
+      if (!r || !(r.w > 0 && r.h > 0)) continue;
+      if (r.x < minX) minX = r.x;
+      if (r.y < minY) minY = r.y;
+      if (r.x + r.w > maxX) maxX = r.x + r.w;
+      if (r.y + r.h > maxY) maxY = r.y + r.h;
+    }
+    if (!Number.isFinite(minX)) return null;
+    return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+  }
+
+  function buildNvgLayerTree(list) {
+    if (!Array.isArray(list) || !list.length) return null;
+    const groups = new Map();
+    const order = [];
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
       if (!item || !item.id) continue;
-      state.nodeById.set(item.id, item);
-      state.depthById.set(item.id, 50);
+      const gName = item.group || (item.source && item.source.file) || 'NanoVG';
+      if (!groups.has(gName)) {
+        groups.set(gName, []);
+        order.push(gName);
+      }
+      groups.get(gName).push(item);
     }
+    const children = [];
+    for (let i = 0; i < order.length; i++) {
+      const gName = order[i];
+      const items = groups.get(gName);
+      if (items.length >= 2) {
+        const grpId = '__nvg_grp__' + gName;
+        if (!state.autoCollapsedGroups.has(grpId)) {
+          state.autoCollapsedGroups.add(grpId);
+          state.collapsed.add(grpId);
+        }
+        children.push({
+          id: grpId,
+          kind: 'nvg-group',
+          origin: 'nvg',
+          type: 'NanoVG',
+          name: gName,
+          groupCount: items.length,
+          visible: true,
+          rect: unionNvgRect(items),
+          source: items[0].source || null,
+          children: items,
+        });
+      } else if (items.length === 1) {
+        children.push(items[0]);
+      }
+    }
+    return {
+      id: '__nvg_layer__',
+      kind: 'nvg-group',
+      origin: 'nvg',
+      type: 'NanoVG',
+      name: '自绘层',
+      groupCount: list.length,
+      visible: true,
+      rect: unionNvgRect(list),
+      children,
+    };
+  }
+
+  function indexNvgNodes(list) {
+    state.nvgLayerNode = buildNvgLayerTree(list);
+    if (!state.nvgLayerNode) return;
+    function walkNvg(node, parent, depth) {
+      state.nodeById.set(node.id, node);
+      if (parent) state.parentById.set(node.id, parent);
+      state.depthById.set(node.id, node.kind === 'nvg' ? 50 : depth);
+      const kids = Array.isArray(node.children) ? node.children : [];
+      for (let i = 0; i < kids.length; i++) {
+        walkNvg(kids[i], node, depth + 1);
+      }
+    }
+    walkNvg(state.nvgLayerNode, state.tree || null, state.tree ? 1 : 0);
   }
 
   function getCanvas() {
@@ -1375,7 +1555,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   function nodeToOverlayRect(node, canvasRect) {
     if (!node || !canvasRect || !(canvasRect.width > 0 && canvasRect.height > 0)) return null;
-    if (node.kind === 'nvg') {
+    if (node.kind === 'nvg' || node.kind === 'nvg-group') {
       const r = node.rect;
       if (!r || !(r.w > 0 && r.h > 0)) return null;
       const cs = getNvgCoordinateSpace();
@@ -1403,8 +1583,31 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return false;
   }
 
+  function isNodeOrAncestorHidden(nodeId) {
+    let cur = nodeId;
+    let guard = 0;
+    while (cur && guard < 40) {
+      guard++;
+      if (state.tempHiddenIds.has(cur)) return true;
+      const p = state.parentById.get(cur);
+      cur = p ? p.id : null;
+    }
+    return false;
+  }
+
+  function collectNvgLeaves(node, out) {
+    if (!node) return out;
+    if (node.kind === 'nvg') {
+      out.push(node);
+      return out;
+    }
+    const kids = Array.isArray(node.children) ? node.children : [];
+    for (let i = 0; i < kids.length; i++) collectNvgLeaves(kids[i], out);
+    return out;
+  }
+
   function isTransparentShellNode(node, areaRatio) {
-    if (!node || node.kind === 'nvg') return false;
+    if (!node || node.kind === 'nvg' || node.kind === 'nvg-group') return false;
     if (node.isTransparentShell) return true;
     const pe = node.pointerEvents || (node.props && node.props.pointerEvents);
     if (!node.hasVisual && (pe === 'none' || pe === 'box-none')) return true;
@@ -1432,7 +1635,18 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const nextHidden = !state.tempHiddenIds.has(nodeId);
     if (nextHidden) state.tempHiddenIds.add(nodeId);
     else state.tempHiddenIds.delete(nodeId);
-    if (node.kind === 'nvg') {
+    if (node.kind === 'nvg-group') {
+      const leaves = collectNvgLeaves(node, []);
+      const callKeys = [];
+      for (let i = 0; i < leaves.length; i++) {
+        if (nextHidden) state.tempHiddenIds.add(leaves[i].id);
+        else state.tempHiddenIds.delete(leaves[i].id);
+        if (leaves[i].callKey) callKeys.push(leaves[i].callKey);
+      }
+      if (callKeys.length) {
+        sendCommand({ type: 'nvg.temp_hide_batch', callKeys, hidden: nextHidden });
+      }
+    } else if (node.kind === 'nvg') {
       sendCommand({ type: 'nvg.temp_hide', callKey: node.callKey, hidden: nextHidden });
     } else {
       sendCommand({ type: 'ui.temp_hide', nodeId: node.id, hidden: nextHidden });
@@ -1709,6 +1923,16 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   function selectNode(nodeId, scrollIntoView) {
     state.selectedId = nodeId || null;
     closeContextMenu();
+    if (nodeId) {
+      // Auto-expand ancestor groups (including NanoVG groups) so selected node is visible in tree.
+      let cur = state.parentById.get(nodeId);
+      let guard = 0;
+      while (cur && guard < 40) {
+        guard++;
+        state.collapsed.delete(cur.id);
+        cur = state.parentById.get(cur.id);
+      }
+    }
     renderTree();
     renderInspector();
     renderBreadcrumb();
@@ -1726,10 +1950,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const sel = state.selectedId ? state.nodeById.get(state.selectedId) : null;
     if (!sel) {
       trail.appendChild(el('span', null, '未选中控件 · 右键画布可弹出「选择图层」精准选中任意底层元素'));
-    } else if (sel.kind === 'nvg') {
-      trail.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-nvg' }, 'NVG'));
-      trail.appendChild(el('span', null, 'NanoVG 自绘 › ' + (sel.group || 'Draw') + ' › '));
-      trail.appendChild(el('span', { className: 'mlui-crumb-item current' }, sel.name || sel.type));
     } else {
       const chain = [];
       let cur = sel;
@@ -1747,7 +1967,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
             className: 'mlui-crumb-item' + (idx === chain.length - 1 ? ' current' : ''),
             type: 'button',
           },
-          n.name || n.type
+          (n.kind === 'nvg-group' ? 'NanoVG ' : '') + (n.name || n.type)
         );
         btn.addEventListener('click', () => selectNode(n.id, true));
         trail.appendChild(btn);
@@ -1770,6 +1990,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       node.path,
       node.group,
       node.origin,
+      node.uiJsonFile,
       node.props && node.props.id,
       node.props && node.props.text,
       node.props && node.props.title,
@@ -1781,55 +2002,87 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return hay.indexOf(q) !== -1;
   }
 
-  function makeOriginBadge(node) {
-    if (node.kind === 'nvg') {
-      return el('span', { className: 'mlui-origin-tag mlui-origin-nvg', title: 'NanoVG 动态自绘节点' }, 'NVG');
+  function basenameOf(p) {
+    if (!p) return '';
+    const s = String(p).replace(/\\\\/g, '/');
+    const idx = s.lastIndexOf('/');
+    return idx >= 0 ? s.slice(idx + 1) : s;
+  }
+
+  function makeOriginBadge(node, compact) {
+    if (node.kind === 'nvg' || node.kind === 'nvg-group') {
+      return el('span', { className: 'mlui-origin-tag mlui-origin-nvg', title: 'NanoVG 自绘图形' }, 'NVG');
     }
     if (node.isTransparentShell) {
       return el('span', { className: 'mlui-origin-tag mlui-origin-shell', title: '全屏/透明分组壳（画布默认穿透）' }, '壳');
     }
     if (node.origin === 'ui_json') {
-      return el('span', { className: 'mlui-origin-tag mlui-origin-json', title: '.ui.json 静态布局控件' }, 'JSON');
+      const label = (!compact && node.uiJsonFile) ? basenameOf(node.uiJsonFile) : 'JSON';
+      return el(
+        'span',
+        { className: 'mlui-origin-tag mlui-origin-json', title: '.ui.json 静态布局' + (node.uiJsonFile ? ' (' + node.uiJsonFile + ')' : '') },
+        label
+      );
     }
-    return el('span', { className: 'mlui-origin-tag mlui-origin-dyn', title: 'Lua 运行时动态创建控件' }, '动态');
+    if (node.isDynamicLoop) {
+      return el('span', { className: 'mlui-origin-tag mlui-origin-dyn', title: 'Lua 循环动态生成控件' }, '动态');
+    }
+    return el(
+      'span',
+      { className: 'mlui-origin-tag mlui-origin-lua', title: 'Lua 脚本构建 UI' + (node.source && node.source.file ? ' (' + node.source.file + ')' : '') },
+      'Lua'
+    );
   }
 
-  function appendRowTools(row, node) {
-    const tools = el('span', { className: 'mlui-row-tools' });
-    if (state.pendingEdits.has(node.id)) {
-      tools.appendChild(el('span', { className: 'mlui-dirty-dot', title: '已微调' }));
+  function formatTreeNodeLabels(node) {
+    const isNvg = node.kind === 'nvg' || node.kind === 'nvg-group';
+    const typeName = node.type || (isNvg ? 'NanoVG' : 'Widget');
+    if (node.kind === 'nvg-group') {
+      return {
+        typeName: 'NanoVG',
+        idText: node.name || '自绘层',
+        extraText: node.groupCount ? '(' + node.groupCount + ')' : '',
+      };
     }
-    const isLocked = state.lockedIds.has(node.id);
-    const lockBtn = el(
-      'button',
-      {
-        className: 'mlui-icon-btn' + (isLocked ? ' active' : ''),
-        type: 'button',
-        title: isLocked ? '已锁定（点击解锁）' : '锁定（画布点击与拖拽将穿透它）',
-      },
-      isLocked ? '🔒' : '🔓'
-    );
-    lockBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      toggleLock(node.id);
-    });
-    const isHidden = state.tempHiddenIds.has(node.id) || node.tempHidden;
-    const hideBtn = el(
-      'button',
-      {
-        className: 'mlui-icon-btn' + (isHidden ? ' active' : ''),
-        type: 'button',
-        title: isHidden ? '已临时隐藏（点击恢复显示）' : '临时隐藏（退出编辑自动恢复，不修改源码）',
-      },
-      isHidden ? '🙈' : '👁'
-    );
-    hideBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      toggleTempHide(node.id);
-    });
-    tools.appendChild(lockBtn);
-    tools.appendChild(hideBtn);
-    row.appendChild(tools);
+    if (node.kind === 'nvg') {
+      const shortType = typeName.replace(/^NVG/, '') || 'NanoVG';
+      const sz = node.rect ? Math.round(node.rect.w) + '×' + Math.round(node.rect.h) : '';
+      return {
+        typeName: shortType,
+        dataType: 'NanoVG',
+        idText: node.name || shortType,
+        extraText: sz,
+      };
+    }
+    const idProp = node.props && typeof node.props.id === 'string' && node.props.id ? node.props.id : '';
+    const txtProp =
+      (node.props && typeof node.props.text === 'string' && node.props.text) ||
+      (node.props && typeof node.props.title === 'string' && node.props.title) ||
+      '';
+    return {
+      typeName,
+      dataType: typeName,
+      idText: idProp,
+      extraText: txtProp ? txtProp.replace(/\\s+/g, ' ').slice(0, 26) : '',
+    };
+  }
+
+  function makeRowSubtleTag(node, depth) {
+    if (node.isUiJsonRoot) {
+      const name = basenameOf(node.uiJsonFile) || 'ui.json';
+      return el('span', { className: 'mlui-origin-tag mlui-origin-json', title: '来自 ' + (node.uiJsonFile || '.ui.json') }, name);
+    }
+    if (node.id === '__nvg_layer__') {
+      return el('span', { className: 'mlui-origin-tag mlui-origin-nvg', title: 'NanoVG 自绘层' }, 'NVG');
+    }
+    if (depth === 1 && node.origin === 'lua' && node.kind === 'ui') {
+      const f = node.source && node.source.file ? basenameOf(node.source.file) : 'Lua';
+      return el('span', { className: 'mlui-origin-tag mlui-origin-lua', title: 'Lua 脚本构建视图 (' + (node.source && node.source.file ? node.source.file : 'Lua') + ')' }, f.endsWith('.lua') ? f : f + '.lua');
+    }
+    if (node.isTransparentShell) {
+      return el('span', { className: 'mlui-origin-tag mlui-origin-shell', title: '透明分组容器（画布默认穿透）' }, '壳');
+    }
+    return null;
   }
 
   function renderTree() {
@@ -1838,131 +2091,158 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const q = state.search.trim().toLowerCase();
     const frag = document.createDocumentFragment();
 
-    // 1. UI Widget Tree Section
-    if (state.tree) {
-      const uiSec = el('div', { className: 'mlui-tree-section', style: { marginTop: '0', borderTop: 'none' } });
-      uiSec.appendChild(el('span', null, 'UI 控件树 (urhox-libs/UI)'));
-      frag.appendChild(uiSec);
-
-      function hasMatchingDescendant(node) {
-        if (state.onlyVisible && node.visible === false && !state.tempHiddenIds.has(node.id)) return false;
-        if (nodeMatchesSearch(node, q)) return true;
-        const children = Array.isArray(node.children) ? node.children : [];
-        for (let i = 0; i < children.length; i++) {
-          if (hasMatchingDescendant(children[i])) return true;
-        }
-        return false;
+    function getUnifiedChildren(node) {
+      const base = Array.isArray(node.children) ? node.children : [];
+      if (node === state.tree && state.showNvg && state.nvgLayerNode) {
+        return [state.nvgLayerNode].concat(base);
       }
-
-      function visitInto(node, depth, out) {
-        const isTempHidden = state.tempHiddenIds.has(node.id) || node.tempHidden;
-        if (state.onlyVisible && node.visible === false && !isTempHidden) return;
-        if (q && !hasMatchingDescendant(node)) return;
-        const children = Array.isArray(node.children) ? node.children : [];
-        if (state.hideShells && node.isTransparentShell && !q) {
-          for (let i = 0; i < children.length; i++) visitInto(children[i], depth, out);
-          return;
-        }
-        const collapsed = !q && state.collapsed.has(node.id);
-        const row = el('div', {
-          className:
-            'mlui-tree-row' +
-            (state.selectedId === node.id ? ' selected' : '') +
-            ((node.visible === false || isTempHidden) ? ' dim' : '') +
-            (node.isTransparentShell ? ' shell' : ''),
-          'data-node-id': node.id,
-        });
-        row.style.paddingLeft = (6 + depth * 11) + 'px';
-        const chevron = el(
-          'span',
-          { className: 'mlui-chevron' },
-          children.length ? (collapsed ? '▸' : '▾') : '·'
-        );
-        if (children.length) {
-          chevron.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            if (state.collapsed.has(node.id)) state.collapsed.delete(node.id);
-            else state.collapsed.add(node.id);
-            renderTree();
-          });
-        }
-        row.appendChild(chevron);
-        row.appendChild(makeOriginBadge(node));
-        row.appendChild(el('span', { className: 'mlui-node-label', title: (node.type || 'Widget') + ' · ' + (node.name || '') }, node.name || node.type || 'Widget'));
-        appendRowTools(row, node);
-        row.addEventListener('click', () => selectNode(node.id, false));
-        row.addEventListener('mouseenter', () => {
-          state.hoveredId = node.id;
-          renderSvgOverlay();
-        });
-        row.addEventListener('mouseleave', () => {
-          if (state.hoveredId === node.id) {
-            state.hoveredId = null;
-            renderSvgOverlay();
-          }
-        });
-        out.appendChild(row);
-        if (!collapsed) {
-          for (let i = 0; i < children.length; i++) visitInto(children[i], depth + 1, out);
-        }
-      }
-
-      visitInto(state.tree, 0, frag);
+      return base;
     }
 
-    // 2. NanoVG Self-Drawn Elements Section
-    if (state.showNvg && Array.isArray(state.nvgNodes) && state.nvgNodes.length > 0) {
-      const matchedNvg = state.nvgNodes.filter((n) => nodeMatchesSearch(n, q));
-      if (matchedNvg.length > 0) {
-        const nvgCollapsed = !q && state.collapsed.has('__nvg_root__');
-        const nvgHead = el('div', { className: 'mlui-tree-section', style: { cursor: 'pointer' } });
-        nvgHead.appendChild(
-          el('span', null, (nvgCollapsed ? '▸ ' : '▾ ') + 'NanoVG 动态自绘 (' + matchedNvg.length + ')')
-        );
-        nvgHead.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-nvg' }, 'NVG'));
-        nvgHead.addEventListener('click', () => {
-          if (state.collapsed.has('__nvg_root__')) state.collapsed.delete('__nvg_root__');
-          else state.collapsed.add('__nvg_root__');
+    function hasMatchingDescendant(node) {
+      const isTempHidden = state.tempHiddenIds.has(node.id) || node.tempHidden;
+      if (state.onlyVisible && node.visible === false && !isTempHidden) return false;
+      if (nodeMatchesSearch(node, q)) return true;
+      const children = getUnifiedChildren(node);
+      for (let i = 0; i < children.length; i++) {
+        if (hasMatchingDescendant(children[i])) return true;
+      }
+      return false;
+    }
+
+    function visitInto(node, depth, out, inheritedHidden, inheritedLocked) {
+      const isSelfTempHidden = state.tempHiddenIds.has(node.id) || node.tempHidden;
+      if (state.onlyVisible && node.visible === false && !isSelfTempHidden && !inheritedHidden) return;
+      if (q && !hasMatchingDescendant(node)) return;
+      const children = getUnifiedChildren(node);
+      if (state.hideShells && node.isTransparentShell && !q && node !== state.tree) {
+        for (let i = 0; i < children.length; i++) {
+          visitInto(children[i], depth, out, inheritedHidden || isSelfTempHidden, inheritedLocked || state.lockedIds.has(node.id));
+        }
+        return;
+      }
+      const collapsed = !q && state.collapsed.has(node.id);
+      const isHidden = inheritedHidden || node.visible === false || isSelfTempHidden;
+      const isSelfLocked = state.lockedIds.has(node.id);
+      const isLocked = inheritedLocked || isSelfLocked;
+      const isNvgKind = node.kind === 'nvg' || node.kind === 'nvg-group';
+      const isModified = state.pendingEdits.has(node.id);
+      const row = el('div', {
+        className:
+          'mlui-tree-row' +
+          (state.selectedId === node.id ? (isNvgKind ? ' selected-nvg' : ' selected') : '') +
+          (isHidden ? ' dim' : '') +
+          (node.isTransparentShell ? ' shell' : '') +
+          (isModified ? ' modified-node' : ''),
+        role: 'treeitem',
+        'aria-level': String(depth + 1),
+        'aria-selected': String(state.selectedId === node.id),
+        'data-node-id': node.id,
+      });
+      row.style.paddingLeft = '6px';
+
+      // 1. UI Editor style fixed-left visibility checkbox & lock gutter
+      const visChk = el('input', {
+        type: 'checkbox',
+        className: 'mlui-tree-vis',
+        title: isSelfTempHidden ? '已临时隐藏（勾选恢复显示）' : '取消勾选可临时隐藏（退出编辑自动恢复）',
+      });
+      visChk.checked = !isSelfTempHidden && node.visible !== false;
+      visChk.addEventListener('click', (ev) => ev.stopPropagation());
+      visChk.addEventListener('change', (ev) => {
+        ev.stopPropagation();
+        toggleTempHide(node.id);
+      });
+      row.appendChild(visChk);
+
+      // 2. UI Editor style lock slot right next to visibility checkbox
+      const lockBtn = el(
+        'button',
+        {
+          className: 'mlui-tree-lock' + (isLocked ? ' active' : ''),
+          type: 'button',
+          title: inheritedLocked
+            ? '父节点已锁定'
+            : isSelfLocked
+              ? '已锁定（点击解锁）'
+              : '锁定（画布点击与拖拽将穿透它）',
+        },
+        isLocked ? '🔒' : '🔓'
+      );
+      lockBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleLock(node.id);
+      });
+      row.appendChild(lockBtn);
+
+      // 3. Indented fold chevron (UI Editor style: gutter stays flush-left, tree indents here)
+      const chevron = el(
+        children.length ? 'button' : 'span',
+        { className: 'mlui-chevron', type: children.length ? 'button' : undefined },
+        children.length ? (collapsed ? '▸' : '▾') : ''
+      );
+      chevron.style.marginLeft = (depth * 11) + 'px';
+      if (children.length) {
+        chevron.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (state.collapsed.has(node.id)) state.collapsed.delete(node.id);
+          else state.collapsed.add(node.id);
           renderTree();
         });
-        frag.appendChild(nvgHead);
+      }
+      row.appendChild(chevron);
 
-        if (!nvgCollapsed) {
-          for (let i = 0; i < matchedNvg.length; i++) {
-            const item = matchedNvg[i];
-            const isTempHidden = state.tempHiddenIds.has(item.id) || item.tempHidden;
-            const row = el('div', {
-              className:
-                'mlui-tree-row' +
-                (state.selectedId === item.id ? ' selected-nvg' : '') +
-                (isTempHidden ? ' dim' : ''),
-              'data-node-id': item.id,
-            });
-            row.style.paddingLeft = '12px';
-            row.appendChild(makeOriginBadge(item));
-            row.appendChild(
-              el(
-                'span',
-                { className: 'mlui-node-label', title: item.type + ' · ' + (item.source ? item.source.file + ':' + item.source.line : '') },
-                (item.name || item.type) + ' (' + Math.round(item.rect.w) + '×' + Math.round(item.rect.h) + ')'
-              )
-            );
-            appendRowTools(row, item);
-            row.addEventListener('click', () => selectNode(item.id, false));
-            row.addEventListener('mouseenter', () => {
-              state.hoveredId = item.id;
-              renderSvgOverlay();
-            });
-            row.addEventListener('mouseleave', () => {
-              if (state.hoveredId === item.id) {
-                state.hoveredId = null;
-                renderSvgOverlay();
-              }
-            });
-            frag.appendChild(row);
-          }
+      // 4. Colored Type + ID + inline text preview (matching Maker UI Editor tree.js)
+      const labels = formatTreeNodeLabels(node);
+      const srcTip = node.uiJsonFile
+        ? '来源: ' + node.uiJsonFile
+        : node.source && node.source.file
+          ? '源码: ' + node.source.file + (node.source.line ? ':' + node.source.line : '')
+          : '';
+      row.title = [labels.typeName, labels.idText, labels.extraText, srcTip].filter(Boolean).join(' · ');
+
+      row.appendChild(
+        el('span', { className: 'mlui-tree-type', 'data-type': labels.dataType || labels.typeName }, labels.typeName)
+      );
+      if (labels.idText) {
+        row.appendChild(el('span', { className: 'mlui-tree-id' }, labels.idText));
+      }
+      if (labels.extraText) {
+        row.appendChild(el('span', { className: 'mlui-tree-text' }, labels.extraText));
+      }
+
+      // 5. Right-side subtle tag ONLY for special nodes (ui.json root, Lua view root, NanoVG layer, transparent shell)
+      const rightTools = el('span', { className: 'mlui-row-tools' });
+      if (isModified) {
+        rightTools.appendChild(el('span', { className: 'mlui-dirty-dot', title: '已微调' }));
+      }
+      const subtleTag = makeRowSubtleTag(node, depth);
+      if (subtleTag) rightTools.appendChild(subtleTag);
+      if (rightTools.childNodes.length) row.appendChild(rightTools);
+
+      row.addEventListener('click', () => selectNode(node.id, false));
+      row.addEventListener('mouseenter', () => {
+        state.hoveredId = node.id;
+        renderSvgOverlay();
+      });
+      row.addEventListener('mouseleave', () => {
+        if (state.hoveredId === node.id) {
+          state.hoveredId = null;
+          renderSvgOverlay();
+        }
+      });
+      out.appendChild(row);
+      if (!collapsed) {
+        for (let i = 0; i < children.length; i++) {
+          visitInto(children[i], depth + 1, out, isHidden, isLocked);
         }
       }
+    }
+
+    if (state.tree) {
+      visitInto(state.tree, 0, frag, false, false);
+    } else if (state.showNvg && state.nvgLayerNode) {
+      visitInto(state.nvgLayerNode, 0, frag, false, false);
     }
 
     if (!frag.childNodes.length) {
@@ -2022,6 +2302,31 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
           '左键点选（自动穿透透明全屏壳）· 右键画布弹出「选择图层」· ⌘/Ctrl 深选叶子控件 · Alt 悬停看红线间距'
         )
       );
+    } else if (node.kind === 'nvg-group') {
+      const metaCard = el('div', { className: 'mlui-card' });
+      const metaHead = el('div', { className: 'mlui-card-title' });
+      const titleWrap = el('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } });
+      titleWrap.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-nvg' }, 'NVG'));
+      titleWrap.appendChild(el('span', null, 'NanoVG 分组 · ' + (node.name || '自绘层')));
+      metaHead.appendChild(titleWrap);
+      const actions = el('div', { style: { display: 'flex', gap: '4px' } });
+      const lockBtn = el('button', { className: 'mlui-btn', type: 'button', style: { padding: '2px 6px', fontSize: '11px' } }, state.lockedIds.has(node.id) ? '解锁整组' : '锁定整组');
+      lockBtn.addEventListener('click', () => toggleLock(node.id));
+      const hideBtn = el('button', { className: 'mlui-btn', type: 'button', style: { padding: '2px 6px', fontSize: '11px' } }, state.tempHiddenIds.has(node.id) ? '恢复显示' : '整组隐藏');
+      hideBtn.addEventListener('click', () => toggleTempHide(node.id));
+      actions.appendChild(lockBtn);
+      actions.appendChild(hideBtn);
+      metaHead.appendChild(actions);
+      metaCard.appendChild(metaHead);
+      const srcStr = node.source && node.source.file ? node.source.file + (node.source.line ? ':' + node.source.line : '') : 'NanoVG 自绘';
+      metaCard.appendChild(
+        el('div', { style: { fontSize: '11px', color: 'var(--mlui-muted)', lineHeight: '1.5' } }, [
+          el('div', null, '包含子节点：' + (node.groupCount || (node.children ? node.children.length : 0)) + ' 个'),
+          el('div', null, '来源：' + srcStr),
+          el('div', { style: { marginTop: '4px' } }, '展开左侧分组或在画布直接点选单个图形，即可实时偏移与导出修改。'),
+        ])
+      );
+      inspectorEl.appendChild(metaCard);
     } else if (node.kind === 'nvg') {
       const pending = state.pendingEdits.get(node.id);
       const metaCard = el('div', { className: 'mlui-card' });
@@ -2412,7 +2717,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     labelTxt.textContent = dimText;
     svgEl.appendChild(labelTxt);
 
-    if (isNodeOrAncestorLocked(selNode.id)) return;
+    if (isNodeOrAncestorLocked(selNode.id) || selNode.kind === 'nvg-group') return;
 
     const handleCoords = {
       nw: [sr.x, sr.y], n: [sr.x + sr.w / 2, sr.y], ne: [sr.x + sr.w, sr.y],
@@ -2450,7 +2755,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const hits = [];
 
     for (const node of state.nodeById.values()) {
-      if (node.visible === false || state.tempHiddenIds.has(node.id)) continue;
+      if (node.kind === 'nvg-group') continue;
+      if (node.visible === false || isNodeOrAncestorHidden(node.id)) continue;
       if (node.kind === 'nvg' && !state.showNvg) continue;
       if (!includeLocked && isNodeOrAncestorLocked(node.id)) continue;
       const r = nodeToOverlayRect(node, canvasRect);
@@ -2792,6 +3098,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         state.nodeById.clear();
         state.parentById.clear();
         state.depthById.clear();
+        state.nvgLayerNode = null;
         if (state.tree) indexTree(state.tree, null, 0);
         if (state.nvgNodes.length) indexNvgNodes(state.nvgNodes);
         if (state.editing) {
@@ -2986,15 +3293,17 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     body.appendChild(grid);
 
     const legend = el('div', { className: 'mlui-guide-legend' });
-    legend.appendChild(el('strong', { style: { color: '#f1f5f9' } }, '节点类型标识：'));
-    legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-json' }, 'JSON'));
-    legend.appendChild(el('span', null, '.ui.json 静态控件'));
-    legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-dyn' }, '动态'));
-    legend.appendChild(el('span', null, 'Lua 动态创建 UI'));
-    legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-nvg' }, 'NVG'));
-    legend.appendChild(el('span', null, 'NanoVG 自绘图形（支持选框与偏移导出）'));
+    legend.appendChild(el('strong', { style: { color: '#f1f5f9' } }, '统一层级树标识（与 UI 编辑器配色一致）：'));
+    legend.appendChild(el('span', { className: 'mlui-tree-type', 'data-type': 'Panel' }, 'Panel'));
+    legend.appendChild(el('span', { className: 'mlui-tree-type', 'data-type': 'Label' }, 'Label'));
+    legend.appendChild(el('span', { className: 'mlui-tree-type', 'data-type': 'Button' }, 'Button'));
+    legend.appendChild(el('span', { className: 'mlui-tree-type', 'data-type': 'NanoVG' }, 'NanoVG'));
+    legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-json' }, '*.ui.json'));
+    legend.appendChild(el('span', null, '静态布局根'));
+    legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-lua' }, '*.lua'));
+    legend.appendChild(el('span', null, 'Lua 构建视图根'));
     legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-shell' }, '壳'));
-    legend.appendChild(el('span', null, '透明分组容器（默认穿透）'));
+    legend.appendChild(el('span', null, '透明穿透容器'));
     body.appendChild(legend);
     modal.appendChild(body);
 
@@ -3244,18 +3553,22 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     },
     saveEdits: () => saveEditsToServer(true),
     getNodes: () =>
-      Array.from(state.nodeById.values()).map((n) => ({
-        id: n.id,
-        kind: n.kind || 'ui',
-        origin: n.origin,
-        type: n.type,
-        name: n.name,
-        path: n.path,
-        visible: n.visible,
-        isTransparentShell: Boolean(n.isTransparentShell),
-        source: n.source,
-        layout: n.kind === 'nvg' ? n.rect : (n.props && n.props.$layout),
-      })),
+      Array.from(state.nodeById.values())
+        .filter((n) => n.kind !== 'nvg-group')
+        .map((n) => ({
+          id: n.id,
+          kind: n.kind || 'ui',
+          origin: n.origin,
+          uiJsonFile: n.uiJsonFile || null,
+          isDynamicLoop: Boolean(n.isDynamicLoop),
+          type: n.type,
+          name: n.name,
+          path: n.path,
+          visible: n.visible,
+          isTransparentShell: Boolean(n.isTransparentShell),
+          source: n.source,
+          layout: n.kind === 'nvg' ? n.rect : (n.props && n.props.$layout),
+        })),
   };
 
   if (document.readyState === 'loading') {
