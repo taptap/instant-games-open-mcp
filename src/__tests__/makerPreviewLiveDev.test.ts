@@ -99,6 +99,12 @@ describe('Maker preview live UI & hot reload', () => {
     expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('hotReloadUiJson');
     expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('ui.external_mode');
     expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('oldMod.__index = oldMod');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('installNvgHooks');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('isTransparentShell');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('ui.temp_hide');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('ui.restore_temp_hidden');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('nvg.patch');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('nvg.temp_hide');
   });
 
   test('injectWebLiveUiOverlay injects CSS and JS once before closing tags', () => {
@@ -112,9 +118,17 @@ describe('Maker preview live UI & hot reload', () => {
     expect(injectWebLiveUiOverlay(injected)).toBe(injected);
     expect(LIVE_UI_OVERLAY_CSS).toContain('#mlui-workbench');
     expect(LIVE_UI_OVERLAY_CSS).toContain('html.mlui-framed');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('#floatingActionButtonContainer');
     expect(LIVE_UI_OVERLAY_JS).toContain('__MAKER_LIVE_UI__');
     expect(LIVE_UI_OVERLAY_JS).toContain('iphone_duo_inner');
     expect(LIVE_UI_OVERLAY_JS).toContain('2K QHD (16:9)');
+    expect(LIVE_UI_OVERLAY_JS).toContain('mlui-ctx-menu');
+    expect(LIVE_UI_OVERLAY_JS).toContain('mlui-guide-modal');
+    expect(LIVE_UI_OVERLAY_JS).toContain('maker_live_ui_guide_dismissed_v1');
+    expect(LIVE_UI_OVERLAY_JS).toContain('mlui-breadcrumb');
+    expect(LIVE_UI_OVERLAY_JS).toContain('drawRedlineMeasure');
+    expect(LIVE_UI_OVERLAY_JS).toContain('toggleLock');
+    expect(LIVE_UI_OVERLAY_JS).toContain('toggleTempHide');
     expect(() => new Function(LIVE_UI_OVERLAY_JS)).not.toThrow();
   });
 

@@ -1,10 +1,16 @@
 /**
  * Self-contained browser overlay injected into local Web Runtime preview pages.
  * Provides:
- *  1. Play-mode compact status pill + non-blocking Lua/.ui.json hot-reload toast notifications.
- *  2. Edit-mode 3-column UI workbench (hierarchy tree + interactive 8-handle SVG canvas overlay +
- *     inspector & AI prompt export) talking to Lua via Emscripten MEMFS (/tmp/maker-live-*.json).
- *  3. Automatic file-change polling (/ui-live/events) -> MEMFS command forwarding -> zero-restart hot reload.
+ *  1. Play-mode compact status pill + resolution preset switcher + hot-reload toasts.
+ *  2. Edit-mode 3-column Figma-inspired UI workbench:
+ *     - Left panel: UI (JSON / Dynamic) + NanoVG live tree with Lock & Temp-Hide icons.
+ *     - Center stage: Aspect-ratio letterboxed Canvas + SVG overlay (8 handles, auto transparent-shell
+ *       pass-through, Right-Click Select-Layer menu, Cmd/Ctrl Deep Select, Alt redline spacing guides,
+ *       Shift+O wireframe outlines, bottom breadcrumb bar).
+ *     - Right panel: Geometry/style/alignment inspector for both UI widgets & NanoVG draw sites,
+ *       pending diff list, revert, save to project, and AI write-back prompt export.
+ *     - Topbar "?" shortcut guide modal (auto-opens once on first entry with "不再提示" checkbox).
+ *  3. Automatic file-change polling (/ui-live/events) -> Emscripten MEMFS command forwarding -> hot reload.
  */
 
 export const LIVE_UI_OVERLAY_CSS = `
@@ -20,9 +26,11 @@ export const LIVE_UI_OVERLAY_CSS = `
   --mlui-green: #22c55e;
   --mlui-amber: #f59e0b;
   --mlui-red: #ef4444;
-  --mlui-left-w: 264px;
-  --mlui-right-w: 292px;
+  --mlui-purple: #c084fc;
+  --mlui-left-w: 280px;
+  --mlui-right-w: 296px;
   --mlui-top-h: 44px;
+  --mlui-crumb-h: 28px;
 }
 
 /* Aspect-ratio letterbox stage framing: guarantees 100% full-screen visibility with zero clipping */
@@ -45,10 +53,10 @@ html.mlui-framed {
 
 html.mlui-framed.mlui-editing {
   --mlui-stage-x: calc(var(--mlui-left-w) + 12px);
-  --mlui-stage-y: calc(var(--mlui-top-h) + 12px);
+  --mlui-stage-y: calc(var(--mlui-top-h) + 10px);
   --mlui-stage-w: calc(100vw - var(--mlui-left-w) - var(--mlui-right-w) - 24px);
-  --mlui-stage-h: calc(100vh - var(--mlui-top-h) - 24px);
-  --mlui-stage-h: calc(100dvh - var(--mlui-top-h) - 24px);
+  --mlui-stage-h: calc(100vh - var(--mlui-top-h) - var(--mlui-crumb-h) - 20px);
+  --mlui-stage-h: calc(100dvh - var(--mlui-top-h) - var(--mlui-crumb-h) - 20px);
 }
 
 html.mlui-framed #canvas,
@@ -73,10 +81,28 @@ html.mlui-editing:not(.mlui-framed).urhox-portrait-canvas #canvas {
   top: var(--mlui-top-h) !important;
   left: var(--mlui-left-w) !important;
   width: calc(100vw - var(--mlui-left-w) - var(--mlui-right-w)) !important;
-  height: calc(100vh - var(--mlui-top-h)) !important;
-  height: calc(100dvh - var(--mlui-top-h)) !important;
+  height: calc(100vh - var(--mlui-top-h) - var(--mlui-crumb-h)) !important;
+  height: calc(100dvh - var(--mlui-top-h) - var(--mlui-crumb-h)) !important;
   margin: 0 !important;
   inset: auto !important;
+}
+
+/* Hide official top-left floating menu button while Edit Mode topbar is active */
+html.mlui-editing #mlui-pill,
+html.mlui-editing #floatingActionButtonContainer,
+html.mlui-editing .fab-overlay {
+  display: none !important;
+}
+
+#mlui-root {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  color: var(--mlui-text);
+  line-height: 1.4;
+}
+
+#mlui-root * {
+  box-sizing: border-box;
 }
 
 .mlui-select {
@@ -88,7 +114,7 @@ html.mlui-editing:not(.mlui-framed).urhox-portrait-canvas #canvas {
   padding: 3px 6px;
   font-size: 11.5px;
   height: 26px;
-  max-width: 196px;
+  max-width: 190px;
   cursor: pointer;
   outline: none;
 }
@@ -111,39 +137,23 @@ html.mlui-editing:not(.mlui-framed).urhox-portrait-canvas #canvas {
   flex: none;
 }
 
-#mlui-root {
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
-  font-size: 12px;
-  color: var(--mlui-text);
-  line-height: 1.4;
-}
-
-#mlui-root * {
-  box-sizing: border-box;
-}
-
 /* Play-mode floating pill */
 #mlui-pill {
   position: fixed;
   top: 12px;
   right: 14px;
-  z-index: 99990;
+  z-index: 100020;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   padding: 5px 10px;
   border-radius: 999px;
-  background: rgba(17, 21, 29, 0.86);
+  background: rgba(17, 21, 29, 0.88);
   border: 1px solid rgba(148, 163, 184, 0.28);
   backdrop-filter: blur(10px);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
   color: var(--mlui-text);
   pointer-events: auto;
-}
-
-html.mlui-editing #mlui-pill,
-html.mlui-editing .fab-overlay {
-  display: none !important;
 }
 
 .mlui-dot {
@@ -177,13 +187,14 @@ html.mlui-editing .fab-overlay {
   background: var(--mlui-surface-2);
   color: var(--mlui-text);
   border-radius: 6px;
-  padding: 4px 10px;
+  padding: 4px 9px;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  gap: 4px;
   white-space: nowrap;
   transition: background 0.14s, border-color 0.14s, color 0.14s;
 }
@@ -219,8 +230,17 @@ html.mlui-editing .fab-overlay {
   background: rgba(239, 68, 68, 0.18);
 }
 
+.mlui-btn.circle {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 13px;
+}
+
 .mlui-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
@@ -244,7 +264,7 @@ html.mlui-editing .fab-overlay {
   top: 52px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 99996;
+  z-index: 100040;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -272,18 +292,9 @@ html:not(.mlui-editing) #mlui-toasts {
   user-select: text;
 }
 
-.mlui-toast.ok {
-  border-color: rgba(34, 197, 94, 0.55);
-}
-
-.mlui-toast.warn {
-  border-color: rgba(245, 158, 11, 0.6);
-}
-
-.mlui-toast.err {
-  border-color: rgba(239, 68, 68, 0.7);
-  background: rgba(40, 14, 18, 0.96);
-}
+.mlui-toast.ok { border-color: rgba(34, 197, 94, 0.55); }
+.mlui-toast.warn { border-color: rgba(245, 158, 11, 0.6); }
+.mlui-toast.err { border-color: rgba(239, 68, 68, 0.7); background: rgba(40, 14, 18, 0.96); }
 
 .mlui-toast-msg {
   word-break: break-word;
@@ -300,7 +311,7 @@ html:not(.mlui-editing) #mlui-toasts {
   padding: 0 2px;
 }
 
-/* Workbench shell (only visible in edit mode) */
+/* Workbench shell */
 #mlui-workbench {
   display: none;
 }
@@ -315,20 +326,21 @@ html.mlui-editing #mlui-workbench {
   left: 0;
   right: 0;
   height: var(--mlui-top-h);
-  z-index: 99985;
+  z-index: 100015;
   background: var(--mlui-bg);
   border-bottom: 1px solid var(--mlui-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
-  gap: 10px;
+  padding: 0 10px;
+  gap: 8px;
 }
 
 .mlui-topbar-group {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .mlui-brand {
@@ -336,10 +348,8 @@ html.mlui-editing #mlui-workbench {
   color: #f8fafc;
   font-size: 13px;
   letter-spacing: 0.2px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-right: 4px;
+  white-space: nowrap;
+  margin-right: 2px;
 }
 
 #mlui-left,
@@ -347,7 +357,7 @@ html.mlui-editing #mlui-workbench {
   position: fixed;
   top: var(--mlui-top-h);
   bottom: 0;
-  z-index: 99980;
+  z-index: 100010;
   background: var(--mlui-bg);
   display: flex;
   flex-direction: column;
@@ -384,6 +394,28 @@ html.mlui-editing #mlui-workbench {
   justify-content: space-between;
   font-weight: 600;
   color: #f1f5f9;
+  gap: 6px;
+}
+
+.mlui-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mlui-mini-link {
+  background: transparent;
+  border: 1px solid var(--mlui-border);
+  color: var(--mlui-muted);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.mlui-mini-link:hover {
+  color: var(--mlui-accent);
+  border-color: var(--mlui-accent);
 }
 
 .mlui-input {
@@ -405,7 +437,8 @@ html.mlui-editing #mlui-workbench {
 .mlui-filters {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 11px;
   color: var(--mlui-muted);
 }
@@ -413,14 +446,28 @@ html.mlui-editing #mlui-workbench {
 .mlui-filters label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   cursor: pointer;
 }
 
 #mlui-tree {
   flex: 1;
   overflow-y: auto;
-  padding: 6px 4px;
+  padding: 6px 4px 16px;
+}
+
+.mlui-tree-section {
+  margin-top: 8px;
+  padding: 4px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--mlui-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
 }
 
 .mlui-tree-row {
@@ -432,7 +479,7 @@ html.mlui-editing #mlui-workbench {
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  min-height: 24px;
 }
 
 .mlui-tree-row:hover {
@@ -444,8 +491,17 @@ html.mlui-editing #mlui-workbench {
   color: #f8fafc;
 }
 
+.mlui-tree-row.selected-nvg {
+  background: rgba(192, 132, 252, 0.24);
+  color: #faf5ff;
+}
+
 .mlui-tree-row.dim {
-  opacity: 0.48;
+  opacity: 0.45;
+}
+
+.mlui-tree-row.shell .mlui-node-label {
+  color: var(--mlui-muted);
 }
 
 .mlui-chevron {
@@ -456,12 +512,26 @@ html.mlui-editing #mlui-workbench {
   font-size: 10px;
 }
 
+.mlui-origin-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  flex: none;
+  line-height: 15px;
+}
+
+.mlui-origin-json { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+.mlui-origin-dyn { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+.mlui-origin-nvg { background: rgba(192, 132, 252, 0.22); color: #d8b4fe; }
+.mlui-origin-shell { background: rgba(148, 163, 184, 0.12); color: #94a3b8; border: 1px dashed rgba(148, 163, 184, 0.35); }
+
 .mlui-type-tag {
   font-size: 10px;
-  padding: 1px 4px;
+  padding: 0 4px;
   border-radius: 3px;
-  background: rgba(148, 163, 184, 0.16);
-  color: #bae6fd;
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
   flex: none;
 }
 
@@ -469,6 +539,47 @@ html.mlui-editing #mlui-workbench {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--mlui-text);
+  flex: 1;
+  min-width: 0;
+}
+
+.mlui-row-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: auto;
+}
+
+.mlui-icon-btn {
+  width: 19px;
+  height: 19px;
+  border: none;
+  background: transparent;
+  color: var(--mlui-muted);
+  border-radius: 4px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  padding: 0;
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.mlui-tree-row:hover .mlui-icon-btn,
+.mlui-icon-btn.active {
+  opacity: 1;
+}
+
+.mlui-icon-btn:hover {
+  background: rgba(148, 163, 184, 0.2);
+  color: #f8fafc;
+}
+
+.mlui-icon-btn.active {
+  color: var(--mlui-amber);
 }
 
 .mlui-dirty-dot {
@@ -476,7 +587,6 @@ html.mlui-editing #mlui-workbench {
   height: 6px;
   border-radius: 50%;
   background: var(--mlui-amber);
-  margin-left: auto;
   flex: none;
 }
 
@@ -487,7 +597,7 @@ html.mlui-editing #mlui-workbench {
   padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .mlui-card {
@@ -504,11 +614,11 @@ html.mlui-editing #mlui-workbench {
   font-size: 11px;
   font-weight: 600;
   color: var(--mlui-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.3px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
 }
 
 .mlui-kv {
@@ -529,6 +639,27 @@ html.mlui-editing #mlui-workbench {
   gap: 6px;
 }
 
+.mlui-align-row {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+
+.mlui-align-btn {
+  border: 1px solid var(--mlui-border);
+  background: #10151f;
+  color: var(--mlui-text);
+  border-radius: 5px;
+  padding: 4px 0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mlui-align-btn:hover {
+  border-color: var(--mlui-accent);
+  color: var(--mlui-accent);
+}
+
 .mlui-field {
   display: flex;
   flex-direction: column;
@@ -544,7 +675,7 @@ html.mlui-editing #mlui-workbench {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 200px;
+  max-height: 190px;
   overflow-y: auto;
 }
 
@@ -577,13 +708,69 @@ html.mlui-editing #mlui-workbench {
   color: var(--mlui-muted);
   font-size: 12px;
   text-align: center;
-  padding: 20px 10px;
+  padding: 16px 10px;
+  line-height: 1.55;
+}
+
+/* Bottom Breadcrumb Bar */
+#mlui-breadcrumb {
+  position: fixed;
+  left: var(--mlui-left-w);
+  right: var(--mlui-right-w);
+  bottom: 0;
+  height: var(--mlui-crumb-h);
+  z-index: 100010;
+  background: var(--mlui-bg);
+  border-top: 1px solid var(--mlui-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  font-size: 11px;
+  color: var(--mlui-muted);
+  overflow: hidden;
+}
+
+.mlui-crumb-trail {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.mlui-crumb-item {
+  background: transparent;
+  border: none;
+  color: var(--mlui-muted);
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.mlui-crumb-item:hover {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--mlui-text);
+}
+
+.mlui-crumb-item.current {
+  color: var(--mlui-accent);
+  font-weight: 600;
+}
+
+.mlui-crumb-hint {
+  flex: none;
+  margin-left: 10px;
+  font-size: 10.5px;
+  color: var(--mlui-muted);
+  white-space: nowrap;
 }
 
 /* Canvas interactive SVG overlay */
 #mlui-stage-overlay {
   position: fixed;
-  z-index: 99975;
+  z-index: 100005;
   pointer-events: auto;
   display: none;
   overflow: visible;
@@ -600,19 +787,190 @@ html.mlui-editing #mlui-stage-overlay {
   overflow: visible;
 }
 
-#mlui-layer-badge {
+/* Figma-style Right-Click Select Layer Context Menu */
+#mlui-ctx-menu {
   position: fixed;
-  z-index: 99982;
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: rgba(14, 165, 233, 0.94);
-  color: #04131f;
-  font-weight: 700;
-  font-size: 11px;
-  pointer-events: none;
+  z-index: 100050;
+  min-width: 240px;
+  max-width: 340px;
+  max-height: 360px;
+  overflow-y: auto;
+  background: rgba(17, 21, 29, 0.97);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 9px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  padding: 5px;
   display: none;
-  white-space: nowrap;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(12px);
+}
+
+.mlui-ctx-title {
+  padding: 4px 8px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--mlui-muted);
+  border-bottom: 1px solid var(--mlui-border);
+  margin-bottom: 4px;
+}
+
+.mlui-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--mlui-text);
+}
+
+.mlui-ctx-item:hover {
+  background: rgba(56, 189, 248, 0.2);
+}
+
+.mlui-ctx-item.shell {
+  color: var(--mlui-muted);
+}
+
+.mlui-ctx-size {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--mlui-muted);
+  flex: none;
+}
+
+/* First-Run & Help Shortcut Guide Modal */
+#mlui-guide-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100060;
+  background: rgba(5, 8, 14, 0.68);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+#mlui-guide-backdrop.open {
+  display: flex;
+}
+
+#mlui-guide-modal {
+  width: min(600px, 100%);
+  max-height: min(82vh, 660px);
+  background: var(--mlui-bg);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  border-radius: 14px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: text;
+}
+
+.mlui-modal-head {
+  padding: 14px 18px;
+  background: var(--mlui-surface);
+  border-bottom: 1px solid var(--mlui-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mlui-modal-head h3 {
+  margin: 0;
+  font-size: 15px;
+  color: #f8fafc;
+}
+
+.mlui-modal-close {
+  border: none;
+  background: transparent;
+  color: var(--mlui-muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.mlui-modal-close:hover {
+  background: rgba(148, 163, 184, 0.15);
+  color: #f8fafc;
+}
+
+.mlui-modal-body {
+  padding: 14px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mlui-guide-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.mlui-guide-item {
+  background: var(--mlui-surface);
+  border: 1px solid var(--mlui-border);
+  border-radius: 8px;
+  padding: 9px 11px;
+}
+
+.mlui-guide-item .k {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #0d1118;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #7dd3fc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.mlui-guide-item .d {
+  color: var(--mlui-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.mlui-guide-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  background: var(--mlui-surface);
+  border: 1px solid var(--mlui-border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 11.5px;
+  color: var(--mlui-muted);
+}
+
+.mlui-modal-foot {
+  padding: 11px 18px;
+  background: var(--mlui-surface);
+  border-top: 1px solid var(--mlui-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mlui-modal-foot label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mlui-muted);
+  font-size: 12px;
+  cursor: pointer;
 }
 `;
 
@@ -622,21 +980,16 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   const CMD_FILE = 'maker-live-cmd.json';
   const TREE_FILE = 'maker-live-tree.json';
+  const VIEWPORT_STORAGE_KEY = 'maker_live_viewport_v1';
+  const GUIDE_DISMISSED_KEY = 'maker_live_ui_guide_dismissed_v1';
   let resolvedChannelDir = null;
+
   const HANDLE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
   const HANDLE_CURSORS = {
-    nw: 'nwse-resize',
-    n: 'ns-resize',
-    ne: 'nesw-resize',
-    e: 'ew-resize',
-    se: 'nwse-resize',
-    s: 'ns-resize',
-    sw: 'nesw-resize',
-    w: 'ew-resize',
+    nw: 'nwse-resize', n: 'ns-resize', ne: 'nesw-resize', e: 'ew-resize',
+    se: 'nwse-resize', s: 'ns-resize', sw: 'nesw-resize', w: 'ew-resize',
   };
-  const CONTAINER_TYPES = new Set(['Widget', 'Panel', 'UIElement', 'View', 'Container', 'Box']);
 
-  const VIEWPORT_STORAGE_KEY = 'maker_live_viewport_v1';
   const VIEWPORT_GROUPS = [
     {
       group: '标准比例',
@@ -709,33 +1062,40 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     editing: false,
     frozen: false,
     snap: false,
+    wireframe: false,
+    altHeld: false,
     vpPreset: initialVp.preset,
     vpOrientation: initialVp.orientation,
     onlyVisible: true,
-    hideContainers: false,
+    hideShells: false,
+    showNvg: true,
     search: '',
     tree: null,
     viewport: null,
+    nvgViewport: null,
+    nvgNodes: [],
     nodeById: new Map(),
     parentById: new Map(),
     depthById: new Map(),
     collapsed: new Set(),
+    lockedIds: new Set(),
+    tempHiddenIds: new Set(),
     selectedId: null,
     hoveredId: null,
-    pendingEdits: new Map(), // nodeId -> { nodeId, path, type, name, source, before, after, parentSize }
+    pendingEdits: new Map(),
     nextCmdId: 1,
     lastFlushedCmdId: 0,
     commandLog: [],
     eventSeq: 0,
     seenHotReloadIds: new Set(),
-    lastHotStatus: 'ready', // ready | warn | err
+    lastHotStatus: 'ready',
     drag: null,
-    lastHit: { x: -999, y: -999, at: 0, list: [], index: 0 },
     lastPatchSentAt: 0,
     pendingPatchTimer: null,
     pendingPatchPayload: null,
     lastTreeRevision: -1,
     bridgeReady: false,
+    guideAutoShown: false,
   };
 
   function el(tag, attrs, text) {
@@ -845,19 +1205,36 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     try {
       const raw = fs.readFile(dir + '/' + TREE_FILE, { encoding: 'utf8' });
       if (!raw) return null;
-      const cleaned = raw.replace(/\\0+$/g, '');
-      return JSON.parse(cleaned);
+      return JSON.parse(raw.replace(/\\0+$/g, ''));
     } catch {
       return null;
     }
   }
 
-  // Toast notifications
+  // UI refs
   let toastContainer;
   let pillDot;
   let pillLabel;
   let pillCount;
   let editBtn;
+  let treeEl;
+  let inspectorEl;
+  let overlayEl;
+  let svgEl;
+  let ctxMenuEl;
+  let breadcrumbEl;
+  let guideBackdropEl;
+  let guideNoMoreChk;
+  let freezeBtn;
+  let snapBtn;
+  let wireframeBtn;
+  let undoAllBtn;
+  let copyPromptBtn;
+  let saveEditsBtn;
+  let unlockAllBtn;
+  let unhideAllBtn;
+  const vpSelects = [];
+  const vpOrientBtns = [];
 
   function setStatusDot(kind, label) {
     state.lastHotStatus = kind;
@@ -886,7 +1263,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     item.appendChild(closeBtn);
     toastContainer.appendChild(item);
     while (toastContainer.children.length > 4) toastContainer.firstChild.remove();
-    const ttl = (opts && opts.ttl) || (kind === 'err' ? 12000 : kind === 'warn' ? 8000 : 4200);
+    const ttl = (opts && opts.ttl) || (kind === 'err' ? 12000 : kind === 'warn' ? 7500 : 3800);
     setTimeout(() => {
       if (item.parentNode) item.remove();
     }, ttl);
@@ -895,8 +1272,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   function formatPrompt(edits) {
     if (!edits.length) return '当前没有待应用的 UI 精调修改。';
     const lines = [
-      '请将以下在 Maker Web 预览中实机微调好的 UI 坐标与尺寸同步回项目源码：',
-      '要求：优先保持原有 Flex/响应式布局语义（尽量调整 width/height/margin/gap/left/top，不要粗暴把所有节点写死成 position="absolute"）；如对应界面使用 .ui.json 则直接更新该 .ui.json。',
+      '请将以下在 Maker Web 预览中实机微调好的 UI / NanoVG 坐标与尺寸同步回项目源码：',
+      '要求：UI 控件优先保持原有 Flex/响应式布局语义；如对应界面使用 .ui.json 则直接更新该 .ui.json；标注为 NanoVG 的项请直接调整对应源码行号的绘制坐标/尺寸。',
       '',
     ];
     const BT = String.fromCharCode(96);
@@ -905,7 +1282,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         edit.source && edit.source.file && edit.source.line
           ? edit.source.file + ':' + edit.source.line
           : (edit.source && edit.source.file) || '运行时动态节点';
-      const label = (edit.type || 'Widget') + (edit.name ? ' (' + edit.name + ')' : '');
+      const kindTag = edit.kind === 'nvg' ? '[NanoVG 自绘] ' : '';
+      const label = kindTag + (edit.type || 'Widget') + (edit.name ? ' (' + edit.name + ')' : '');
       lines.push((idx + 1) + '. **' + label + '** — 源码定位：' + BT + loc + BT);
       if (edit.path) lines.push('   - 节点路径：' + BT + edit.path + BT);
       if (edit.parentSize) {
@@ -937,11 +1315,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       if (!silent) {
-        showToast('ok', '已保存 ' + data.count + ' 条 UI 精调记录到 .maker-preview/live-ui-edits.json');
+        showToast('ok', '已保存 ' + data.count + ' 条精调记录到 .maker-preview/live-ui-edits.json');
       }
       return data;
     } catch (err) {
-      if (!silent) showToast('err', '保存 UI 修改记录失败：' + (err && err.message ? err.message : String(err)));
+      if (!silent) showToast('err', '保存修改记录失败：' + (err && err.message ? err.message : String(err)));
       return null;
     }
   }
@@ -957,19 +1335,28 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
   }
 
+  function indexNvgNodes(list) {
+    if (!Array.isArray(list)) return;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || !item.id) continue;
+      state.nodeById.set(item.id, item);
+      state.depthById.set(item.id, 50);
+    }
+  }
+
   function getCanvas() {
     return document.getElementById('canvas');
   }
 
-  function getCoordinateSpace() {
+  function getUiCoordinateSpace() {
     const vp = state.viewport || {};
     const rootScreen = state.tree && state.tree.props && state.tree.props.$screen;
     const logicalW = (vp.width && vp.width > 0) ? vp.width : (rootScreen && rootScreen.w) || 1280;
     const logicalH = (vp.height && vp.height > 0) ? vp.height : (rootScreen && rootScreen.h) || 720;
     const physW = vp.physicalWidth || 0;
     const physH = vp.physicalHeight || 0;
-    const screenIsPhysical =
-      Boolean(rootScreen && physW > 0 && rootScreen.w > logicalW * 1.2);
+    const screenIsPhysical = Boolean(rootScreen && physW > 0 && rootScreen.w > logicalW * 1.2);
     return {
       spaceW: screenIsPhysical ? physW : logicalW,
       spaceH: screenIsPhysical ? physH : logicalH,
@@ -978,21 +1365,97 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     };
   }
 
-  function nodeToOverlayRect(node, canvasRect) {
-    const s = node && node.props && node.props.$screen;
-    if (!s || !(s.w > 0) || !(s.h > 0) || !canvasRect || !(canvasRect.width > 0)) return null;
-    const cs = getCoordinateSpace();
-    const sx = canvasRect.width / cs.spaceW;
-    const sy = canvasRect.height / cs.spaceH;
-    return {
-      x: s.x * sx,
-      y: s.y * sy,
-      w: s.w * sx,
-      h: s.h * sy,
-    };
+  function getNvgCoordinateSpace() {
+    const nvp = state.nvgViewport;
+    if (nvp && nvp.w > 0 && nvp.h > 0) {
+      return { spaceW: nvp.w, spaceH: nvp.h, logicalW: nvp.w, logicalH: nvp.h };
+    }
+    return getUiCoordinateSpace();
   }
 
-  function recordNodeEdit(node, patch) {
+  function nodeToOverlayRect(node, canvasRect) {
+    if (!node || !canvasRect || !(canvasRect.width > 0 && canvasRect.height > 0)) return null;
+    if (node.kind === 'nvg') {
+      const r = node.rect;
+      if (!r || !(r.w > 0 && r.h > 0)) return null;
+      const cs = getNvgCoordinateSpace();
+      const sx = canvasRect.width / cs.spaceW;
+      const sy = canvasRect.height / cs.spaceH;
+      return { x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy };
+    }
+    const s = node.props && node.props.$screen;
+    if (!s || !(s.w > 0 && s.h > 0)) return null;
+    const cs = getUiCoordinateSpace();
+    const sx = canvasRect.width / cs.spaceW;
+    const sy = canvasRect.height / cs.spaceH;
+    return { x: s.x * sx, y: s.y * sy, w: s.w * sx, h: s.h * sy };
+  }
+
+  function isNodeOrAncestorLocked(nodeId) {
+    let cur = nodeId;
+    let guard = 0;
+    while (cur && guard < 40) {
+      guard++;
+      if (state.lockedIds.has(cur)) return true;
+      const p = state.parentById.get(cur);
+      cur = p ? p.id : null;
+    }
+    return false;
+  }
+
+  function isTransparentShellNode(node, areaRatio) {
+    if (!node || node.kind === 'nvg') return false;
+    if (node.isTransparentShell) return true;
+    const pe = node.pointerEvents || (node.props && node.props.pointerEvents);
+    if (!node.hasVisual && (pe === 'none' || pe === 'box-none')) return true;
+    if (!node.hasVisual && areaRatio > 0.65) return true;
+    return false;
+  }
+
+  function toggleLock(nodeId) {
+    if (!nodeId) return;
+    if (state.lockedIds.has(nodeId)) {
+      state.lockedIds.delete(nodeId);
+    } else {
+      state.lockedIds.add(nodeId);
+      if (state.selectedId === nodeId) state.selectedId = null;
+    }
+    updateTreeHeaderTools();
+    renderTree();
+    renderInspector();
+    renderSvgOverlay();
+  }
+
+  function toggleTempHide(nodeId) {
+    const node = state.nodeById.get(nodeId);
+    if (!node) return;
+    const nextHidden = !state.tempHiddenIds.has(nodeId);
+    if (nextHidden) state.tempHiddenIds.add(nodeId);
+    else state.tempHiddenIds.delete(nodeId);
+    if (node.kind === 'nvg') {
+      sendCommand({ type: 'nvg.temp_hide', callKey: node.callKey, hidden: nextHidden });
+    } else {
+      sendCommand({ type: 'ui.temp_hide', nodeId: node.id, hidden: nextHidden });
+    }
+    if (nextHidden && state.selectedId === nodeId) state.selectedId = null;
+    updateTreeHeaderTools();
+    renderTree();
+    renderInspector();
+    renderSvgOverlay();
+  }
+
+  function updateTreeHeaderTools() {
+    if (unlockAllBtn) {
+      unlockAllBtn.style.display = state.lockedIds.size > 0 ? 'inline-block' : 'none';
+      unlockAllBtn.textContent = '解锁(' + state.lockedIds.size + ')';
+    }
+    if (unhideAllBtn) {
+      unhideAllBtn.style.display = state.tempHiddenIds.size > 0 ? 'inline-block' : 'none';
+      unhideAllBtn.textContent = '显隐恢复(' + state.tempHiddenIds.size + ')';
+    }
+  }
+
+  function recordUiEdit(node, patch) {
     if (!node) return;
     let rec = state.pendingEdits.get(node.id);
     if (!rec) {
@@ -1013,6 +1476,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       if (srcProps.position !== undefined) before.position = srcProps.position;
       rec = {
         nodeId: node.id,
+        kind: 'ui',
         path: node.path,
         type: node.type,
         name: node.name,
@@ -1027,30 +1491,65 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     updatePendingBadge();
   }
 
-  function applyPatchToNode(node, patch, throttle) {
-    if (!node) return;
-    recordNodeEdit(node, patch);
+  function applyNvgPatch(node, nextOffset, throttle) {
+    if (!node || node.kind !== 'nvg') return;
+    let rec = state.pendingEdits.get(node.id);
+    const curOff = node.offset || { dx: 0, dy: 0, dw: 0, dh: 0 };
+    const baseRect = {
+      x: Math.round((node.rect.x || 0) - (curOff.dx || 0)),
+      y: Math.round((node.rect.y || 0) - (curOff.dy || 0)),
+      w: Math.round((node.rect.w || 0) - (curOff.dw || 0)),
+      h: Math.round((node.rect.h || 0) - (curOff.dh || 0)),
+    };
+    if (!rec) {
+      rec = {
+        nodeId: node.id,
+        kind: 'nvg',
+        callKey: node.callKey,
+        path: 'nvg:' + node.callKey,
+        type: node.type,
+        name: node.name,
+        source: node.source || {},
+        before: { x: baseRect.x, y: baseRect.y, width: baseRect.w, height: baseRect.h },
+        after: {},
+      };
+      state.pendingEdits.set(node.id, rec);
+    }
+    const dx = Math.round(nextOffset.dx || 0);
+    const dy = Math.round(nextOffset.dy || 0);
+    const dw = Math.round(nextOffset.dw || 0);
+    const dh = Math.round(nextOffset.dh || 0);
+    rec.after = {
+      x: baseRect.x + dx,
+      y: baseRect.y + dy,
+      width: Math.max(4, baseRect.w + dw),
+      height: Math.max(4, baseRect.h + dh),
+      dx,
+      dy,
+    };
+    updatePendingBadge();
+    const cmd = { type: 'nvg.patch', callKey: node.callKey, dx, dy, dw, dh };
     if (!throttle) {
-      sendCommand({ type: 'ui.patch', nodeId: node.id, props: patch });
+      sendCommand(cmd);
       renderInspectorEdits();
       return;
     }
+    dispatchThrottledCommand(cmd);
+  }
+
+  function dispatchThrottledCommand(cmd) {
     const now = performance.now();
     if (now - state.lastPatchSentAt >= 36) {
       state.lastPatchSentAt = now;
-      sendCommand({ type: 'ui.patch', nodeId: node.id, props: patch });
+      sendCommand(cmd);
     } else {
-      state.pendingPatchPayload = { nodeId: node.id, props: patch };
+      state.pendingPatchPayload = cmd;
       if (!state.pendingPatchTimer) {
         state.pendingPatchTimer = setTimeout(() => {
           state.pendingPatchTimer = null;
           if (state.pendingPatchPayload) {
             state.lastPatchSentAt = performance.now();
-            sendCommand({
-              type: 'ui.patch',
-              nodeId: state.pendingPatchPayload.nodeId,
-              props: state.pendingPatchPayload.props,
-            });
+            sendCommand(state.pendingPatchPayload);
             state.pendingPatchPayload = null;
           }
         }, 36);
@@ -1058,10 +1557,41 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
   }
 
+  function applyPatchToNode(node, patch, throttle) {
+    if (!node) return;
+    if (node.kind === 'nvg') {
+      const curOff = node.offset || { dx: 0, dy: 0, dw: 0, dh: 0 };
+      const baseX = (node.rect.x || 0) - (curOff.dx || 0);
+      const baseY = (node.rect.y || 0) - (curOff.dy || 0);
+      const baseW = (node.rect.w || 0) - (curOff.dw || 0);
+      const baseH = (node.rect.h || 0) - (curOff.dh || 0);
+      const nextLeft = patch.left !== undefined ? patch.left : patch.x;
+      const nextTop = patch.top !== undefined ? patch.top : patch.y;
+      const dx = nextLeft !== undefined ? nextLeft - baseX : (curOff.dx || 0);
+      const dy = nextTop !== undefined ? nextTop - baseY : (curOff.dy || 0);
+      const dw = patch.width !== undefined ? patch.width - baseW : (curOff.dw || 0);
+      const dh = patch.height !== undefined ? patch.height - baseH : (curOff.dh || 0);
+      applyNvgPatch(node, { dx, dy, dw, dh }, throttle);
+      return;
+    }
+    recordUiEdit(node, patch);
+    const cmd = { type: 'ui.patch', nodeId: node.id, props: patch };
+    if (!throttle) {
+      sendCommand(cmd);
+      renderInspectorEdits();
+      return;
+    }
+    dispatchThrottledCommand(cmd);
+  }
+
   function revertNode(nodeId) {
     const rec = state.pendingEdits.get(nodeId);
     if (!rec) return;
-    sendCommand({ type: 'ui.revert', nodeId, props: rec.before || {} });
+    if (rec.kind === 'nvg') {
+      sendCommand({ type: 'nvg.revert', callKey: rec.callKey });
+    } else {
+      sendCommand({ type: 'ui.revert', nodeId, props: rec.before || {} });
+    }
     state.pendingEdits.delete(nodeId);
     updatePendingBadge();
     renderTree();
@@ -1069,27 +1599,18 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function revertAll() {
+    let hasNvg = false;
     for (const [nodeId, rec] of state.pendingEdits.entries()) {
-      sendCommand({ type: 'ui.revert', nodeId, props: rec.before || {} });
+      if (rec.kind === 'nvg') hasNvg = true;
+      else sendCommand({ type: 'ui.revert', nodeId, props: rec.before || {} });
     }
+    if (hasNvg) sendCommand({ type: 'nvg.revert', all: true });
     state.pendingEdits.clear();
     updatePendingBadge();
     renderTree();
     renderInspector();
-    showToast('ok', '已还原全部未保存的 UI 精调修改');
+    showToast('ok', '已还原全部未保存的精调修改');
   }
-
-  // DOM References for workbench
-  let treeEl;
-  let inspectorEl;
-  let overlayEl;
-  let svgEl;
-  let layerBadgeEl;
-  let freezeBtn;
-  let snapBtn;
-  let undoAllBtn;
-  let copyPromptBtn;
-  let saveEditsBtn;
 
   function updatePendingBadge() {
     const n = state.pendingEdits.size;
@@ -1100,6 +1621,39 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (undoAllBtn) undoAllBtn.disabled = n === 0;
     if (copyPromptBtn) copyPromptBtn.disabled = n === 0;
     if (saveEditsBtn) saveEditsBtn.disabled = n === 0;
+  }
+
+  function closeContextMenu() {
+    if (ctxMenuEl) ctxMenuEl.style.display = 'none';
+  }
+
+  function openGuideModal() {
+    if (!guideBackdropEl) return;
+    try {
+      if (guideNoMoreChk) guideNoMoreChk.checked = localStorage.getItem(GUIDE_DISMISSED_KEY) === '1';
+    } catch {}
+    guideBackdropEl.classList.add('open');
+  }
+
+  function closeGuideModal() {
+    if (!guideBackdropEl) return;
+    try {
+      if (guideNoMoreChk && guideNoMoreChk.checked) {
+        localStorage.setItem(GUIDE_DISMISSED_KEY, '1');
+      } else if (guideNoMoreChk) {
+        localStorage.removeItem(GUIDE_DISMISSED_KEY);
+      }
+    } catch {}
+    guideBackdropEl.classList.remove('open');
+  }
+
+  function maybeAutoShowGuide() {
+    if (state.guideAutoShown) return;
+    state.guideAutoShown = true;
+    try {
+      if (localStorage.getItem(GUIDE_DISMISSED_KEY) === '1') return;
+    } catch {}
+    openGuideModal();
   }
 
   function syncOverlayPosition() {
@@ -1118,20 +1672,27 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const enabled = Boolean(next);
     if (state.editing === enabled) return;
     state.editing = enabled;
+    closeContextMenu();
     document.documentElement.classList.toggle('mlui-editing', enabled);
     sendCommand({ type: 'ui.external_mode', enabled });
     if (!enabled) {
       state.frozen = false;
-      if (freezeBtn) freezeBtn.classList.remove('active');
-      if (layerBadgeEl) layerBadgeEl.style.display = 'none';
+      state.tempHiddenIds.clear();
+      if (freezeBtn) {
+        freezeBtn.classList.remove('active');
+        freezeBtn.textContent = '⏸ 冻结画面';
+      }
+      updateTreeHeaderTools();
+    } else {
+      maybeAutoShowGuide();
     }
-    // Notify UrhoX WebGL canvas of viewport resize.
     setTimeout(() => {
       window.dispatchEvent(new Event('resize'));
       syncOverlayPosition();
       if (enabled) {
         renderTree();
         renderInspector();
+        renderBreadcrumb();
       }
     }, 30);
   }
@@ -1147,13 +1708,58 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   function selectNode(nodeId, scrollIntoView) {
     state.selectedId = nodeId || null;
+    closeContextMenu();
     renderTree();
     renderInspector();
+    renderBreadcrumb();
     renderSvgOverlay();
     if (scrollIntoView && nodeId && treeEl) {
       const target = treeEl.querySelector('[data-node-id="' + CSS.escape(nodeId) + '"]');
       if (target && target.scrollIntoView) target.scrollIntoView({ block: 'nearest' });
     }
+  }
+
+  function renderBreadcrumb() {
+    if (!breadcrumbEl || !state.editing) return;
+    breadcrumbEl.innerHTML = '';
+    const trail = el('div', { className: 'mlui-crumb-trail' });
+    const sel = state.selectedId ? state.nodeById.get(state.selectedId) : null;
+    if (!sel) {
+      trail.appendChild(el('span', null, '未选中控件 · 右键画布可弹出「选择图层」精准选中任意底层元素'));
+    } else if (sel.kind === 'nvg') {
+      trail.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-nvg' }, 'NVG'));
+      trail.appendChild(el('span', null, 'NanoVG 自绘 › ' + (sel.group || 'Draw') + ' › '));
+      trail.appendChild(el('span', { className: 'mlui-crumb-item current' }, sel.name || sel.type));
+    } else {
+      const chain = [];
+      let cur = sel;
+      let guard = 0;
+      while (cur && guard < 24) {
+        guard++;
+        chain.unshift(cur);
+        cur = state.parentById.get(cur.id) || null;
+      }
+      chain.forEach((n, idx) => {
+        if (idx > 0) trail.appendChild(el('span', null, '›'));
+        const btn = el(
+          'button',
+          {
+            className: 'mlui-crumb-item' + (idx === chain.length - 1 ? ' current' : ''),
+            type: 'button',
+          },
+          n.name || n.type
+        );
+        btn.addEventListener('click', () => selectNode(n.id, true));
+        trail.appendChild(btn);
+      });
+    }
+    const hint = el(
+      'span',
+      { className: 'mlui-crumb-hint' },
+      '右键选层 · ⌘/Ctrl 深选 · Alt 间距标尺 · Shift+O 轮廓线'
+    );
+    breadcrumbEl.appendChild(trail);
+    breadcrumbEl.appendChild(hint);
   }
 
   function nodeMatchesSearch(node, q) {
@@ -1162,6 +1768,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       node.name,
       node.type,
       node.path,
+      node.group,
+      node.origin,
       node.props && node.props.id,
       node.props && node.props.text,
       node.props && node.props.title,
@@ -1173,88 +1781,192 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return hay.indexOf(q) !== -1;
   }
 
-  function isPureContainer(node) {
-    if (!CONTAINER_TYPES.has(node.type)) return false;
-    const p = node.props || {};
-    return !p.id && !p.text && !p.title && Array.isArray(node.children) && node.children.length > 0;
+  function makeOriginBadge(node) {
+    if (node.kind === 'nvg') {
+      return el('span', { className: 'mlui-origin-tag mlui-origin-nvg', title: 'NanoVG 动态自绘节点' }, 'NVG');
+    }
+    if (node.isTransparentShell) {
+      return el('span', { className: 'mlui-origin-tag mlui-origin-shell', title: '全屏/透明分组壳（画布默认穿透）' }, '壳');
+    }
+    if (node.origin === 'ui_json') {
+      return el('span', { className: 'mlui-origin-tag mlui-origin-json', title: '.ui.json 静态布局控件' }, 'JSON');
+    }
+    return el('span', { className: 'mlui-origin-tag mlui-origin-dyn', title: 'Lua 运行时动态创建控件' }, '动态');
+  }
+
+  function appendRowTools(row, node) {
+    const tools = el('span', { className: 'mlui-row-tools' });
+    if (state.pendingEdits.has(node.id)) {
+      tools.appendChild(el('span', { className: 'mlui-dirty-dot', title: '已微调' }));
+    }
+    const isLocked = state.lockedIds.has(node.id);
+    const lockBtn = el(
+      'button',
+      {
+        className: 'mlui-icon-btn' + (isLocked ? ' active' : ''),
+        type: 'button',
+        title: isLocked ? '已锁定（点击解锁）' : '锁定（画布点击与拖拽将穿透它）',
+      },
+      isLocked ? '🔒' : '🔓'
+    );
+    lockBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleLock(node.id);
+    });
+    const isHidden = state.tempHiddenIds.has(node.id) || node.tempHidden;
+    const hideBtn = el(
+      'button',
+      {
+        className: 'mlui-icon-btn' + (isHidden ? ' active' : ''),
+        type: 'button',
+        title: isHidden ? '已临时隐藏（点击恢复显示）' : '临时隐藏（退出编辑自动恢复，不修改源码）',
+      },
+      isHidden ? '🙈' : '👁'
+    );
+    hideBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleTempHide(node.id);
+    });
+    tools.appendChild(lockBtn);
+    tools.appendChild(hideBtn);
+    row.appendChild(tools);
   }
 
   function renderTree() {
     if (!treeEl || !state.editing) return;
     treeEl.innerHTML = '';
-    if (!state.tree) {
-      treeEl.appendChild(el('div', { className: 'mlui-empty' }, '等待游戏 UI 树就绪…（需使用 urhox-libs/UI）'));
-      return;
-    }
     const q = state.search.trim().toLowerCase();
     const frag = document.createDocumentFragment();
 
-    function hasMatchingDescendant(node) {
-      if (state.onlyVisible && node.visible === false) return false;
-      if (nodeMatchesSearch(node, q)) return true;
-      const children = Array.isArray(node.children) ? node.children : [];
-      for (let i = 0; i < children.length; i++) {
-        if (hasMatchingDescendant(children[i])) return true;
+    // 1. UI Widget Tree Section
+    if (state.tree) {
+      const uiSec = el('div', { className: 'mlui-tree-section', style: { marginTop: '0', borderTop: 'none' } });
+      uiSec.appendChild(el('span', null, 'UI 控件树 (urhox-libs/UI)'));
+      frag.appendChild(uiSec);
+
+      function hasMatchingDescendant(node) {
+        if (state.onlyVisible && node.visible === false && !state.tempHiddenIds.has(node.id)) return false;
+        if (nodeMatchesSearch(node, q)) return true;
+        const children = Array.isArray(node.children) ? node.children : [];
+        for (let i = 0; i < children.length; i++) {
+          if (hasMatchingDescendant(children[i])) return true;
+        }
+        return false;
       }
-      return false;
+
+      function visitInto(node, depth, out) {
+        const isTempHidden = state.tempHiddenIds.has(node.id) || node.tempHidden;
+        if (state.onlyVisible && node.visible === false && !isTempHidden) return;
+        if (q && !hasMatchingDescendant(node)) return;
+        const children = Array.isArray(node.children) ? node.children : [];
+        if (state.hideShells && node.isTransparentShell && !q) {
+          for (let i = 0; i < children.length; i++) visitInto(children[i], depth, out);
+          return;
+        }
+        const collapsed = !q && state.collapsed.has(node.id);
+        const row = el('div', {
+          className:
+            'mlui-tree-row' +
+            (state.selectedId === node.id ? ' selected' : '') +
+            ((node.visible === false || isTempHidden) ? ' dim' : '') +
+            (node.isTransparentShell ? ' shell' : ''),
+          'data-node-id': node.id,
+        });
+        row.style.paddingLeft = (6 + depth * 11) + 'px';
+        const chevron = el(
+          'span',
+          { className: 'mlui-chevron' },
+          children.length ? (collapsed ? '▸' : '▾') : '·'
+        );
+        if (children.length) {
+          chevron.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (state.collapsed.has(node.id)) state.collapsed.delete(node.id);
+            else state.collapsed.add(node.id);
+            renderTree();
+          });
+        }
+        row.appendChild(chevron);
+        row.appendChild(makeOriginBadge(node));
+        row.appendChild(el('span', { className: 'mlui-node-label', title: (node.type || 'Widget') + ' · ' + (node.name || '') }, node.name || node.type || 'Widget'));
+        appendRowTools(row, node);
+        row.addEventListener('click', () => selectNode(node.id, false));
+        row.addEventListener('mouseenter', () => {
+          state.hoveredId = node.id;
+          renderSvgOverlay();
+        });
+        row.addEventListener('mouseleave', () => {
+          if (state.hoveredId === node.id) {
+            state.hoveredId = null;
+            renderSvgOverlay();
+          }
+        });
+        out.appendChild(row);
+        if (!collapsed) {
+          for (let i = 0; i < children.length; i++) visitInto(children[i], depth + 1, out);
+        }
+      }
+
+      visitInto(state.tree, 0, frag);
     }
 
-    function visitInto(node, depth, out) {
-      if (state.onlyVisible && node.visible === false) return;
-      if (q && !hasMatchingDescendant(node)) return;
-      const children = Array.isArray(node.children) ? node.children : [];
-      if (state.hideContainers && isPureContainer(node) && !q) {
-        for (let i = 0; i < children.length; i++) visitInto(children[i], depth, out);
-        return;
-      }
-      const collapsed = !q && state.collapsed.has(node.id);
-      const row = el('div', {
-        className:
-          'mlui-tree-row' +
-          (state.selectedId === node.id ? ' selected' : '') +
-          (node.visible === false ? ' dim' : ''),
-        'data-node-id': node.id,
-      });
-      row.style.paddingLeft = (6 + depth * 12) + 'px';
-      const chevron = el(
-        'span',
-        { className: 'mlui-chevron' },
-        children.length ? (collapsed ? '▸' : '▾') : '·'
-      );
-      if (children.length) {
-        chevron.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          if (state.collapsed.has(node.id)) state.collapsed.delete(node.id);
-          else state.collapsed.add(node.id);
+    // 2. NanoVG Self-Drawn Elements Section
+    if (state.showNvg && Array.isArray(state.nvgNodes) && state.nvgNodes.length > 0) {
+      const matchedNvg = state.nvgNodes.filter((n) => nodeMatchesSearch(n, q));
+      if (matchedNvg.length > 0) {
+        const nvgCollapsed = !q && state.collapsed.has('__nvg_root__');
+        const nvgHead = el('div', { className: 'mlui-tree-section', style: { cursor: 'pointer' } });
+        nvgHead.appendChild(
+          el('span', null, (nvgCollapsed ? '▸ ' : '▾ ') + 'NanoVG 动态自绘 (' + matchedNvg.length + ')')
+        );
+        nvgHead.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-nvg' }, 'NVG'));
+        nvgHead.addEventListener('click', () => {
+          if (state.collapsed.has('__nvg_root__')) state.collapsed.delete('__nvg_root__');
+          else state.collapsed.add('__nvg_root__');
           renderTree();
         });
-      }
-      row.appendChild(chevron);
-      row.appendChild(el('span', { className: 'mlui-type-tag' }, node.type || 'Widget'));
-      row.appendChild(el('span', { className: 'mlui-node-label' }, node.name || node.type || 'Widget'));
-      if (state.pendingEdits.has(node.id)) {
-        row.appendChild(el('span', { className: 'mlui-dirty-dot', title: '已微调' }));
-      }
-      row.addEventListener('click', () => selectNode(node.id, false));
-      row.addEventListener('mouseenter', () => {
-        state.hoveredId = node.id;
-        renderSvgOverlay();
-      });
-      row.addEventListener('mouseleave', () => {
-        if (state.hoveredId === node.id) {
-          state.hoveredId = null;
-          renderSvgOverlay();
+        frag.appendChild(nvgHead);
+
+        if (!nvgCollapsed) {
+          for (let i = 0; i < matchedNvg.length; i++) {
+            const item = matchedNvg[i];
+            const isTempHidden = state.tempHiddenIds.has(item.id) || item.tempHidden;
+            const row = el('div', {
+              className:
+                'mlui-tree-row' +
+                (state.selectedId === item.id ? ' selected-nvg' : '') +
+                (isTempHidden ? ' dim' : ''),
+              'data-node-id': item.id,
+            });
+            row.style.paddingLeft = '12px';
+            row.appendChild(makeOriginBadge(item));
+            row.appendChild(
+              el(
+                'span',
+                { className: 'mlui-node-label', title: item.type + ' · ' + (item.source ? item.source.file + ':' + item.source.line : '') },
+                (item.name || item.type) + ' (' + Math.round(item.rect.w) + '×' + Math.round(item.rect.h) + ')'
+              )
+            );
+            appendRowTools(row, item);
+            row.addEventListener('click', () => selectNode(item.id, false));
+            row.addEventListener('mouseenter', () => {
+              state.hoveredId = item.id;
+              renderSvgOverlay();
+            });
+            row.addEventListener('mouseleave', () => {
+              if (state.hoveredId === item.id) {
+                state.hoveredId = null;
+                renderSvgOverlay();
+              }
+            });
+            frag.appendChild(row);
+          }
         }
-      });
-      out.appendChild(row);
-      if (!collapsed) {
-        for (let i = 0; i < children.length; i++) visitInto(children[i], depth + 1, out);
       }
     }
 
-    visitInto(state.tree, 0, frag);
     if (!frag.childNodes.length) {
-      treeEl.appendChild(el('div', { className: 'mlui-empty' }, '没有匹配的 UI 控件'));
+      treeEl.appendChild(el('div', { className: 'mlui-empty' }, '等待游戏 UI / NanoVG 节点就绪…'));
     } else {
       treeEl.appendChild(frag);
     }
@@ -1272,7 +1984,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     edits.forEach((edit) => {
       const item = el('div', { className: 'mlui-edit-item' });
       const head = el('div', { className: 'mlui-edit-head' });
-      const title = el('span', null, (edit.type || 'Widget') + (edit.name ? ' · ' + edit.name : ''));
+      const title = el(
+        'span',
+        null,
+        (edit.kind === 'nvg' ? '[NVG] ' : '') + (edit.type || 'Widget') + (edit.name ? ' · ' + edit.name : '')
+      );
       title.style.cursor = 'pointer';
       title.addEventListener('click', () => selectNode(edit.nodeId, true));
       const rev = el('button', { className: 'mlui-btn danger', type: 'button' }, '还原');
@@ -1303,9 +2019,68 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         el(
           'div',
           { className: 'mlui-empty' },
-          '在中间画面直接点选控件（同位置连续点可穿透遮挡层），或在左侧层级树中选择控件'
+          '左键点选（自动穿透透明全屏壳）· 右键画布弹出「选择图层」· ⌘/Ctrl 深选叶子控件 · Alt 悬停看红线间距'
         )
       );
+    } else if (node.kind === 'nvg') {
+      const pending = state.pendingEdits.get(node.id);
+      const metaCard = el('div', { className: 'mlui-card' });
+      const metaHead = el('div', { className: 'mlui-card-title' });
+      const titleWrap = el('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } });
+      titleWrap.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-nvg' }, 'NVG'));
+      titleWrap.appendChild(el('span', null, node.type || 'NanoVG'));
+      metaHead.appendChild(titleWrap);
+      const actions = el('div', { style: { display: 'flex', gap: '4px' } });
+      const lockBtn = el('button', { className: 'mlui-btn', type: 'button', style: { padding: '2px 6px', fontSize: '11px' } }, state.lockedIds.has(node.id) ? '解锁' : '锁定');
+      lockBtn.addEventListener('click', () => toggleLock(node.id));
+      actions.appendChild(lockBtn);
+      if (pending) {
+        const revBtn = el('button', { className: 'mlui-btn danger', type: 'button', style: { padding: '2px 6px', fontSize: '11px' } }, '还原');
+        revBtn.addEventListener('click', () => revertNode(node.id));
+        actions.appendChild(revBtn);
+      }
+      metaHead.appendChild(actions);
+      metaCard.appendChild(metaHead);
+
+      const srcText = node.source && node.source.file ? node.source.file + (node.source.line ? ':' + node.source.line : '') : 'NanoVG 动态绘制';
+      const kv1 = el('div', { className: 'mlui-kv' });
+      kv1.innerHTML = '绘制源码：<code></code>';
+      kv1.querySelector('code').textContent = srcText;
+      metaCard.appendChild(kv1);
+
+      const kv2 = el('div', { className: 'mlui-kv' });
+      kv2.textContent = '提示：拖拽/改数值可实时预览偏移，点击「复制给 AI 写回」即可定位到该源码行修改。';
+      metaCard.appendChild(kv2);
+      inspectorEl.appendChild(metaCard);
+
+      const geomCard = el('div', { className: 'mlui-card' });
+      geomCard.appendChild(el('div', { className: 'mlui-card-title' }, 'NanoVG 坐标与尺寸（实时偏移）'));
+      const grid = el('div', { className: 'mlui-grid2' });
+      const curX = Math.round(node.rect.x || 0);
+      const curY = Math.round(node.rect.y || 0);
+      const curW = Math.round(node.rect.w || 0);
+      const curH = Math.round(node.rect.h || 0);
+
+      function addNvgNum(label, key, val) {
+        const f = el('div', { className: 'mlui-field' });
+        f.appendChild(el('label', null, label));
+        const input = el('input', { className: 'mlui-input', type: 'number', value: String(val) });
+        input.addEventListener('change', () => {
+          const num = Number(input.value);
+          if (!Number.isFinite(num)) return;
+          const patch = {};
+          patch[key] = key === 'width' || key === 'height' ? Math.max(4, num) : num;
+          applyPatchToNode(node, patch, false);
+        });
+        f.appendChild(input);
+        grid.appendChild(f);
+      }
+      addNvgNum('X', 'left', curX);
+      addNvgNum('Y', 'top', curY);
+      addNvgNum('W', 'width', curW);
+      addNvgNum('H', 'height', curH);
+      geomCard.appendChild(grid);
+      inspectorEl.appendChild(geomCard);
     } else {
       const props = node.props || {};
       const layout = props.$layout || { x: 0, y: 0, w: 0, h: 0 };
@@ -1314,19 +2089,18 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
       const metaCard = el('div', { className: 'mlui-card' });
       const metaHead = el('div', { className: 'mlui-card-title' });
-      metaHead.appendChild(el('span', null, (node.type || 'Widget') + ' 定位'));
+      const titleWrap = el('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } });
+      titleWrap.appendChild(makeOriginBadge(node));
+      titleWrap.appendChild(el('span', null, node.type || 'Widget'));
+      metaHead.appendChild(titleWrap);
       const actions = el('div', { style: { display: 'flex', gap: '4px' } });
       if (parent) {
-        const upBtn = el('button', { className: 'mlui-btn', type: 'button' }, '选父级');
-        upBtn.style.padding = '2px 6px';
-        upBtn.style.fontSize = '11px';
+        const upBtn = el('button', { className: 'mlui-btn', type: 'button', style: { padding: '2px 6px', fontSize: '11px' } }, '选父级');
         upBtn.addEventListener('click', () => selectNode(parent.id, true));
         actions.appendChild(upBtn);
       }
       if (pending) {
-        const revBtn = el('button', { className: 'mlui-btn danger', type: 'button' }, '还原');
-        revBtn.style.padding = '2px 6px';
-        revBtn.style.fontSize = '11px';
+        const revBtn = el('button', { className: 'mlui-btn danger', type: 'button', style: { padding: '2px 6px', fontSize: '11px' } }, '还原');
         revBtn.addEventListener('click', () => revertNode(node.id));
         actions.appendChild(revBtn);
       }
@@ -1346,26 +2120,47 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       kv2.innerHTML = '路径：<code></code>';
       kv2.querySelector('code').textContent = node.path || node.id;
       metaCard.appendChild(kv2);
+
+      if (node.isTransparentShell) {
+        const kvShell = el('div', { className: 'mlui-kv', style: { color: '#fbbf24' } });
+        kvShell.textContent = '透明分组壳（画布默认穿透，需修改可在左侧树点选或解锁）';
+        metaCard.appendChild(kvShell);
+      }
       inspectorEl.appendChild(metaCard);
 
-      // Geometry card
+      // Geometry + Alignment card
       const geomCard = el('div', { className: 'mlui-card' });
-      geomCard.appendChild(el('div', { className: 'mlui-card-title' }, '坐标与尺寸（逻辑 px · 支持方向键微调）'));
+      geomCard.appendChild(el('div', { className: 'mlui-card-title' }, '坐标与尺寸（逻辑 px · 方向键微调）'));
+
+      const curLeft = Math.round(typeof props.left === 'number' ? props.left : (layout.x || 0));
+      const curTop = Math.round(typeof props.top === 'number' ? props.top : (layout.y || 0));
+      const curWidth = Math.round(typeof props.width === 'number' ? props.width : (layout.w || 0));
+      const curHeight = Math.round(typeof props.height === 'number' ? props.height : (layout.h || 0));
+
+      // Quick parent alignment buttons (Figma style)
+      const pLayout = parent && parent.props && parent.props.$layout;
+      if (pLayout && pLayout.w > 0 && pLayout.h > 0) {
+        const alignRow = el('div', { className: 'mlui-align-row' });
+        const aligns = [
+          { icon: '⇤', title: '相对父级左对齐', fn: () => ({ position: 'absolute', left: 0, top: curTop }) },
+          { icon: '↔', title: '相对父级水平居中', fn: () => ({ position: 'absolute', left: Math.round((pLayout.w - curWidth) / 2), top: curTop }) },
+          { icon: '⇥', title: '相对父级右对齐', fn: () => ({ position: 'absolute', left: Math.round(pLayout.w - curWidth), top: curTop }) },
+          { icon: '⤒', title: '相对父级顶对齐', fn: () => ({ position: 'absolute', left: curLeft, top: 0 }) },
+          { icon: '↕', title: '相对父级垂直居中', fn: () => ({ position: 'absolute', left: curLeft, top: Math.round((pLayout.h - curHeight) / 2) }) },
+          { icon: '⤓', title: '相对父级底对齐', fn: () => ({ position: 'absolute', left: curLeft, top: Math.round(pLayout.h - curHeight) }) },
+        ];
+        aligns.forEach((a) => {
+          const b = el('button', { className: 'mlui-align-btn', type: 'button', title: a.title }, a.icon);
+          b.addEventListener('click', () => {
+            applyPatchToNode(node, a.fn(), false);
+            renderInspector();
+          });
+          alignRow.appendChild(b);
+        });
+        geomCard.appendChild(alignRow);
+      }
+
       const grid = el('div', { className: 'mlui-grid2' });
-
-      const curLeft = Math.round(
-        typeof props.left === 'number' ? props.left : (layout.x || 0)
-      );
-      const curTop = Math.round(
-        typeof props.top === 'number' ? props.top : (layout.y || 0)
-      );
-      const curWidth = Math.round(
-        typeof props.width === 'number' ? props.width : (layout.w || 0)
-      );
-      const curHeight = Math.round(
-        typeof props.height === 'number' ? props.height : (layout.h || 0)
-      );
-
       function addNumField(label, key, value, step, minVal) {
         const f = el('div', { className: 'mlui-field' });
         f.appendChild(el('label', null, label));
@@ -1402,7 +2197,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       addNumField('字号 (fontSize)', 'fontSize', props.fontSize !== undefined ? props.fontSize : 16, 1, 6);
       geomCard.appendChild(grid);
 
-      // Visible toggle + text edit
       const visRow = el('label', {
         style: { display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px' },
       });
@@ -1431,7 +2225,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       inspectorEl.appendChild(geomCard);
     }
 
-    // Pending edits card
     const editsCard = el('div', { className: 'mlui-card' });
     editsCard.appendChild(
       el('div', { className: 'mlui-card-title' }, '待写回修改 (' + state.pendingEdits.size + ')')
@@ -1450,6 +2243,72 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return n;
   }
 
+  function drawRedlineMeasure(a, b, canvasRect) {
+    const cs = getUiCoordinateSpace();
+    const pxPerCssX = cs.logicalW / Math.max(1, canvasRect.width);
+    const pxPerCssY = cs.logicalH / Math.max(1, canvasRect.height);
+
+    function drawGuideLine(x1, y1, x2, y2, pxLabel) {
+      svgEl.appendChild(
+        svgElCreate('line', {
+          x1, y1, x2, y2,
+          stroke: '#f43f5e',
+          'stroke-width': 1.5,
+          'pointer-events': 'none',
+        })
+      );
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
+      const label = String(Math.round(pxLabel)) + 'px';
+      const bw = label.length * 6.5 + 8;
+      svgEl.appendChild(
+        svgElCreate('rect', {
+          x: mx - bw / 2,
+          y: my - 8,
+          width: bw,
+          height: 15,
+          rx: 3,
+          fill: '#e11d48',
+          'pointer-events': 'none',
+        })
+      );
+      const t = svgElCreate('text', {
+        x: mx,
+        y: my + 3,
+        fill: '#ffffff',
+        'font-size': 10,
+        'text-anchor': 'middle',
+        'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        'pointer-events': 'none',
+      });
+      t.textContent = label;
+      svgEl.appendChild(t);
+    }
+
+    // Horizontal distance
+    const midY = Math.max(Math.min(a.y + a.h / 2, b.y + b.h), b.y);
+    if (a.x + a.w < b.x) {
+      drawGuideLine(a.x + a.w, midY, b.x, midY, (b.x - (a.x + a.w)) * pxPerCssX);
+    } else if (b.x + b.w < a.x) {
+      drawGuideLine(b.x + b.w, midY, a.x, midY, (a.x - (b.x + b.w)) * pxPerCssX);
+    } else {
+      // Nested / overlapping: show left edge inset
+      const diffL = Math.abs(a.x - b.x);
+      if (diffL > 2) drawGuideLine(Math.min(a.x, b.x), a.y + a.h / 2, Math.max(a.x, b.x), a.y + a.h / 2, diffL * pxPerCssX);
+    }
+
+    // Vertical distance
+    const midX = Math.max(Math.min(a.x + a.w / 2, b.x + b.w), b.x);
+    if (a.y + a.h < b.y) {
+      drawGuideLine(midX, a.y + a.h, midX, b.y, (b.y - (a.y + a.h)) * pxPerCssY);
+    } else if (b.y + b.h < a.y) {
+      drawGuideLine(midX, b.y + b.h, midX, a.y, (a.y - (b.y + b.h)) * pxPerCssY);
+    } else {
+      const diffT = Math.abs(a.y - b.y);
+      if (diffT > 2) drawGuideLine(a.x + a.w / 2, Math.min(a.y, b.y), a.x + a.w / 2, Math.max(a.y, b.y), diffT * pxPerCssY);
+    }
+  }
+
   function renderSvgOverlay() {
     if (!svgEl || !state.editing) return;
     svgEl.innerHTML = '';
@@ -1458,31 +2317,60 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const canvasRect = canvas.getBoundingClientRect();
     if (!(canvasRect.width > 0 && canvasRect.height > 0)) return;
 
-    // Hover outline
-    if (state.hoveredId && state.hoveredId !== state.selectedId) {
-      const hNode = state.nodeById.get(state.hoveredId);
-      const hr = hNode ? nodeToOverlayRect(hNode, canvasRect) : null;
-      if (hr) {
+    // 1. Optional Wireframe / Outlines mode (Shift+O)
+    if (state.wireframe) {
+      for (const node of state.nodeById.values()) {
+        if (node.visible === false || state.tempHiddenIds.has(node.id)) continue;
+        if (node.kind === 'nvg' && !state.showNvg) continue;
+        const r = nodeToOverlayRect(node, canvasRect);
+        if (!r) continue;
         svgEl.appendChild(
           svgElCreate('rect', {
-            x: hr.x,
-            y: hr.y,
-            width: hr.w,
-            height: hr.h,
-            fill: 'rgba(56, 189, 248, 0.08)',
-            stroke: '#38bdf8',
-            'stroke-width': 1.5,
-            'stroke-dasharray': '4 3',
+            x: r.x,
+            y: r.y,
+            width: r.w,
+            height: r.h,
+            fill: 'none',
+            stroke: node.kind === 'nvg' ? 'rgba(192,132,252,0.45)' : node.isTransparentShell ? 'rgba(148,163,184,0.28)' : 'rgba(56,189,248,0.42)',
+            'stroke-width': 1,
+            'stroke-dasharray': node.kind === 'nvg' || node.isTransparentShell ? '3 3' : '',
             'pointer-events': 'none',
           })
         );
       }
     }
 
-    // Selected outline + 8 handles
+    // 2. Hover outline
     const selNode = state.selectedId ? state.nodeById.get(state.selectedId) : null;
     const sr = selNode ? nodeToOverlayRect(selNode, canvasRect) : null;
-    if (!sr) return;
+    const hNode = state.hoveredId && state.hoveredId !== state.selectedId ? state.nodeById.get(state.hoveredId) : null;
+    const hr = hNode ? nodeToOverlayRect(hNode, canvasRect) : null;
+    if (hr) {
+      const isNvg = hNode.kind === 'nvg';
+      svgEl.appendChild(
+        svgElCreate('rect', {
+          x: hr.x,
+          y: hr.y,
+          width: hr.w,
+          height: hr.h,
+          fill: isNvg ? 'rgba(192, 132, 252, 0.1)' : 'rgba(56, 189, 248, 0.08)',
+          stroke: state.altHeld && sr ? '#f43f5e' : isNvg ? '#c084fc' : '#38bdf8',
+          'stroke-width': 1.5,
+          'stroke-dasharray': '4 3',
+          'pointer-events': 'none',
+        })
+      );
+      if (state.altHeld && sr) {
+        drawRedlineMeasure(sr, hr, canvasRect);
+      }
+    }
+
+    // 3. Selected outline + 8 handles
+    if (!sr || !selNode) return;
+    const isNvgSel = selNode.kind === 'nvg';
+    const strokeColor = isNvgSel ? '#c084fc' : '#38bdf8';
+    const fillColor = isNvgSel ? 'rgba(192, 132, 252, 0.14)' : 'rgba(14, 165, 233, 0.12)';
+    const badgeFill = isNvgSel ? '#9333ea' : '#0284c7';
 
     svgEl.appendChild(
       svgElCreate('rect', {
@@ -1490,31 +2378,29 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         y: sr.y,
         width: sr.w,
         height: sr.h,
-        fill: 'rgba(14, 165, 233, 0.12)',
-        stroke: '#38bdf8',
+        fill: fillColor,
+        stroke: strokeColor,
         'stroke-width': 2,
+        'stroke-dasharray': isNvgSel ? '5 3' : '',
         'pointer-events': 'none',
       })
     );
 
-    // Dimension label
-    const layout = (selNode.props && selNode.props.$layout) || {};
-    const dimText =
-      (selNode.name || selNode.type) +
-      '  ' +
-      Math.round(layout.w || 0) +
-      '×' +
-      Math.round(layout.h || 0);
+    const wDim = isNvgSel ? Math.round(selNode.rect.w || 0) : Math.round((selNode.props && selNode.props.$layout && selNode.props.$layout.w) || 0);
+    const hDim = isNvgSel ? Math.round(selNode.rect.h || 0) : Math.round((selNode.props && selNode.props.$layout && selNode.props.$layout.h) || 0);
+    const dimText = (isNvgSel ? '[NVG] ' : '') + (selNode.name || selNode.type) + '  ' + wDim + '×' + hDim;
     const labelY = sr.y > 22 ? sr.y - 6 : sr.y + sr.h + 14;
-    const labelBg = svgElCreate('rect', {
-      x: Math.max(0, sr.x),
-      y: labelY - 12,
-      width: Math.min(260, dimText.length * 7 + 12),
-      height: 16,
-      rx: 3,
-      fill: '#0284c7',
-      'pointer-events': 'none',
-    });
+    svgEl.appendChild(
+      svgElCreate('rect', {
+        x: Math.max(0, sr.x),
+        y: labelY - 12,
+        width: Math.min(280, dimText.length * 7 + 12),
+        height: 16,
+        rx: 3,
+        fill: badgeFill,
+        'pointer-events': 'none',
+      })
+    );
     const labelTxt = svgElCreate('text', {
       x: Math.max(0, sr.x) + 6,
       y: labelY,
@@ -1524,96 +2410,160 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       'pointer-events': 'none',
     });
     labelTxt.textContent = dimText;
-    svgEl.appendChild(labelBg);
     svgEl.appendChild(labelTxt);
 
-    const handleCoords = {
-      nw: [sr.x, sr.y],
-      n: [sr.x + sr.w / 2, sr.y],
-      ne: [sr.x + sr.w, sr.y],
-      e: [sr.x + sr.w, sr.y + sr.h / 2],
-      se: [sr.x + sr.w, sr.y + sr.h],
-      s: [sr.x + sr.w / 2, sr.y + sr.h],
-      sw: [sr.x, sr.y + sr.h],
-      w: [sr.x, sr.y + sr.h / 2],
-    };
+    if (isNodeOrAncestorLocked(selNode.id)) return;
 
+    const handleCoords = {
+      nw: [sr.x, sr.y], n: [sr.x + sr.w / 2, sr.y], ne: [sr.x + sr.w, sr.y],
+      e: [sr.x + sr.w, sr.y + sr.h / 2], se: [sr.x + sr.w, sr.y + sr.h],
+      s: [sr.x + sr.w / 2, sr.y + sr.h], sw: [sr.x, sr.y + sr.h], w: [sr.x, sr.y + sr.h / 2],
+    };
     for (let i = 0; i < HANDLE_DIRS.length; i++) {
       const dir = HANDLE_DIRS[i];
       const pt = handleCoords[dir];
-      const h = svgElCreate('rect', {
-        x: pt[0] - 4.5,
-        y: pt[1] - 4.5,
-        width: 9,
-        height: 9,
-        rx: 2,
-        fill: '#ffffff',
-        stroke: '#0284c7',
-        'stroke-width': 1.5,
-        'data-handle': dir,
-        style: 'cursor:' + HANDLE_CURSORS[dir],
-      });
-      svgEl.appendChild(h);
+      svgEl.appendChild(
+        svgElCreate('rect', {
+          x: pt[0] - 4.5,
+          y: pt[1] - 4.5,
+          width: 9,
+          height: 9,
+          rx: 2,
+          fill: '#ffffff',
+          stroke: badgeFill,
+          'stroke-width': 1.5,
+          'data-handle': dir,
+          style: 'cursor:' + HANDLE_CURSORS[dir],
+        })
+      );
     }
   }
 
-  function hitTest(overlayX, overlayY) {
+  function hitTestAll(overlayX, overlayY, opts) {
+    const includeShells = Boolean(opts && opts.includeShells);
+    const includeLocked = Boolean(opts && opts.includeLocked);
+    const deepSelect = Boolean(opts && opts.deepSelect);
     const canvas = getCanvas();
-    if (!canvas || !state.tree) return [];
+    if (!canvas) return [];
     const canvasRect = canvas.getBoundingClientRect();
     const canvasArea = Math.max(1, canvasRect.width * canvasRect.height);
     const hits = [];
 
     for (const node of state.nodeById.values()) {
-      if (node.visible === false) continue;
+      if (node.visible === false || state.tempHiddenIds.has(node.id)) continue;
+      if (node.kind === 'nvg' && !state.showNvg) continue;
+      if (!includeLocked && isNodeOrAncestorLocked(node.id)) continue;
       const r = nodeToOverlayRect(node, canvasRect);
       if (!r) continue;
       if (overlayX >= r.x && overlayX <= r.x + r.w && overlayY >= r.y && overlayY <= r.y + r.h) {
-        const areaRatio = (r.w * r.h) / canvasArea;
-        const isShell = areaRatio > 0.72 && Array.isArray(node.children) && node.children.length > 0;
+        const area = r.w * r.h;
+        const areaRatio = area / canvasArea;
+        const shell = isTransparentShellNode(node, areaRatio);
+        if (!includeShells && shell) continue;
         hits.push({
           node,
-          area: r.w * r.h,
+          area,
           areaRatio,
-          isShell,
+          shell,
           depth: state.depthById.get(node.id) || 0,
         });
       }
     }
 
-    const hasSmall = hits.some((h) => h.areaRatio < 0.28);
     hits.sort((a, b) => {
-      if (hasSmall && a.isShell !== b.isShell) return a.isShell ? 1 : -1;
+      // Real visual controls always rank ahead of transparent grouping shells.
+      if (a.shell !== b.shell) return a.shell ? 1 : -1;
+      if (deepSelect) {
+        // Deep Select (Cmd/Ctrl+Click): smallest / most specific visual leaf wins.
+        if (Math.abs(a.area - b.area) > 4) return a.area - b.area;
+        return b.depth - a.depth;
+      }
+      // Prefer UI controls over NVG background when overlapping, unless NVG is much smaller/specific.
+      const aIsNvg = a.node.kind === 'nvg';
+      const bIsNvg = b.node.kind === 'nvg';
+      if (aIsNvg !== bIsNvg) {
+        if (aIsNvg && a.area < b.area * 0.5) return -1;
+        if (bIsNvg && b.area < a.area * 0.5) return 1;
+        return aIsNvg ? 1 : -1;
+      }
       if (a.depth !== b.depth) return b.depth - a.depth;
       return a.area - b.area;
     });
-    return hits.map((h) => h.node);
+    return hits;
+  }
+
+  function openLayerContextMenu(clientX, clientY, overlayX, overlayY) {
+    if (!ctxMenuEl) return;
+    const hits = hitTestAll(overlayX, overlayY, { includeShells: true, includeLocked: true });
+    ctxMenuEl.innerHTML = '';
+    ctxMenuEl.appendChild(
+      el('div', { className: 'mlui-ctx-title' }, hits.length ? '选择此处图层 (' + hits.length + ' 层)' : '此处无可选 UI / NanoVG 图层')
+    );
+    if (!hits.length) {
+      ctxMenuEl.appendChild(el('div', { className: 'mlui-empty', style: { padding: '10px' } }, '未命中任何控件或自绘区域'));
+    } else {
+      hits.slice(0, 18).forEach((h) => {
+        const n = h.node;
+        const item = el('div', { className: 'mlui-ctx-item' + (h.shell ? ' shell' : '') });
+        item.appendChild(makeOriginBadge(n));
+        const lbl = el('span', { className: 'mlui-node-label' }, (n.name || n.type) + (state.lockedIds.has(n.id) ? ' 🔒' : ''));
+        item.appendChild(lbl);
+        const w = n.kind === 'nvg' ? Math.round(n.rect.w) : Math.round((n.props && n.props.$layout && n.props.$layout.w) || 0);
+        const hh = n.kind === 'nvg' ? Math.round(n.rect.h) : Math.round((n.props && n.props.$layout && n.props.$layout.h) || 0);
+        item.appendChild(el('span', { className: 'mlui-ctx-size' }, w + '×' + hh));
+        item.addEventListener('mouseenter', () => {
+          state.hoveredId = n.id;
+          renderSvgOverlay();
+        });
+        item.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          selectNode(n.id, true);
+        });
+        ctxMenuEl.appendChild(item);
+      });
+    }
+    ctxMenuEl.style.display = 'block';
+    const mw = ctxMenuEl.offsetWidth || 260;
+    const mh = ctxMenuEl.offsetHeight || 220;
+    ctxMenuEl.style.left = Math.min(window.innerWidth - mw - 10, Math.max(8, clientX)) + 'px';
+    ctxMenuEl.style.top = Math.min(window.innerHeight - mh - 10, Math.max(48, clientY)) + 'px';
   }
 
   function startPointerInteraction(ev) {
-    if (!state.editing || ev.button !== 0) return;
+    if (!state.editing) return;
     const canvas = getCanvas();
     if (!canvas) return;
     const canvasRect = canvas.getBoundingClientRect();
     const ox = ev.clientX - canvasRect.left;
     const oy = ev.clientY - canvasRect.top;
 
+    // Right click -> Figma Select Layer menu
+    if (ev.button === 2) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openLayerContextMenu(ev.clientX, ev.clientY, ox, oy);
+      return;
+    }
+    if (ev.button !== 0) return;
+    closeContextMenu();
+
     // 1. Check resize handle first
     const handleDir = ev.target && ev.target.getAttribute ? ev.target.getAttribute('data-handle') : null;
-    if (handleDir && state.selectedId) {
+    if (handleDir && state.selectedId && !isNodeOrAncestorLocked(state.selectedId)) {
       const node = state.nodeById.get(state.selectedId);
       if (node) {
-        const layout = (node.props && node.props.$layout) || { x: 0, y: 0, w: 40, h: 40 };
+        const isNvg = node.kind === 'nvg';
+        const layout = isNvg ? node.rect : ((node.props && node.props.$layout) || { x: 0, y: 0, w: 40, h: 40 });
         state.drag = {
           mode: 'resize',
           dir: handleDir,
           node,
           startClientX: ev.clientX,
           startClientY: ev.clientY,
-          startLeft: typeof node.props.left === 'number' ? node.props.left : (layout.x || 0),
-          startTop: typeof node.props.top === 'number' ? node.props.top : (layout.y || 0),
-          startW: typeof node.props.width === 'number' ? node.props.width : (layout.w || 40),
-          startH: typeof node.props.height === 'number' ? node.props.height : (layout.h || 40),
+          startLeft: isNvg ? layout.x : (typeof node.props.left === 'number' ? node.props.left : (layout.x || 0)),
+          startTop: isNvg ? layout.y : (typeof node.props.top === 'number' ? node.props.top : (layout.y || 0)),
+          startW: isNvg ? layout.w : (typeof node.props.width === 'number' ? node.props.width : (layout.w || 40)),
+          startH: isNvg ? layout.h : (typeof node.props.height === 'number' ? node.props.height : (layout.h || 40)),
           moved: false,
         };
         ev.preventDefault();
@@ -1621,52 +2571,33 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       }
     }
 
-    // 2. Hit test with click-through layer cycling
-    const candidates = hitTest(ox, oy);
-    if (!candidates.length) {
+    // 2. Figma smart picking: auto-skip transparent shells & locked layers
+    const deepSelect = ev.metaKey || ev.ctrlKey;
+    const hits = hitTestAll(ox, oy, { includeShells: false, includeLocked: false, deepSelect });
+    if (!hits.length) {
       selectNode(null, false);
-      if (layerBadgeEl) layerBadgeEl.style.display = 'none';
       return;
     }
 
-    const now = performance.now();
-    const sameSpot =
-      Math.hypot(ox - state.lastHit.x, oy - state.lastHit.y) <= 6 &&
-      now - state.lastHit.at <= 1200 &&
-      state.lastHit.list.length > 1;
-    let chosen;
-    let idx = 0;
-    if (sameSpot) {
-      idx = (state.lastHit.index + 1) % candidates.length;
-      chosen = candidates[idx];
-    } else {
-      chosen = candidates[0];
-    }
-    state.lastHit = { x: ox, y: oy, at: now, list: candidates, index: idx };
+    const chosen = hits[0].node;
+    const wasSelected = state.selectedId === chosen.id;
     selectNode(chosen.id, true);
 
-    if (layerBadgeEl) {
-      if (candidates.length > 1) {
-        layerBadgeEl.textContent = (idx + 1) + '/' + candidates.length + ' 层 · 同位再点穿透';
-        layerBadgeEl.style.left = Math.min(window.innerWidth - 180, ev.clientX + 12) + 'px';
-        layerBadgeEl.style.top = Math.max(50, ev.clientY - 26) + 'px';
-        layerBadgeEl.style.display = 'block';
-      } else {
-        layerBadgeEl.style.display = 'none';
-      }
-    }
+    // Anti-accidental-drag: do not start dragging locked nodes; require small drag threshold
+    if (isNodeOrAncestorLocked(chosen.id)) return;
+    if (hits[0].shell && !wasSelected) return;
 
-    // Begin drag-to-move
-    const layout = (chosen.props && chosen.props.$layout) || { x: 0, y: 0, w: 40, h: 40 };
+    const isNvg = chosen.kind === 'nvg';
+    const layout = isNvg ? chosen.rect : ((chosen.props && chosen.props.$layout) || { x: 0, y: 0, w: 40, h: 40 });
     state.drag = {
       mode: 'move',
       node: chosen,
       startClientX: ev.clientX,
       startClientY: ev.clientY,
-      startLeft: typeof chosen.props.left === 'number' ? chosen.props.left : (layout.x || 0),
-      startTop: typeof chosen.props.top === 'number' ? chosen.props.top : (layout.y || 0),
-      startW: typeof chosen.props.width === 'number' ? chosen.props.width : (layout.w || 40),
-      startH: typeof chosen.props.height === 'number' ? chosen.props.height : (layout.h || 40),
+      startLeft: isNvg ? layout.x : (typeof chosen.props.left === 'number' ? chosen.props.left : (layout.x || 0)),
+      startTop: isNvg ? layout.y : (typeof chosen.props.top === 'number' ? chosen.props.top : (layout.y || 0)),
+      startW: isNvg ? layout.w : (typeof chosen.props.width === 'number' ? chosen.props.width : (layout.w || 40)),
+      startH: isNvg ? layout.h : (typeof chosen.props.height === 'number' ? chosen.props.height : (layout.h || 40)),
       moved: false,
     };
     ev.preventDefault();
@@ -1680,8 +2611,12 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     if (!state.drag) {
       if (ev.target === overlayEl || (svgEl && svgEl.contains(ev.target))) {
-        const hits = hitTest(ev.clientX - canvasRect.left, ev.clientY - canvasRect.top);
-        const nextHover = hits.length ? hits[0].id : null;
+        const hits = hitTestAll(ev.clientX - canvasRect.left, ev.clientY - canvasRect.top, {
+          includeShells: false,
+          includeLocked: false,
+          deepSelect: ev.metaKey || ev.ctrlKey,
+        });
+        const nextHover = hits.length ? hits[0].node.id : null;
         if (nextHover !== state.hoveredId) {
           state.hoveredId = nextHover;
           renderSvgOverlay();
@@ -1692,10 +2627,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     const dxCss = ev.clientX - state.drag.startClientX;
     const dyCss = ev.clientY - state.drag.startClientY;
-    if (!state.drag.moved && Math.hypot(dxCss, dyCss) < 3) return;
+    if (!state.drag.moved && Math.hypot(dxCss, dyCss) < 4) return;
     state.drag.moved = true;
 
-    const cs = getCoordinateSpace();
+    const cs = state.drag.node.kind === 'nvg' ? getNvgCoordinateSpace() : getUiCoordinateSpace();
     const dx = dxCss * (cs.logicalW / Math.max(1, canvasRect.width));
     const dy = dyCss * (cs.logicalH / Math.max(1, canvasRect.height));
     const snap = (v) => (state.snap && !ev.shiftKey ? Math.round(v / 10) * 10 : Math.round(v));
@@ -1705,11 +2640,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       const nextTop = snap(state.drag.startTop + dy);
       applyPatchToNode(
         state.drag.node,
-        {
-          position: 'absolute',
-          left: nextLeft,
-          top: nextTop,
-        },
+        { position: 'absolute', left: nextLeft, top: nextTop },
         true
       );
     } else if (state.drag.mode === 'resize') {
@@ -1734,13 +2665,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       }
       applyPatchToNode(
         state.drag.node,
-        {
-          position: 'absolute',
-          left,
-          top,
-          width,
-          height,
-        },
+        { position: 'absolute', left, top, width, height },
         true
       );
     }
@@ -1757,6 +2682,12 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function onKeyDown(ev) {
+    if (ev.key === 'Alt') {
+      if (!state.altHeld) {
+        state.altHeld = true;
+        renderSvgOverlay();
+      }
+    }
     const active = document.activeElement;
     const isInput =
       active &&
@@ -1773,11 +2704,27 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (!state.editing) return;
     if (ev.key === 'Escape') {
       ev.preventDefault();
+      if (guideBackdropEl && guideBackdropEl.classList.contains('open')) {
+        closeGuideModal();
+        return;
+      }
+      if (ctxMenuEl && ctxMenuEl.style.display === 'block') {
+        closeContextMenu();
+        return;
+      }
       setEditing(false);
+      return;
+    }
+    if (ev.shiftKey && (ev.key === 'o' || ev.key === 'O')) {
+      ev.preventDefault();
+      state.wireframe = !state.wireframe;
+      if (wireframeBtn) wireframeBtn.classList.toggle('active', state.wireframe);
+      renderSvgOverlay();
       return;
     }
     if (
       state.selectedId &&
+      !isNodeOrAncestorLocked(state.selectedId) &&
       ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(ev.key) !== -1
     ) {
       const node = state.nodeById.get(state.selectedId);
@@ -1785,9 +2732,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       ev.preventDefault();
       ev.stopPropagation();
       const step = ev.shiftKey ? 10 : 1;
-      const layout = (node.props && node.props.$layout) || { x: 0, y: 0 };
-      const curLeft = Math.round(typeof node.props.left === 'number' ? node.props.left : (layout.x || 0));
-      const curTop = Math.round(typeof node.props.top === 'number' ? node.props.top : (layout.y || 0));
+      const isNvg = node.kind === 'nvg';
+      const layout = isNvg ? node.rect : ((node.props && node.props.$layout) || { x: 0, y: 0 });
+      const curLeft = Math.round(isNvg ? layout.x : (typeof node.props.left === 'number' ? node.props.left : (layout.x || 0)));
+      const curTop = Math.round(isNvg ? layout.y : (typeof node.props.top === 'number' ? node.props.top : (layout.y || 0)));
       let nextLeft = curLeft;
       let nextTop = curTop;
       if (ev.key === 'ArrowLeft') nextLeft -= step;
@@ -1796,6 +2744,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       if (ev.key === 'ArrowDown') nextTop += step;
       applyPatchToNode(node, { position: 'absolute', left: nextLeft, top: nextTop }, false);
       renderInspector();
+    }
+  }
+
+  function onKeyUp(ev) {
+    if (ev.key === 'Alt' && state.altHeld) {
+      state.altHeld = false;
+      renderSvgOverlay();
     }
   }
 
@@ -1831,14 +2786,18 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       if (snap.revision !== state.lastTreeRevision) {
         state.lastTreeRevision = snap.revision;
         state.viewport = snap.viewport || null;
+        state.nvgViewport = snap.nvgViewport || null;
         state.tree = snap.root || null;
+        state.nvgNodes = Array.isArray(snap.nvgNodes) ? snap.nvgNodes : [];
         state.nodeById.clear();
         state.parentById.clear();
         state.depthById.clear();
         if (state.tree) indexTree(state.tree, null, 0);
+        if (state.nvgNodes.length) indexNvgNodes(state.nvgNodes);
         if (state.editing) {
           syncOverlayPosition();
           renderTree();
+          renderBreadcrumb();
           if (!state.drag) {
             const active = document.activeElement;
             const editingInspector =
@@ -1848,7 +2807,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         }
       }
     }
-    setTimeout(pollTreeLoop, state.editing ? 140 : 280);
+    setTimeout(pollTreeLoop, state.editing ? 160 : 280);
   }
 
   let eventsPollActive = false;
@@ -1881,9 +2840,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
   }
 
-  const vpSelects = [];
-  const vpOrientBtns = [];
-
   function resolveViewportDims(presetId, orientation) {
     const item = VIEWPORT_PRESET_MAP.get(presetId) || VIEWPORT_PRESET_MAP.get('1080p');
     if (!item || item.id === 'fill') return { preset: 'fill', label: '铺满窗口', w: 0, h: 0, fill: true };
@@ -1903,9 +2859,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         const id = opts[j].value;
         const item = VIEWPORT_PRESET_MAP.get(id);
         if (!item) continue;
-        if (item.id === 'fill') {
-          opts[j].textContent = item.label;
-        } else {
+        if (item.id === 'fill') opts[j].textContent = item.label;
+        else {
           const w = isPortrait ? item.shortEdge : item.longEdge;
           const h = isPortrait ? item.longEdge : item.shortEdge;
           opts[j].textContent = item.label + ' · ' + w + '×' + h;
@@ -1943,12 +2898,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     try {
       localStorage.setItem(
         VIEWPORT_STORAGE_KEY,
-        JSON.stringify({
-          preset: nextPreset,
-          orientation: nextOrient,
-          w: nextDims.w,
-          h: nextDims.h,
-        })
+        JSON.stringify({ preset: nextPreset, orientation: nextOrient, w: nextDims.w, h: nextDims.h })
       );
     } catch {}
 
@@ -1989,9 +2939,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       }
       sel.appendChild(grp);
     }
-    sel.addEventListener('change', () => {
-      applyViewportPreset(sel.value, state.vpOrientation, true);
-    });
+    sel.addEventListener('change', () => applyViewportPreset(sel.value, state.vpOrientation, true));
     const orientBtn = el('button', {
       id: idPrefix + '-vp-orient',
       className: 'mlui-btn',
@@ -1999,8 +2947,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       style: { padding: '3px 7px', fontSize: '11.5px', height: '26px' },
     });
     orientBtn.addEventListener('click', () => {
-      const next = state.vpOrientation === 'portrait' ? 'landscape' : 'portrait';
-      applyViewportPreset(state.vpPreset, next, true);
+      applyViewportPreset(state.vpPreset, state.vpOrientation === 'portrait' ? 'landscape' : 'portrait', true);
     });
     vpSelects.push(sel);
     vpOrientBtns.push(orientBtn);
@@ -2009,10 +2956,70 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return wrap;
   }
 
+  function buildGuideModal() {
+    guideBackdropEl = el('div', { id: 'mlui-guide-backdrop' });
+    const modal = el('div', { id: 'mlui-guide-modal', role: 'dialog', 'aria-label': 'UI 精调操作与快捷键指南' });
+
+    const head = el('div', { className: 'mlui-modal-head' });
+    head.appendChild(el('h3', null, 'UI 精调工作台 · Figma 风格操作与快捷键'));
+    const closeX = el('button', { id: 'mlui-guide-close', className: 'mlui-modal-close', type: 'button', title: '关闭' }, '×');
+    closeX.addEventListener('click', closeGuideModal);
+    head.appendChild(closeX);
+    modal.appendChild(head);
+
+    const body = el('div', { className: 'mlui-modal-body' });
+    const grid = el('div', { className: 'mlui-guide-grid' });
+    const tips = [
+      { k: '右键画布（推荐）', d: '弹出「选择图层」菜单，列出光标下重叠的所有 UI / NanoVG 图层，悬停高亮、点击精准选中不误拖。' },
+      { k: '左键自动穿透透明壳', d: '全屏透明容器（如 rules_group）默认自动穿透，直接选中下方实体按钮/文字；改容器请在左侧树点击。' },
+      { k: '⌘ / Ctrl + 左键', d: 'Figma 深度直选（Deep Select）：无视所有编组，直接命中光标下最具体的可见叶子控件。' },
+      { k: '⌥ / Alt + 悬停', d: '红线间距标尺：选中控件后按住 Alt 悬停其他控件，实时显示水平/垂直精确像素间距。' },
+      { k: '🔒 锁定 / 👁 临时隐藏', d: '左侧树每行悬停可锁住遮挡层（画布完全跳过）或临时隐藏弹窗（退出编辑自动恢复，不改源码）。' },
+      { k: 'Shift+O / 方向键', d: 'Shift+O 开关全局轮廓线透视；方向键 1px、Shift+方向键 10px 精调坐标；Alt+U 开关编辑器；Esc 退出。' },
+    ];
+    tips.forEach((t) => {
+      const card = el('div', { className: 'mlui-guide-item' });
+      card.appendChild(el('div', { className: 'k' }, t.k));
+      card.appendChild(el('div', { className: 'd' }, t.d));
+      grid.appendChild(card);
+    });
+    body.appendChild(grid);
+
+    const legend = el('div', { className: 'mlui-guide-legend' });
+    legend.appendChild(el('strong', { style: { color: '#f1f5f9' } }, '节点类型标识：'));
+    legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-json' }, 'JSON'));
+    legend.appendChild(el('span', null, '.ui.json 静态控件'));
+    legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-dyn' }, '动态'));
+    legend.appendChild(el('span', null, 'Lua 动态创建 UI'));
+    legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-nvg' }, 'NVG'));
+    legend.appendChild(el('span', null, 'NanoVG 自绘图形（支持选框与偏移导出）'));
+    legend.appendChild(el('span', { className: 'mlui-origin-tag mlui-origin-shell' }, '壳'));
+    legend.appendChild(el('span', null, '透明分组容器（默认穿透）'));
+    body.appendChild(legend);
+    modal.appendChild(body);
+
+    const foot = el('div', { className: 'mlui-modal-foot' });
+    const chkLabel = el('label');
+    guideNoMoreChk = el('input', { id: 'mlui-guide-nomore', type: 'checkbox' });
+    chkLabel.appendChild(guideNoMoreChk);
+    chkLabel.appendChild(document.createTextNode('不再自动提示（可随时点顶栏「?」查看）'));
+    const okBtn = el('button', { id: 'mlui-guide-ok', className: 'mlui-btn primary', type: 'button' }, '我知道了');
+    okBtn.addEventListener('click', closeGuideModal);
+    foot.appendChild(chkLabel);
+    foot.appendChild(okBtn);
+    modal.appendChild(foot);
+
+    guideBackdropEl.appendChild(modal);
+    guideBackdropEl.addEventListener('click', (ev) => {
+      if (ev.target === guideBackdropEl) closeGuideModal();
+    });
+    return guideBackdropEl;
+  }
+
   function mountUI() {
     const root = el('div', { id: 'mlui-root' });
 
-    // Floating Play-mode pill
+    // Play-mode pill
     const pill = el('div', { id: 'mlui-pill' });
     pillDot = el('span', { className: 'mlui-dot', title: 'Lua / UI 热更新通道已就绪' });
     pillLabel = el('span', { className: 'mlui-pill-label' }, '热更新就绪');
@@ -2028,37 +3035,42 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     pill.appendChild(editBtn);
     root.appendChild(pill);
 
-    // Toast stack
     toastContainer = el('div', { id: 'mlui-toasts' });
     root.appendChild(toastContainer);
 
-    // Edit-mode 3-column workbench
     const wb = el('div', { id: 'mlui-workbench' });
 
     // Topbar
     const topbar = el('div', { id: 'mlui-topbar' });
     const leftGroup = el('div', { className: 'mlui-topbar-group' });
     leftGroup.appendChild(el('span', { className: 'mlui-brand' }, 'Maker UI 精调'));
-    const exitBtn = el('button', { className: 'mlui-btn', type: 'button' }, '← 返回试玩 (Esc)');
+    const exitBtn = el('button', { className: 'mlui-btn', type: 'button' }, '← 试玩');
     exitBtn.addEventListener('click', () => setEditing(false));
-    freezeBtn = el('button', { className: 'mlui-btn', type: 'button' }, '⏸ 冻结画面');
+    freezeBtn = el('button', { className: 'mlui-btn', type: 'button' }, '⏸ 冻结');
     freezeBtn.addEventListener('click', toggleFreeze);
-    snapBtn = el('button', { className: 'mlui-btn', type: 'button' }, '网格 10px');
+    snapBtn = el('button', { className: 'mlui-btn', type: 'button', title: '10px 网格吸附' }, '网格');
     snapBtn.addEventListener('click', () => {
       state.snap = !state.snap;
       snapBtn.classList.toggle('active', state.snap);
+    });
+    wireframeBtn = el('button', { className: 'mlui-btn', type: 'button', title: '透视全部 UI / NanoVG 边界轮廓线 (Shift+O)' }, '轮廓线');
+    wireframeBtn.addEventListener('click', () => {
+      state.wireframe = !state.wireframe;
+      wireframeBtn.classList.toggle('active', state.wireframe);
+      renderSvgOverlay();
     });
     leftGroup.appendChild(exitBtn);
     leftGroup.appendChild(createViewportControlPair('mlui-top'));
     leftGroup.appendChild(freezeBtn);
     leftGroup.appendChild(snapBtn);
+    leftGroup.appendChild(wireframeBtn);
 
     const rightGroup = el('div', { className: 'mlui-topbar-group' });
-    undoAllBtn = el('button', { className: 'mlui-btn danger', type: 'button', disabled: 'true' }, '全部还原');
+    undoAllBtn = el('button', { className: 'mlui-btn danger', type: 'button', disabled: 'true' }, '还原');
     undoAllBtn.addEventListener('click', revertAll);
-    saveEditsBtn = el('button', { className: 'mlui-btn', type: 'button', disabled: 'true' }, '保存到项目');
+    saveEditsBtn = el('button', { className: 'mlui-btn', type: 'button', disabled: 'true' }, '保存');
     saveEditsBtn.addEventListener('click', () => void saveEditsToServer(false));
-    copyPromptBtn = el('button', { className: 'mlui-btn primary', type: 'button', disabled: 'true' }, '复制给 AI 写回');
+    copyPromptBtn = el('button', { className: 'mlui-btn primary', type: 'button', disabled: 'true' }, '复制给 AI');
     copyPromptBtn.addEventListener('click', async () => {
       const prompt = formatPrompt(getEditsArray());
       await saveEditsToServer(true);
@@ -2069,12 +3081,16 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         showToast('warn', '剪贴板不可用，已保存到 .maker-preview/live-ui-edits.json');
       }
     });
-    const reloadPageBtn = el('button', { className: 'mlui-btn', type: 'button', title: '重新加载游戏页面' }, '↻ 刷新重开');
+    const reloadPageBtn = el('button', { className: 'mlui-btn', type: 'button', title: '重新加载游戏页面' }, '↻');
     reloadPageBtn.addEventListener('click', () => window.location.reload());
+    const helpBtn = el('button', { id: 'mlui-help-btn', className: 'mlui-btn circle', type: 'button', title: '操作指引与快捷键' }, '?');
+    helpBtn.addEventListener('click', openGuideModal);
+
     rightGroup.appendChild(undoAllBtn);
     rightGroup.appendChild(saveEditsBtn);
     rightGroup.appendChild(copyPromptBtn);
     rightGroup.appendChild(reloadPageBtn);
+    rightGroup.appendChild(helpBtn);
 
     topbar.appendChild(leftGroup);
     topbar.appendChild(rightGroup);
@@ -2083,11 +3099,33 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     // Left hierarchy panel
     const leftPanel = el('div', { id: 'mlui-left' });
     const leftHead = el('div', { className: 'mlui-panel-head' });
-    leftHead.appendChild(el('div', { className: 'mlui-panel-title' }, 'UI 层级树'));
+    const leftTitleRow = el('div', { className: 'mlui-panel-title' });
+    leftTitleRow.appendChild(el('span', null, '层级树'));
+    const headActions = el('span', { className: 'mlui-head-actions' });
+    unlockAllBtn = el('button', { className: 'mlui-mini-link', type: 'button', style: { display: 'none' } }, '解锁');
+    unlockAllBtn.addEventListener('click', () => {
+      state.lockedIds.clear();
+      updateTreeHeaderTools();
+      renderTree();
+      renderSvgOverlay();
+    });
+    unhideAllBtn = el('button', { className: 'mlui-mini-link', type: 'button', style: { display: 'none' } }, '显隐恢复');
+    unhideAllBtn.addEventListener('click', () => {
+      state.tempHiddenIds.clear();
+      sendCommand({ type: 'ui.restore_temp_hidden' });
+      updateTreeHeaderTools();
+      renderTree();
+      renderSvgOverlay();
+    });
+    headActions.appendChild(unlockAllBtn);
+    headActions.appendChild(unhideAllBtn);
+    leftTitleRow.appendChild(headActions);
+    leftHead.appendChild(leftTitleRow);
+
     const searchInput = el('input', {
       className: 'mlui-input',
       type: 'search',
-      placeholder: '搜索控件名 / 文案 / 源码文件…',
+      placeholder: '搜索控件 / NVG / 文案 / 源码…',
     });
     searchInput.addEventListener('input', () => {
       state.search = searchInput.value;
@@ -2096,30 +3134,21 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     leftHead.appendChild(searchInput);
 
     const filters = el('div', { className: 'mlui-filters' });
-    const visFilterLabel = el('label');
-    const visFilter = el('input', { type: 'checkbox' });
-    visFilter.checked = state.onlyVisible;
-    visFilter.addEventListener('change', () => {
-      state.onlyVisible = visFilter.checked;
-      renderTree();
-    });
-    visFilterLabel.appendChild(visFilter);
-    visFilterLabel.appendChild(document.createTextNode('仅可见'));
-
-    const contFilterLabel = el('label');
-    const contFilter = el('input', { type: 'checkbox' });
-    contFilter.checked = state.hideContainers;
-    contFilter.addEventListener('change', () => {
-      state.hideContainers = contFilter.checked;
-      renderTree();
-    });
-    contFilterLabel.appendChild(contFilter);
-    contFilterLabel.appendChild(document.createTextNode('藏纯容器'));
-
-    filters.appendChild(visFilterLabel);
-    filters.appendChild(contFilterLabel);
+    function addFilter(text, checked, onChange) {
+      const lb = el('label');
+      const chk = el('input', { type: 'checkbox' });
+      chk.checked = checked;
+      chk.addEventListener('change', () => onChange(chk.checked));
+      lb.appendChild(chk);
+      lb.appendChild(document.createTextNode(text));
+      filters.appendChild(lb);
+    }
+    addFilter('仅可见', state.onlyVisible, (v) => { state.onlyVisible = v; renderTree(); });
+    addFilter('藏透明壳', state.hideShells, (v) => { state.hideShells = v; renderTree(); });
+    addFilter('含 NVG', state.showNvg, (v) => { state.showNvg = v; renderTree(); renderSvgOverlay(); });
     leftHead.appendChild(filters);
     leftPanel.appendChild(leftHead);
+
     treeEl = el('div', { id: 'mlui-tree' });
     leftPanel.appendChild(treeEl);
     wb.appendChild(leftPanel);
@@ -2133,24 +3162,40 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     rightPanel.appendChild(inspectorEl);
     wb.appendChild(rightPanel);
 
-    // Center transparent SVG overlay
+    // Center SVG overlay + Breadcrumb + Right-click menu
     overlayEl = el('div', { id: 'mlui-stage-overlay' });
     svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svgEl.id = 'mlui-stage-svg';
     overlayEl.appendChild(svgEl);
     overlayEl.addEventListener('pointerdown', startPointerInteraction);
+    overlayEl.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
     wb.appendChild(overlayEl);
 
-    layerBadgeEl = el('div', { id: 'mlui-layer-badge' });
-    wb.appendChild(layerBadgeEl);
+    breadcrumbEl = el('div', { id: 'mlui-breadcrumb' });
+    wb.appendChild(breadcrumbEl);
 
+    ctxMenuEl = el('div', { id: 'mlui-ctx-menu' });
+    wb.appendChild(ctxMenuEl);
+
+    wb.appendChild(buildGuideModal());
     root.appendChild(wb);
     document.body.appendChild(root);
 
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    const closeMenuOnOutside = (ev) => {
+      if (ctxMenuEl && ctxMenuEl.style.display === 'block' && !ctxMenuEl.contains(ev.target)) {
+        closeContextMenu();
+      }
+    };
+    window.addEventListener('pointerdown', closeMenuOnOutside);
+    window.addEventListener('click', closeMenuOnOutside);
     window.addEventListener('resize', syncOverlayPosition);
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
 
     const canvas = getCanvas();
     if (canvas && typeof ResizeObserver === 'function') {
@@ -2159,6 +3204,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     applyViewportPreset(state.vpPreset, state.vpOrientation, false);
     updatePendingBadge();
+    updateTreeHeaderTools();
     pollTreeLoop();
     pollFileEventsLoop();
   }
@@ -2167,18 +3213,27 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     getState: () => ({
       editing: state.editing,
       frozen: state.frozen,
+      wireframe: state.wireframe,
       bridgeReady: state.bridgeReady,
       nodeCount: state.nodeById.size,
+      nvgCount: state.nvgNodes.length,
       selectedId: state.selectedId,
+      lockedCount: state.lockedIds.size,
+      tempHiddenCount: state.tempHiddenIds.size,
       pendingEditsCount: state.pendingEdits.size,
       eventSeq: state.eventSeq,
       lastHotStatus: state.lastHotStatus,
       viewportPreset: state.vpPreset,
       viewportOrientation: state.vpOrientation,
+      guideOpen: Boolean(guideBackdropEl && guideBackdropEl.classList.contains('open')),
     }),
     setViewport: (presetId, orientation) => applyViewportPreset(presetId, orientation, true),
     getViewport: () => resolveViewportDims(state.vpPreset, state.vpOrientation),
     setEditing,
+    openGuide: openGuideModal,
+    closeGuide: closeGuideModal,
+    toggleLock,
+    toggleTempHide,
     selectNode,
     applyPatch: (nodeId, props) => {
       const node = state.nodeById.get(nodeId);
@@ -2191,12 +3246,15 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     getNodes: () =>
       Array.from(state.nodeById.values()).map((n) => ({
         id: n.id,
+        kind: n.kind || 'ui',
+        origin: n.origin,
         type: n.type,
         name: n.name,
         path: n.path,
         visible: n.visible,
+        isTransparentShell: Boolean(n.isTransparentShell),
         source: n.source,
-        layout: n.props && n.props.$layout,
+        layout: n.kind === 'nvg' ? n.rect : (n.props && n.props.$layout),
       })),
   };
 

@@ -39,6 +39,18 @@ local state = {
     isWeb = nil,
     requireHooked = false,
     loadedModules = {},
+    tempHiddenWidgets = {},
+    nvgHooked = false,
+    nvgSampleRequested = false,
+    nvgInGameFrame = false,
+    nvgViewport = nil,
+    nvgStack = {},
+    nvgFrameItems = {},
+    nvgFrameSeen = {},
+    nvgFrameCounts = {},
+    nvgCaptured = {},
+    nvgOverrides = {},
+    nvgHidden = {},
 }
 
 local cjson = rawget(_G, "cjson")
@@ -210,11 +222,67 @@ local function ensureBuiltInInspector()
     end
 end
 
+local installPinHooks
+
+local function applyWidgetVisibility(widget, visible)
+    if type(widget) ~= "table" then return end
+    state.applyingPin = true
+    if type(widget.SetVisible) == "function" then
+        pcall(function() widget:SetVisible(visible) end)
+    elseif type(widget.props) == "table" then
+        widget.props.visible = visible
+        if type(widget.MarkDirty) == "function" then
+            pcall(function() widget:MarkDirty() end)
+        end
+    end
+    state.applyingPin = false
+end
+
+local function restoreAllTempHidden()
+    for w, origVis in pairs(state.tempHiddenWidgets) do
+        if type(w) == "table" then
+            rawset(w, "__makerTempHidden", nil)
+            applyWidgetVisibility(w, origVis ~= false)
+        end
+    end
+    state.tempHiddenWidgets = {}
+    state.nvgHidden = {}
+end
+
+local function setWidgetTempHidden(widget, hidden)
+    if type(widget) ~= "table" then return end
+    if installPinHooks then installPinHooks(widget) end
+    if hidden then
+        if state.tempHiddenWidgets[widget] == nil then
+            state.tempHiddenWidgets[widget] = not (widget.props and widget.props.visible == false)
+        end
+        if not rawget(widget, "__makerOrigSetVisible") and type(widget.SetVisible) == "function" then
+            local origFn = widget.SetVisible
+            rawset(widget, "__makerOrigSetVisible", origFn)
+            rawset(widget, "SetVisible", function(self, visible, ...)
+                if not state.applyingPin and rawget(self, "__makerTempHidden") then
+                    state.tempHiddenWidgets[self] = (visible ~= false)
+                    return self
+                end
+                return origFn(self, visible, ...)
+            end)
+        end
+        rawset(widget, "__makerTempHidden", true)
+        applyWidgetVisibility(widget, false)
+    else
+        local origVis = state.tempHiddenWidgets[widget]
+        state.tempHiddenWidgets[widget] = nil
+        rawset(widget, "__makerTempHidden", nil)
+        applyWidgetVisibility(widget, origVis ~= false)
+    end
+end
+
 local function setExternalMode(enabled)
     state.externalMode = enabled == true
     local Inspector = getInspectorModule()
     local ctx = getInspectorContext()
     if state.externalMode then
+        state.nvgSampleRequested = true
         if Inspector and type(Inspector.IsActive) == "function" and Inspector.IsActive() then
             pcall(function() Inspector.Exit() end)
         end
@@ -223,6 +291,8 @@ local function setExternalMode(enabled)
             ctx.HOTKEY = nil
         end
     else
+        state.nvgSampleRequested = false
+        restoreAllTempHidden()
         if ctx and state.savedHotkey ~= nil then
             ctx.HOTKEY = state.savedHotkey
             state.savedHotkey = nil
@@ -364,12 +434,10 @@ local function reapplyPins(widget)
     state.applyingPin = false
 end
 
-local function installPinHooks()
-    if state.pinHooksInstalled then return end
-    local seen = {}
-    local function wrapClass(cls)
-        if type(cls) ~= "table" or seen[cls] or cls.__index ~= cls then return end
-        seen[cls] = true
+local function wrapClassPinHooks(cls, seen)
+    if type(cls) ~= "table" or seen[cls] then return end
+    seen[cls] = true
+    if cls.__index == cls then
         for _, method in ipairs({ "SetStyle", "SetText" }) do
             local raw = rawget(cls, method)
             if type(raw) == "function" and not rawget(cls, "__makerPinHook_" .. method) then
@@ -383,20 +451,53 @@ local function installPinHooks()
                 end
             end
         end
+        local rawVis = rawget(cls, "SetVisible")
+        if type(rawVis) == "function" and not rawget(cls, "__makerPinHook_SetVisible") then
+            cls["__makerPinHook_SetVisible"] = true
+            cls.SetVisible = function(self, visible, ...)
+                if not state.applyingPin and type(self) == "table" and rawget(self, "__makerTempHidden") then
+                    state.tempHiddenWidgets[self] = (visible ~= false)
+                    return self
+                end
+                return rawVis(self, visible, ...)
+            end
+        end
+        local sm = rawget(cls, "_setterMap")
+        if type(sm) == "table" and type(cls.SetVisible) == "function" then
+            sm.visible = cls.SetVisible
+        end
     end
+    local sup = rawget(cls, "_super")
+    if type(sup) == "table" then wrapClassPinHooks(sup, seen) end
+    local mt = getmetatable(cls)
+    if type(mt) == "table" then
+        if type(mt.__index) == "table" then wrapClassPinHooks(mt.__index, seen) end
+        wrapClassPinHooks(mt, seen)
+    end
+end
+
+installPinHooks = function(sampleWidget)
+    local seen = {}
+    if type(sampleWidget) == "table" then
+        wrapClassPinHooks(sampleWidget, seen)
+    end
+    if state.pinHooksInstalled then return end
     local UI = getUIModule()
     if UI then
-        for _, v in pairs(UI) do wrapClass(v) end
+        for _, v in pairs(UI) do wrapClassPinHooks(v, seen) end
     end
     for _, loaded in pairs(package.loaded) do
-        if type(loaded) == "table" then wrapClass(loaded) end
+        if type(loaded) == "table" then wrapClassPinHooks(loaded, seen) end
+    end
+    for _, loaded in pairs(state.loadedModules) do
+        if type(loaded) == "table" then wrapClassPinHooks(loaded, seen) end
     end
     state.pinHooksInstalled = true
 end
 
 local function applyWidgetPatch(widget, props, clearPin)
     if type(widget) ~= "table" or type(props) ~= "table" then return false, "invalid_target" end
-    installPinHooks()
+    installPinHooks(widget)
     if clearPin then
         widget.__makerPins = nil
     else
@@ -421,6 +522,27 @@ local function applyWidgetPatch(widget, props, clearPin)
     return ok, ok and nil or tostring(err)
 end
 
+local VISUAL_WIDGET_CLASSES = {
+    Button = true, Image = true, Sprite = true, Label = true, TextField = true,
+    Slider = true, Checkbox = true, Toggle = true, ProgressBar = true,
+    Avatar = true, Badge = true, Card = true, Icon = true, Spine = true,
+    RichText = true, Dropdown = true,
+}
+
+local function hasVisibleColor(colorVal)
+    if not colorVal or colorVal == false then return false end
+    if type(colorVal) == "string" then
+        local lower = colorVal:lower()
+        return lower ~= "" and lower ~= "transparent" and lower ~= "none"
+    end
+    if type(colorVal) == "table" then
+        local a = colorVal[4] or colorVal.a
+        if type(a) == "number" and a <= 0 then return false end
+        return true
+    end
+    return true
+end
+
 local function snapshotWidget(widget, depth)
     if depth > 28 then return nil end
     local id = widgetId(widget)
@@ -428,11 +550,13 @@ local function snapshotWidget(widget, depth)
     local props = {}
     local srcProps = widget.props or {}
     for _, key in ipairs({
-        "id", "text", "title", "visible", "position",
+        "id", "text", "title", "visible", "position", "pointerEvents",
         "left", "top", "right", "bottom", "width", "height",
         "minWidth", "minHeight", "maxWidth", "maxHeight",
         "opacity", "fontSize", "flexDirection", "justifyContent", "alignItems",
-        "gap", "padding", "margin", "borderRadius", "backgroundColor", "color", "fontColor", "textColor"
+        "gap", "padding", "margin", "borderRadius", "borderWidth",
+        "backgroundColor", "backgroundImage", "image", "sprite",
+        "color", "fontColor", "textColor"
     }) do
         if srcProps[key] ~= nil then
             props[key] = safeValue(srcProps[key], 0, {})
@@ -457,19 +581,38 @@ local function snapshotWidget(widget, depth)
         local snap = snapshotWidget(child, depth + 1)
         if snap then children[#children + 1] = snap end
     end
+    local clsName = tostring(widget._className or "Widget")
+    local pe = type(srcProps.pointerEvents) == "string" and srcProps.pointerEvents or ""
+    local hasVisual = VISUAL_WIDGET_CLASSES[clsName] == true
+        or (type(srcProps.text) == "string" and srcProps.text ~= "")
+        or (type(srcProps.title) == "string" and srcProps.title ~= "")
+        or (type(srcProps.backgroundImage) == "string" and srcProps.backgroundImage ~= "")
+        or (type(srcProps.image) == "string" and srcProps.image ~= "")
+        or (type(srcProps.sprite) == "string" and srcProps.sprite ~= "")
+        or hasVisibleColor(srcProps.backgroundColor)
+        or (type(srcProps.borderWidth) == "number" and srcProps.borderWidth > 0)
+    local isTransparentShell = (not hasVisual) and (pe == "none" or pe == "box-none" or #children > 0)
+    local srcFile = normalizeSourceFile(widget._sourceFile or "")
+    local origin = (srcFile:find("UiJson", 1, true) or srcFile:find("UILoader", 1, true)) and "ui_json" or "dynamic"
     local label = (type(srcProps.id) == "string" and srcProps.id ~= "" and srcProps.id)
         or (type(srcProps.text) == "string" and srcProps.text ~= "" and srcProps.text:sub(1, 24))
         or (type(srcProps.title) == "string" and srcProps.title ~= "" and srcProps.title:sub(1, 24))
-        or tostring(widget._className or "Widget")
+        or clsName
     return {
         id = id,
-        type = tostring(widget._className or "Widget"),
+        kind = "ui",
+        origin = origin,
+        type = clsName,
         name = label,
         path = pathStr,
         visible = srcProps.visible ~= false,
+        tempHidden = widget.__makerTempHidden == true,
+        pointerEvents = pe,
+        hasVisual = hasVisual,
+        isTransparentShell = isTransparentShell,
         props = props,
         source = {
-            file = normalizeSourceFile(widget._sourceFile or ""),
+            file = srcFile,
             line = tonumber(widget._sourceLine) or 0,
         },
         children = children,
@@ -489,6 +632,9 @@ local function writeTreeSnapshot()
     local physH = graphics and tonumber(graphics.height) or 0
     state.widgetById = {}
     state.revision = state.revision + 1
+    if state.externalMode and (state.revision % 2 == 0) then
+        state.nvgSampleRequested = true
+    end
     local rootSnap = nil
     if root then
         local okSnap, snapOrErr = pcall(snapshotWidget, root, 0)
@@ -510,6 +656,8 @@ local function writeTreeSnapshot()
             physicalWidth = physW,
             physicalHeight = physH,
         },
+        nvgViewport = state.nvgViewport,
+        nvgNodes = state.nvgCaptured,
         root = rootSnap,
         hotReloadEvents = state.hotReloadEvents,
     }
@@ -739,6 +887,241 @@ local function hotReloadUiJson(relPath, content)
     })
 end
 
+-- ============================================================================
+-- Lightweight Game-Code NanoVG Sampler & Live Offset Hook
+-- ============================================================================
+local function isGameNvgCaller(level)
+    if type(debug) ~= "table" or type(debug.getinfo) ~= "function" then return false, "", 0, "" end
+    local info = debug.getinfo(level or 3, "Sln")
+    if not info or type(info.source) ~= "string" then return false, "", 0, "" end
+    local s = info.source
+    if s:find("urhox-libs/UI", 1, true) or s:find("urhox-libs\\UI", 1, true) or s:find("__maker_live_dev", 1, true) then
+        return false, "", 0, ""
+    end
+    local normFile = normalizeSourceFile(s)
+    local line = tonumber(info.currentline) or 0
+    local fnName = type(info.name) == "string" and info.name ~= "" and info.name or ""
+    return true, normFile, line, fnName
+end
+
+local function nvgTopTransform()
+    local n = #state.nvgStack
+    if n == 0 then
+        local t = { tx = 0, ty = 0, sx = 1, sy = 1 }
+        state.nvgStack[1] = t
+        return t
+    end
+    return state.nvgStack[n]
+end
+
+local function nvgNeedHook()
+    return state.nvgInGameFrame and (
+        state.nvgSampleRequested
+        or next(state.nvgOverrides) ~= nil
+        or next(state.nvgHidden) ~= nil
+    )
+end
+
+local function recordNvgCall(subType, x, y, w, h, labelExtra)
+    local isGame, file, line, fnName = isGameNvgCaller(4)
+    if not isGame then return false, x, y, w, h end
+    local siteKey = file .. ":" .. tostring(line)
+    local count = (state.nvgFrameCounts[siteKey] or 0) + 1
+    state.nvgFrameCounts[siteKey] = count
+    local callKey = siteKey .. "#" .. tostring(count)
+    local hidden = state.nvgHidden[callKey] == true
+    local ov = state.nvgOverrides[callKey]
+    local nx, ny, nw, nh = x, y, w, h
+    if ov then
+        nx = x + (tonumber(ov.dx) or 0)
+        ny = y + (tonumber(ov.dy) or 0)
+        nw = math.max(2, w + (tonumber(ov.dw) or 0))
+        nh = math.max(2, h + (tonumber(ov.dh) or 0))
+    end
+    if state.nvgSampleRequested and #state.nvgFrameItems < 96 then
+        local tr = nvgTopTransform()
+        local sx = tr.tx + nx * tr.sx
+        local sy = tr.ty + ny * tr.sy
+        local sw = nw * math.abs(tr.sx)
+        local sh = nh * math.abs(tr.sy)
+        if sw >= 8 and sh >= 8 then
+            local dedupKey = subType .. ":" .. tostring(math.floor(sx + 0.5)) .. "," .. tostring(math.floor(sy + 0.5)) .. "," .. tostring(math.floor(sw + 0.5)) .. "," .. tostring(math.floor(sh + 0.5))
+            if not state.nvgFrameSeen[dedupKey] then
+                state.nvgFrameSeen[dedupKey] = true
+                local baseName = (type(labelExtra) == "string" and labelExtra ~= "")
+                    and labelExtra:sub(1, 24)
+                    or (fnName ~= "" and (fnName .. " #" .. tostring(count)) or (subType .. " #" .. tostring(count)))
+                state.nvgFrameItems[#state.nvgFrameItems + 1] = {
+                    id = "nvg:" .. callKey,
+                    callKey = callKey,
+                    kind = "nvg",
+                    origin = "nvg",
+                    type = subType,
+                    name = baseName,
+                    group = fnName ~= "" and fnName or siteKey,
+                    visible = not hidden,
+                    tempHidden = hidden,
+                    hasVisual = true,
+                    isTransparentShell = false,
+                    source = { file = file, line = line },
+                    rect = { x = sx, y = sy, w = sw, h = sh },
+                    offset = ov and { dx = ov.dx or 0, dy = ov.dy or 0, dw = ov.dw or 0, dh = ov.dh or 0 } or { dx = 0, dy = 0, dw = 0, dh = 0 },
+                }
+            end
+        end
+    end
+    return hidden, nx, ny, nw, nh
+end
+
+local function installNvgHooks()
+    if state.nvgHooked then return end
+    local origBegin = rawget(_G, "nvgBeginFrame")
+    if type(origBegin) ~= "function" then return end
+    state.nvgHooked = true
+    local origEnd = rawget(_G, "nvgEndFrame")
+    local origSave = rawget(_G, "nvgSave")
+    local origRestore = rawget(_G, "nvgRestore")
+    local origTranslate = rawget(_G, "nvgTranslate")
+    local origScale = rawget(_G, "nvgScale")
+    local origRect = rawget(_G, "nvgRect")
+    local origRoundedRect = rawget(_G, "nvgRoundedRect")
+    local origCircle = rawget(_G, "nvgCircle")
+    local origText = rawget(_G, "nvgText")
+    local origImgPat = rawget(_G, "nvgImagePattern")
+
+    rawset(_G, "nvgBeginFrame", function(ctx, w, h, dpr, ...)
+        if state.externalMode or next(state.nvgOverrides) ~= nil or next(state.nvgHidden) ~= nil then
+            local isGame = isGameNvgCaller(3)
+            state.nvgInGameFrame = isGame
+            if isGame then
+                state.nvgViewport = { w = tonumber(w) or 0, h = tonumber(h) or 0 }
+                state.nvgStack = { { tx = 0, ty = 0, sx = 1, sy = 1 } }
+                state.nvgFrameCounts = {}
+                if state.nvgSampleRequested then
+                    state.nvgFrameItems = {}
+                    state.nvgFrameSeen = {}
+                end
+            end
+        else
+            state.nvgInGameFrame = false
+        end
+        return origBegin(ctx, w, h, dpr, ...)
+    end)
+
+    if type(origEnd) == "function" then
+        rawset(_G, "nvgEndFrame", function(ctx, ...)
+            if state.nvgInGameFrame then
+                if state.nvgSampleRequested then
+                    state.nvgCaptured = state.nvgFrameItems
+                    state.nvgSampleRequested = false
+                end
+                state.nvgInGameFrame = false
+            end
+            return origEnd(ctx, ...)
+        end)
+    end
+
+    if type(origSave) == "function" then
+        rawset(_G, "nvgSave", function(ctx, ...)
+            if nvgNeedHook() then
+                local top = nvgTopTransform()
+                state.nvgStack[#state.nvgStack + 1] = { tx = top.tx, ty = top.ty, sx = top.sx, sy = top.sy }
+            end
+            return origSave(ctx, ...)
+        end)
+    end
+
+    if type(origRestore) == "function" then
+        rawset(_G, "nvgRestore", function(ctx, ...)
+            if nvgNeedHook() and #state.nvgStack > 1 then
+                state.nvgStack[#state.nvgStack] = nil
+            end
+            return origRestore(ctx, ...)
+        end)
+    end
+
+    if type(origTranslate) == "function" then
+        rawset(_G, "nvgTranslate", function(ctx, tx, ty, ...)
+            if nvgNeedHook() then
+                local top = nvgTopTransform()
+                top.tx = top.tx + (tonumber(tx) or 0) * top.sx
+                top.ty = top.ty + (tonumber(ty) or 0) * top.sy
+            end
+            return origTranslate(ctx, tx, ty, ...)
+        end)
+    end
+
+    if type(origScale) == "function" then
+        rawset(_G, "nvgScale", function(ctx, sx, sy, ...)
+            if nvgNeedHook() then
+                local top = nvgTopTransform()
+                top.sx = top.sx * (tonumber(sx) or 1)
+                top.sy = top.sy * (tonumber(sy) or tonumber(sx) or 1)
+            end
+            return origScale(ctx, sx, sy, ...)
+        end)
+    end
+
+    if type(origRect) == "function" then
+        rawset(_G, "nvgRect", function(ctx, x, y, w, h, ...)
+            if nvgNeedHook() then
+                local hidden, nx, ny, nw, nh = recordNvgCall("NVGRect", tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0, nil)
+                if hidden then return end
+                return origRect(ctx, nx, ny, nw, nh, ...)
+            end
+            return origRect(ctx, x, y, w, h, ...)
+        end)
+    end
+
+    if type(origRoundedRect) == "function" then
+        rawset(_G, "nvgRoundedRect", function(ctx, x, y, w, h, r, ...)
+            if nvgNeedHook() then
+                local hidden, nx, ny, nw, nh = recordNvgCall("NVGRoundRect", tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0, nil)
+                if hidden then return end
+                return origRoundedRect(ctx, nx, ny, nw, nh, r, ...)
+            end
+            return origRoundedRect(ctx, x, y, w, h, r, ...)
+        end)
+    end
+
+    if type(origCircle) == "function" then
+        rawset(_G, "nvgCircle", function(ctx, cx, cy, r, ...)
+            if nvgNeedHook() then
+                local rad = tonumber(r) or 0
+                local hidden, nx, ny, nw = recordNvgCall("NVGCircle", (tonumber(cx) or 0) - rad, (tonumber(cy) or 0) - rad, rad * 2, rad * 2, nil)
+                if hidden then return end
+                local nr = nw * 0.5
+                return origCircle(ctx, nx + nr, ny + nr, nr, ...)
+            end
+            return origCircle(ctx, cx, cy, r, ...)
+        end)
+    end
+
+    if type(origText) == "function" then
+        rawset(_G, "nvgText", function(ctx, x, y, str, ...)
+            if nvgNeedHook() then
+                local txt = tostring(str or "")
+                local estW = math.max(24, #txt * 11)
+                local hidden, nx, ny = recordNvgCall("NVGText", tonumber(x) or 0, (tonumber(y) or 0) - 18, estW, 24, txt)
+                if hidden then return 0 end
+                return origText(ctx, nx, ny + 18, str, ...)
+            end
+            return origText(ctx, x, y, str, ...)
+        end)
+    end
+
+    if type(origImgPat) == "function" then
+        rawset(_G, "nvgImagePattern", function(ctx, ox, oy, ex, ey, angle, img, alpha, ...)
+            if nvgNeedHook() then
+                local hidden, nx, ny, nw, nh = recordNvgCall("NVGImage", tonumber(ox) or 0, tonumber(oy) or 0, tonumber(ex) or 0, tonumber(ey) or 0, nil)
+                if hidden then return origImgPat(ctx, nx, ny, nw, nh, angle, img, 0, ...) end
+                return origImgPat(ctx, nx, ny, nw, nh, angle, img, alpha, ...)
+            end
+            return origImgPat(ctx, ox, oy, ex, ey, angle, img, alpha, ...)
+        end)
+    end
+end
+
 local function processCommands()
     if not cjson then return false end
     local raw = readText(CMD_PATH)
@@ -758,6 +1141,15 @@ local function processCommands()
             elseif cmd.type == "ui.freeze" then
                 setFrozen(cmd.frozen == true)
                 changed = true
+            elseif cmd.type == "ui.temp_hide" and type(cmd.nodeId) == "string" then
+                local w = state.widgetById[cmd.nodeId]
+                if w then
+                    setWidgetTempHidden(w, cmd.hidden == true)
+                    changed = true
+                end
+            elseif cmd.type == "ui.restore_temp_hidden" then
+                restoreAllTempHidden()
+                changed = true
             elseif cmd.type == "ui.patch" and type(cmd.nodeId) == "string" then
                 local w = state.widgetById[cmd.nodeId]
                 if w then
@@ -770,6 +1162,27 @@ local function processCommands()
                     applyWidgetPatch(w, cmd.props or {}, true)
                     changed = true
                 end
+            elseif cmd.type == "nvg.patch" and type(cmd.callKey) == "string" then
+                state.nvgOverrides[cmd.callKey] = {
+                    dx = tonumber(cmd.dx) or 0,
+                    dy = tonumber(cmd.dy) or 0,
+                    dw = tonumber(cmd.dw) or 0,
+                    dh = tonumber(cmd.dh) or 0,
+                }
+                state.nvgSampleRequested = true
+                changed = true
+            elseif cmd.type == "nvg.revert" then
+                if cmd.all then
+                    state.nvgOverrides = {}
+                elseif type(cmd.callKey) == "string" then
+                    state.nvgOverrides[cmd.callKey] = nil
+                end
+                state.nvgSampleRequested = true
+                changed = true
+            elseif cmd.type == "nvg.temp_hide" and type(cmd.callKey) == "string" then
+                state.nvgHidden[cmd.callKey] = cmd.hidden == true or nil
+                state.nvgSampleRequested = true
+                changed = true
             elseif cmd.type == "lua.hotreload" then
                 hotReloadLua(cmd.relPath, cmd.content)
                 changed = true
@@ -784,6 +1197,7 @@ end
 
 function Bridge.PreInit()
     UI_INSPECTOR_ENABLED = true
+    installNvgHooks()
     if not state.requireHooked then
         local origRequire = rawget(_G, "require")
         if type(origRequire) == "function" then
@@ -802,6 +1216,7 @@ end
 function Bridge.Start()
     if state.started then return end
     state.started = true
+    installNvgHooks()
     UI_INSPECTOR_ENABLED = true
     local isWeb = detectWeb()
     print("[MakerLiveDev] Bridge active (web=" .. tostring(isWeb) .. ", cjson=" .. tostring(cjson ~= nil) .. ")")
