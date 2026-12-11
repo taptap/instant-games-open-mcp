@@ -60,35 +60,40 @@ try {
       ';',
   });
   await page.evaluate(() => {
-    window.prepare = async (kind = 'solid') => {
+    window.prepare = async (kind = 'solid', extra = {}) => {
       const frames = [];
       for (let index = 0; index < 2; index++) {
         const canvas = document.createElement('canvas');
         canvas.width = 128;
         canvas.height = 64;
         const context = canvas.getContext('2d');
-        const palette =
-          kind === 'noisy'
-            ? [
-                '#123456',
-                '#ff00ff',
-                '#00ff00',
-                '#0000ff',
-                '#ff0000',
-                '#ffff00',
-                '#00ffff',
-                '#ffffff',
-              ]
-            : [index ? '#00ff00' : '#ff00ff'];
-        palette.forEach((color, offset) => {
-          context.fillStyle = color;
-          context.fillRect((offset * 128) / palette.length, 0, 128 / palette.length, 64);
-        });
-        if (kind !== 'noisy') {
+        if (kind === 'transparent') {
           context.fillStyle = '#2222ee';
           context.fillRect(48, 16, 32, 32);
-          context.fillStyle = palette[0];
-          context.fillRect(60, 28, 8, 8);
+        } else {
+          const palette =
+            kind === 'noisy'
+              ? [
+                  '#123456',
+                  '#ff00ff',
+                  '#00ff00',
+                  '#0000ff',
+                  '#ff0000',
+                  '#ffff00',
+                  '#00ffff',
+                  '#ffffff',
+                ]
+              : [index ? '#00ff00' : '#ff00ff'];
+          palette.forEach((color, offset) => {
+            context.fillStyle = color;
+            context.fillRect((offset * 128) / palette.length, 0, 128 / palette.length, 64);
+          });
+          if (kind !== 'noisy') {
+            context.fillStyle = '#2222ee';
+            context.fillRect(48, 16, 32, 32);
+            context.fillStyle = palette[0];
+            context.fillRect(60, 28, 8, 8);
+          }
         }
         frames.push({
           index,
@@ -106,9 +111,17 @@ try {
       window.release = undefined;
       const removal = createBackgroundRemoval();
       window.opening = openBackgroundEditor({
-        frames,
-        currentFrames: window.currentFrames,
+        frames: extra.single ? [frames[0]] : frames,
+        currentFrames: extra.single ? undefined : window.currentFrames,
         index: 0,
+        ...(extra.single
+          ? {
+              confirm: {
+                label: '保存',
+                hint: '自动识别背景色；识别失败可切换手动固定色。',
+              },
+            }
+          : {}),
         removal: {
           apply: async (blob, settings, signal) => {
             window.calls.push({
@@ -327,6 +340,81 @@ try {
   assert.equal(await dialog.count(), 0);
   assert.equal(await page.evaluate(() => applied.length), 0);
   check('过期预览不覆盖新参数，关闭后迟到结果不复活弹窗或提交');
+
+  // Single-image mode: already-transparent image keeps automatic mode, warns clearly, disables sliders and explains disabled save.
+  await page.evaluate(() => prepare('transparent', { single: true }));
+  const save = dialog.getByRole('button', { name: '保存', exact: true });
+  const pick = dialog.getByRole('button', { name: '从原图取色', exact: true });
+  const tolerance = dialog.getByRole('slider', { name: '颜色容差' });
+  const compare = dialog.getByRole('button', { name: '原帧／结果对比', exact: true });
+  assert.equal(await strategy.inputValue(), 'automatic');
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await tolerance.isDisabled(), true);
+  assert.equal(await scope.isDisabled(), true);
+  assert.equal(await compare.isDisabled(), true);
+  assert.equal(await pick.evaluate((el) => el.classList.contains('primary')), true);
+  assert.equal(await dialog.getByRole('status').evaluate((el) => el.dataset.tone), 'warning');
+  assert.match(await dialog.getByRole('status').textContent(), /已是透明背景/);
+  assert.match(await dialog.locator('.background-save-hint').textContent(), /已是透明背景/);
+  assert.match(await save.getAttribute('title'), /已是透明背景/);
+  const statusBeforeSliders = await dialog.evaluate((root) => {
+    const children = [...root.querySelector('aside').children];
+    const pickIndex = children.findIndex((el) => el.textContent === '从原图取色');
+    const statusIndex = children.findIndex((el) => el.getAttribute('role') === 'status');
+    const fieldIndex = children.findIndex((el) => el.classList.contains('sequence-editor-field'));
+    return pickIndex >= 0 && statusIndex === pickIndex + 1 && fieldIndex > statusIndex;
+  });
+  assert.equal(statusBeforeSliders, true);
+  await pick.click();
+  await page.waitForFunction(
+    () => document.querySelector('.background-editor canvas').dataset.view === 'original'
+  );
+  await clickPixel(64, 32);
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll('.background-editor button')].find(
+      (btn) => btn.textContent === '保存'
+    );
+    return button && !button.disabled;
+  });
+  assert.equal(await tolerance.isDisabled(), false);
+  assert.equal(await scope.isDisabled(), false);
+  assert.equal(await compare.isDisabled(), false);
+  assert.equal(await pick.evaluate((el) => el.classList.contains('primary')), false);
+  assert.equal(await dialog.locator('.background-save-hint').textContent(), '');
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  check('单图透明背景提示明确置顶、禁用无效参数与保存并说明原因，取色后解锁');
+
+  // Single-image mode: complex non-transparent image auto-switches to manual pick guidance on first open,
+  // but respects switching back to automatic later.
+  await page.evaluate(() => prepare('noisy', { single: true }));
+  assert.equal(await strategy.inputValue(), 'manual');
+  assert.equal(await color.isDisabled(), false);
+  assert.equal(await tolerance.isDisabled(), true);
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await dialog.getByRole('status').evaluate((el) => el.dataset.tone), 'picking');
+  assert.match(await dialog.getByRole('status').textContent(), /已切换为手动取色/);
+  assert.equal(await dialog.locator('canvas').evaluate((el) => el.style.cursor), 'crosshair');
+  await strategy.selectOption('automatic');
+  await page.waitForFunction(
+    () => document.querySelector('.background-editor [role=status]').dataset.tone === 'warning'
+  );
+  assert.equal(await strategy.inputValue(), 'automatic');
+  assert.equal(await tolerance.isDisabled(), true);
+  await pick.click();
+  await page.waitForFunction(
+    () => document.querySelector('.background-editor canvas').dataset.view === 'original'
+  );
+  await clickPixel(4, 32);
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll('.background-editor button')].find(
+      (btn) => btn.textContent === '保存'
+    );
+    return button && !button.disabled;
+  });
+  assert.equal(await color.inputValue(), '#123456');
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  check('单图复杂背景首次打开自动切手动取色引导；切回自动模式后不死循环');
+
   assert.deepEqual(errors, []);
   assert.equal(externalRequests, 0);
   console.log('PASS ' + checks + ' checks; no external requests, paid calls or HTML reports');

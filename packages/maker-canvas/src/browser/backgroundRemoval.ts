@@ -58,15 +58,19 @@ export function stableBackgroundColor(
 }
 
 export function createBackgroundRemoval() {
-  function detect(data: Uint8ClampedArray, width: number, height: number) {
+  function analyze(data: Uint8ClampedArray, width: number, height: number) {
     const buckets = new Map<string, { count: number; color: number[] }>();
     const stride = Math.max(1, Math.floor(Math.sqrt((width * height) / 16000)));
     let samples = 0;
+    let transparentSamples = 0;
     for (let row = 0; row < height; row += stride) {
       for (let column = 0; column < width; column += stride) {
         samples++;
         const offset = (row * width + column) * 4;
-        if (data[offset + 3] < 240) continue;
+        if (data[offset + 3] < 240) {
+          transparentSamples++;
+          continue;
+        }
         const color = Array.from(data.slice(offset, offset + 3));
         const key = color.map((channel) => Math.round(channel / 24)).join(',');
         const bucket = buckets.get(key) || { count: 0, color: [0, 0, 0] };
@@ -75,15 +79,8 @@ export function createBackgroundRemoval() {
         buckets.set(key, bucket);
       }
     }
-    const largest = [...buckets.values()].sort((left, right) => right.count - left.count)[0];
-    if (!largest || largest.count / samples < 0.15) return undefined;
-    const color = largest.color.map((channel) => Math.round(channel / largest.count)) as [
-      number,
-      number,
-      number,
-    ];
-    const sides = [0, 0, 0, 0];
-    const totals = [0, 0, 0, 0];
+    const edgeTotals = [0, 0, 0, 0];
+    const edgeTransparent = [0, 0, 0, 0];
     for (let index = 0; index < Math.max(width, height); index += stride) {
       const pixels = [
         index < width ? index : -1,
@@ -93,7 +90,40 @@ export function createBackgroundRemoval() {
       ];
       pixels.forEach((pixel, side) => {
         if (pixel < 0) return;
-        totals[side]++;
+        edgeTotals[side]++;
+        if (data[pixel * 4 + 3] < 240) edgeTransparent[side]++;
+      });
+    }
+    const transparentEdges = edgeTransparent.filter(
+      (count, side) => edgeTotals[side] > 0 && count / edgeTotals[side] >= 0.5
+    ).length;
+    const isTransparentBackground =
+      transparentSamples === samples ||
+      (samples > 0 && transparentSamples / samples >= 0.5) ||
+      (samples > 0 && transparentSamples / samples >= 0.15 && transparentEdges >= 2);
+    const largest = [...buckets.values()].sort((left, right) => right.count - left.count)[0];
+    if (!largest || largest.count / samples < 0.15) {
+      return {
+        color: undefined,
+        coverage: 0,
+        reason: isTransparentBackground ? ('transparent' as const) : ('complex' as const),
+      };
+    }
+    const color = largest.color.map((channel) => Math.round(channel / largest.count)) as [
+      number,
+      number,
+      number,
+    ];
+    const sides = [0, 0, 0, 0];
+    for (let index = 0; index < Math.max(width, height); index += stride) {
+      const pixels = [
+        index < width ? index : -1,
+        index < width ? (height - 1) * width + index : -1,
+        index < height ? index * width : -1,
+        index < height ? index * width + width - 1 : -1,
+      ];
+      pixels.forEach((pixel, side) => {
+        if (pixel < 0) return;
         if (
           data[pixel * 4 + 3] >= 240 &&
           color.every((channel, component) => Math.abs(data[pixel * 4 + component] - channel) <= 30)
@@ -101,8 +131,22 @@ export function createBackgroundRemoval() {
           sides[side]++;
       });
     }
-    if (sides.filter((count, side) => count / totals[side] >= 0.3).length < 2) return undefined;
-    return { color, coverage: largest.count / samples };
+    if (
+      sides.filter((count, side) => edgeTotals[side] > 0 && count / edgeTotals[side] >= 0.3)
+        .length < 2
+    ) {
+      return {
+        color: undefined,
+        coverage: 0,
+        reason: isTransparentBackground ? ('transparent' as const) : ('complex' as const),
+      };
+    }
+    return { color, coverage: largest.count / samples, reason: undefined };
+  }
+
+  function detect(data: Uint8ClampedArray, width: number, height: number) {
+    const result = analyze(data, width, height);
+    return result.color ? { color: result.color, coverage: result.coverage } : undefined;
   }
 
   function process(
@@ -113,10 +157,18 @@ export function createBackgroundRemoval() {
   ) {
     if (data.length !== width * height * 4 || width < 1 || height < 1)
       throw new Error('帧像素尺寸无效。');
-    const detected = settings.automatic ? detect(data, width, height) : undefined;
-    const color = settings.automatic ? detected?.color : settings.color;
-    if (!color)
-      throw new Error('未可靠识别到大面积纯色背景，可能已经透明或背景过于复杂；原帧未改变。');
+    const analyzed = settings.automatic ? analyze(data, width, height) : undefined;
+    const color = settings.automatic ? analyzed?.color : settings.color;
+    if (!color) {
+      const transparent = analyzed?.reason === 'transparent';
+      const error = new Error(
+        transparent
+          ? '未可靠识别到大面积纯色背景：当前图片已是透明背景；原帧未改变。'
+          : '未可靠识别到大面积纯色背景：背景过于复杂或非纯色；原帧未改变。'
+      ) as Error & { code?: string };
+      error.code = transparent ? 'BACKGROUND_ALREADY_TRANSPARENT' : 'BACKGROUND_NOT_DETECTED';
+      throw error;
+    }
     if (
       settings.automatic &&
       settings.color &&

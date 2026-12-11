@@ -27,12 +27,15 @@ export async function openBackgroundEditor(options: {
   canvas.setAttribute('aria-label', '背景处理预览');
   const panel = document.createElement('aside');
   const status = document.createElement('p');
+  status.className = 'background-status';
   status.setAttribute('role', 'status');
   const hint = document.createElement('p');
   hint.textContent =
     '自动模式逐帧识别；识别失败可切换手动固定色，输入颜色或从原图取色。推荐边缘连通保护主体；全图同色可能误删主体。所有处理基于本轮原帧，不累积抠图。';
   const actions = document.createElement('footer');
   actions.className = 'sequence-editor-footer';
+  const saveHint = document.createElement('span');
+  saveHint.className = 'background-save-hint';
   const settings: BackgroundOptions = { ...CANVAS_BACKGROUND_DEFAULTS };
   let revision = 0;
   let closed = false;
@@ -41,10 +44,20 @@ export async function openBackgroundEditor(options: {
   let showOriginal = false;
   let picking = false;
   let detectedColor = '';
+  let initialAutoAttempt = true;
+  let autoDetectFailure: '' | 'transparent' | 'complex' = '';
+  let previewFailed = false;
   let original: HTMLCanvasElement | undefined;
   let originalLoading: Promise<HTMLCanvasElement> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
+  const parameterControls: Array<HTMLInputElement | HTMLSelectElement | HTMLButtonElement> = [];
+  const parameterFields: HTMLLabelElement[] = [];
+  function setStatus(text: string, tone: 'info' | 'warning' | 'error' | 'picking' = 'info') {
+    status.textContent = text;
+    if (tone === 'info') delete status.dataset.tone;
+    else status.dataset.tone = tone;
+  }
   function button(text: string, run: () => void, parent = actions) {
     const element = document.createElement('button');
     element.type = 'button';
@@ -66,17 +79,49 @@ export async function openBackgroundEditor(options: {
   if (single) hint.textContent = single.hint;
   const cancel = button('取消', close, single ? actions : header);
   header.prepend(title);
-  const current = button(single ? single.label : '应用到当前帧', () => {
-    void apply(false);
-  });
+  const footerGroup = document.createElement('div');
+  footerGroup.className = 'background-footer-group';
+  actions.append(footerGroup);
+  footerGroup.append(saveHint);
+  const current = button(
+    single ? single.label : '应用到当前帧',
+    () => {
+      void apply(false);
+    },
+    footerGroup
+  );
   if (single) current.className = 'primary';
   const all = single
     ? current
-    : button('批量应用到全部帧', () => {
-        void apply(true);
-      });
+    : button(
+        '批量应用到全部帧',
+        () => {
+          void apply(true);
+        },
+        footerGroup
+      );
+  function disabledReason() {
+    if (applying || previewReady) return '';
+    if (picking) return '请在左侧原图点击背景取色，或输入 #RRGGBB';
+    if (settings.automatic && autoDetectFailure === 'transparent')
+      return single
+        ? '当前图片已是透明背景，需先取色才可保存'
+        : '当前帧已是透明背景，需先取色才可应用';
+    if ((settings.automatic && autoDetectFailure) || (!settings.automatic && !settings.color))
+      return single ? '请先选择或识别背景色后保存' : '请先选择或识别背景色';
+    if (previewFailed) return single ? '当前预览不可用，无法保存' : '当前预览不可用';
+    return '正在更新预览…';
+  }
   function update() {
+    const colorUnavailable =
+      picking ||
+      (!settings.automatic && !settings.color) ||
+      (settings.automatic && Boolean(autoDetectFailure));
     current.disabled = all.disabled = applying || !previewReady;
+    const reason = disabledReason();
+    saveHint.textContent = reason;
+    current.title = reason;
+    all.title = reason;
     // The default editor keeps 取消 live; single mode must not close mid-save and orphan the result.
     if (single) cancel.disabled = applying;
     panel
@@ -85,6 +130,13 @@ export async function openBackgroundEditor(options: {
       >('input,select,button')
       .forEach((control) => (control.disabled = applying));
     colorInput.disabled = applying || settings.automatic;
+    const paramsDisabled = applying || colorUnavailable;
+    parameterControls.forEach((control) => (control.disabled = paramsDisabled));
+    parameterFields.forEach((field) => {
+      field.classList.toggle('is-disabled', paramsDisabled);
+      field.setAttribute('aria-disabled', paramsDisabled ? 'true' : 'false');
+    });
+    pickButton.classList.toggle('primary', !applying && colorUnavailable);
     canvas.style.cursor = picking && !applying ? 'crosshair' : 'default';
   }
   function colorHex(color: readonly number[]) {
@@ -126,16 +178,22 @@ export async function openBackgroundEditor(options: {
   async function preview() {
     const ticket = ++revision;
     previewReady = false;
+    previewFailed = false;
+    const isInitialAuto = initialAutoAttempt && settings.automatic && !picking;
+    if (isInitialAuto) initialAutoAttempt = false;
     update();
     try {
       if (picking) {
         await drawOriginal(ticket);
         if (!closed && ticket === revision)
-          status.textContent = '请点击原图中的背景取色；留白区域不会取色。';
+          setStatus('请点击原图中的背景取色；留白区域不会取色。', 'picking');
         return;
       }
-      if (!settings.automatic && !settings.color)
-        throw new Error('请输入 #RRGGBB 背景色，或点击「从原图取色」。');
+      if (!settings.automatic && !settings.color) {
+        setStatus('请输入 #RRGGBB 背景色，或点击「从原图取色」。', 'warning');
+        await drawOriginal(ticket).catch(() => undefined);
+        return;
+      }
       const result = await options.removal.apply(source.blob, { ...settings }, controller.signal);
       if (closed || ticket !== revision) return;
       const bitmap = await createImageBitmap(showOriginal ? source.blob : result.blob);
@@ -145,19 +203,63 @@ export async function openBackgroundEditor(options: {
         canvas.height = bitmap.height;
         canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
         canvas.dataset.view = showOriginal ? 'original' : 'result';
-        if (settings.automatic) detectedColor = colorHex(result.color);
-        status.textContent =
+        if (settings.automatic) {
+          detectedColor = colorHex(result.color);
+          autoDetectFailure = '';
+        }
+        setStatus(
           (settings.automatic ? '当前帧自动识别：' : '手动固定色：') +
-          colorHex(result.color) +
-          (showOriginal ? ' · 原帧' : ' · 处理预览');
+            colorHex(result.color) +
+            (showOriginal ? ' · 原帧' : ' · 处理预览'),
+          'info'
+        );
         previewReady = true;
       } finally {
         bitmap.close();
       }
     } catch (error) {
       if (!closed && ticket === revision) {
-        status.textContent = error instanceof Error ? error.message : '预览失败，请重试。';
-        await drawOriginal(ticket).catch(() => undefined);
+        previewFailed = true;
+        const code =
+          error && typeof error === 'object' && 'code' in error
+            ? String((error as { code?: unknown }).code || '')
+            : '';
+        if (settings.automatic && code === 'BACKGROUND_ALREADY_TRANSPARENT') {
+          autoDetectFailure = 'transparent';
+          setStatus(
+            single
+              ? '当前图片已是透明背景；如需继续抠除局部色块，请点击「从原图取色」或切换「手动固定色」。'
+              : '未可靠识别到大面积纯色背景：当前帧已是透明背景；如需继续抠除局部色块，请点击「从原图取色」或切换「手动固定色」。',
+            'warning'
+          );
+          await drawOriginal(ticket).catch(() => undefined);
+        } else if (settings.automatic && code === 'BACKGROUND_NOT_DETECTED') {
+          if (single && isInitialAuto) {
+            autoDetectFailure = '';
+            strategy.value = 'manual';
+            settings.automatic = false;
+            delete settings.color;
+            picking = true;
+            showOriginal = true;
+            setStatus(
+              '未自动识别到纯色背景，已切换为手动取色：请在左侧原图点击背景取色，或输入 #RRGGBB。',
+              'picking'
+            );
+            await drawOriginal(ticket).catch(() => undefined);
+          } else {
+            autoDetectFailure = 'complex';
+            setStatus(
+              '未可靠识别到大面积纯色背景，请切换「手动固定色」或点击「从原图取色」。',
+              'warning'
+            );
+            await drawOriginal(ticket).catch(() => undefined);
+          }
+        } else {
+          const message = error instanceof Error ? error.message : '预览失败，请重试。';
+          if (settings.automatic && message.includes('未可靠识别')) autoDetectFailure = 'complex';
+          setStatus(message, 'error');
+          await drawOriginal(ticket).catch(() => undefined);
+        }
       }
     } finally {
       if (!closed && ticket === revision) update();
@@ -167,6 +269,7 @@ export async function openBackgroundEditor(options: {
     if (closed || applying) return;
     revision++;
     previewReady = false;
+    previewFailed = false;
     update();
     clearTimeout(timer);
     timer = setTimeout(() => {
@@ -190,11 +293,15 @@ export async function openBackgroundEditor(options: {
   colorInput.maxLength = 7;
   colorInput.setAttribute('aria-label', '手动背景色 HEX');
   function selectStrategy() {
+    initialAutoAttempt = false;
     settings.automatic = strategy.value === 'automatic';
-    if (settings.automatic) delete settings.color;
-    else {
+    if (settings.automatic) {
+      delete settings.color;
+      autoDetectFailure = '';
+    } else {
       if (!colorInput.value) colorInput.value = detectedColor;
       settings.color = manualColor();
+      autoDetectFailure = '';
     }
     picking = false;
     showOriginal = false;
@@ -208,19 +315,22 @@ export async function openBackgroundEditor(options: {
     schedule();
   });
   panel.append(strategy, colorInput);
-  button(
+  const pickButton = button(
     '从原图取色',
     () => {
       if (closed || applying) return;
+      initialAutoAttempt = false;
       strategy.value = 'manual';
       settings.automatic = false;
       settings.color = manualColor();
+      autoDetectFailure = '';
       picking = true;
       showOriginal = true;
       schedule();
     },
     panel
   );
+  panel.append(status);
   canvas.addEventListener('click', (event) => {
     if (closed || applying || !picking || !original || canvas.dataset.view !== 'original') return;
     const bounds = canvas.getBoundingClientRect();
@@ -241,7 +351,7 @@ export async function openBackgroundEditor(options: {
       .getContext('2d')!
       .getImageData(Math.floor(horizontal), Math.floor(vertical), 1, 1).data;
     if (!pixel[3]) {
-      status.textContent = '该像素透明，请选择原图中有颜色的背景。';
+      setStatus('该像素透明，请选择原图中有颜色的区域。', 'warning');
       return;
     }
     settings.color = [pixel[0], pixel[1], pixel[2]];
@@ -277,6 +387,8 @@ export async function openBackgroundEditor(options: {
     refresh();
     wrapper.append(caption, input);
     panel.append(wrapper);
+    parameterControls.push(input);
+    parameterFields.push(wrapper);
   }
   range('颜色容差', 'tolerance', 150, 1);
   range('边缘过渡', 'softness', 80, 1);
@@ -297,7 +409,8 @@ export async function openBackgroundEditor(options: {
     schedule();
   });
   panel.append(mode);
-  button(
+  parameterControls.push(mode);
+  const compareButton = button(
     '原帧／结果对比',
     () => {
       if (!applying) {
@@ -308,6 +421,7 @@ export async function openBackgroundEditor(options: {
     },
     panel
   );
+  parameterControls.push(compareButton);
   async function apply(batch: boolean) {
     if (closed || applying || !previewReady) return;
     applying = true;
@@ -320,7 +434,7 @@ export async function openBackgroundEditor(options: {
       for (let index = 0; index < frames.length; index++) {
         if (closed || controller.signal.aborted || ticket !== revision) return;
         if (!batch && index !== options.index) continue;
-        status.textContent = '正在处理第 ' + (index + 1) + ' / ' + frames.length + ' 帧';
+        setStatus('正在处理第 ' + (index + 1) + ' / ' + frames.length + ' 帧', 'info');
         try {
           const result = await options.removal.apply(
             options.frames[index].blob,
@@ -337,22 +451,23 @@ export async function openBackgroundEditor(options: {
       }
       if (closed || controller.signal.aborted || ticket !== revision) return;
       if (single) {
-        status.textContent = '正在保存…';
+        setStatus('正在保存…', 'info');
         await options.apply(frames);
       } else options.apply(frames);
       close();
     } catch (error) {
       if (!closed)
-        status.textContent =
+        setStatus(
           (error instanceof Error ? error.message : '处理失败') +
-          (single ? '；原图未改变，可重试。' : '；原帧集未改变。');
+            (single ? '；原图未改变，可重试。' : '；原帧集未改变。'),
+          'error'
+        );
     } finally {
       applying = false;
       if (!closed) update();
     }
   }
   panel.prepend(hint);
-  panel.append(status);
   body.append(canvas, panel);
   dialog.append(header, body, actions);
   dialog.addEventListener('cancel', (event) => {
