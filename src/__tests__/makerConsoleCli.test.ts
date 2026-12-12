@@ -23,6 +23,7 @@ import {
 } from '../maker/console/processLauncher';
 import { createMakerRemoteBuildError } from '../maker/server/mcp';
 import { recoveryMutexPort } from '../maker/system/recoveryMutex';
+import * as presence from '../maker/system/processPresence';
 
 function mutexPort(directory: string, offset = 0): number {
   const filename = path.join(fs.realpathSync(directory), 'server.lock');
@@ -505,14 +506,17 @@ describe('Maker console CLI adapters', () => {
     release();
   });
 
-  test.each(['2147483647:abandoned', ''])(
+  test.each(['2147483647:abandoned', '', `${process.pid}:reused`])(
     'allows only one concurrent owner when reclaiming guard %j',
     async (content) => {
       const recovery = path.join(directory, 'server.lock.recovery');
       fs.writeFileSync(recovery, content);
-      const stale = new Date(Date.now() - 10_000);
+      // Simulate an owner that exited before this test process received its PID.
+      const stale = new Date(Date.now() - process.uptime() * 1000 - 60_000);
       fs.utimesSync(recovery, stale, stale);
-      fs.writeFileSync(path.join(directory, 'server.lock'), '2147483647:stale');
+      const filename = path.join(directory, 'server.lock');
+      fs.writeFileSync(filename, content.endsWith(':reused') ? content : '2147483647:stale');
+      fs.utimesSync(filename, stale, stale);
       const results = await Promise.allSettled(
         Array.from({ length: 16 }, () => claimConsoleServerLock(directory))
       );
@@ -679,6 +683,73 @@ describe('Maker console CLI adapters', () => {
     expect(fs.existsSync(recovery + '.claim')).toBe(false);
     release();
   });
+
+  test('preserves a replacement published during the PID probe', async () => {
+    const filename = path.join(directory, 'server.lock');
+    fs.writeFileSync(filename, '17860:previous');
+    const probe = jest.spyOn(presence, 'hasProcessOwnerExited').mockImplementationOnce(async () => {
+      fs.writeFileSync(filename, '17860:replacement');
+      return true;
+    });
+    try {
+      await expect(claimConsoleServerLock(directory)).rejects.toMatchObject({ status: 409 });
+      expect(fs.readFileSync(filename, 'utf8')).toBe('17860:replacement');
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  test.each(['startedAt', 'mtime', 'live', 'unknown'])(
+    'checks unresponsive session ownership before recovering launch locks (%s)',
+    async (scenario) => {
+      const oldHome = process.env.TAPTAP_MAKER_HOME;
+      const dir = path.join(directory, 'console');
+      fs.mkdirSync(dir);
+      const session = path.join(dir, 'session.json');
+      const stale = new Date(Date.now() - process.uptime() * 1000 - 60_000);
+      const record = JSON.stringify({
+        schema: 1,
+        origin: 'http://127.0.0.1:54321',
+        pid: process.pid,
+        instanceId: '11111111-1111-4111-8111-111111111111',
+        launcher: 'previous',
+        startedAt: scenario === 'mtime' ? undefined : scenario === 'live' ? new Date() : stale,
+      });
+      fs.writeFileSync(session, record);
+      if (scenario === 'mtime') fs.utimesSync(session, stale, stale);
+      const locks = ['launch.lock', 'launch.lock.recovery'].map((name) => path.join(dir, name));
+      for (const file of locks) {
+        fs.writeFileSync(file, `${process.pid}:previous`);
+        fs.utimesSync(file, stale, stale);
+      }
+      process.env.TAPTAP_MAKER_HOME = directory;
+      const network = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('ECONNREFUSED'));
+      const launch = jest
+        .spyOn(consoleLauncher, 'launchConsoleServerProcess')
+        .mockRejectedValue(new Error('reached launcher'));
+      const denied =
+        scenario === 'unknown'
+          ? jest.spyOn(process, 'kill').mockImplementation(() => {
+              throw Object.assign(new Error('denied'), { code: 'EPERM' });
+            })
+          : undefined;
+      try {
+        const recover = scenario === 'startedAt' || scenario === 'mtime';
+        await expect(runConsoleCli('open', { no_open: true, page: 'overview' })).rejects.toThrow(
+          recover ? 'reached launcher' : 'ECONNREFUSED'
+        );
+        expect(launch).toHaveBeenCalledTimes(recover ? 1 : 0);
+        expect(fs.readFileSync(session, 'utf8')).toBe(record);
+        for (const file of locks) expect(fs.existsSync(file)).toBe(!recover);
+      } finally {
+        denied?.mockRestore();
+        launch.mockRestore();
+        network.mockRestore();
+        if (oldHome === undefined) delete process.env.TAPTAP_MAKER_HOME;
+        else process.env.TAPTAP_MAKER_HOME = oldHome;
+      }
+    }
+  );
 
   test.each([
     [true, false],
