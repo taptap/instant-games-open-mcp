@@ -9,7 +9,7 @@ import {
   getLegacyMakerProjectRegistryPath,
 } from '../projectRegistry.js';
 import { writePrivateJson } from '../system/privateJson.js';
-import { processPresence } from '../system/processPresence.js';
+import { hasProcessOwnerExited } from '../system/processPresence.js';
 import { ConsoleProjects } from './projects.js';
 import { createConsoleExecutor } from './executor.js';
 import { launchConsoleServerProcess } from './processLauncher.js';
@@ -181,12 +181,17 @@ async function activeSession({ timeoutMs = 10000, allowInvalid = false } = {}): 
       shutdownError: typeof state.shutdownError === 'string' ? state.shutdownError : undefined,
     };
   } catch (error) {
-    // A live process with an unresponsive or different endpoint must not be replaced.
-    try {
-      process.kill(session.pid, 0);
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code === 'ESRCH') return undefined;
+    // Older sessions have no startedAt. A failed health check alone proves nothing.
+    let recordedAt = NaN;
+    if (session.startedAt === undefined) {
+      recordedAt = fs.statSync(sessionPath(), { throwIfNoEntry: false })?.mtimeMs ?? NaN;
+    } else if (
+      typeof session.startedAt === 'string' &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(session.startedAt)
+    ) {
+      recordedAt = Date.parse(session.startedAt);
     }
+    if (await hasProcessOwnerExited(session.pid, recordedAt)) return undefined;
     const latest = readSession(allowInvalid);
     if (
       latest?.draining &&
@@ -403,9 +408,9 @@ function lockOwnerPid(lock: ConsoleLock): number {
   return Number(lock.content.split(':')[0]);
 }
 
-function isStaleConsoleLock(lock: ConsoleLock): boolean {
+async function isStaleConsoleLock(lock: ConsoleLock): Promise<boolean> {
   if (lock.content === '') return Date.now() - lock.modified >= EMPTY_CONSOLE_LOCK_GRACE_MS;
-  return processPresence(lockOwnerPid(lock)) === 'missing';
+  return hasProcessOwnerExited(lockOwnerPid(lock), lock.modified);
 }
 
 function consoleLockConflict(filename: string, lock: ConsoleLock): ConsoleError {
@@ -436,14 +441,16 @@ async function reclaimStaleConsoleLock(filename: string, previous: ConsoleLock):
       await new Promise((resolve) => setTimeout(resolve, remaining));
     }
   }
+  // The process probe may take time. Re-read after it, immediately before unlink.
+  const stale = await isStaleConsoleLock(previous);
   const current = readConsoleLock(filename);
   if (!current) return true;
   if (
+    !stale ||
     current.content !== previous.content ||
     current.modified !== previous.modified ||
     current.inode !== previous.inode ||
-    current.device !== previous.device ||
-    !isStaleConsoleLock(current)
+    current.device !== previous.device
   )
     return false;
   try {
@@ -535,7 +542,7 @@ async function ensureSession(allowLegacy = false): Promise<Session> {
     for (const name of ['server.lock.recovery', 'server.lock']) {
       const filename = path.join(home(), name);
       const owner = readConsoleLock(filename);
-      if (owner && !isStaleConsoleLock(owner)) throw consoleLockConflict(filename, owner);
+      if (owner && !(await isStaleConsoleLock(owner))) throw consoleLockConflict(filename, owner);
     }
     throw new ConsoleError(
       'Console did not start. Inspect ' + logFile + ' for the launcher error.'
