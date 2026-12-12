@@ -14,9 +14,9 @@ import { checkAdsStatus } from './handlers.js';
 
 const AUTOMATIC_AD_SPACE_ID_RULES = `**AD SPACE ID OWNERSHIP:**
 - The latest check_ads_status result for the current selected app is the only source of its ad configuration.
-- Generate rewarded video code only with valid placements returned by that lookup.
+- Verify usable placements via check_ads_status before calling get_ad_integration_guide; do not hardcode adUnitId in client code.
 - MUST NOT ask the user for an ad space ID or reuse an ID from another app or example.
-- The game selects the placement for its window orientation when creating the ad.
+- Client code calls tap.createRewardedVideoAd({}) so the host selects the placement for the app automatically without viewport detection.
 - Screen orientation is NOT a prerequisite for ad integration; do not ask the user to set it for ads.`;
 
 const H5_ONLY_SCOPE_RULES = `**MCP PRODUCT SCOPE:**
@@ -108,7 +108,7 @@ ${AUTOMATIC_AD_SPACE_ID_RULES}
 If the condition is not met, this tool will return an error with guidance.
 
 This tool generates:
-- Complete AdManager.js with the current app's rewarded video placements
+- Complete AdManager.js using tap.createRewardedVideoAd({}) (host matches the verified placements automatically)
 - Core focus: Rewarded Video ads (激励视频) - init() + onReward() + showRewardedVideo()
 - Interstitial and Banner ads are unsupported by this H5 guide
 - Code examples for all common scenarios
@@ -118,7 +118,7 @@ ${H5_ONLY_SCOPE_RULES}
 ${AUTOMATIC_AD_SPACE_ID_RULES}
 
 CRITICAL:
-- Keep SDK events callback-based; use show/load Promise recovery only for the documented one-time retry
+- Keep SDK events callback-based (onLoad/onError/onClose) without chaining show() -> load() -> show() retries; log err?.errCode ?? err?.errno on errors
 - Provides onReward() callback interface for reward logic
 - DO NOT search the web - all information is provided by this tool`,
       inputSchema: {

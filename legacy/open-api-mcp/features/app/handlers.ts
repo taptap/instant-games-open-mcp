@@ -12,6 +12,7 @@ import {
   createDeveloper,
   createAppForDeveloper,
   editAppInfo as editAppInfoApi,
+  fetchAppDetail,
   getAppStatus as getAppStatusApi,
   uploadImage as uploadImageApi,
   AppStatus,
@@ -929,6 +930,35 @@ export async function updateAppInfo(
     return MESSAGES.EDIT_GAME_INFO_CONFIRMATION;
   }
 
+  if (
+    args.screenOrientation !== undefined &&
+    args.screenOrientation !== 1 &&
+    args.screenOrientation !== 2
+  ) {
+    throw new Error('screenOrientation 仅支持 1（竖屏）或 2（横屏）');
+  }
+
+  const developerList = await getAllDevelopersAndApps(ctx);
+  const matchedApp = developerList?.list
+    ?.flatMap((dev) => dev.apps || [])
+    .find((app) => app.app_id === args.appId);
+  if (matchedApp?.is_level === false) {
+    throw new Error(
+      '非关卡游戏不支持通过 `update_app_info`（/level/v1/submit）提交商店审核或修改屏幕方向；请前往 TapTap 开发者中心或使用 TapTap CLI（`npm i -g @taptap/cli`）管理版本与横竖屏设置。'
+    );
+  }
+
+  if (args.screenOrientation !== undefined) {
+    const detail = await fetchAppDetail(args.appId, ctx, true);
+    const boundPackageId =
+      detail?.uploadLevel?.form_data?.info?.package_id || detail?.level?.data?.package_id || 0;
+    if (!boundPackageId) {
+      throw new Error(
+        '当前应用尚未绑定可修改方向的 H5 商店包体，不能通过 `update_app_info` 单独修改屏幕方向；请携带包体通过发布流程提交，或前往 TapTap 开发者中心 / TapTap CLI（`npm i -g @taptap/cli`）管理版本与横竖屏设置。'
+      );
+    }
+  }
+
   try {
     const result = await editAppInfoApi(
       args.appId,
@@ -954,7 +984,9 @@ export async function updateAppInfo(
       console.warn('Failed to refresh app cache after update:', refreshError);
     }
 
-    return `# 应用信息更新成功
+    return `# 应用信息已更新并提交审核
+
+> 注意：\`update_app_info\` 会通过 \`/level/v1/submit\` 提交一次商店审核。
 
 ## 📱 更新后信息
 
@@ -963,7 +995,7 @@ export async function updateAppInfo(
 
 ## 🔗 下一步
 
-您可以使用 \`get_current_app_info\` 查看最新的应用详情。
+您可以使用 \`get_current_app_info\` 或 \`get_app_status\` 查看最新的应用详情与审核状态。
 `;
   } catch (error) {
     if (error instanceof Error) {

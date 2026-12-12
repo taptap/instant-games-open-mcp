@@ -246,7 +246,11 @@ describe('H5 upload', () => {
 
   test('warns not to re-upload when the submitted package orientation cannot be confirmed', async () => {
     const { context } = createProject(0);
-    jest.mocked(refreshAppCache).mockResolvedValue(appCache(0));
+    jest.mocked(refreshAppCache).mockResolvedValue({
+      ...appCache(0),
+      level: appCache(2).level,
+      upload_level: appCache(0).upload_level,
+    });
 
     const result = await handleUploadGame(
       { gamePath: '.', genre: 'casual', screenOrientation: 2 },
@@ -274,5 +278,49 @@ describe('H5 upload', () => {
     expect(result).toContain('temporary query failure');
     expect(result).not.toContain('发布成功');
     expect(result).not.toContain('npm i -g @taptap/cli');
+  });
+
+  test('falls back to level orientation when upload_level screen_orientation is 0', async () => {
+    const { context } = createProject(0);
+    saveAppCache(
+      {
+        developer_id: 290607,
+        app_id: 925728,
+        app_title: 'H5 orientation test',
+        level: appCache(2).level,
+        upload_level: appCache(0).upload_level,
+      },
+      context.projectPath!
+    );
+    jest.mocked(fetchAppDetail).mockResolvedValue({
+      appId: 925728,
+      appTitle: 'H5 orientation test',
+      displayAppTitle: 'H5 orientation test',
+      developerId: 290607,
+      developerName: 'Test developer',
+      level: appCache(1).level,
+      uploadLevel: appCache(0).upload_level,
+    });
+    jest.mocked(refreshAppCache).mockResolvedValue(appCache(1));
+
+    const result = await handleUploadGame({ gamePath: '.', genre: 'casual' }, context);
+
+    expect(editAppInfo).toHaveBeenCalledWith(
+      925728,
+      290607,
+      41226,
+      undefined,
+      'casual',
+      undefined,
+      undefined,
+      undefined,
+      1,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      context
+    );
+    expect(result).toContain('发布成功');
   });
 });

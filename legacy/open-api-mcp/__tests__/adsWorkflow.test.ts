@@ -832,24 +832,7 @@ describe('H5 ads workflow contract', () => {
     expect(readAppCache(projectPath)?.ad_config).toBeUndefined();
   });
 
-  test.each([
-    { width: 800, height: 400, expected: { adUnitId: '71001', orientation: 'landscape' } },
-    { width: 400, height: 800, expected: { adUnitId: '71002', orientation: 'portrait' } },
-    {
-      width: 0,
-      height: 0,
-      info: { windowWidth: 800, windowHeight: 400 },
-      expected: { adUnitId: '71001', orientation: 'landscape' },
-    },
-    {
-      width: 0,
-      height: 0,
-      info: { screenWidth: 400, screenHeight: 800 },
-      expected: { adUnitId: '71002', orientation: 'portrait' },
-    },
-    { width: 0, height: 0, expected: null },
-    { width: 400, height: 800, onlyLandscape: true, expected: null },
-  ])('creates only a rewarded ad for the actual viewport: %j', async (scenario) => {
+  test('initializes rewarded video with empty options without checking innerWidth or hardcoding placement IDs', async () => {
     const ad = {
       onLoad: jest.fn(),
       onError: jest.fn(),
@@ -859,34 +842,61 @@ describe('H5 ads workflow contract', () => {
     const createRewardedVideoAd = jest.fn().mockReturnValue(ad);
     const code = getAdManagerCode({
       landscape: '71001',
-      portrait: scenario.onlyLandscape ? undefined : '71002',
+      portrait: '71002',
     });
+
     await runInNewContext(code + '\nadManager.init()', {
-      innerWidth: scenario.width,
-      innerHeight: scenario.height,
-      tap: { createRewardedVideoAd, getSystemInfoSync: () => scenario.info },
-      console: { log: jest.fn(), warn: jest.fn() },
+      innerWidth: 0,
+      innerHeight: 0,
+      tap: { createRewardedVideoAd },
+      console: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
     });
-    if (scenario.expected) {
-      expect(createRewardedVideoAd).toHaveBeenCalledWith(scenario.expected);
-      expect(ad.load).toHaveBeenCalledTimes(1);
-    } else {
-      expect(createRewardedVideoAd).not.toHaveBeenCalled();
-    }
+
+    expect(createRewardedVideoAd).toHaveBeenCalledWith({});
+    expect(ad.load).toHaveBeenCalledTimes(1);
+    expect(code).not.toContain('innerWidth');
+    expect(code).not.toContain('71001');
+    expect(code).not.toContain('71002');
     expect(code).not.toMatch(/createBannerAd|createInterstitialAd/u);
   });
 
-  test('reloads and retries rewarded video once when show runs before the ad is ready', () => {
-    const code = getAdManagerCode({ portrait: '71002' });
+  test('does not chain show failure into load retry and logs errCode/errno across error handlers', async () => {
+    const ad = {
+      onLoad: jest.fn(),
+      onError: jest.fn(),
+      onClose: jest.fn(),
+      load: jest.fn().mockRejectedValue({ errno: 1004, errMsg: 'load failed' }),
+      show: jest.fn().mockRejectedValue({ errCode: 2002, errMsg: 'not ready' }),
+    };
+    const createRewardedVideoAd = jest.fn().mockReturnValue(ad);
+    const consoleError = jest.fn();
+    const code = getAdManagerCode();
     const guideDescription =
       adsTools_Registration.find((tool) => tool.definition.name === 'get_ad_integration_guide')
         ?.definition.description || '';
 
-    expect(code).toMatch(/this\.rewardedVideoAd\.show\(\)\s*\.catch/isu);
-    expect(code).toMatch(
-      /this\.rewardedVideoAd\.load\(\)\s*\.then\(\(\) => this\.rewardedVideoAd\.show\(\)\)/isu
-    );
-    expect(guideDescription).not.toContain('NO Promise style');
-    expect(guideDescription).toMatch(/show\/load Promise recovery/iu);
+    await runInNewContext(code + '\nadManager.init().then(() => adManager.showRewardedVideo())', {
+      tap: { createRewardedVideoAd },
+      console: { log: jest.fn(), warn: jest.fn(), error: consoleError },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const onErrorHandler = ad.onError.mock.calls[0]?.[0];
+    onErrorHandler?.({ errno: 3001, errMsg: 'runtime error' });
+
+    expect(ad.load).toHaveBeenCalledTimes(1);
+    expect(ad.show).toHaveBeenCalledTimes(1);
+    expect(code).not.toMatch(/\.load\(\)\s*\.then\(\(\) => this\.rewardedVideoAd\.show\(\)\)/isu);
+    expect(consoleError).toHaveBeenCalledWith('[AdManager] 预加载失败，错误码:', 1004, {
+      errno: 1004,
+      errMsg: 'load failed',
+    });
+    expect(consoleError).toHaveBeenCalledWith('[AdManager] 显示激励视频失败，错误码:', 2002, {
+      errCode: 2002,
+      errMsg: 'not ready',
+    });
+    expect(consoleError).toHaveBeenCalledWith('[AdManager] 错误码:', 3001);
+    expect(guideDescription).toContain('tap.createRewardedVideoAd({})');
+    expect(guideDescription).toContain('err?.errCode ?? err?.errno');
   });
 });
