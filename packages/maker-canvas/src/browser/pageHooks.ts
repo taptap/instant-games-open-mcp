@@ -82,20 +82,6 @@ function applySharedPrimitivePatches(source: string): string {
   );
   page = replaceOnce(
     page,
-    [
-      '    dismissSpriteMirrors(documentState, Array.from(selected)); if (uiSplitController) uiSplitController.dismiss(Array.from(selected));',
-      '    documentState = removeNodes(documentState, Array.from(selected));',
-      '    if (documentState.templateFlow && documentState.templateFlow.stage === "complete") delete documentState.templateFlow;',
-      '',
-    ].join('\n'),
-    [
-      '    if (uiSplitController) uiSplitController.dismiss(Array.from(selected));',
-      '    documentState = canvasDeleteNodes(documentState, Array.from(selected));',
-      '',
-    ].join('\n')
-  );
-  page = replaceOnce(
-    page,
     '    if (documentState && documentState.nodes.some(function (node) { return selected.has(node.id) && ["model", "model-views"].includes(node.type); })) { setError("模型卡片依赖完整来源，请通过添加模板或另存模板创建独立流程。"); return; }',
     '    const duplicateRefusal = documentState && canvasDuplicateRefusal(documentState, Array.from(selected)); if (duplicateRefusal) { setError(duplicateRefusal); return; }'
   );
@@ -222,7 +208,7 @@ function applyHostHookPatches(source: string): string {
       '  function showHostHistory(next) {',
       '    if (!next || !documentState) return;',
       '    next.revision = documentState.revision; next.viewport = Object.assign({}, documentState.viewport);',
-      '    documentState = next; markDirty(); render(); void syncAllSprites(false);',
+      '    documentState = next; markDirty(); render(); resumeCanvasMirrorPolls();',
       '    return true;',
       '  }',
       '  function worldToScreen(point) {',
@@ -255,6 +241,11 @@ function applyHostHookPatches(source: string): string {
       '    Array.from(selected).forEach(function (id) { if (!documentState.nodes.some(function (node) { return node.id === id; })) selected.delete(id); });',
       '    hostSyncedLayout = incomingLayout;',
       '    render();',
+      // Realtime undo restores task nodes after their media views were discarded.
+      '    const restoredTask = incoming.nodes.some(function (node) {',
+      '      return (node.uiSplit || node.spriteGen) && !local.nodes.some(function (prior) { return prior.id === node.id; });',
+      '    });',
+      '    if (restoredTask) resumeCanvasMirrorPolls();',
       '    return true;',
       '  }',
       '  function markDirty(options) {',
@@ -287,12 +278,12 @@ function applyHostHookPatches(source: string): string {
   page = replaceOnce(
     page,
     '    documentState = previous;\n    markDirty();\n    render();\n    void syncAllSprites(false);\n  }\n',
-    '    documentState = previous;\n    markDirty();\n    render();\n    void syncAllSprites(false);\n    return true;\n  }\n'
+    '    documentState = previous;\n    markDirty();\n    render();\n    resumeCanvasMirrorPolls();\n    return true;\n  }\n'
   );
   page = replaceOnce(
     page,
     '    documentState = next;\n    markDirty();\n    render();\n    void syncAllSprites(false);\n  }\n',
-    '    documentState = next;\n    markDirty();\n    render();\n    void syncAllSprites(false);\n    return true;\n  }\n'
+    '    documentState = next;\n    markDirty();\n    render();\n    resumeCanvasMirrorPolls();\n    return true;\n  }\n'
   );
   page = replaceOnce(
     page,

@@ -1,8 +1,11 @@
-import { uiSplitSteps } from '../../../../packages/maker-canvas/src/browser/uiSplitStudio.js';
 import {
+  uiSplitRedoPrompt,
+  uiSplitSteps,
+} from '../../../../packages/maker-canvas/src/browser/uiSplitStudio.js';
+import {
+  readCutProgress,
   uiSplitArrivals,
   uiSplitGridRank,
-  uiSplitGridSize,
   type CutView,
 } from '../../../../packages/maker-canvas/src/browser/uiSplitView.js';
 import { createCanvasUiSplitController } from '../../../../packages/maker-canvas/src/browser/uiSplit.js';
@@ -695,21 +698,7 @@ test('host refresh during a force sync rereads the latest manifest after it sett
   expect(controller.needsPoll()).toBe(false);
 });
 
-test.each([
-  [9, 3, 3, 9],
-  [10, 4, 3, 10],
-  [12, 4, 3, 12],
-  [13, 4, 4, 13],
-  [16, 4, 4, 16],
-  [17, 4, 4, 15],
-  [24, 4, 4, 15],
-  [38, 4, 4, 15],
-  [60, 4, 4, 15],
-])('compact grid for %i components', (count, columns, rows, visibleCount) => {
-  expect(uiSplitGridSize(count)).toEqual({ columns, rows, visibleCount });
-});
-
-test('folded cards show the newest available batch before active and queued slots', () => {
+test('large grids show the newest available batch before active and queued slots', () => {
   const ranks = [
     uiSplitGridRank(true, 5, 6, 9),
     uiSplitGridRank(true, 0, 6, 9),
@@ -857,3 +846,132 @@ describe('studio progress steps', () => {
     expect(steps.filter((s) => s.link)).toHaveLength(4);
   });
 });
+
+test('redo quotes the inspection verbatim after the zero-based command', () => {
+  const inspection = '第 0 批大白按钮切断、页签切图串格，另有部分图标粘底';
+  expect(uiSplitRedoPrompt({ index: 0, inspection: '  ' + inspection + '\n' })).toBe(
+    '请重新生成第 0 批（--redo-batch 0），已确认重新生成。\n反馈问题：' + inspection
+  );
+  expect(uiSplitRedoPrompt({ index: 3, inspection: '切片待复核，请检查本批结果。' })).toBe(
+    '请重新生成第 3 批（--redo-batch 3），已确认重新生成。\n反馈问题：切片待复核，请检查本批结果。'
+  );
+});
+
+test.each([undefined, '', ' \n '])('redo omits an empty inspection (%p)', (inspection) => {
+  expect(uiSplitRedoPrompt({ index: 8, inspection })).toBe(
+    '请重新生成第 8 批（--redo-batch 8），已确认重新生成。'
+  );
+});
+
+test('batch inspection keeps diagnostics on the matching batch and state', () => {
+  const source = 'assets/image/design.png';
+  const slot = { elementId: 'E001', state: 'normal' };
+  const raw = {
+    version: 1,
+    name: 'inventory',
+    phase: 'separate',
+    design: { path: source },
+    artifacts: [],
+    batch: 1,
+    error: 'Empty slot',
+    pending: { rejected_result: true },
+    batches: [
+      { slots: [slot], review_issue: ['低对比度', '低对比度'], inspection: '图标粘底' },
+      { slots: [slot] },
+      { slots: [slot] },
+      { slots: [{ ...slot, state: 'pressed' }] },
+    ],
+    bindings: [
+      {
+        ...slot,
+        state: 'pressed',
+        review: 'rejected',
+        width: 10,
+        height: 10,
+        path: 'assets/image/ui-split/inventory/pressed.png',
+      },
+    ],
+  };
+  const read = (r: typeof raw) =>
+    readCutProgress(r, 'inventory', source).batches.map((b) => b.inspection);
+  expect(read(raw)).toEqual([
+    '低对比度、图标粘底',
+    'Empty slot',
+    undefined,
+    '切片待复核，请检查本批结果。',
+  ]);
+  expect(read({ ...raw, error: '第 3 批识别失败' })[3]).toBe('第 3 批识别失败');
+  const batches = readCutProgress(
+    {
+      ...raw,
+      error: '第 0 批识别失败',
+      pending: undefined,
+      batches: [{ index: 8, slots: [slot] }, { index: 0, slots: [slot] }, { slots: [slot] }],
+    },
+    'inventory',
+    source
+  ).batches;
+  expect(batches.map((b) => b.index)).toEqual([8, 0, 2]);
+  expect(batches.map((b) => b.inspection)).toEqual([undefined, '第 0 批识别失败', undefined]);
+});
+
+test.each(['button', 'tab'])(
+  'editor requires approval even when every %s state is readable',
+  async (type) => {
+    const { controller, group, progress, options } = replica('editor');
+    const open = jest.fn();
+    Object.assign(options.host, { openUiSplitEditor: open });
+    const design = { ...progress.design, width: 720, height: 1080, sha256: 'a'.repeat(64) };
+    const element = { id: 'E001', type, name: '确认', parent: null, bbox: [20, 50, 120, 40] };
+    const bbox = {
+      version: 1,
+      coordinateSpace: 'design-pixels',
+      bboxFormat: 'xywh',
+      design,
+      cutSource: { ...design, path: 'assets/image/ui-split/inventory/cut.png' },
+      elements: [
+        element,
+        { ...element, id: 'E002', name: '副本', bbox: [20, 110, 120, 40], duplicateOf: 'E001' },
+      ],
+      texts: [],
+    };
+    const bindings = ['normal', 'pressed'].map((state) => ({
+      elementId: element.id,
+      state,
+      path: 'assets/image/ui-split/inventory/' + state + '.png',
+      width: 120,
+      height: 40,
+    }));
+    Object.assign(progress, { bbox, bindings: bindings.slice(0, 1), phase: 'separate' });
+    await controller.sync();
+    expect(controller.actions(group)?.editor).toBeUndefined();
+    await controller.openEditor(group.id);
+    expect(open).not.toHaveBeenCalled();
+    Object.assign(progress, { bindings });
+    for (const phase of ['review', 'separate', 'review']) {
+      progress.phase = phase;
+      await controller.refresh();
+      expect(controller.actions(group)?.editor).toBeUndefined();
+      await controller.openEditor(group.id);
+      expect(open).not.toHaveBeenCalled();
+    }
+    progress.phase = 'done';
+    await controller.refresh();
+    expect(controller.actions(group)?.editor).toEqual({ disabled: false });
+    await controller.openEditor(group.id);
+    expect(open).toHaveBeenCalledWith(progress.name, progress.design.path);
+    const replacement = 'assets/image/ui-split/inventory/pressed-new.png';
+    options.store.prepareMedia = async (path) => {
+      if (path === replacement) throw new Error('unavailable');
+    };
+    Object.assign(progress, {
+      phase: 'separate',
+      bindings: [bindings[0], { ...bindings[1], path: replacement }],
+    });
+    await controller.refresh();
+    expect(controller.view(group)?.previews.get('E001-pressed')?.path).toBe(bindings[1].path);
+    expect(controller.actions(group)?.editor).toBeUndefined();
+    await controller.openEditor(group.id);
+    expect(open).toHaveBeenCalledTimes(1);
+  }
+);

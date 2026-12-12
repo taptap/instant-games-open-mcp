@@ -2,16 +2,16 @@ import {
   readCutProgress,
   uiSplitArrivals,
   uiSplitGridRank,
-  uiSplitGridSize,
   uiSplitVacancy,
 } from './uiSplitView.js';
 import {
   createUiSplitStudio,
+  uiSplitRedoPrompt,
   uiSplitStudioCss,
   uiSplitSteps,
   updateUiSplitStepper,
 } from './uiSplitStudio.js';
-import { installWebToolbarDrag } from './webToolbar.js';
+import { installWebToolbarDrag, installWebToolbarIndicator } from './webToolbar.js';
 import { createCanvasReferenceImages } from './referenceImages.js';
 import { canvasMediaSources, refreshCanvasMedia } from './mediaVersions.js';
 import { createCanvasUiSplitController } from './uiSplit.js';
@@ -59,7 +59,7 @@ import { validateUiRecognitionStructure } from '../features/uiRecognition.js';
 import { validateUiAtlasPlanStructure } from '../features/uiAssetBindings.js';
 import { collectImageAssetEntriesFromReader } from './imageAssets.js';
 import { nodesInMarquee } from '../core/edit.js';
-import { removeNodes } from '../core/edit.js';
+import { removeNodes, selectionDeletionIds } from '../core/edit.js';
 import { saveAcknowledgement } from '../core/edit.js';
 import { canvasStructureKey, createCanvasSaveScheduler } from './saveSchedule.js';
 import { canvasFlowDuration } from './workTiming.js';
@@ -1054,8 +1054,6 @@ function applyWebMediaPatches(source: string): string {
       '  function deleteSection(id) {',
       '    if (!documentState) return;',
       '    selected.clear(); selected.add(id);',
-      '    const section = documentState.nodes.find(function (node) { return node.id === id; });',
-      "    documentState.nodes.forEach(function (node) { if (node.sectionId === id && !(section && section.uiSplit && node.type === 'image' && !node.mirror && node.assetPath === section.uiSplit.sourcePath)) selected.add(node.id); });",
       '    deleteSelected();',
       '  }',
       '  function duplicateSelected() {',
@@ -2515,10 +2513,6 @@ function applySpriteGenPatches(source: string): string {
     '    spritePlans.set(sectionId, plan); spriteSizes.set(sectionId, spriteSizeKey(current, sectionId));\n    spriteStatus.set(sectionId, plan.stage); spriteFiles.set(sectionId, signature);'
   );
   patch(
-    '    documentState = removeNodes(documentState, Array.from(selected));',
-    '    dismissSpriteMirrors(documentState, Array.from(selected));\n    documentState = removeNodes(documentState, Array.from(selected));'
-  );
-  patch(
     "        if (canvasFeatureEnabled(host, 'video')) { const video = actionButton('视频生成', function () { createVideoSlot(node); }, selectionAction === 'video'); if (canvasWeb) canvasWebIconAction(video, 'video'); }",
     [
       "        if (canvasFeatureEnabled(host, 'video')) { const video = actionButton('视频生成', function () { createVideoSlot(node); }, selectionAction === 'video'); if (canvasWeb) canvasWebIconAction(video, 'video'); }",
@@ -2766,6 +2760,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     canvasPngStill.toString(),
     createCanvasMarks.toString(),
     installWebToolbarDrag.toString(),
+    installWebToolbarIndicator.toString(),
     createCanvasWorkspace.toString(),
     createCanvasWheelInput.toString(),
     canvasWheelZoomFactor.toString(),
@@ -2940,6 +2935,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     createCanvasSaveScheduler.toString(),
     canvasStructureKey.toString(),
     nodesInMarquee.toString(),
+    selectionDeletionIds.toString(),
     removeNodes.toString(),
   ].join('\n');
   let page = template;
@@ -3437,14 +3433,16 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     [
       '  function deleteSelected() {',
       '    if (!documentState || !selected.size) return;',
-      '    const queued = Boolean(groupQueue && Array.from(selected).some(function (id) { return groupQueue.protects(id); }));',
+      '    const targets = selectionDeletionIds(documentState, selected);',
+      '    const ids = Array.from(targets);',
+      '    const queued = Boolean(groupQueue && ids.some(function (id) { return groupQueue.protects(id); }));',
       '    if (queued && !confirm("所选卡片正在执行，删除后将停止相关后续并忽略迟到结果，已提交远端任务不会取消。继续删除？")) return;',
-      '    if (protectTemplateSelection()) return;',
-      "    if (!sequenceUi.deleteNodes(Array.from(selected))) { setError('拆帧任务运行中，请先取消后再删除。'); return; }",
-      '    if (groupQueue) groupQueue.remove(Array.from(selected));',
+      '    if (protectTemplateSelection(targets)) return;',
+      "    if (!sequenceUi.deleteNodes(ids)) { setError('拆帧任务运行中，请先取消后再删除。'); return; }",
+      '    if (groupQueue) groupQueue.remove(ids);',
       '    remember();',
-      '    documentState = removeNodes(documentState, Array.from(selected));',
-      '    if (documentState.templateFlow && documentState.templateFlow.stage === "complete") delete documentState.templateFlow;',
+      '    if (uiSplitController) uiSplitController.dismiss(ids);',
+      '    documentState = canvasDeleteNodes(documentState, ids);',
       '    selected.clear();',
       '    markDirty();',
       '    render();',
@@ -4250,10 +4248,10 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     page,
     '  function render() {\n    if (!documentState) return;',
     [
-      '  function protectTemplateSelection() {',
+      '  function protectTemplateSelection(targets = selected) {',
       '    const flow = documentState && documentState.templateFlow;',
       '    if (!flow || flow.stage === "complete") return false;',
-      '    if (![flow.imageId, flow.videoId, flow.sequenceId, flow.animationId].some(function (id) { return selected.has(id); })) return false;',
+      '    if (![flow.imageId, flow.videoId, flow.sequenceId, flow.animationId].some(function (id) { return targets.has(id); })) return false;',
       '    setError("模板流程完成前请保留流程卡片；首图可快速编辑或替换。"); return true;',
       '  }',
       '  function render() {',
@@ -4839,8 +4837,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   );
   page = replaceCanvasPageText(
     page,
-    '  function protectTemplateSelection() {',
-    '  function protectTemplateSelection() {\n    if (pendingExports || (resourceExport && resourceExport.isBusy)) { setError("请等待资源导出完成。"); return true; }\n    if (imageAssetsUi && imageAssetsUi.isBusy) { setError("请等待游戏资产保存完成，再修改卡片。"); return true; }\n    if (modelUi && modelUi.isBusy) { setError("请先停止模型的本地等待，再修改卡片。"); return true; }'
+    '  function protectTemplateSelection(targets = selected) {',
+    '  function protectTemplateSelection(targets = selected) {\n    if (pendingExports || (resourceExport && resourceExport.isBusy)) { setError("请等待资源导出完成。"); return true; }\n    if (imageAssetsUi && imageAssetsUi.isBusy) { setError("请等待游戏资产保存完成，再修改卡片。"); return true; }\n    if (modelUi && modelUi.isBusy) { setError("请先停止模型的本地等待，再修改卡片。"); return true; }'
   );
   page = replaceCanvasPageText(
     page,
@@ -5179,10 +5177,10 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       uiSplitVacancy.toString(),
       uiSplitArrivals.toString(),
       uiSplitGridRank.toString(),
-      uiSplitGridSize.toString(),
       uiSplitSteps.toString(),
       updateUiSplitStepper.toString(),
       'var uiSplitStudioCss=' + JSON.stringify(uiSplitStudioCss) + ';',
+      uiSplitRedoPrompt.toString(),
       createUiSplitStudio.toString(),
       createCanvasUiSplitController.toString(),
       '  var uiSplitController; var uiSplitTimer = 0; var canvasMirrorRefreshPending = false;',
@@ -5254,11 +5252,6 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     page,
     '    spriteStatus.clear(); spriteFiles.clear(); spriteSeen.clear(); spriteStopped.clear(); void syncAllSprites(true);',
     '    spriteStatus.clear(); spriteFiles.clear(); spriteSeen.clear(); spriteStopped.clear(); void syncAllSprites(true); setTimeout(uiSplitSync, 0);'
-  );
-  page = replaceCanvasPageText(
-    page,
-    '    dismissSpriteMirrors(documentState, Array.from(selected));',
-    '    dismissSpriteMirrors(documentState, Array.from(selected)); if (uiSplitController) uiSplitController.dismiss(Array.from(selected));'
   );
   // Copy guards must wrap the final function, including the async mirror-copy branch.
   page = replaceCanvasPageText(

@@ -112,27 +112,40 @@ export function createCanvasUiSplitController(options: {
     progress: CutProgress,
     tidy: boolean
   ) {
+    if (!doc.nodes.some((n: any) => n.id === group.id)) return;
     let previous = source;
     for (const role of ['split', 'composed']) {
+      if (!doc.nodes.some((n: any) => n.id === group.id)) break;
       let card = members.find((n) => n.uiSplitRole === role);
       const position = { x: previous.x + previous.width + 32, y: previous.y };
       if (!card) {
-        const due =
-          role === 'split'
-            ? Object.prototype.hasOwnProperty.call(labels, progress.phase)
-            : ['review', 'done'].includes(progress.phase);
-        if (progress.error || !due || doc.nodes.length >= 400 || doc.edges.length >= 800) break;
-        card = {
-          id: mirrorId(doc.nodes, 'node', group.id, role),
-          type: 'note',
-          title: role === 'split' ? '拆分图' : '合成图',
-          uiSplitRole: role,
-          sectionId: group.id,
-          ...cardSize(source, role),
-          ...position,
-        };
-        doc.nodes.push(card);
-        members.push(card);
+        const targetId = mirrorId(doc.nodes, 'node', group.id, role);
+        const existingNode = doc.nodes.find(
+          (n: any) =>
+            (n.uiSplitRole === role && n.sectionId === group.id) ||
+            (n.id === targetId && n.sectionId === group.id)
+        );
+        if (existingNode) {
+          card = existingNode;
+          if (!members.includes(card)) members.push(card);
+        } else {
+          const due =
+            role === 'split'
+              ? Object.prototype.hasOwnProperty.call(labels, progress.phase)
+              : ['review', 'done'].includes(progress.phase);
+          if (progress.error || !due || doc.nodes.length >= 400 || doc.edges.length >= 800) break;
+          card = {
+            id: targetId,
+            type: 'note',
+            title: role === 'split' ? '拆分图' : '合成图',
+            uiSplitRole: role,
+            sectionId: group.id,
+            ...cardSize(source, role),
+            ...position,
+          };
+          doc.nodes.push(card);
+          members.push(card);
+        }
       } else if (tidy) Object.assign(card, cardSize(source, role), position);
       ensureSourceEdge(doc, previous.id, card.id, group.id);
       previous = card;
@@ -197,6 +210,9 @@ export function createCanvasUiSplitController(options: {
       doc.edges.some((e: any) => e.from === from && e.to === to && e.kind === 'image-variant')
     )
       return;
+    if (!doc.nodes.some((n: any) => n.id === from) || !doc.nodes.some((n: any) => n.id === to))
+      return;
+    if (groupId && !doc.nodes.some((n: any) => n.id === groupId)) return;
     const kind = 'image-variant';
     const id = mirrorId(doc.edges, 'edge', groupId || '', from, to, kind);
     doc.edges.push({ id, from, to, kind });
@@ -695,6 +711,7 @@ export function createCanvasUiSplitController(options: {
     button.type = 'button';
     button.className = className;
     button.textContent = label;
+    button.title = label;
     button.disabled = disabled;
     button.addEventListener('pointerdown', (event) => event.stopPropagation());
     button.addEventListener('click', (event) => {
@@ -796,7 +813,7 @@ export function createCanvasUiSplitController(options: {
       }
       if (showDownload) {
         actionsRow.append(
-          resultButton('下载 UI 资源包', '', downloadBusy.has(group.id), () => {
+          resultButton('下载 ZIP', '', downloadBusy.has(group.id), () => {
             downloadBusy.add(group.id);
             options.render();
             void options.host

@@ -15,9 +15,11 @@ export interface CutProgress {
   bindings: CutBinding[];
   artifacts: { key: string; path: string; title?: string }[];
   batches: {
+    index: number;
     slots: { elementId: string; state: string }[];
     result?: { path: string };
     label?: string;
+    inspection?: string;
   }[];
   design: { path: string };
   error?: string;
@@ -57,22 +59,76 @@ export function readCutProgress(raw: any, name: string, source: string): CutProg
     title: a.title,
   }));
   if (artifacts.some((a) => typeof a.key !== 'string')) throw new Error('UI 切分产物路径无效。');
-  const batches = list(raw.batches, 100).map((b) => ({
-    label: typeof b.label === 'string' ? b.label : undefined,
-    slots: list(b.slots, 500).filter(
+  const rejected = (s: any) => s?.review === 'rejected' || s?.state === 'rejected';
+  const rawBindings = list(raw.bindings, 1000);
+  const rejectedIds = new Set(
+    list(raw.bbox?.elements, 1000)
+      .filter(rejected)
+      .map((s) => s.id)
+  );
+  const rejectedStates = new Set(
+    rawBindings.filter(rejected).map((s) => s.elementId + '-' + s.state)
+  );
+  const error = typeof raw.error === 'string' ? raw.error : raw.error?.message;
+  const describedBatch =
+    typeof error === 'string' && /(?:第\s*(\d+)\s*批|(?:批次|batch)\s*#?\s*(\d+))/i.exec(error);
+  const errorBatch =
+    raw.error?.batch ??
+    (describedBatch
+      ? Number(describedBatch[1] || describedBatch[2])
+      : raw.phase === 'separate'
+        ? raw.batch
+        : undefined);
+  const batches = list(raw.batches, 100).map((b, i) => {
+    const index = typeof b.index === 'number' ? b.index : i;
+    if (!Number.isInteger(index) || index < 0 || index >= 100)
+      throw new Error('UI 切分批次编号无效。');
+    const slots = list(b.slots, 500).filter(
       (s) => s && !s.reserve && typeof s.elementId === 'string' && typeof s.state === 'string'
-    ),
-    result: b.result?.path ? { path: path(b.result.path) } : undefined,
-  }));
-  const bindings = list(raw.bindings, 1000).map((b) => {
-    if (
-      !/^E[0-9]{3,}$/.test(b.elementId) ||
-      !['normal', 'pressed'].includes(b.state) ||
-      ![b.width, b.height].every((n) => Number.isInteger(n) && n > 0 && n <= 16384)
-    )
-      throw new Error('UI 切分绑定无效。');
-    return { ...b, path: path(b.path) };
+    );
+    const notes = [
+      b.review_issue,
+      b.inspection,
+      b.issues,
+      b.review_note,
+      b.rejected_result,
+      index === errorBatch && error,
+    ]
+      .flatMap((field) => (Array.isArray(field) ? field.slice(0, 32) : [field]))
+      .map((v) => (typeof v === 'string' ? v : v?.message))
+      .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
+      .map((v) => v.trim().slice(0, 500));
+    const flagged =
+      b.rejected_result ||
+      (raw.batch === index && raw.pending?.rejected_result) ||
+      slots.some(
+        (s) =>
+          rejected(s) ||
+          rejectedIds.has(s.elementId) ||
+          rejectedStates.has(s.elementId + '-' + s.state) ||
+          rejectedStates.has(s.elementId + '-rejected')
+      );
+    return {
+      index,
+      label: typeof b.label === 'string' ? b.label : undefined,
+      slots,
+      inspection:
+        [...new Set(notes)].join('、').slice(0, 1000) ||
+        (flagged ? '切片待复核，请检查本批结果。' : undefined),
+      result: b.result?.path ? { path: path(b.result.path) } : undefined,
+    };
   });
+  const bindings = rawBindings
+    .filter((b) => b.state !== 'rejected')
+    .map((b) => {
+      if (
+        !/^E[0-9]{3,}$/.test(b.elementId) ||
+        !['normal', 'pressed'].includes(b.state) ||
+        ![b.width, b.height].every((n) => Number.isInteger(n) && n > 0 && n <= 16384)
+      )
+        throw new Error('UI 切分绑定无效。');
+      return { ...b, path: path(b.path) };
+    });
   let bbox: UiBboxDocument | undefined;
   if (raw.bbox) {
     if (raw.bbox.design?.path !== source) throw new Error('UI 切分原稿不匹配。');
@@ -87,7 +143,7 @@ export function readCutProgress(raw: any, name: string, source: string): CutProg
     batches,
     bindings,
     bbox,
-    error: raw.error ? String(raw.error) : undefined,
+    error: raw.error ? String(error || raw.error) : undefined,
   };
 }
 export function uiSplitVacancy(
@@ -122,14 +178,7 @@ export function uiSplitArrivals(
   return arrivals;
 }
 
-export function uiSplitGridSize(count: number) {
-  const columns = count > 9 ? 4 : 3;
-  const visibleCount = count > 16 ? 15 : count;
-  const rows = Math.max(1, Math.ceil((visibleCount + Number(visibleCount < count)) / columns));
-  return { columns, rows, visibleCount };
-}
-
-/** Rank folded running cards by the newest readable batch, then by the active queue. */
+/** Rank running cards in large grids by the newest readable batch, then by the active queue. */
 export function uiSplitGridRank(
   ready: boolean,
   batch: number,

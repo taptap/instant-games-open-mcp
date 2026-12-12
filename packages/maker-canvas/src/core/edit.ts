@@ -4,6 +4,29 @@ export function nodeOf(document: CanvasDocument, id: string): CanvasNode | undef
   return document.nodes.find((node) => node.id === id);
 }
 
+// Expand only deletion commands. Ungroup uses removeNodes directly to keep every member.
+export function selectionDeletionIds(document: CanvasDocument, selected: ReadonlySet<string>) {
+  const ids = new Set(selected);
+  const sections = new Map<string, CanvasNode>();
+  for (const node of document.nodes) {
+    if (node.type === 'section' && selected.has(node.id)) sections.set(node.id, node);
+  }
+  if (!sections.size) return ids;
+  for (const node of document.nodes) {
+    const section = node.sectionId && sections.get(node.sectionId);
+    if (!section) continue;
+    const isSource =
+      node.type === 'image' &&
+      !node.mirror &&
+      !node.uiSplitRole &&
+      (section.spriteGen?.sourceId === node.id ||
+        (section.uiSplit && node.assetPath === section.uiSplit.sourcePath));
+    if (isSource) ids.delete(node.id);
+    else ids.add(node.id);
+  }
+  return ids;
+}
+
 export function removeNodes(document: CanvasDocument, nodeIds: readonly string[]): CanvasDocument {
   const removed = new Set(nodeIds);
   const deletedGenerationIds = [
