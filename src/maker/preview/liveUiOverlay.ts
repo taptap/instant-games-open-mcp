@@ -179,6 +179,36 @@ html.mlui-editing .fab-overlay {
   font-size: 11px;
   color: var(--mlui-muted);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.mlui-pill-label.is-hot {
+  color: #86efac;
+  font-weight: 500;
+}
+
+@keyframes mlui-hot-flash {
+  0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7), 0 6px 20px rgba(0, 0, 0, 0.35); border-color: rgba(34, 197, 94, 0.9); }
+  60% { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0), 0 6px 20px rgba(0, 0, 0, 0.35); border-color: rgba(34, 197, 94, 0.75); }
+  100% { box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); border-color: rgba(148, 163, 184, 0.28); }
+}
+
+#mlui-pill.mlui-hot-flash {
+  animation: mlui-hot-flash 1.2s ease-out;
+}
+
+.mlui-topbar-hot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.mlui-topbar-hot.mlui-hot-flash {
+  animation: mlui-hot-flash 1.2s ease-out;
 }
 
 .mlui-btn {
@@ -258,48 +288,89 @@ html.mlui-editing .fab-overlay {
   font-weight: 700;
 }
 
-/* Hot reload toast stack */
+/* Hot reload toast stack (top-right notification below pill/topbar) */
 #mlui-toasts {
   position: fixed;
-  top: 52px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 56px;
+  right: 14px;
   z-index: 100040;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
   pointer-events: none;
-  max-width: min(560px, calc(100vw - 32px));
+  max-width: min(420px, calc(100vw - 28px));
 }
 
 html:not(.mlui-editing) #mlui-toasts {
-  top: 14px;
+  top: 56px;
+}
+
+@keyframes mlui-toast-in {
+  from { opacity: 0; transform: translateY(-8px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .mlui-toast {
   pointer-events: auto;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: rgba(17, 21, 29, 0.94);
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 34, 0.96);
   border: 1px solid var(--mlui-border);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  border-left: 3px solid var(--mlui-accent);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
   color: var(--mlui-text);
   font-size: 12px;
   user-select: text;
+  animation: mlui-toast-in 0.2s ease-out;
 }
 
-.mlui-toast.ok { border-color: rgba(34, 197, 94, 0.55); }
-.mlui-toast.warn { border-color: rgba(245, 158, 11, 0.6); }
-.mlui-toast.err { border-color: rgba(239, 68, 68, 0.7); background: rgba(40, 14, 18, 0.96); }
+.mlui-toast.ok {
+  border-color: rgba(34, 197, 94, 0.55);
+  border-left-color: #22c55e;
+  background: linear-gradient(135deg, rgba(16, 44, 30, 0.97), rgba(15, 23, 34, 0.96));
+}
+.mlui-toast.warn {
+  border-color: rgba(245, 158, 11, 0.6);
+  border-left-color: #f59e0b;
+  background: linear-gradient(135deg, rgba(46, 32, 12, 0.97), rgba(15, 23, 34, 0.96));
+}
+.mlui-toast.err {
+  border-color: rgba(239, 68, 68, 0.72);
+  border-left-color: #ef4444;
+  background: rgba(44, 14, 18, 0.97);
+}
+
+.mlui-toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mlui-toast-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f8fafc;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mlui-toast.ok .mlui-toast-title {
+  color: #86efac;
+}
 
 .mlui-toast-msg {
   word-break: break-word;
   max-height: 90px;
   overflow-y: auto;
+  color: #cbd5e1;
+  line-height: 1.4;
 }
 
 .mlui-toast-close {
@@ -1189,6 +1260,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     forceSnapshotUntil: 0,
     seenHotReloadIds: new Set(),
     lastHotStatus: 'ready',
+    lastHotReloadAt: null,
+    lastHotReloadFile: null,
     drag: null,
     lastPatchSentAt: 0,
     pendingPatchTimer: null,
@@ -1321,8 +1394,12 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   // UI refs
   let toastContainer;
+  let pillEl;
   let pillDot;
   let pillLabel;
+  let topHotEl;
+  let topHotDot;
+  let topHotLabel;
   let pillCount;
   let editBtn;
   let treeEl;
@@ -1344,12 +1421,45 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   const vpSelects = [];
   const vpOrientBtns = [];
 
-  function setStatusDot(kind, label) {
+  function formatClockTime(date) {
+    const d = date instanceof Date ? date : new Date();
+    const pad = (n) => (n < 10 ? '0' + n : String(n));
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function flashHotIndicators() {
+    [pillEl, topHotEl].forEach((node) => {
+      if (!node) return;
+      node.classList.remove('mlui-hot-flash');
+      void node.offsetWidth;
+      node.classList.add('mlui-hot-flash');
+    });
+  }
+
+  function setStatusDot(kind, label, opts) {
     state.lastHotStatus = kind;
+    const dotCls = 'mlui-dot' + (kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '');
+    const title = (opts && opts.title) || '保存 scripts/**/*.lua 或 **/*.ui.json 将自动热加载，无需重启';
+    const isHot = Boolean(opts && opts.isHot);
     if (pillDot) {
-      pillDot.className = 'mlui-dot' + (kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '');
+      pillDot.className = dotCls;
+      pillDot.title = title;
     }
-    if (pillLabel && label) pillLabel.textContent = label;
+    if (pillLabel && label) {
+      pillLabel.textContent = label;
+      pillLabel.title = title;
+      pillLabel.classList.toggle('is-hot', isHot);
+    }
+    if (topHotDot) {
+      topHotDot.className = dotCls;
+      topHotDot.title = title;
+    }
+    if (topHotLabel && label) {
+      topHotLabel.textContent = label;
+      topHotLabel.title = title;
+      topHotLabel.classList.toggle('is-hot', isHot);
+    }
+    if (opts && opts.flash) flashHotIndicators();
   }
 
   function showToast(kind, message, opts) {
@@ -1357,10 +1467,15 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const item = el('div', { className: 'mlui-toast ' + kind });
     const dot = el('span', {
       className: 'mlui-dot' + (kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : ''),
+      style: { marginTop: '4px' },
     });
-    const text = el('div', { className: 'mlui-toast-msg' }, message);
+    const body = el('div', { className: 'mlui-toast-body' });
+    if (opts && opts.title) {
+      body.appendChild(el('div', { className: 'mlui-toast-title' }, opts.title));
+    }
+    body.appendChild(el('div', { className: 'mlui-toast-msg' }, message));
     item.appendChild(dot);
-    item.appendChild(text);
+    item.appendChild(body);
     if (opts && opts.reloadAction) {
       const reloadBtn = el('button', { className: 'mlui-btn primary', type: 'button' }, '刷新重开');
       reloadBtn.addEventListener('click', () => window.location.reload());
@@ -1371,7 +1486,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     item.appendChild(closeBtn);
     toastContainer.appendChild(item);
     while (toastContainer.children.length > 4) toastContainer.firstChild.remove();
-    const ttl = (opts && opts.ttl) || (kind === 'err' ? 12000 : kind === 'warn' ? 7500 : 3800);
+    const ttl = (opts && opts.ttl) || (kind === 'err' ? 12000 : kind === 'warn' ? 7500 : 5200);
     setTimeout(() => {
       if (item.parentNode) item.remove();
     }, ttl);
@@ -3069,17 +3184,39 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       const ev = events[i];
       if (!ev || state.seenHotReloadIds.has(ev.id)) continue;
       state.seenHotReloadIds.add(ev.id);
+      const clock = formatClockTime(new Date());
+      const fileLabel = ev.relPath || '脚本';
       if (!ev.ok) {
-        setStatusDot('err', '热更新语法错误');
-        showToast('err', (ev.relPath || '脚本') + ' 热加载失败：' + (ev.error || '未知错误'));
+        setStatusDot('err', '热更新失败 ' + clock, {
+          title: clock + ' · ' + fileLabel + ' 热加载失败',
+        });
+        showToast('err', fileLabel + '：' + (ev.error || '未知错误'), {
+          title: '热更新语法错误 · ' + clock,
+        });
       } else if (ev.mode === 'requires_restart') {
-        setStatusDot('warn', '需刷新重开');
-        showToast('warn', ev.message || (ev.relPath + ' 已保存，点击刷新重开生效'), {
+        setStatusDot('warn', '需刷新重开 ' + clock, {
+          title: clock + ' · ' + fileLabel + ' 需刷新生效',
+        });
+        showToast('warn', ev.message || (fileLabel + ' 已保存，点击刷新重开生效'), {
+          title: '代码已保存（需刷新）· ' + clock,
           reloadAction: true,
         });
       } else {
-        setStatusDot('ready', '热更新就绪');
-        showToast('ok', ev.message || ('已热加载 ' + ev.relPath));
+        state.lastHotReloadAt = clock;
+        state.lastHotReloadFile = fileLabel;
+        setStatusDot('ready', '已热更新 ' + clock, {
+          isHot: true,
+          flash: true,
+          title: '上次热更新 ' + clock + ' · ' + fileLabel + '（自动生效，无需重启）',
+        });
+        const toastTitle =
+          ev.kind === 'ui_json'
+            ? 'UI 布局已热更新 · ' + clock
+            : '代码已热加载 · ' + clock;
+        showToast('ok', ev.message || ('已热加载 ' + fileLabel + '（未重启）'), {
+          title: toastTitle,
+          ttl: 5200,
+        });
       }
     }
   }
@@ -3427,20 +3564,21 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const root = el('div', { id: 'mlui-root' });
 
     // Play-mode pill
-    const pill = el('div', { id: 'mlui-pill' });
-    pillDot = el('span', { className: 'mlui-dot', title: 'Lua / UI 热更新通道已就绪' });
-    pillLabel = el('span', { className: 'mlui-pill-label' }, '热更新就绪');
+    pillEl = el('div', { id: 'mlui-pill' });
+    const hotTip = '保存 scripts/**/*.lua 或 **/*.ui.json 将自动热加载，无需重启';
+    pillDot = el('span', { className: 'mlui-dot', title: hotTip });
+    pillLabel = el('span', { className: 'mlui-pill-label', title: hotTip }, '热更新就绪');
     editBtn = el('button', { id: 'mlui-open-btn', className: 'mlui-btn primary', type: 'button', title: '打开三栏 UI 精调工作台 (Alt+U)' }, 'UI 精调');
     pillCount = el('span', { className: 'mlui-badge', style: { display: 'none' } }, '0');
     editBtn.appendChild(pillCount);
     editBtn.addEventListener('click', () => setEditing(true));
-    pill.appendChild(pillDot);
-    pill.appendChild(pillLabel);
-    pill.appendChild(el('span', { className: 'mlui-pill-sep' }));
-    pill.appendChild(createViewportControlPair('mlui-pill'));
-    pill.appendChild(el('span', { className: 'mlui-pill-sep' }));
-    pill.appendChild(editBtn);
-    root.appendChild(pill);
+    pillEl.appendChild(pillDot);
+    pillEl.appendChild(pillLabel);
+    pillEl.appendChild(el('span', { className: 'mlui-pill-sep' }));
+    pillEl.appendChild(createViewportControlPair('mlui-pill'));
+    pillEl.appendChild(el('span', { className: 'mlui-pill-sep' }));
+    pillEl.appendChild(editBtn);
+    root.appendChild(pillEl);
 
     toastContainer = el('div', { id: 'mlui-toasts' });
     root.appendChild(toastContainer);
@@ -3493,6 +3631,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const helpBtn = el('button', { id: 'mlui-help-btn', className: 'mlui-btn circle', type: 'button', title: '操作指引与快捷键' }, '?');
     helpBtn.addEventListener('click', openGuideModal);
 
+    topHotEl = el('div', { className: 'mlui-topbar-hot' });
+    topHotDot = el('span', { className: 'mlui-dot', title: hotTip });
+    topHotLabel = el('span', { className: 'mlui-pill-label', title: hotTip }, '热更新就绪');
+    topHotEl.appendChild(topHotDot);
+    topHotEl.appendChild(topHotLabel);
+
+    rightGroup.appendChild(topHotEl);
     rightGroup.appendChild(undoAllBtn);
     rightGroup.appendChild(saveEditsBtn);
     rightGroup.appendChild(copyPromptBtn);
@@ -3630,6 +3775,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       pendingEditsCount: state.pendingEdits.size,
       eventSeq: state.eventSeq,
       lastHotStatus: state.lastHotStatus,
+      lastHotReloadAt: state.lastHotReloadAt,
+      lastHotReloadFile: state.lastHotReloadFile,
       viewportPreset: state.vpPreset,
       viewportOrientation: state.vpOrientation,
       guideOpen: Boolean(guideBackdropEl && guideBackdropEl.classList.contains('open')),
