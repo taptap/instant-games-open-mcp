@@ -391,4 +391,362 @@ describe('Maker preview live UI & hot reload', () => {
       'Use preview ui edits|tree|apply.'
     );
   });
+
+  test('Lua bridge executes real hot-reload upvalue rebinding, source-scoped ui.json multi-instance reload, and clean ui.revert removeKeys', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const fengari = require('fengari') as {
+      lua: Record<string, (...args: unknown[]) => unknown>;
+      lauxlib: Record<string, (...args: unknown[]) => unknown>;
+      lualib: { luaL_openlibs: (L: unknown) => void };
+      to_luastring: (s: string) => Uint8Array;
+      to_jsstring: (s: Uint8Array) => string;
+    };
+    const { lua, lauxlib, lualib, to_luastring, to_jsstring } = fengari;
+    const L = lauxlib.luaL_newstate();
+    lualib.luaL_openlibs(L);
+
+    const runLua = (code: string, name = '=test'): string => {
+      const loadStatus = lauxlib.luaL_loadbuffer(L, to_luastring(code), null, to_luastring(name));
+      if (loadStatus !== lua.LUA_OK) {
+        const err = to_jsstring(lua.lua_tolstring(L, -1) as Uint8Array);
+        lua.lua_pop(L, 1);
+        throw new Error(`Lua load error (${name}): ${err}`);
+      }
+      const callStatus = lua.lua_pcall(L, 0, 1, 0);
+      if (callStatus !== lua.LUA_OK) {
+        const err = to_jsstring(lua.lua_tolstring(L, -1) as Uint8Array);
+        lua.lua_pop(L, 1);
+        throw new Error(`Lua runtime error (${name}): ${err}`);
+      }
+      const out = lua.lua_isstring(L, -1)
+        ? to_jsstring(lua.lua_tolstring(L, -1) as Uint8Array)
+        : '';
+      lua.lua_pop(L, 1);
+      return out;
+    };
+
+    // Bridge JS JSON <-> Lua table for cjson.encode / cjson.decode inside the VM
+    const pushJsValue = (val: unknown): void => {
+      if (val === null || val === undefined) {
+        lua.lua_pushnil(L);
+      } else if (typeof val === 'boolean') {
+        lua.lua_pushboolean(L, val);
+      } else if (typeof val === 'number') {
+        lua.lua_pushnumber(L, val);
+      } else if (typeof val === 'string') {
+        lua.lua_pushstring(L, to_luastring(val));
+      } else if (Array.isArray(val)) {
+        lua.lua_createtable(L, val.length, 0);
+        for (let i = 0; i < val.length; i++) {
+          pushJsValue(val[i]);
+          lua.lua_rawseti(L, -2, i + 1);
+        }
+      } else if (typeof val === 'object') {
+        lua.lua_createtable(L, 0, 0);
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          lua.lua_pushstring(L, to_luastring(k));
+          pushJsValue(v);
+          lua.lua_rawset(L, -3);
+        }
+      } else {
+        lua.lua_pushnil(L);
+      }
+    };
+
+    const readLuaValue = (idx: number, depth = 0): unknown => {
+      if (depth > 20) return null;
+      const absIdx = (lua.lua_absindex as (L: unknown, idx: number) => number)(L, idx);
+      const t = lua.lua_type(L, absIdx);
+      if (t === lua.LUA_TNIL || t === lua.LUA_TNONE) return null;
+      if (t === lua.LUA_TBOOLEAN) return Boolean(lua.lua_toboolean(L, absIdx));
+      if (t === lua.LUA_TNUMBER) return lua.lua_tonumber(L, absIdx);
+      if (t === lua.LUA_TSTRING) return to_jsstring(lua.lua_tolstring(L, absIdx) as Uint8Array);
+      if (t === lua.LUA_TTABLE) {
+        const len = lua.lua_rawlen(L, absIdx) as number;
+        const obj: Record<string, unknown> = {};
+        let count = 0;
+        let allInt = true;
+        lua.lua_pushnil(L);
+        while (lua.lua_next(L, absIdx)) {
+          const kt = lua.lua_type(L, -2);
+          const k =
+            kt === lua.LUA_TNUMBER
+              ? String(lua.lua_tonumber(L, -2))
+              : kt === lua.LUA_TSTRING
+                ? to_jsstring(lua.lua_tolstring(L, -2) as Uint8Array)
+                : null;
+          const v = readLuaValue(-1, depth + 1);
+          lua.lua_pop(L, 1);
+          if (k !== null) {
+            count++;
+            if (kt !== lua.LUA_TNUMBER) allInt = false;
+            obj[k] = v;
+          }
+        }
+        if (allInt && count > 0 && count === len) {
+          const arr: unknown[] = [];
+          for (let i = 1; i <= len; i++) arr.push(obj[String(i)]);
+          return arr;
+        }
+        return obj;
+      }
+      return null;
+    };
+
+    lua.lua_createtable(L, 0, 2);
+    lua.lua_pushstring(L, to_luastring('decode'));
+    lua.lua_pushjsfunction(L, () => {
+      const raw = to_jsstring(lua.lua_tolstring(L, 1) as Uint8Array);
+      pushJsValue(JSON.parse(raw));
+      return 1;
+    });
+    lua.lua_rawset(L, -3);
+    lua.lua_pushstring(L, to_luastring('encode'));
+    lua.lua_pushjsfunction(L, () => {
+      const val = readLuaValue(1);
+      lua.lua_pushstring(L, to_luastring(JSON.stringify(val)));
+      return 1;
+    });
+    lua.lua_rawset(L, -3);
+    lua.lua_setglobal(L, to_luastring('cjson'));
+
+    // Register bridge module in package.preload
+    const loadBridge = lauxlib.luaL_loadbuffer(
+      L,
+      to_luastring(MAKER_LIVE_DEV_BRIDGE_LUA),
+      null,
+      to_luastring('@__maker_live_dev_bridge.lua')
+    );
+    expect(loadBridge).toBe(lua.LUA_OK);
+    lua.lua_getglobal(L, to_luastring('package'));
+    lua.lua_getfield(L, -1, to_luastring('preload'));
+    lua.lua_pushvalue(L, -3);
+    lua.lua_setfield(L, -2, to_luastring(LIVE_DEV_BRIDGE_MODULE));
+    lua.lua_pop(L, 3);
+
+    const summaryJson = runLua(`
+      local memfs = {}
+      function GetPlatform() return "Web" end
+      FILE_READ = 1
+      FILE_WRITE = 2
+      function File(p, mode)
+        return {
+          IsOpen = function() return mode == FILE_WRITE or memfs[p] ~= nil end,
+          ReadString = function() return memfs[p] or "" end,
+          WriteString = function(_, s) memfs[p] = s end,
+          Flush = function() end,
+          Close = function() end,
+        }
+      end
+
+      -- Yoga stubs to assert clean property clearing on ui.revert
+      local yogaCalls = {}
+      YGEdgeLeft, YGEdgeTop, YGEdgeRight, YGEdgeBottom = 1, 2, 3, 4
+      YGUndefined = -9999
+      YGPositionTypeRelative = 0
+      function YGNodeStyleSetPosition(node, edge, val)
+        yogaCalls[#yogaCalls + 1] = { fn = "pos", node = node, edge = edge, val = val }
+      end
+      function YGNodeStyleSetPositionType(node, ptype)
+        yogaCalls[#yogaCalls + 1] = { fn = "posType", node = node, ptype = ptype }
+      end
+
+      local function makeWidget(id, extraProps, children)
+        local props = { id = id }
+        for k, v in pairs(extraProps or {}) do props[k] = v end
+        local w = {
+          _className = "Panel",
+          props = props,
+          children = children or {},
+          node = "yg_" .. tostring(id),
+          styleLog = {},
+          layoutDirtyCount = 0,
+          GetLayout = function() return { x = props.left or 10, y = props.top or 20, w = props.width or 100, h = props.height or 40 } end,
+          SetStyle = function(self, s)
+            self.styleLog[#self.styleLog + 1] = s
+            for k, v in pairs(s) do self.props[k] = v end
+          end,
+          SetText = function(self, t) self.props.text = t end,
+          MarkLayoutDirty = function(self) self.layoutDirtyCount = self.layoutDirtyCount + 1 end,
+        }
+        for _, ch in ipairs(w.children) do ch.parent = w end
+        return w
+      end
+
+      local rootWidget = makeWidget("root", {}, {})
+      local UI = {
+        GetRoot = function() return rootWidget end,
+        LoadJSON = function(resPath)
+          local title = makeWidget("title", { text = "init:" .. resPath, left = 0 })
+          local wrap = makeWidget("wrap_" .. resPath, {}, { title })
+          rootWidget.children[#rootWidget.children + 1] = wrap
+          wrap.parent = rootWidget
+          return wrap
+        end,
+      }
+      package.preload["urhox-libs/UI"] = function() return UI end
+
+      -- Player class module for multi-reload upvalue rebinding test
+      package.preload["game.Player"] = function()
+        local Player = {}
+        Player.__index = Player
+        function Player.new(name)
+          return setmetatable({ name = name }, Player)
+        end
+        function Player:greet()
+          return "v1:" .. self.name
+        end
+        return Player
+      end
+
+      local Bridge = require("${LIVE_DEV_BRIDGE_MODULE}")
+      Bridge.PreInit()
+
+      local uiMod = require("urhox-libs/UI")
+      local card1 = uiMod.LoadJSON("ui/card.ui.json")
+      local card2 = uiMod.LoadJSON("ui/card.ui.json")
+      local other = uiMod.LoadJSON("ui/other.ui.json")
+      local luaWidget = makeWidget("title", { text = "pure_lua", left = 5 })
+      rootWidget.children[#rootWidget.children + 1] = luaWidget
+      local flexBtn = makeWidget("flex_btn", { width = 120 })
+      rootWidget.children[#rootWidget.children + 1] = flexBtn
+      flexBtn.parent = rootWidget
+
+      local Player = require("game.Player")
+      local p1 = Player.new("alpha")
+
+      Bridge.Start()
+      local tree1 = cjson.decode(memfs["maker-live-tree.json"])
+      local flexNodeId = nil
+      local function findByName(n, target)
+        if not n then return nil end
+        if n.name == target then return n.id end
+        for _, c in ipairs(n.children or {}) do
+          local f = findByName(c, target)
+          if f then return f end
+        end
+        return nil
+      end
+      flexNodeId = findByName(tree1.root, "flex_btn")
+
+      local cmdId = 0
+      local function sendCmd(cmd)
+        cmdId = cmdId + 1
+        cmd.id = cmdId
+        memfs["maker-live-cmd.json"] = cjson.encode({ commands = { cmd } })
+        Bridge.Update(0.2)
+      end
+
+      -- 1) Hot reload Player to v2, instantiate p2 AFTER reload #1, then reload to v3
+      sendCmd({
+        type = "lua.hotreload",
+        relPath = "scripts/game/Player.lua",
+        content = [[
+          local Player = {}
+          Player.__index = Player
+          function Player.new(name)
+            return setmetatable({ name = name }, Player)
+          end
+          function Player:greet()
+            return "v2:" .. self.name
+          end
+          return Player
+        ]]
+      })
+      local p2 = Player.new("beta")
+      local p2MtIsOldMod = (getmetatable(p2) == Player)
+      local p2AfterV2 = p2:greet()
+
+      sendCmd({
+        type = "lua.hotreload",
+        relPath = "scripts/game/Player.lua",
+        content = [[
+          local Player = {}
+          Player.__index = Player
+          function Player.new(name)
+            return setmetatable({ name = name }, Player)
+          end
+          function Player:greet()
+            return "v3:" .. self.name
+          end
+          return Player
+        ]]
+      })
+
+      -- 2) Hot reload assets/ui/card.ui.json -> must update BOTH card instances, NOT other.ui.json or luaWidget
+      sendCmd({
+        type = "ui_json.hotreload",
+        relPath = "assets/ui/card.ui.json",
+        content = cjson.encode({
+          id = "wrap",
+          children = {
+            { id = "title", props = { text = "updated_card", left = 42 } }
+          }
+        })
+      })
+
+      -- 3) Patch flexBtn adding position="absolute", left=88, top=99, width=160; then revert with removeKeys
+      sendCmd({
+        type = "ui.patch",
+        nodeId = flexNodeId,
+        props = { position = "absolute", left = 88, top = 99, width = 160 }
+      })
+      local patchedPos = flexBtn.props.position
+      sendCmd({
+        type = "ui.revert",
+        nodeId = flexNodeId,
+        props = { width = 120 },
+        removeKeys = { "position", "left", "top" }
+      })
+
+      return cjson.encode({
+        p1Greet = p1:greet(),
+        p2AfterV2 = p2AfterV2,
+        p2Greet = p2:greet(),
+        p2MtIsOldMod = p2MtIsOldMod,
+        card1Title = card1.children[1].props.text,
+        card1Left = card1.children[1].props.left,
+        card2Title = card2.children[1].props.text,
+        card2Left = card2.children[1].props.left,
+        otherTitle = other.children[1].props.text,
+        otherLeft = other.children[1].props.left,
+        luaTitle = luaWidget.props.text,
+        luaLeft = luaWidget.props.left,
+        patchedPos = patchedPos,
+        revertedWidth = flexBtn.props.width,
+        revertedHasPos = flexBtn.props.position ~= nil,
+        revertedHasLeft = flexBtn.props.left ~= nil,
+        revertedHasTop = flexBtn.props.top ~= nil,
+        lastRevertStylePos = flexBtn.styleLog[#flexBtn.styleLog].position,
+        dirtyCount = flexBtn.layoutDirtyCount,
+        yogaCallCount = #yogaCalls,
+      })
+    `);
+
+    const summary = JSON.parse(summaryJson);
+    expect(summary).toMatchObject({
+      p1Greet: 'v3:alpha',
+      p2AfterV2: 'v2:beta',
+      p2Greet: 'v3:beta',
+      p2MtIsOldMod: true,
+      card1Title: 'updated_card',
+      card1Left: 42,
+      card2Title: 'updated_card',
+      card2Left: 42,
+      otherTitle: 'init:ui/other.ui.json',
+      otherLeft: 0,
+      luaTitle: 'pure_lua',
+      luaLeft: 5,
+      patchedPos: 'absolute',
+      revertedWidth: 120,
+      revertedHasPos: false,
+      revertedHasLeft: false,
+      revertedHasTop: false,
+      lastRevertStylePos: 'relative',
+    });
+    expect(summary.dirtyCount).toBeGreaterThanOrEqual(1);
+    expect(summary.yogaCallCount).toBeGreaterThanOrEqual(3);
+    expect(LIVE_UI_OVERLAY_JS).toContain('removeKeys');
+    expect(LIVE_UI_OVERLAY_JS).toContain('revertProps');
+  });
 });

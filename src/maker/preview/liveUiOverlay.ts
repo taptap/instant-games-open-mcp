@@ -1796,6 +1796,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       const before = {};
       const layout = (node.props && node.props.$layout) || {};
       const srcProps = node.props || {};
+      const origProps = {};
+      for (const [k, v] of Object.entries(srcProps)) {
+        if (!k.startsWith('$')) origProps[k] = v;
+      }
       before.left = srcProps.left !== undefined ? srcProps.left : Math.round(layout.x || 0);
       before.top = srcProps.top !== undefined ? srcProps.top : Math.round(layout.y || 0);
       before.width = srcProps.width !== undefined ? srcProps.width : Math.round(layout.w || 0);
@@ -1814,10 +1818,22 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         name: node.name,
         source: node.source || {},
         before,
+        origProps,
+        revertProps: {},
+        removeKeys: [],
         after: {},
         ...(pLayout && pLayout.w > 0 ? { parentSize: { w: Math.round(pLayout.w), h: Math.round(pLayout.h) } } : {}),
       };
       state.pendingEdits.set(node.id, rec);
+    }
+    if (patch && typeof patch === 'object') {
+      for (const k of Object.keys(patch)) {
+        if (rec.origProps && rec.origProps[k] !== undefined) {
+          rec.revertProps[k] = rec.origProps[k];
+        } else if (Array.isArray(rec.removeKeys) && !rec.removeKeys.includes(k)) {
+          rec.removeKeys.push(k);
+        }
+      }
     }
     Object.assign(rec.after, patch);
     updatePendingBadge();
@@ -1922,7 +1938,12 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (rec.kind === 'nvg') {
       sendCommand({ type: 'nvg.revert', callKey: rec.callKey });
     } else {
-      sendCommand({ type: 'ui.revert', nodeId, props: rec.before || {} });
+      sendCommand({
+        type: 'ui.revert',
+        nodeId,
+        props: rec.revertProps || rec.before || {},
+        removeKeys: Array.isArray(rec.removeKeys) ? rec.removeKeys : [],
+      });
     }
     state.pendingEdits.delete(nodeId);
     updatePendingBadge();
@@ -1934,7 +1955,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     let hasNvg = false;
     for (const [nodeId, rec] of state.pendingEdits.entries()) {
       if (rec.kind === 'nvg') hasNvg = true;
-      else sendCommand({ type: 'ui.revert', nodeId, props: rec.before || {} });
+      else
+        sendCommand({
+          type: 'ui.revert',
+          nodeId,
+          props: rec.revertProps || rec.before || {},
+          removeKeys: Array.isArray(rec.removeKeys) ? rec.removeKeys : [],
+        });
     }
     if (hasNvg) sendCommand({ type: 'nvg.revert', all: true });
     state.pendingEdits.clear();

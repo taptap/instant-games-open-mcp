@@ -5,6 +5,7 @@ import http from 'node:http';
 import {
   WEB_RUNTIME_ENGINE_CDN,
   WEB_RUNTIME_SHELL_CDN,
+  downloadToFile,
   ensureWebRuntimeDataAsset,
   installWebRuntime,
   loadLocalWebRuntimeBundle,
@@ -465,6 +466,39 @@ describe('Maker Web Runtime management', () => {
     } finally {
       await owner.close();
       env.cleanup();
+    }
+  });
+
+  it('enforces timeout and external AbortSignal while streaming response bodies and cleans up temp files', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-web-rt-stream-'));
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.write('partial-chunk');
+      // Intentionally keep the body open to simulate a stalled network download.
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as { port: number };
+    const url = `http://127.0.0.1:${addr.port}/stalled.wasm`;
+    try {
+      const destTimeout = path.join(tmpDir, 'timed-out.wasm');
+      await expect(downloadToFile(url, destTimeout, { timeoutMs: 120 })).rejects.toThrow(
+        'Web Runtime request timed out:'
+      );
+      expect(fs.existsSync(destTimeout)).toBe(false);
+      expect(fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+
+      const abortController = new AbortController();
+      const destAbort = path.join(tmpDir, 'aborted.wasm');
+      setTimeout(() => abortController.abort(), 80);
+      await expect(
+        downloadToFile(url, destAbort, { timeoutMs: 5000, signal: abortController.signal })
+      ).rejects.toThrow('CANCELLED');
+      expect(fs.existsSync(destAbort)).toBe(false);
+      expect(fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

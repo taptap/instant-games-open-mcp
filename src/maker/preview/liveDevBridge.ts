@@ -495,7 +495,40 @@ installPinHooks = function(sampleWidget)
     state.pinHooksInstalled = true
 end
 
-local function applyWidgetPatch(widget, props, clearPin)
+local function clearRemovedYogaProp(widget, key)
+    if not widget.node then return end
+    if key == "width" then
+        if type(widget.SetWidthAuto) == "function" then
+            pcall(function() widget:SetWidthAuto() end)
+        elseif type(YGNodeStyleSetWidthAuto) == "function" then
+            pcall(YGNodeStyleSetWidthAuto, widget.node)
+        end
+    elseif key == "height" then
+        if type(widget.SetHeightAuto) == "function" then
+            pcall(function() widget:SetHeightAuto() end)
+        elseif type(YGNodeStyleSetHeightAuto) == "function" then
+            pcall(YGNodeStyleSetHeightAuto, widget.node)
+        end
+    elseif key == "left" and type(YGNodeStyleSetPosition) == "function" and YGEdgeLeft ~= nil and YGUndefined ~= nil then
+        pcall(YGNodeStyleSetPosition, widget.node, YGEdgeLeft, YGUndefined)
+    elseif key == "top" and type(YGNodeStyleSetPosition) == "function" and YGEdgeTop ~= nil and YGUndefined ~= nil then
+        pcall(YGNodeStyleSetPosition, widget.node, YGEdgeTop, YGUndefined)
+    elseif key == "right" and type(YGNodeStyleSetPosition) == "function" and YGEdgeRight ~= nil and YGUndefined ~= nil then
+        pcall(YGNodeStyleSetPosition, widget.node, YGEdgeRight, YGUndefined)
+    elseif key == "bottom" and type(YGNodeStyleSetPosition) == "function" and YGEdgeBottom ~= nil and YGUndefined ~= nil then
+        pcall(YGNodeStyleSetPosition, widget.node, YGEdgeBottom, YGUndefined)
+    elseif key == "position" and type(YGNodeStyleSetPositionType) == "function" and YGPositionTypeRelative ~= nil then
+        pcall(YGNodeStyleSetPositionType, widget.node, YGPositionTypeRelative)
+    end
+end
+
+local REMOVED_STYLE_DEFAULTS = {
+    position = "relative",
+    opacity = 1,
+    visible = true,
+}
+
+local function applyWidgetPatch(widget, props, clearPin, removeKeys)
     if type(widget) ~= "table" or type(props) ~= "table" then return false, "invalid_target" end
     installPinHooks(widget)
     if clearPin then
@@ -504,18 +537,49 @@ local function applyWidgetPatch(widget, props, clearPin)
         widget.__makerPins = widget.__makerPins or {}
     end
     local style = {}
+    local hasStyle = false
     for k, v in pairs(props) do
         if type(k) == "string" and k:sub(1, 1) ~= "$" and k ~= "children" then
             style[k] = v
+            hasStyle = true
             if not clearPin then widget.__makerPins[k] = v end
         end
     end
+    local keysToClear = {}
+    if clearPin and type(removeKeys) == "table" then
+        for _, rk in ipairs(removeKeys) do
+            if type(rk) == "string" and rk:sub(1, 1) ~= "$" and rk ~= "children" and style[rk] == nil then
+                keysToClear[#keysToClear + 1] = rk
+                if REMOVED_STYLE_DEFAULTS[rk] ~= nil then
+                    style[rk] = REMOVED_STYLE_DEFAULTS[rk]
+                    hasStyle = true
+                end
+            end
+        end
+    end
     state.applyingPin = true
-    local ok, err = pcall(function() widget:SetStyle(style) end)
+    local ok, err = true, nil
+    if hasStyle then
+        ok, err = pcall(function() widget:SetStyle(style) end)
+    end
     if ok then
         local txt = style.text or style.title
         if type(txt) == "string" and type(widget.SetText) == "function" then
             pcall(function() widget:SetText(txt) end)
+        end
+        if #keysToClear > 0 then
+            for _, rk in ipairs(keysToClear) do
+                if type(widget.props) == "table" then
+                    widget.props[rk] = nil
+                end
+                clearRemovedYogaProp(widget, rk)
+            end
+            if type(widget.MarkLayoutDirty) == "function" then
+                pcall(function() widget:MarkLayoutDirty() end)
+            end
+            if type(widget.parent) == "table" and type(widget.parent.MarkLayoutDirty) == "function" then
+                pcall(function() widget.parent:MarkLayoutDirty() end)
+            end
         end
     end
     state.applyingPin = false
@@ -546,10 +610,8 @@ end
 local function stampUiJsonSubtree(widget, resourceId)
     if type(widget) ~= "table" then return end
     rawset(widget, "__makerUiJson", resourceId)
-    if type(widget.children) == "table" then
-        for _, ch in ipairs(widget.children) do
-            stampUiJsonSubtree(ch, resourceId)
-        end
+    for _, ch in ipairs(structuralChildren(widget)) do
+        stampUiJsonSubtree(ch, resourceId)
     end
 end
 
@@ -562,8 +624,9 @@ local function hookUiJsonLoader(mod)
         local rawFn = rawget(mod, fnName)
         if type(rawFn) == "function" and not rawget(mod, "__makerJsonHook_" .. fnName) then
             rawset(mod, "__makerJsonHook_" .. fnName, true)
-            rawset(mod, fnName, function(resourceId, ...)
-                local inst, err = rawFn(resourceId, ...)
+            rawset(mod, fnName, function(a, b, ...)
+                local inst, err = rawFn(a, b, ...)
+                local resourceId = type(a) == "string" and a or (type(b) == "string" and b or nil)
                 if type(inst) == "table" and type(resourceId) == "string" and resourceId:find("%.ui%.json") then
                     local rootW = inst
                     if type(inst.GetRoot) == "function" then
@@ -723,7 +786,30 @@ end
 -- Lua & .ui.json Hot Reload Engine (in-place module patching + upvalue transfer)
 -- ============================================================================
 
-local function transferUpvalues(newFn, oldFn)
+local function rebindModuleUpvalues(fn, newMod, oldMod, visited)
+    if type(fn) ~= "function" or visited[fn] then return end
+    if type(debug) ~= "table" or type(debug.getupvalue) ~= "function" or type(debug.setupvalue) ~= "function" then
+        return
+    end
+    visited[fn] = true
+    local i = 1
+    while true do
+        local name, val = debug.getupvalue(fn, i)
+        if not name then break end
+        if val == newMod then
+            pcall(debug.setupvalue, fn, i, oldMod)
+        elseif type(val) == "function" then
+            rebindModuleUpvalues(val, newMod, oldMod, visited)
+        elseif type(val) == "table" and val ~= _G and val ~= oldMod and not visited[val] then
+            if rawget(val, "__index") == newMod then
+                rawset(val, "__index", oldMod)
+            end
+        end
+        i = i + 1
+    end
+end
+
+local function transferUpvalues(newFn, oldFn, newMod)
     if type(debug) ~= "table" or type(debug.getupvalue) ~= "function" or type(debug.setupvalue) ~= "function" then
         return
     end
@@ -739,15 +825,17 @@ local function transferUpvalues(newFn, oldFn)
     while true do
         local name, val = debug.getupvalue(newFn, j)
         if not name then break end
-        local matched = oldMap[name]
-        if matched and matched.val ~= nil and type(matched.val) ~= "function" and type(val) ~= "function" then
-            -- Preserve runtime-initialized state (nil -> value, userdata, or empty state tables),
-            -- while allowing newly edited scalar constants and non-empty config tables to take effect.
-            local shouldPreserve = (val == nil)
-                or (type(matched.val) == "userdata")
-                or (type(matched.val) == "table" and type(val) == "table" and next(val) == nil)
-            if shouldPreserve then
-                pcall(debug.setupvalue, newFn, j, matched.val)
+        if val ~= newMod then
+            local matched = oldMap[name]
+            if matched and matched.val ~= nil and type(matched.val) ~= "function" and type(val) ~= "function" then
+                -- Preserve runtime-initialized state (nil -> value, userdata, or empty state tables),
+                -- while allowing newly edited scalar constants and non-empty config tables to take effect.
+                local shouldPreserve = (val == nil)
+                    or (type(matched.val) == "userdata")
+                    or (type(matched.val) == "table" and type(val) == "table" and next(val) == nil)
+                if shouldPreserve then
+                    pcall(debug.setupvalue, newFn, j, matched.val)
+                end
             end
         end
         j = j + 1
@@ -832,14 +920,34 @@ local function hotReloadLua(relPath, content)
     local patchedCount = 0
     local rebuilt = false
     if type(oldMod) == "table" and type(newMod) == "table" then
+        local visitedUpvalues = {}
+        local function rebindValue(val)
+            if type(val) == "function" then
+                rebindModuleUpvalues(val, newMod, oldMod, visitedUpvalues)
+            elseif type(val) == "table" and val ~= oldMod and val ~= newMod and val ~= _G and not visitedUpvalues[val] then
+                visitedUpvalues[val] = true
+                if rawget(val, "__index") == newMod then
+                    rawset(val, "__index", oldMod)
+                end
+                for _, subV in pairs(val) do
+                    if type(subV) == "function" then
+                        rebindModuleUpvalues(subV, newMod, oldMod, visitedUpvalues)
+                    end
+                end
+            end
+        end
+        if rawget(newMod, "__index") == newMod then
+            rawset(newMod, "__index", oldMod)
+        end
         for k, v in pairs(newMod) do
-            if k == "__index" and v == newMod then
+            if k == "__index" and (v == newMod or v == oldMod) then
                 oldMod.__index = oldMod
             else
                 local prev = oldMod[k]
                 if type(v) == "function" and type(prev) == "function" then
-                    transferUpvalues(v, prev)
+                    transferUpvalues(v, prev, newMod)
                 end
+                rebindValue(v)
                 oldMod[k] = v
                 patchedCount = patchedCount + 1
             end
@@ -878,19 +986,37 @@ local UI_JSON_STYLE_KEYS = {
     borderRadius = true, padding = true, margin = true, gap = true, position = true,
 }
 
-local function indexWidgetsByExplicitId(widget, map)
+local function normalizeUiJsonKey(pathStr)
+    if type(pathStr) ~= "string" or pathStr == "" then return nil end
+    local norm = pathStr:gsub("\\", "/"):gsub("^%./+", ""):gsub("^/+", "")
+    norm = norm:gsub("^assets/", "")
+    if norm == "" then return nil end
+    return norm:lower()
+end
+
+local function indexWidgetsByExplicitId(widget, map, targetUiJsonKey, inheritedUiJsonKey)
     if type(widget) ~= "table" then return end
+    local ownKey = normalizeUiJsonKey(rawget(widget, "__makerUiJson"))
+    local effectiveKey = ownKey or inheritedUiJsonKey
     local eid = widget.props and widget.props.id
-    if type(eid) == "string" and eid ~= "" then map[eid] = widget end
+    if type(eid) == "string" and eid ~= "" and targetUiJsonKey ~= nil and effectiveKey == targetUiJsonKey then
+        local bucket = map[eid]
+        if not bucket then
+            bucket = {}
+            map[eid] = bucket
+        end
+        bucket[#bucket + 1] = widget
+    end
     for _, child in ipairs(structuralChildren(widget)) do
-        indexWidgetsByExplicitId(child, map)
+        indexWidgetsByExplicitId(child, map, targetUiJsonKey, effectiveKey)
     end
 end
 
-local function applyUiJsonNode(node, widgetByExplicitId, stats)
+local function applyUiJsonNode(node, widgetsByExplicitId, stats)
     if type(node) ~= "table" then return end
     local id = node.id or (type(node.props) == "table" and node.props.id)
-    if type(id) == "string" and widgetByExplicitId[id] then
+    local targets = type(id) == "string" and widgetsByExplicitId[id] or nil
+    if targets and #targets > 0 then
         local style = {}
         local count = 0
         local src = type(node.props) == "table" and node.props or node
@@ -902,12 +1028,14 @@ local function applyUiJsonNode(node, widgetByExplicitId, stats)
         if type(node.w) == "number" and style.width == nil then style.width = node.w; count = count + 1 end
         if type(node.h) == "number" and style.height == nil then style.height = node.h; count = count + 1 end
         if count > 0 then
-            local ok = applyWidgetPatch(widgetByExplicitId[id], style, false)
-            if ok then stats.updated = stats.updated + 1 end
+            for _, targetWidget in ipairs(targets) do
+                local ok = applyWidgetPatch(targetWidget, style, false)
+                if ok then stats.updated = stats.updated + 1 end
+            end
         end
     end
     for _, child in ipairs(node.children or {}) do
-        applyUiJsonNode(child, widgetByExplicitId, stats)
+        applyUiJsonNode(child, widgetsByExplicitId, stats)
     end
 end
 
@@ -921,8 +1049,9 @@ local function hotReloadUiJson(relPath, content)
     local UI = getUIModule()
     local root = UI and UI.GetRoot and UI.GetRoot() or nil
     if not root then return end
+    local targetKey = normalizeUiJsonKey(relPath)
     local byId = {}
-    indexWidgetsByExplicitId(root, byId)
+    indexWidgetsByExplicitId(root, byId, targetKey, nil)
     local stats = { updated = 0 }
     applyUiJsonNode(parsed.root or parsed, byId, stats)
     pushHotReloadEvent({
@@ -1209,7 +1338,7 @@ local function processCommands()
             elseif cmd.type == "ui.revert" and type(cmd.nodeId) == "string" then
                 local w = state.widgetById[cmd.nodeId]
                 if w then
-                    applyWidgetPatch(w, cmd.props or {}, true)
+                    applyWidgetPatch(w, cmd.props or {}, true, cmd.removeKeys)
                     changed = true
                 end
             elseif cmd.type == "nvg.patch" and type(cmd.callKey) == "string" then

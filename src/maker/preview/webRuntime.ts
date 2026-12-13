@@ -181,21 +181,18 @@ function parseEngineManifest(raw: unknown, expectedVersion?: string): WebRuntime
   };
 }
 
-async function fetchWithTimeout(
+async function withRequestTimeout<T>(
   url: string,
-  options: { method?: 'GET' | 'HEAD'; timeoutMs: number; signal?: AbortSignal }
-): Promise<Response> {
+  options: { timeoutMs: number; signal?: AbortSignal },
+  run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   options.signal?.throwIfAborted();
   options.signal?.addEventListener('abort', abort, { once: true });
   const timeout = setTimeout(abort, options.timeoutMs);
   try {
-    return await fetch(url, {
-      method: options.method ?? 'GET',
-      redirect: 'error',
-      signal: controller.signal,
-    });
+    return await run(controller.signal);
   } catch (error) {
     if (options.signal?.aborted) throw new Error('CANCELLED');
     if (controller.signal.aborted) throw new Error('Web Runtime request timed out: ' + url);
@@ -206,18 +203,45 @@ async function fetchWithTimeout(
   }
 }
 
+async function fetchTextWithTimeout(
+  url: string,
+  options: { timeoutMs: number; signal?: AbortSignal }
+): Promise<{ ok: boolean; status: number; text: string }> {
+  return withRequestTimeout(url, options, async (requestSignal) => {
+    const response = await fetch(url, {
+      method: 'GET',
+      redirect: 'error',
+      signal: requestSignal,
+    });
+    const text = response.ok ? await response.text() : '';
+    return { ok: response.ok, status: response.status, text };
+  });
+}
+
+async function fetchHeadEtagWithTimeout(
+  url: string,
+  options: { timeoutMs: number; signal?: AbortSignal }
+): Promise<string | undefined> {
+  return withRequestTimeout(url, options, async (requestSignal) => {
+    const response = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'error',
+      signal: requestSignal,
+    });
+    return response.ok ? normalizeEtag(response.headers.get('etag')) : undefined;
+  });
+}
+
 export async function fetchWebRuntimeRelease(
   signal?: AbortSignal
 ): Promise<WebRuntimeRelease | undefined> {
-  const [stableResponse, htmlHead, indexHead] = await Promise.all([
-    fetchWithTimeout(WEB_RUNTIME_ENGINE_CDN + '/stable.json', { timeoutMs: 5000, signal }),
-    fetchWithTimeout(WEB_RUNTIME_SHELL_CDN + '/remote-src-index.html', {
-      method: 'HEAD',
+  const [stableResponse, htmlEtag, indexEtag] = await Promise.all([
+    fetchTextWithTimeout(WEB_RUNTIME_ENGINE_CDN + '/stable.json', { timeoutMs: 5000, signal }),
+    fetchHeadEtagWithTimeout(WEB_RUNTIME_SHELL_CDN + '/remote-src-index.html', {
       timeoutMs: 5000,
       signal,
     }).catch(() => undefined),
-    fetchWithTimeout(WEB_RUNTIME_SHELL_CDN + '/src/index.min.js', {
-      method: 'HEAD',
+    fetchHeadEtagWithTimeout(WEB_RUNTIME_SHELL_CDN + '/src/index.min.js', {
       timeoutMs: 5000,
       signal,
     }).catch(() => undefined),
@@ -225,19 +249,15 @@ export async function fetchWebRuntimeRelease(
   if (!stableResponse.ok) {
     throw new Error('Web Runtime release check failed: HTTP ' + stableResponse.status);
   }
-  const stable = parseStablePayload(await stableResponse.json());
+  const stable = parseStablePayload(JSON.parse(stableResponse.text));
   return {
     version: stable.version,
     client_hash: stable.client,
     ...(stable.build !== undefined ? { build: stable.build } : {}),
     manifest_url:
       WEB_RUNTIME_ENGINE_CDN + '/' + stable.version + '/manifest-' + stable.client + '.json',
-    ...(htmlHead?.ok && normalizeEtag(htmlHead.headers.get('etag'))
-      ? { shell_etag: normalizeEtag(htmlHead.headers.get('etag')) }
-      : {}),
-    ...(indexHead?.ok && normalizeEtag(indexHead.headers.get('etag'))
-      ? { shell_index_etag: normalizeEtag(indexHead.headers.get('etag')) }
-      : {}),
+    ...(htmlEtag ? { shell_etag: htmlEtag } : {}),
+    ...(indexEtag ? { shell_index_etag: indexEtag } : {}),
   };
 }
 
@@ -407,49 +427,52 @@ function activeWebRuntimeDirectories(project: string): string[] {
   return protectedDirs;
 }
 
-async function downloadToFile(
+export async function downloadToFile(
   url: string,
   destination: string,
   options: { expectedSize?: number; timeoutMs: number; signal?: AbortSignal }
 ): Promise<{ bytes: number; etag?: string; sha256: string }> {
-  const response = await fetchWithTimeout(url, {
-    timeoutMs: options.timeoutMs,
-    signal: options.signal,
-  });
-  if (!response.ok || !response.body) {
-    throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
-  }
-  fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
-  const tmp = destination + '.' + randomUUID() + '.tmp';
-  const hash = createHash('sha256');
-  let bytes = 0;
-  try {
-    const writer = fs.createWriteStream(tmp, { mode: 0o600 });
-    const source = Readable.fromWeb(response.body as any);
-    source.on('data', (chunk: Buffer) => {
-      bytes += chunk.length;
-      hash.update(chunk);
+  return withRequestTimeout(url, options, async (requestSignal) => {
+    const response = await fetch(url, {
+      method: 'GET',
+      redirect: 'error',
+      signal: requestSignal,
     });
-    await pipeline(source, writer);
-    if (options.signal?.aborted) throw new Error('CANCELLED');
-    if (options.expectedSize !== undefined && bytes !== options.expectedSize) {
-      throw new Error(
-        `Size mismatch for ${path.basename(destination)}: expected ${options.expectedSize}, got ${bytes}`
-      );
+    if (!response.ok || !response.body) {
+      throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
     }
-    if (bytes === 0 && options.expectedSize === undefined) {
-      throw new Error(`Downloaded empty file from ${url}`);
+    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+    const tmp = destination + '.' + randomUUID() + '.tmp';
+    const hash = createHash('sha256');
+    let bytes = 0;
+    try {
+      const writer = fs.createWriteStream(tmp, { mode: 0o600 });
+      const source = Readable.fromWeb(response.body as any);
+      source.on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+        hash.update(chunk);
+      });
+      await pipeline(source, writer, { signal: requestSignal });
+      if (requestSignal.aborted) throw new Error('CANCELLED');
+      if (options.expectedSize !== undefined && bytes !== options.expectedSize) {
+        throw new Error(
+          `Size mismatch for ${path.basename(destination)}: expected ${options.expectedSize}, got ${bytes}`
+        );
+      }
+      if (bytes === 0 && options.expectedSize === undefined) {
+        throw new Error(`Downloaded empty file from ${url}`);
+      }
+      fs.renameSync(tmp, destination);
+      return {
+        bytes,
+        etag: normalizeEtag(response.headers.get('etag')),
+        sha256: hash.digest('hex'),
+      };
+    } catch (error) {
+      fs.rmSync(tmp, { force: true });
+      throw error;
     }
-    fs.renameSync(tmp, destination);
-    return {
-      bytes,
-      etag: normalizeEtag(response.headers.get('etag')),
-      sha256: hash.digest('hex'),
-    };
-  } catch (error) {
-    fs.rmSync(tmp, { force: true });
-    throw error;
-  }
+  });
 }
 
 function formatMb(bytes: number): string {
@@ -470,22 +493,22 @@ export async function installWebRuntime(
     onProgress?.(message + '\n');
   };
   emit('正在检查最新 Web Runtime 版本…');
-  const stableResponse = await fetchWithTimeout(WEB_RUNTIME_ENGINE_CDN + '/stable.json', {
+  const stableResponse = await fetchTextWithTimeout(WEB_RUNTIME_ENGINE_CDN + '/stable.json', {
     timeoutMs: 10000,
     signal,
   });
   if (!stableResponse.ok) {
     throw new Error('Failed to fetch Web Runtime stable.json: HTTP ' + stableResponse.status);
   }
-  const stableRawText = await stableResponse.text();
+  const stableRawText = stableResponse.text;
   const stable = parseStablePayload(JSON.parse(stableRawText));
   const manifestUrl =
     WEB_RUNTIME_ENGINE_CDN + '/' + stable.version + '/manifest-' + stable.client + '.json';
-  const manifestResponse = await fetchWithTimeout(manifestUrl, { timeoutMs: 15000, signal });
+  const manifestResponse = await fetchTextWithTimeout(manifestUrl, { timeoutMs: 15000, signal });
   if (!manifestResponse.ok) {
     throw new Error('Failed to fetch Web Runtime engine manifest: HTTP ' + manifestResponse.status);
   }
-  const manifestRawText = await manifestResponse.text();
+  const manifestRawText = manifestResponse.text;
   const manifest = parseEngineManifest(JSON.parse(manifestRawText), stable.version);
 
   const coreFiles = manifest.files.filter((file) => !isLazyDataAsset(file));
