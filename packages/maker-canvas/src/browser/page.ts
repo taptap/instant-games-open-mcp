@@ -4386,7 +4386,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '        provider: discovered && discovered.provider,',
       '        model: gptChoice ? gptChoice.id : "gpt",',
       '        resolution: "1K",',
-      '        aspectRatio: "auto",',
+      '        aspectRatio: "source",',
       '        referenceImagePaths: [sourcePath],',
       '        sourceImageId: sourceId,',
       '        sourceImagePath: sourcePath,',
