@@ -22,8 +22,20 @@ remote test version; it never builds or uploads server code automatically.
    The console distinguishes all-project usage from current-project usage and offers explicit cleanup. Platform support,
    installation recovery and cache behavior are documented in `docs/MAKER_LOCAL_PREVIEW.md`.
 
-2. Run `taptap-maker preview start --target-dir <PROJECT> --json`. Report process launch only,
-   not game readiness. Never substitute validate/headless mode or remote build.
+2. Run `taptap-maker preview start --target-dir <PROJECT> --json` for default desktop guest preview
+   (no login; multiplayer projects allocate a remote test room and direct-connect). For desktop
+   player login with real production `debug` client cloud saves on a `production` project (valid
+   `p_*` or `m_*` engine project ID), pass `--player` (or `--auth player`) to `preview start` or
+   `preview run`, or run `preview player`; it uses the production gateway alias
+   `e.production.spark.xd.com`, reuses valid Runtime login cache or prompts TapTap QR scan, runs
+   normal lobby match for multiplayer projects (without direct-connect), and redacts/filters logs
+   to `[lua]` output only. For explicit Web Runtime preview (both guest `-skip_login` and
+   production `debug` player login, supporting both single-player and multiplayer projects), pass
+   `--web` (or `--target web`) with optional `--player` to `preview start` or `preview run`, or run
+   `preview web [--player] [--no-open]`; guest multiplayer allocates a remote test room and passes
+   `directConnectParams`, while player multiplayer uses normal lobby match. Local server script
+   edits still require push + remote build to take effect. Report process launch only, not game
+   readiness. Never substitute validate/headless mode or remote build.
 3. During a user-requested local-preview iteration, after a batch changes the running game's
    code/resources, query preview status once for that project. Skip this for documentation-only
    edits, unrelated files, or work outside that preview task.

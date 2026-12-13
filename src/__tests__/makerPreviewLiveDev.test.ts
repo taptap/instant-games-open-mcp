@@ -318,6 +318,10 @@ describe('Maker preview live UI & hot reload', () => {
       const snapGet = await requestHttp(`${origin}/ui-live/snapshot`);
       expect(JSON.parse(snapGet.body)).toMatchObject({ ok: true, available: true, revision: 7 });
 
+      // GET /ui-live/cmd must be rejected with 405
+      const cmdGet = await requestHttp(`${origin}/ui-live/cmd`);
+      expect(cmdGet.status).toBe(405);
+
       // Cross-origin POST to /ui-live/cmd must be blocked with 403
       const cmdCsrf = await requestHttp(`${origin}/ui-live/cmd`, {
         method: 'POST',
@@ -379,6 +383,10 @@ describe('Maker preview live UI & hot reload', () => {
     const clearRes = await handlePreviewUiCommand(root, 'edits', { clear: true });
     expect(clearRes).toMatchObject({ ok: true, cleared: true });
     expect(clearSavedLiveUiEdits(root)).toMatchObject({ ok: true, cleared: false });
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('state.nvgSampleRequested');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain(
+      'if state.externalMode or state.nvgSampleRequested or next(state.nvgOverrides) ~= nil or next(state.nvgHidden) ~= nil then'
+    );
     await expect(handlePreviewUiCommand(root, 'unknown', {})).rejects.toThrow(
       'Use preview ui edits|tree|apply.'
     );

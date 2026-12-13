@@ -1040,7 +1040,7 @@ local function installNvgHooks()
     local origImgPat = rawget(_G, "nvgImagePattern")
 
     rawset(_G, "nvgBeginFrame", function(ctx, w, h, dpr, ...)
-        if state.externalMode or next(state.nvgOverrides) ~= nil or next(state.nvgHidden) ~= nil then
+        if state.externalMode or state.nvgSampleRequested or next(state.nvgOverrides) ~= nil or next(state.nvgHidden) ~= nil then
             local isGame = isGameNvgCaller(3)
             state.nvgInGameFrame = isGame
             if isGame then

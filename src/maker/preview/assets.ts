@@ -380,6 +380,10 @@ export async function startPreviewAssetServer(
         return;
       }
       if (liveDevHub && !closing && pathname === '/ui-live/cmd') {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { Allow: 'POST' }).end();
+          return;
+        }
         readJsonBody(256 * 1024, (parsed) => {
           sendJson(liveDevHub!.enqueueCommand(parsed));
         });

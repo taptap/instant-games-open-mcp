@@ -375,6 +375,10 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
   - 已 `require` 的 Lua 模块：语法校验通过后原地更新模块表并智能迁移运行时状态 upvalue（同时保留新改常量与样式表），如模块导出 `OnHotReload`/`Rebuild`/`RefreshUI`/`Refresh` 则自动触发界面重绘；语法错误在顶部红条提示行号，不崩溃当前游戏。
   - `.ui.json` 布局文件：按显式 `id` 实时热同步已挂载控件样式。
   - 入口脚本（如 `scripts/main.lua`）或未加载模块、新增贴图/音频/C++ 资源、服务端 `server` 代码需通过顶部「刷新重开」或推送远端构建生效。
+- **轻量 AI 协同 CLI（`preview ui`）**：
+  - `taptap-maker preview ui edits [--clear] --target-dir <PROJECT> [--json]`：读取（或清空）用户在浏览器中保存的 `.maker-preview/live-ui-edits.json` 及格式化写回提示。
+  - `taptap-maker preview ui tree [--nvg] [--visible-only] [--filter TEXT] --target-dir <PROJECT> [--json]`：读取运行中 Web 预览的实时 UI/NanoVG 层级树与越界诊断（不含源码修改）。
+  - `taptap-maker preview ui apply [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset] --target-dir <PROJECT> [--json]`：向运行中 Web 预览即时下发坐标/视口/编辑态预览指令。
 
 ## 维护约束
 

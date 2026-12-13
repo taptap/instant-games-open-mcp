@@ -246,10 +246,9 @@ export async function handlePreviewUiCommand(
     if (options.clear === true) {
       const cleared = clearSavedLiveUiEdits(project);
       return {
-        ok: true,
+        ...cleared,
         protocol_version: 1,
         action: 'ui.edits',
-        ...cleared,
       };
     }
     const saved = readSavedLiveUiEdits(project);
@@ -280,9 +279,12 @@ export async function handlePreviewUiCommand(
     let snap = snapRes.data as Partial<LiveUiSnapshotPayload> & { available?: boolean };
     if (includeNvg && snap.available && (!Array.isArray(snap.nvgNodes) || !snap.nvgNodes.length)) {
       await requestLoopbackJson(previewUrl, '/ui-live/cmd', 'POST', { type: 'nvg.sample' });
-      await new Promise((r) => setTimeout(r, 450));
-      snapRes = await requestLoopbackJson(previewUrl, '/ui-live/snapshot', 'GET');
-      snap = snapRes.data as Partial<LiveUiSnapshotPayload> & { available?: boolean };
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        await new Promise((r) => setTimeout(r, 200));
+        snapRes = await requestLoopbackJson(previewUrl, '/ui-live/snapshot', 'GET');
+        snap = snapRes.data as Partial<LiveUiSnapshotPayload> & { available?: boolean };
+        if (Array.isArray(snap.nvgNodes) && snap.nvgNodes.length > 0) break;
+      }
     }
     if (!snap.available) {
       return {
