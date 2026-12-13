@@ -245,6 +245,51 @@ describe('upgraded multi-mode cutout engine', () => {
     expect(diag.status).toBe('warn');
     expect(diag.suggestGpt).toBe(true);
   });
+
+  test('smart-matte eliminates green-screen fur fringe and compressed enclosed leg slits', () => {
+    const w = 24;
+    const h = 24;
+    const data = new Uint8ClampedArray(w * h * 4);
+    // Vivid green backdrop [0, 228, 6]
+    for (let i = 0; i < w * h; i++) data.set([0, 228, 6, 255], i * 4);
+    // Dark gray monster body [6..17] with 1px green-blended fur fringe around perimeter
+    // and a 2x4 YUV-darkened enclosed green slit inside [11..12, 10..13]
+    for (let y = 5; y <= 18; y++) {
+      for (let x = 5; x <= 18; x++) {
+        const isFringe = x === 5 || x === 18 || y === 5 || y === 18;
+        const isSlit = x >= 11 && x <= 12 && y >= 10 && y <= 13;
+        if (isFringe) {
+          // 50% mix of fur + green screen (formerly stayed opaque green!)
+          data.set([58, 148, 64, 255], (y * w + x) * 4);
+        } else if (isSlit) {
+          // Compressed dark green gap between limbs
+          data.set([30, 130, 35, 255], (y * w + x) * 4);
+        } else {
+          data.set([72, 70, 76, 255], (y * w + x) * 4);
+        }
+      }
+    }
+    removal.process(data, w, h, {
+      automatic: true,
+      mode: 'smart-matte',
+      tolerance: 28,
+      softness: 20,
+      despill: 0.75,
+      removeHoles: true,
+    });
+    // Fringe pixel should have zero green dominance and softened alpha
+    const fringeOffset = (5 * w + 10) * 4;
+    expect(
+      data[fringeOffset + 1] - Math.max(data[fringeOffset], data[fringeOffset + 2])
+    ).toBeLessThanOrEqual(8);
+    expect(data[fringeOffset + 3]).toBeLessThan(200);
+    // Enclosed compressed green slit should be cleared transparent
+    const slitOffset = (11 * w + 11) * 4;
+    expect(data[slitOffset + 3]).toBeLessThan(40);
+    // Solid body remains opaque neutral gray
+    const bodyOffset = (8 * w + 8) * 4;
+    expect(data[bodyOffset + 3]).toBe(255);
+  });
 });
 
 describe('black video with a transparent first frame', () => {

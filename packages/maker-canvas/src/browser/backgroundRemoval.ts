@@ -310,19 +310,26 @@ export function createBackgroundRemoval() {
     const meanB = boxFilter(bCoef, width, height, radius);
 
     for (let p = 0; p < total; p++) {
-      if (!isEdge[p]) continue;
+      // Never resurrect cleared [0,0,0,0] background/slit pixels as dark semi-transparent haze
+      if (!isEdge[p] || alpha[p] === 0) continue;
       const refined = Math.max(0, Math.min(1, meanA[p] * guide[p] + meanB[p]));
       data[p * 4 + 3] = Math.round(refined * 255);
     }
   }
 
-  /** Suppress color spill near semi-transparent / outer boundaries for chroma backdrops (green/magenta/blue). */
+  /**
+   * Boundary Vlahos chroma fringe matting + Keylight spill suppression (O(N) BFS).
+   * Converts 1-4px green/magenta compression halos on fur/hair into clean semi-transparent feathering
+   * and clamps excess screen-channel spill to neutral foreground channels so zero colored rim remains.
+   */
   function applyChromaEdgeDespill(
     data: Uint8ClampedArray,
     width: number,
     height: number,
     color: readonly [number, number, number],
-    strength: number
+    strength: number,
+    tolerance = 28,
+    preserveAlpha = false
   ) {
     if (strength <= 0.01) return;
     const high = [0, 1, 2].filter((channel) => color[channel] >= 128);
@@ -335,41 +342,80 @@ export function createBackgroundRemoval() {
     if (keyDifference < 80) return;
 
     const total = width * height;
-    const alphaMask = new Uint8Array(total);
-    for (let p = 0; p < total; p++) alphaMask[p] = data[p * 4 + 3];
-
+    const MAX_RING = 7;
+    // O(N) multi-source BFS distance from transparent / near-transparent background pixels
+    const distToBg = new Uint8Array(total);
+    distToBg.fill(255);
+    const bfsQueue = new Int32Array(total);
+    let qHead = 0;
+    let qTail = 0;
     for (let p = 0; p < total; p++) {
-      const a = alphaMask[p];
-      if (!a) continue;
+      if (data[p * 4 + 3] < 32) {
+        distToBg[p] = 0;
+        bfsQueue[qTail++] = p;
+      }
+    }
+    while (qHead < qTail) {
+      const p = bfsQueue[qHead++];
+      const nextDist = distToBg[p] + 1;
+      if (nextDist > MAX_RING) continue;
+      const col = p % width;
+      if (col > 0 && distToBg[p - 1] === 255) {
+        distToBg[p - 1] = nextDist;
+        bfsQueue[qTail++] = p - 1;
+      }
+      if (col + 1 < width && distToBg[p + 1] === 255) {
+        distToBg[p + 1] = nextDist;
+        bfsQueue[qTail++] = p + 1;
+      }
+      if (p >= width && distToBg[p - width] === 255) {
+        distToBg[p - width] = nextDist;
+        bfsQueue[qTail++] = p - width;
+      }
+      if (p + width < total && distToBg[p + width] === 255) {
+        distToBg[p + width] = nextDist;
+        bfsQueue[qTail++] = p + width;
+      }
+    }
+
+    const keyGain = 1.15 + (Math.max(0, Math.min(150, tolerance)) / 150) * 0.55;
+    for (let p = 0; p < total; p++) {
       const offset = p * 4;
-      const diff =
-        Math.min(...high.map((channel) => data[offset + channel])) -
-        Math.max(...low.map((channel) => data[offset + channel]));
+      const aByte = data[offset + 3];
+      if (!aByte) continue;
+      const ring = distToBg[p];
+      if (aByte >= 250 && ring > MAX_RING) continue;
+
+      const highMin = Math.min(...high.map((channel) => data[offset + channel]));
+      const lowMax = Math.max(...low.map((channel) => data[offset + channel]));
+      const diff = highMin - lowMax;
       const spill = Math.max(0, Math.min(1, diff / keyDifference));
       if (spill <= 0.02) continue;
 
-      const col = p % width;
-      const row = Math.floor(p / width);
-      let nearBoundary = a < 250;
-      for (let nr = Math.max(0, row - 3); !nearBoundary && nr <= Math.min(height - 1, row + 3); nr++) {
-        const nrOff = nr * width;
-        for (let nc = Math.max(0, col - 3); nc <= Math.min(width - 1, col + 3); nc++) {
-          if (alphaMask[nrOff + nc] < 32) {
-            nearBoundary = true;
-            break;
-          }
+      let aNorm = aByte / 255;
+      // Stage 1: Vlahos fringe alpha matting strictly on immediate 1-2px screen-contaminated fringe
+      // (never erodes 3-4px into thin wires, small sprites, or warm gold/cyan details)
+      if (!preserveAlpha && ring >= 1 && ring <= 2 && spill >= 0.22 && highMin > lowMax * 1.35) {
+        const ringW = ring === 1 ? 1.0 : 0.65;
+        const matteAlpha = Math.max(0, Math.min(1, 1 - (spill - 0.1) * keyGain));
+        const nextAlpha = Math.min(aNorm, aNorm * (1 - ringW) + aNorm * matteAlpha * ringW);
+        if (nextAlpha <= 0.04) {
+          data[offset] = data[offset + 1] = data[offset + 2] = data[offset + 3] = 0;
+          continue;
         }
+        aNorm = nextAlpha;
+        data[offset + 3] = Math.round(aNorm * 255);
       }
-      if (!nearBoundary) continue;
 
-      const lowMax = Math.max(...low.map((channel) => data[offset + channel]));
-      const cap = Math.round(lowMax + (255 - lowMax) * 0.12);
-      const blend = Math.min(1, spill * strength * (a < 250 ? 1.0 : 0.72));
+      // Stage 2: Keylight spill suppression — subtract only the shared screen excess `diff`
+      // from high channel(s) so 1-channel (green/blue) AND 2-channel (magenta/cyan) screens
+      // neutralize cleanly without dulling red/blue edges on magenta screens!
+      const ringDespill =
+        aNorm < 0.98 || ring <= 3 ? 1.0 : ring <= 5 ? 0.85 : ring === 6 ? 0.65 : 0.45;
+      const blend = Math.min(1, strength * 1.35 * ringDespill);
+      const remove = diff * blend;
       for (const channel of high) {
-        const orig = data[offset + channel];
-        if (orig > cap) {
-          data[offset + channel] = Math.round(orig + (cap - orig) * blend);
-        }
+        data[offset + channel] = Math.max(0, Math.round(data[offset + channel] - remove));
       }
     }
   }
@@ -431,7 +477,7 @@ export function createBackgroundRemoval() {
       const isWhite = settings.mode === 'white-unpremultiply';
       const tolerance = Math.max(0, Math.min(150, settings.tolerance ?? 18)) / 255;
       const softness = Math.max(0, Math.min(80, settings.softness ?? 12)) / 255;
-      const despill = Math.max(0, Math.min(1, settings.despill ?? 0.9));
+      const despill = Math.max(0, Math.min(1, settings.despill ?? 1));
       const invSpan = 1 / Math.max(1e-5, 1 - tolerance);
       for (let offset = 0; offset < data.length; offset += 4) {
         const srcAlpha = data[offset + 3];
@@ -555,16 +601,31 @@ export function createBackgroundRemoval() {
         if (p + width < total) tryVisit(p + width);
       }
 
-      // Step B: Smart interior hole detection (clears armpit/leg/handle cutouts without punching clothes)
+      // Step B: Smart interior hole detection (clears armpit/leg/handle/lattice cutouts without punching clothes)
       if (settings.removeHoles !== false) {
         const holeSeen = new Uint8Array(total);
         // Tighter core threshold so only genuine flat backdrop holes get cleared
-        const holeCoreLimit = Math.max(8, tolerance * (isChromaKey ? 0.82 : 0.68));
-        const holeSoftLimit = holeCoreLimit + effSoftness * 0.75;
+        const holeCoreLimit = Math.max(8, tolerance * (isChromaKey ? 0.92 : 0.68));
+        const holeSoftLimit = holeCoreLimit + effSoftness * 0.85;
+        const highCh = [0, 1, 2].filter((channel) => color[channel] >= 128);
+        const lowCh = [0, 1, 2].filter((channel) => color[channel] < 128);
+        const keySpan =
+          isChromaKey && highCh.length && lowCh.length
+            ? Math.min(...highCh.map((channel) => color[channel])) -
+              Math.max(...lowCh.map((channel) => color[channel]))
+            : 0;
+        const isChromaSlit = (pixel: number) => {
+          if (keySpan < 90) return false;
+          const o = pixel * 4;
+          const hiMin = Math.min(...highCh.map((channel) => data[o + channel]));
+          const loMax = Math.max(...lowCh.map((channel) => data[o + channel]));
+          const spill = (hiMin - loMax) / keySpan;
+          return spill >= 0.26 && hiMin > loMax * 1.35 && distAt(pixel) <= Math.max(holeSoftLimit * 2.1, 108);
+        };
         const compQueue = new Int32Array(total);
         for (let seed = 0; seed < total; seed++) {
           if (bgMask[seed] || holeSeen[seed] || data[seed * 4 + 3] === 0) continue;
-          if (distAt(seed) > holeCoreLimit) continue;
+          if (distAt(seed) > holeCoreLimit && !isChromaSlit(seed)) continue;
           let cHead = 0;
           let cTail = 0;
           holeSeen[seed] = 1;
@@ -574,7 +635,7 @@ export function createBackgroundRemoval() {
           while (cHead < cTail) {
             const p = compQueue[cHead++];
             const d = distAt(p);
-            if (d <= holeCoreLimit) coreCount++;
+            if (d <= holeCoreLimit || isChromaSlit(p)) coreCount++;
             if (d > maxDist) maxDist = d;
             const col = p % width;
             const neighbors = [
@@ -586,22 +647,35 @@ export function createBackgroundRemoval() {
             for (let k = 0; k < 4; k++) {
               const nb = neighbors[k];
               if (nb < 0 || bgMask[nb] || holeSeen[nb] || data[nb * 4 + 3] === 0) continue;
-              if (distAt(nb) <= holeSoftLimit) {
+              if (distAt(nb) <= holeSoftLimit || isChromaSlit(nb)) {
                 holeSeen[nb] = 1;
                 compQueue[cTail++] = nb;
               }
             }
           }
-          // Accept as genuine background hole if majority matches tight backdrop color
+          // Accept as genuine background hole if majority matches tight backdrop color or vivid chroma slit
           // and component is not a 1px accidental specular dot inside foreground
           const coreRatio = coreCount / Math.max(1, cTail);
-          if ((cTail >= 2 && coreRatio >= 0.55) || (isChromaKey && cTail >= 1 && maxDist <= holeCoreLimit * 0.5)) {
-            for (let i = 0; i < cTail; i++) bgMask[compQueue[i]] = 1;
+          if (
+            (cTail >= 2 && coreRatio >= 0.55) ||
+            (isChromaKey && cTail >= 1 && (maxDist <= holeCoreLimit * 0.65 || coreCount === cTail))
+          ) {
+            for (let i = 0; i < cTail; i++) {
+              const p = compQueue[i];
+              bgMask[p] = isChromaSlit(p) ? 2 : 1;
+            }
           }
         }
       }
 
       // Step C: Apply alpha ramp & color unmix to background + transition pixels
+      const highKey = [0, 1, 2].filter((channel) => color[channel] >= 128);
+      const lowKey = [0, 1, 2].filter((channel) => color[channel] < 128);
+      const keySpanC =
+        isChromaKey && highKey.length && lowKey.length
+          ? Math.min(...highKey.map((channel) => color[channel])) -
+            Math.max(...lowKey.map((channel) => color[channel]))
+          : 0;
       for (let p = 0; p < total; p++) {
         const o = p * 4;
         if (!data[o + 3]) continue;
@@ -611,22 +685,35 @@ export function createBackgroundRemoval() {
           // Protect dark 1px pixel-art outlines adjacent to foreground
           const luma = 0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2];
           if (luma < 45 && bgY > 80 && d > tolerance * 0.55) continue;
-          if (d <= tolerance) {
+          if (d <= tolerance || bgMask[p] === 2) {
             data[o] = data[o + 1] = data[o + 2] = data[o + 3] = 0;
           }
           continue;
         }
-        const alpha =
+        let alpha =
           d <= tolerance ? 0 : effSoftness > 0 ? Math.min(1, (d - tolerance) / effSoftness) : 1;
+        if (bgMask[p] === 2 && keySpanC >= 90) {
+          const hiMin = Math.min(...highKey.map((channel) => data[o + channel]));
+          const loMax = Math.max(...lowKey.map((channel) => data[o + channel]));
+          const spill = Math.max(0, (hiMin - loMax) / keySpanC);
+          const slitAlpha = Math.max(0, Math.min(1, 1 - (spill - 0.16) / 0.22));
+          alpha = Math.min(alpha, slitAlpha);
+        }
         if (alpha === 1) continue;
         if (alpha <= 0.01) {
           data[o] = data[o + 1] = data[o + 2] = data[o + 3] = 0;
           continue;
         }
-        for (let c = 0; c < 3; c++) {
-          const orig = data[o + c];
-          const cleaned = (orig - color[c] * (1 - alpha)) / alpha;
-          data[o + c] = Math.max(0, Math.min(255, Math.round(orig + (cleaned - orig) * despill)));
+        // Only run linear RGB unmixing on neutral achromatic backdrops (black/white/gray).
+        // On vivid chroma keys (green/magenta), dividing by small alpha explodes complementary channels
+        // (turning green edges neon-magenta and magenta edges neon-green); Keylight despill handles them cleanly!
+        if (!isChromaKey) {
+          const safeAlpha = Math.max(alpha, 0.25);
+          for (let c = 0; c < 3; c++) {
+            const orig = data[o + c];
+            const cleaned = (orig - color[c] * (1 - alpha)) / safeAlpha;
+            data[o + c] = Math.max(0, Math.min(255, Math.round(orig + (cleaned - orig) * despill)));
+          }
         }
         data[o + 3] = Math.round(data[o + 3] * alpha);
       }
@@ -647,10 +734,28 @@ export function createBackgroundRemoval() {
             }
           }
         }
+        // RGB-only Keylight spill suppression keeps strict binary 0/255 alpha while removing green/magenta rim!
+        applyChromaEdgeDespill(
+          data,
+          width,
+          height,
+          color,
+          settings.edgeDespill === false ? 0 : despill,
+          tolerance,
+          true
+        );
       } else {
-        // Edge-preserving Guided Filter smoothing + Chroma Spill Suppression
+        // Edge-preserving Guided Filter smoothing + Vlahos Fringe Matting & Keylight Spill Suppression
         if (effSoftness > 0) refineEdgeAlphaGuided(data, width, height, 2, 0.01);
-        applyChromaEdgeDespill(data, width, height, color, settings.edgeDespill === false ? 0 : despill);
+        applyChromaEdgeDespill(
+          data,
+          width,
+          height,
+          color,
+          settings.edgeDespill === false ? 0 : despill,
+          tolerance,
+          false
+        );
       }
       applyPostTuning(data, settings);
       return color;
