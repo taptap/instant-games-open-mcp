@@ -206,7 +206,7 @@
 
         document.addEventListener('visibilitychange', onResume);
         window.addEventListener('focus', onResume);
-        schedule(1200);
+        schedule(0);
         return function () {
           disposed = true;
           if (timer) clearTimeout(timer);

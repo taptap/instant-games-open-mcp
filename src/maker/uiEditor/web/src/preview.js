@@ -1233,7 +1233,7 @@
         var found = null;
         if (entry.id) found = window.UrhoxDoc.findById(app.sourceTree, entry.id);
         if (!found && Array.isArray(entry.path)) found = window.UrhoxDoc.atPath(app.sourceTree, entry.path);
-        if (found && found !== app.sourceTree && nodes.indexOf(found) < 0) nodes.push(found);
+        if (found && nodes.indexOf(found) < 0) nodes.push(found);
       });
       if (!nodes.length) return false;
       app.selectedNodes = nodes;

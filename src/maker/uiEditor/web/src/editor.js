@@ -961,14 +961,17 @@
     for (var i = 0; i < urls.length; i++) {
       var url = urls[i];
       var expected = deps[url];
-      var existsInManifest = project.files.some(function (entry) {
-        return entry.path === url;
-      });
-      if (expected === null) {
-        if (existsInManifest) return true;
-        continue;
+      var trackedInManifest = /\.ui\.json$/i.test(url);
+      if (trackedInManifest) {
+        var existsInManifest = project.files.some(function (entry) {
+          return entry.path === url;
+        });
+        if (expected === null) {
+          if (existsInManifest) return true;
+          continue;
+        }
+        if (!existsInManifest) return true;
       }
-      if (!existsInManifest) return true;
       var nextText = null;
       try {
         nextText = await window.UrhoxConfig.readText(url);

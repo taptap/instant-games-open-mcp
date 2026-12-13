@@ -774,9 +774,15 @@ try {
   const treeBtnDoc = JSON.parse(documentText);
   treeBtnDoc.children[0].left = 51;
   liveDocumentText = JSON.stringify(treeBtnDoc);
+  await page.evaluate(() => window.UrhoxPreview.selectNode(window.UrhoxPreview.tree, true));
   await page.locator('#treeRefreshBtn').click();
   await page.waitForFunction(
     () => window.UrhoxPreview.tree.children[0].left === 51 && !window.UrhoxProject.isBusy()
+  );
+  assert.equal(
+    await page.evaluate(() => window.UrhoxPreview.selected === window.UrhoxPreview.tree),
+    true,
+    'root node selection is preserved across refresh'
   );
 
   const menuDoc = JSON.parse(documentText);
