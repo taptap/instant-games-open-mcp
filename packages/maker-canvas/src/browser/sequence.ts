@@ -853,10 +853,52 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
     tolerance: number,
     signal: AbortSignal,
     onProgress: (current: number, total: number) => void,
-    mode: 'connected' | 'chroma' = 'connected',
+    mode:
+      | 'smart-matte'
+      | 'black-unpremultiply'
+      | 'white-unpremultiply'
+      | 'pixel-crisp'
+      | 'connected'
+      | 'chroma' = 'connected',
     portrait?: Blob
   ): Promise<SequenceFrame[]> {
     if (options.backgroundRemoval) {
+      // Unpremultiply modes (VFX glow / fire / smoke) operate mathematically on black/white backdrop
+      // without failing when bright explosion frames temporarily fill the viewport.
+      if (mode === 'black-unpremultiply' || mode === 'white-unpremultiply') {
+        const output: SequenceFrame[] = [];
+        for (let index = 0; index < frames.length; index++) {
+          if (signal.aborted) throw new DOMException('处理已取消。', 'AbortError');
+          try {
+            const result = await options.backgroundRemoval.apply(
+              frames[index].blob,
+              {
+                automatic: false,
+                mode,
+                tolerance,
+                softness: 12,
+                despill: 0.9,
+                alphaBlack: 0.03,
+                alphaWhite: 0.96,
+              },
+              signal
+            );
+            output.push({ ...frames[index], blob: result.blob });
+            onProgress(index + 1, frames.length);
+            await delayFrame();
+          } catch (error) {
+            if (signal.aborted) throw error;
+            throw new Error(
+              '第 ' +
+                (index + 1) +
+                ' 帧：' +
+                (error instanceof Error ? error.message : '反混合去背景失败')
+            );
+          }
+        }
+        return output;
+      }
+
       const detected: Array<{ color: [number, number, number]; coverage: number } | undefined> = [];
       for (const frame of frames) {
         if (signal.aborted) throw new DOMException('处理已取消。', 'AbortError');
@@ -865,7 +907,7 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
       const stable = stableBackgroundColor(detected.map((sample) => sample?.color));
       if (!stable) {
         throw new Error(
-          '视频已抽帧，但未可靠识别到纯色背景；原帧集未改变，请在编辑器手动取色或跳过抠图。'
+          '视频已抽帧，但未可靠识别到纯色背景；原帧集未改变，请在编辑器手动取色、切换黑/白底反混合或跳过抠图。'
         );
       }
       let startIndex = 0;
@@ -898,6 +940,16 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
       const matte = portrait ? await options.backgroundRemoval.portraitMatte(portrait) : undefined;
       const selected = frames.slice(startIndex);
       const output: SequenceFrame[] = [];
+      const resolvedMode =
+        mode === 'connected'
+          ? 'connected'
+          : mode === 'pixel-crisp'
+            ? 'pixel-crisp'
+            : mode === 'smart-matte'
+              ? 'smart-matte'
+              : portrait
+                ? 'all'
+                : 'smart-matte';
       for (let index = 0; index < selected.length; index++) {
         if (signal.aborted) throw new DOMException('处理已取消。', 'AbortError');
         const color = detected[startIndex + index]!.color;
@@ -908,11 +960,12 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
             selected[index].blob,
             {
               automatic: false,
-              color,
+              color: resolvedMode === 'smart-matte' ? stable : color,
               tolerance,
-              softness: 24,
-              despill: 0.5,
-              mode: mode === 'connected' ? 'connected' : 'all',
+              softness: resolvedMode === 'pixel-crisp' ? 0 : 20,
+              despill: resolvedMode === 'smart-matte' ? 0.75 : 0.5,
+              mode: resolvedMode,
+              removeHoles: resolvedMode === 'smart-matte' || resolvedMode === 'pixel-crisp',
             },
             signal,
             matte
@@ -928,6 +981,48 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
               ' 帧：' +
               (error instanceof Error ? error.message : '自动去背景失败')
           );
+        }
+      }
+      // Apply 3-frame temporal alpha stabilization to eliminate single-frame H.264 compression flicker
+      if (
+        output.length >= 3 &&
+        typeof options.backgroundRemoval.stabilizeSequenceAlpha === 'function' &&
+        typeof createImageBitmap === 'function' &&
+        typeof document !== 'undefined'
+      ) {
+        try {
+          const decoded: Array<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; image: ImageData }> = [];
+          for (const item of output) {
+            const bmp = await createImageBitmap(item.blob);
+            const c = document.createElement('canvas');
+            c.width = bmp.width;
+            c.height = bmp.height;
+            const ctx = c.getContext('2d', { willReadFrequently: true })!;
+            ctx.drawImage(bmp, 0, 0);
+            bmp.close();
+            decoded.push({ canvas: c, ctx, image: ctx.getImageData(0, 0, c.width, c.height) });
+          }
+          const w0 = decoded[0].canvas.width;
+          const h0 = decoded[0].canvas.height;
+          if (decoded.every((d) => d.canvas.width === w0 && d.canvas.height === h0)) {
+            options.backgroundRemoval.stabilizeSequenceAlpha(
+              decoded.map((d) => d.image.data),
+              w0,
+              h0
+            );
+            for (let i = 1; i < decoded.length - 1; i++) {
+              decoded[i].ctx.putImageData(decoded[i].image, 0, 0);
+              const blob = await new Promise<Blob>((resolve, reject) =>
+                decoded[i].canvas.toBlob(
+                  (v) => (v ? resolve(v) : reject(new Error('帧编码失败'))),
+                  'image/png'
+                )
+              );
+              output[i] = { ...output[i], blob };
+            }
+          }
+        } catch {
+          // Best-effort temporal smoothing; keep per-frame output if canvas encoding is unavailable
         }
       }
       return output;

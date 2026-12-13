@@ -2203,8 +2203,14 @@ export class MakerCanvasFiles {
       !/^#[0-9a-f]{6}$/i.test(settings.backgroundColor) ||
       (settings.fit !== 'contain' && settings.fit !== 'cover' && settings.fit !== 'stretch') ||
       (settings.cutoutMode !== undefined &&
-        settings.cutoutMode !== 'connected' &&
-        settings.cutoutMode !== 'chroma')
+        ![
+          'smart-matte',
+          'black-unpremultiply',
+          'white-unpremultiply',
+          'pixel-crisp',
+          'connected',
+          'chroma',
+        ].includes(String(settings.cutoutMode)))
     ) {
       fail('拆帧参数无效。', 400, 'INVALID_DOCUMENT');
     }
@@ -2218,7 +2224,15 @@ export class MakerCanvasFiles {
       cutout: settings.cutout,
       ...(settings.cutoutMode === undefined
         ? {}
-        : { cutoutMode: settings.cutoutMode as 'connected' | 'chroma' }),
+        : {
+            cutoutMode: settings.cutoutMode as
+              | 'smart-matte'
+              | 'black-unpremultiply'
+              | 'white-unpremultiply'
+              | 'pixel-crisp'
+              | 'connected'
+              | 'chroma',
+          }),
       backgroundColor: settings.backgroundColor,
       tolerance: numberIn(settings.tolerance, 0, 255, '抠图容差'),
       duplicateThreshold: numberIn(settings.duplicateThreshold, 0.8, 0.999, '重复帧阈值'),

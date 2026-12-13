@@ -119,6 +119,134 @@ test('stable background ignores a leading flash and small frame-to-frame shifts'
   ).toEqual([200, 10, 40]);
 });
 
+describe('upgraded multi-mode cutout engine', () => {
+  test('smart-matte removes shaded green screen and enclosed armpit holes without punching cyan foreground', () => {
+    const w = 24;
+    const h = 24;
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        // Shaded green screen (luma varies from 180 to 255, hue stays green)
+        const g = x < 12 ? 250 : 195;
+        data.set([10, g, 12, 255], (y * w + x) * 4);
+      }
+    }
+    // Draw a ring-shaped subject (outer box with a 4x4 enclosed green hole inside)
+    for (let y = 5; y < 19; y++) {
+      for (let x = 5; x < 19; x++) {
+        const isHole = x >= 10 && x <= 13 && y >= 10 && y <= 13;
+        if (!isHole) data.set([220, 70, 50, 255], (y * w + x) * 4);
+      }
+    }
+    removal.process(data, w, h, {
+      automatic: true,
+      mode: 'smart-matte',
+      tolerance: 28,
+      softness: 16,
+      despill: 0.8,
+      removeHoles: true,
+    });
+    // Both bright and shaded exterior green removed
+    expect(data[3]).toBe(0);
+    expect(data[(2 * w + 20) * 4 + 3]).toBe(0);
+    // Enclosed green hole cleared cleanly
+    expect(data[(11 * w + 11) * 4 + 3]).toBe(0);
+    // Solid foreground untouched
+    expect(data[(7 * w + 7) * 4 + 3]).toBe(255);
+  });
+
+  test('black-unpremultiply preserves translucent glow color and avoids NaN when softness/despill omitted', () => {
+    const data = new Uint8ClampedArray(4 * 4 * 4);
+    for (let i = 0; i < 16; i++) data.set([0, 0, 0, 255], i * 4);
+    // Half-translucent warm orange flame pixel over black: [128, 64, 0]
+    data.set([128, 64, 0, 255], (1 * 4 + 1) * 4);
+    removal.process(data, 4, 4, {
+      automatic: false,
+      mode: 'black-unpremultiply',
+      tolerance: 8,
+      softness: 0,
+      despill: 1,
+    });
+    expect(data[3]).toBe(0); // pure black removed
+    const flameOff = (1 * 4 + 1) * 4;
+    expect(data[flameOff + 3]).toBeGreaterThan(100);
+    expect(data[flameOff + 3]).toBeLessThan(150);
+    // Recovered RGB unmixed back toward vivid orange (R near 255, G near 128)
+    expect(data[flameOff]).toBeGreaterThan(220);
+    expect(data[flameOff + 1]).toBeGreaterThan(100);
+  });
+
+  test('pixel-crisp enforces strict binary alpha and protects 1px dark outline', () => {
+    const w = 16;
+    const h = 16;
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) data.set([255, 0, 255, 255], i * 4);
+    // 6x6 sprite with 1px black outline and cyan fill + 1 isolated speck
+    for (let y = 5; y <= 10; y++) {
+      for (let x = 5; x <= 10; x++) {
+        const border = x === 5 || x === 10 || y === 5 || y === 10;
+        data.set(border ? [18, 16, 22, 255] : [40, 200, 230, 255], (y * w + x) * 4);
+      }
+    }
+    data.set([40, 200, 230, 255], (1 * w + 1) * 4); // isolated 1px speck
+    removal.process(data, w, h, {
+      automatic: true,
+      mode: 'pixel-crisp',
+      tolerance: 28,
+      softness: 20,
+      despill: 0.5,
+    });
+    for (let i = 0; i < w * h; i++) {
+      const a = data[i * 4 + 3];
+      expect(a === 0 || a === 255).toBe(true);
+    }
+    expect(data[(5 * w + 5) * 4 + 3]).toBe(255); // dark outline preserved
+    expect(data[(1 * w + 1) * 4 + 3]).toBe(0); // isolated speck cleaned
+  });
+
+  test('portraitMatte protects pure black hair/pupils inside opaque portrait core', () => {
+    const w = 24;
+    const h = 24;
+    const refData = new Uint8ClampedArray(w * h * 4);
+    // Transparent outer border, opaque portrait center [6..17] with pure black pupil at (12,12)
+    for (let y = 6; y <= 17; y++) {
+      for (let x = 6; x <= 17; x++) {
+        const isPupil = x >= 11 && x <= 13 && y >= 11 && y <= 13;
+        refData.set(isPupil ? [2, 2, 2, 255] : [230, 190, 170, 255], (y * w + x) * 4);
+      }
+    }
+    const matte = removal.createPortraitMatte({ width: w, height: h, data: refData });
+    // Video frame on black backdrop: background is black, pupil is also pure black
+    const frameData = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) frameData.set([0, 0, 0, 255], i * 4);
+    for (let y = 6; y <= 17; y++) {
+      for (let x = 6; x <= 17; x++) {
+        const isPupil = x >= 11 && x <= 13 && y >= 11 && y <= 13;
+        frameData.set(isPupil ? [2, 2, 2, 255] : [230, 190, 170, 255], (y * w + x) * 4);
+      }
+    }
+    matte({ width: w, height: h, data: frameData }, 8);
+    expect(frameData[3]).toBe(0); // outer black backdrop removed
+    expect(frameData[(12 * w + 12) * 4 + 3]).toBe(255); // black pupil NOT punched transparent!
+  });
+
+  test('stabilizeSequenceAlpha suppresses single-frame compression alpha flicker', () => {
+    const f0 = new Uint8ClampedArray([100, 100, 100, 255]);
+    const f1 = new Uint8ClampedArray([100, 100, 100, 20]); // single-frame dropout flicker
+    const f2 = new Uint8ClampedArray([100, 100, 100, 250]);
+    removal.stabilizeSequenceAlpha([f0, f1, f2], 1, 1);
+    expect(f1[3]).toBeGreaterThan(240);
+  });
+
+  test('diagnoseCutoutResult warns and suggests GPT cutout when image is barely removed or over-removed', () => {
+    const allOpaque = new Uint8ClampedArray(100 * 4);
+    for (let i = 0; i < 100; i++) allOpaque.set([120, 110, 90, 255], i * 4);
+    const diag = removal.diagnoseCutoutResult(allOpaque, 10, 10);
+    expect(diag.status).toBe('warn');
+    expect(diag.suggestGpt).toBe(true);
+  });
+});
+
 describe('black video with a transparent first frame', () => {
   test('recovers translucent hair and preserves dark fabric even after it moves', () => {
     const width = 80;

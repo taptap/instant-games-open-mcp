@@ -491,11 +491,23 @@ export function createSequenceEditor(options: {
     function removeBackground() {
       void withEditable((editable, id) => {
         const baseline = options.controller.backgroundInput(id) || editable;
+        const seqMode = settings.cutoutMode;
+        const initialMode =
+          seqMode === 'black-unpremultiply' ||
+          seqMode === 'white-unpremultiply' ||
+          seqMode === 'pixel-crisp' ||
+          seqMode === 'smart-matte' ||
+          seqMode === 'connected'
+            ? seqMode
+            : settings.pixel
+              ? 'pixel-crisp'
+              : 'smart-matte';
         return options.openBackgroundEditor({
           frames: baseline,
           currentFrames: editable,
           index: selectedFrame,
           removal: options.backgroundRemoval,
+          initialMode,
           apply: (result) => options.controller.replaceBackgroundFrames(id, result, baseline),
         });
       });
@@ -827,10 +839,34 @@ export function createSequenceEditor(options: {
         panel.append(hint);
       }
     } else if (stage === 'cutout') {
+      const modeLabel = document.createElement('label');
+      modeLabel.className = 'sequence-editor-field';
+      modeLabel.append('序列抠图方案');
+      const modeSelect = document.createElement('select');
+      modeSelect.setAttribute('aria-label', '序列抠图方案');
+      modeSelect.disabled = busy || saved;
+      for (const [val, txt] of [
+        ['smart-matte', '纯色幕布（推荐 · 抗阴影/清内孔/防闪烁）'],
+        ['black-unpremultiply', '发光特效 · 黑底反混合（火焰/刀光/技能）'],
+        ['white-unpremultiply', '水墨烟雾 · 白底反混合'],
+        ['pixel-crisp', '像素硬边（零羽化 · 保描边）'],
+        ['connected', '仅边缘连通（保留内部同色）'],
+        ['chroma', '兼容色键 / 动态立绘首帧引导'],
+      ]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = txt;
+        modeSelect.append(opt);
+      }
+      modeSelect.value = settings.cutoutMode || 'smart-matte';
+      modeSelect.addEventListener('change', () =>
+        options.controller.updateSetting(activeId!, 'cutoutMode', modeSelect.value)
+      );
+      modeLabel.append(modeSelect);
       const hint = document.createElement('p');
       hint.textContent =
-        '默认自动识别每帧的大面积纯色背景；可打开参数预览调整容差与边缘处理。识别不可靠时保留原帧，不猜测颜色。';
-      panel.append(hint, button('预览并调整去背景', removeBackground));
+        '技能特效请选「黑底反混合」保半透明光晕；角色动作/变身推荐「纯色幕布」自动清理腋下与腿间镂空并抑制帧间闪烁。';
+      panel.append(modeLabel, hint, button('预览并精细调整去背景', removeBackground));
     } else if (tab === 'edit') {
       panelTitle.textContent = '编辑画面';
       const hint = document.createElement('p');

@@ -4,7 +4,13 @@ export interface SequenceSettings {
   fps: number;
   sampling?: 'uniform' | 'adaptive';
   cutout: boolean;
-  cutoutMode?: 'connected' | 'chroma';
+  cutoutMode?:
+    | 'smart-matte'
+    | 'black-unpremultiply'
+    | 'white-unpremultiply'
+    | 'pixel-crisp'
+    | 'connected'
+    | 'chroma';
   backgroundColor: string;
   tolerance: number;
   duplicateThreshold: number;

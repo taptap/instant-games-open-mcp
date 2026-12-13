@@ -313,7 +313,14 @@ export function prepareCanvasNodeUpdatesWithValidation(
           typeof settings.pixel !== 'boolean' ||
           !['contain', 'cover', 'stretch'].includes(settings.fit) ||
           (settings.cutoutMode !== undefined &&
-            !['connected', 'chroma'].includes(settings.cutoutMode)) ||
+            ![
+              'smart-matte',
+              'black-unpremultiply',
+              'white-unpremultiply',
+              'pixel-crisp',
+              'connected',
+              'chroma',
+            ].includes(settings.cutoutMode)) ||
           typeof settings.backgroundColor !== 'string' ||
           !/^#[0-9a-f]{6}$/i.test(settings.backgroundColor) ||
           settings.tolerance < 0 ||

@@ -123,7 +123,17 @@ export function canvasParameterSchema() {
         fit: { type: 'string', enum: ['contain', 'cover', 'stretch'] },
         pixel: { type: 'boolean' },
         cutout: { type: 'boolean' },
-        cutoutMode: { type: 'string', enum: ['connected', 'chroma'] },
+        cutoutMode: {
+          type: 'string',
+          enum: [
+            'smart-matte',
+            'black-unpremultiply',
+            'white-unpremultiply',
+            'pixel-crisp',
+            'connected',
+            'chroma',
+          ],
+        },
         backgroundColor: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
         tolerance: { type: 'number', minimum: 0, maximum: 255 },
       },
