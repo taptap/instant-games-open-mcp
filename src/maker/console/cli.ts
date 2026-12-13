@@ -17,7 +17,9 @@ export { openConsoleLog } from './processLauncher.js';
 import { startConsoleServer } from './server.js';
 import { ConsoleError } from './types.js';
 import { PreviewOwner } from '../preview/owner.js';
+import type { PreviewAuthMode, PreviewTarget } from '../preview/configuration.js';
 import { fetchRuntimeRelease } from '../preview/runtimeRelease.js';
+import { fetchWebRuntimeRelease } from '../preview/webRuntime.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import {
   MAKER_WORKBENCH_NAME,
@@ -242,6 +244,7 @@ export async function runConsoleSupervisor(): Promise<void> {
       hasActivePreview: () => previewOwner.active,
       closePreviews: () => previewOwner.close(),
       runtimeRelease: fetchRuntimeRelease().catch(() => undefined),
+      webRuntimeRelease: fetchWebRuntimeRelease().catch(() => undefined),
       html: getConsoleHtml(),
       version: VERSION,
       packageRoot: path.dirname(path.dirname(path.resolve(process.argv[1]))),
@@ -1089,7 +1092,8 @@ export async function openUiEditorConsole(projectPath: string, file: string, noO
 
 export async function startConsolePreview(
   projectPath: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  options?: { target?: PreviewTarget; authMode?: PreviewAuthMode }
 ): Promise<Record<string, unknown>> {
   const session = await ensureSession();
   if (signal.aborted) throw new Error('CANCELLED');
@@ -1098,6 +1102,8 @@ export async function startConsolePreview(
   const task = await request(session, '/api/tasks', {
     projectKey: project.key,
     action: 'preview.start',
+    ...(options?.target ? { previewTarget: options.target } : {}),
+    ...(options?.authMode ? { previewAuthMode: options.authMode } : {}),
   });
   const deadline = Date.now() + 360000;
   while (!signal.aborted && Date.now() < deadline) {

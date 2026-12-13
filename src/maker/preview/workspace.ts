@@ -12,12 +12,40 @@ export function previewWorkspace(project: string): string {
 
 export async function requirePlainTree(directory: string, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw new Error('CANCELLED');
-  const stat = await fs.promises.lstat(directory);
-  if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()))
+  const rootStat = await fs.promises.lstat(directory);
+  if (rootStat.isSymbolicLink() || (!rootStat.isDirectory() && !rootStat.isFile()))
     throw new Error('预览不支持链接或特殊文件：' + directory);
-  if (stat.isDirectory())
-    for (const name of await fs.promises.readdir(directory))
-      await requirePlainTree(path.join(directory, name), signal);
+  if (!rootStat.isDirectory()) return;
+  const pendingDirs = [directory];
+  const CONCURRENCY = 16;
+  while (pendingDirs.length > 0) {
+    if (signal?.aborted) throw new Error('CANCELLED');
+    const batch = pendingDirs.splice(0, CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(async (dir) => {
+        if (signal?.aborted) throw new Error('CANCELLED');
+        const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        const subdirs: string[] = [];
+        for (const entry of entries) {
+          const full = path.join(dir, entry.name);
+          if (entry.isSymbolicLink()) {
+            throw new Error('预览不支持链接或特殊文件：' + full);
+          }
+          if (entry.isDirectory()) {
+            subdirs.push(full);
+          } else if (!entry.isFile()) {
+            const stat = await fs.promises.lstat(full);
+            if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) {
+              throw new Error('预览不支持链接或特殊文件：' + full);
+            }
+            if (stat.isDirectory()) subdirs.push(full);
+          }
+        }
+        return subdirs;
+      })
+    );
+    for (const subdirs of results) pendingDirs.push(...subdirs);
+  }
 }
 
 export async function requirePlainPreviewSource(

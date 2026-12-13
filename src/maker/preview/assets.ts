@@ -3,19 +3,109 @@ import path from 'node:path';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { pipeline } from 'node:stream';
+import {
+  PLAYER_PREVIEW_GATEWAY,
+  PLAYER_PREVIEW_TAG,
+  type PreviewAuthMode,
+} from './configuration.js';
+import { ownedPreviewWorkspace } from './workspace.js';
+import {
+  ensureWebRuntimeDataAsset,
+  loadLocalWebRuntimeBundle,
+  rewriteEngineManifestForLocalWebRuntime,
+  type LoadedWebRuntimeBundle,
+} from './webRuntime.js';
+import { createLiveDevHub, type LiveDevHub } from './liveDevWatcher.js';
+import { LIVE_UI_OVERLAY_CSS, LIVE_UI_OVERLAY_JS } from './liveUiOverlay.js';
+
+const MAX_LIVE_EDITS_BODY_BYTES = 1024 * 1024;
+
+function contentTypeForAsset(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.json')) return 'application/json';
+  if (lower.endsWith('.wasm')) return 'application/wasm';
+  if (lower.endsWith('.js') || lower.endsWith('.mjs'))
+    return 'application/javascript; charset=utf-8';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.css')) return 'text/css; charset=utf-8';
+  if (lower.endsWith('.html')) return 'text/html; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+export function readPreparedAssetMap(distRoot: string): Record<string, string> {
+  const filename = path.join(distRoot, 'asset-map.json');
+  const stat = fs.lstatSync(filename, { throwIfNoEntry: false });
+  if (!stat) return {};
+  if (!stat.isFile() || stat.isSymbolicLink() || fs.realpathSync(filename) !== filename)
+    throw new Error('Invalid local preview asset map.');
+  const parsed = JSON.parse(fs.readFileSync(filename, 'utf8')) as {
+    schema?: unknown;
+    files?: unknown;
+  };
+  if (
+    parsed.schema !== 1 ||
+    !parsed.files ||
+    typeof parsed.files !== 'object' ||
+    Array.isArray(parsed.files)
+  ) {
+    throw new Error('Invalid local preview asset map.');
+  }
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed.files as Record<string, unknown>)) {
+    if (typeof value === 'string' && key && !/[/\\]/.test(key)) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+export function resolveMappedProjectRoot(
+  source: string,
+  explicitProjectRoot?: string
+): string | undefined {
+  if (explicitProjectRoot) return fs.realpathSync(explicitProjectRoot);
+  const resolvedSource = fs.realpathSync(source);
+  if (
+    path.basename(resolvedSource) === 'source' &&
+    path.basename(path.dirname(resolvedSource)) === '.maker-preview'
+  ) {
+    const candidate = path.dirname(path.dirname(resolvedSource));
+    if (ownedPreviewWorkspace(candidate) === path.dirname(resolvedSource)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
 
 export interface PreviewAssetServer {
   url: string;
   close(): Promise<void>;
 }
 
+export interface WebPreviewAssetOptions {
+  hostname: string;
+  port: number;
+  playerHtml: string;
+  authMode: PreviewAuthMode;
+  game?: string;
+  directConnectParams?: string;
+  projectRoot?: string;
+  webRuntimeDir?: string;
+  enableLiveDev?: boolean;
+  screenOrientation?: 'portrait' | 'landscape';
+}
+
 // Only the prepared client manifest and its local files are exposed, never source or credentials.
 export async function startPreviewAssetServer(
   source: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  web?: WebPreviewAssetOptions,
+  projectRoot?: string
 ): Promise<PreviewAssetServer> {
   if (signal?.aborted) throw new Error('CANCELLED');
   const root = fs.realpathSync(path.join(source, 'dist'));
+  const assetMap = readPreparedAssetMap(root);
+  const mappedProjectRoot = resolveMappedProjectRoot(source, projectRoot ?? web?.projectRoot);
   const files = new Map<string, string>();
   const allow = (relative: string): void => {
     const filename = path.resolve(root, relative);
@@ -26,6 +116,31 @@ export async function startPreviewAssetServer(
     )
       throw new Error('Invalid local preview asset.');
     files.set(relative.split(path.sep).join('/'), filename);
+  };
+  const allowAsset = (name: string): void => {
+    const relative = 'assets/' + name;
+    const distFilename = path.resolve(root, relative);
+    if (
+      distFilename.startsWith(root + path.sep) &&
+      fs.lstatSync(distFilename, { throwIfNoEntry: false })
+    ) {
+      allow(relative);
+      return;
+    }
+    const mappedRelative = assetMap[name];
+    if (mappedRelative && mappedProjectRoot) {
+      const mappedFilename = path.resolve(mappedProjectRoot, mappedRelative);
+      if (
+        !mappedFilename.startsWith(mappedProjectRoot + path.sep) ||
+        fs.realpathSync(mappedFilename) !== mappedFilename ||
+        !fs.statSync(mappedFilename).isFile()
+      ) {
+        throw new Error('Invalid local preview asset.');
+      }
+      files.set(relative, mappedFilename);
+      return;
+    }
+    throw new Error('Invalid local preview asset.');
   };
   allow('latest.json');
   const latest = JSON.parse(fs.readFileSync(files.get('latest.json')!, 'utf8'));
@@ -55,36 +170,39 @@ export async function startPreviewAssetServer(
       /[/\\]/.test(name)
     )
       throw new Error('Invalid preview asset name.');
-    allow('assets/' + name);
+    allowAsset(name);
   }
   if (fs.existsSync(path.join(root, 'project.json'))) allow('project.json');
 
-  const prefix = '/' + randomBytes(32).toString('hex') + '/';
+  let engineManifestKey: string | undefined;
+  let webRuntimeBundle: LoadedWebRuntimeBundle | undefined;
+  let liveDevHub: LiveDevHub | undefined;
+  if (web) {
+    if (typeof latest.engine !== 'string' || !/^[a-f0-9]+$/i.test(latest.engine))
+      throw new Error('Invalid Web preview engine manifest.');
+    if (web.authMode === 'player' && !web.game)
+      throw new Error('Web player preview requires a valid engine project ID.');
+    engineManifestKey = latest.version + '/engine-' + latest.engine + '.json';
+    allow(engineManifestKey);
+    allow(latest.version + '/version.json');
+    allow(latest.version + '/project.json');
+    if (web.webRuntimeDir) {
+      webRuntimeBundle = loadLocalWebRuntimeBundle(web.webRuntimeDir);
+    }
+    if (web.enableLiveDev !== false && mappedProjectRoot) {
+      liveDevHub = createLiveDevHub(mappedProjectRoot);
+    }
+  }
+  const prefix = web ? '/game/' : '/' + randomBytes(32).toString('hex') + '/';
   let host = '';
+  let playerSearch = '';
   let closing: Promise<void> | undefined;
-  const server = http.createServer((request, response) => {
-    response.setHeader('Cache-Control', 'no-store');
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-    if (
-      request.headers.host !== host ||
-      request.headers.origin ||
-      request.headers['sec-fetch-site']
-    ) {
-      response.writeHead(403).end();
-      return;
-    }
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      response.writeHead(405, { Allow: 'GET, HEAD' }).end();
-      return;
-    }
-    const pathname = (request.url || '').split('?')[0];
-    const filename = pathname.startsWith(prefix)
-      ? files.get(pathname.slice(prefix.length))
-      : undefined;
-    if (!filename || closing) {
-      response.writeHead(404).end();
-      return;
-    }
+  const serveLocalFile = (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    filename: string,
+    immutable = false
+  ): void => {
     let descriptor: number | undefined;
     try {
       if (fs.realpathSync(filename) !== filename) throw new Error('Asset changed.');
@@ -111,12 +229,12 @@ export async function startPreviewAssetServer(
         response.statusCode = 206;
         response.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
       }
+      if (immutable) {
+        response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      }
       response.setHeader('Accept-Ranges', 'bytes');
       response.setHeader('Content-Length', Math.max(0, end - start + 1));
-      response.setHeader(
-        'Content-Type',
-        filename.endsWith('.json') ? 'application/json' : 'application/octet-stream'
-      );
+      response.setHeader('Content-Type', contentTypeForAsset(filename));
       if (request.method === 'HEAD' || stat.size === 0) {
         fs.closeSync(descriptor);
         descriptor = undefined;
@@ -136,25 +254,310 @@ export async function startPreviewAssetServer(
       if (!response.headersSent) response.writeHead(404).end();
       else response.destroy();
     }
+  };
+  const server = http.createServer((request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    const pathname = (request.url || '').split('?')[0];
+    const origin = request.headers.origin;
+    const site = request.headers['sec-fetch-site'];
+    const mode = request.headers['sec-fetch-mode'];
+    const dest = request.headers['sec-fetch-dest'];
+    const isTopLevelDocNav =
+      Boolean(web) &&
+      pathname === '/' &&
+      (request.method === 'GET' || request.method === 'HEAD') &&
+      mode === 'navigate' &&
+      dest === 'document';
+    const foreign = web
+      ? (origin && origin !== 'http://' + host) ||
+        (site &&
+          site !== 'same-origin' &&
+          site !== 'none' &&
+          !(isTopLevelDocNav && (site === 'cross-site' || site === 'same-site')))
+      : origin || site;
+    if (request.headers.host !== host || foreign) {
+      response.writeHead(403).end();
+      return;
+    }
+    const allowLivePost =
+      Boolean(web && liveDevHub) &&
+      request.method === 'POST' &&
+      (pathname === '/ui-live/edits' ||
+        pathname === '/ui-live/snapshot' ||
+        pathname === '/ui-live/cmd');
+    const allowLiveDelete =
+      Boolean(web && liveDevHub) && request.method === 'DELETE' && pathname === '/ui-live/edits';
+    if (
+      request.method !== 'GET' &&
+      request.method !== 'HEAD' &&
+      !allowLivePost &&
+      !allowLiveDelete
+    ) {
+      response.writeHead(405, { Allow: 'GET, HEAD' }).end();
+      return;
+    }
+    if (web) {
+      response.setHeader('Referrer-Policy', 'no-referrer');
+      response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+      response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      response.setHeader('X-Frame-Options', 'DENY');
+      if (pathname === '/env.json') {
+        response.setHeader('Content-Type', 'application/json');
+        response.end(request.method === 'HEAD' ? undefined : JSON.stringify({ env: 'production' }));
+        return;
+      }
+      if (pathname === '/web-runtime/live-ui/overlay.css' && !closing) {
+        const body = Buffer.from(LIVE_UI_OVERLAY_CSS, 'utf8');
+        response.setHeader('Content-Type', 'text/css; charset=utf-8');
+        response.setHeader('Content-Length', body.length);
+        response.end(request.method === 'HEAD' ? undefined : body);
+        return;
+      }
+      if (pathname === '/web-runtime/live-ui/overlay.js' && !closing) {
+        const body = Buffer.from(LIVE_UI_OVERLAY_JS, 'utf8');
+        response.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        response.setHeader('Content-Length', body.length);
+        response.end(request.method === 'HEAD' ? undefined : body);
+        return;
+      }
+      const sendJson = (payload: unknown, statusCode = 200): void => {
+        const body = Buffer.from(JSON.stringify(payload), 'utf8');
+        response.writeHead(statusCode, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': String(body.length),
+        });
+        response.end(request.method === 'HEAD' ? undefined : body);
+      };
+      const readJsonBody = (maxBytes: number, onParsed: (parsed: unknown) => void): void => {
+        let bytes = 0;
+        const chunks: Buffer[] = [];
+        let failed = false;
+        request.on('data', (chunk: Buffer) => {
+          if (failed) return;
+          bytes += chunk.length;
+          if (bytes > maxBytes) {
+            failed = true;
+            response.writeHead(413).end();
+            request.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        request.on('end', () => {
+          if (failed || closing || response.writableEnded) return;
+          try {
+            onParsed(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          } catch (error) {
+            sendJson(
+              {
+                ok: false,
+                error: error instanceof Error ? error.message : 'Invalid JSON payload.',
+              },
+              400
+            );
+          }
+        });
+      };
+      if (liveDevHub && !closing && pathname === '/ui-live/events') {
+        const parsedUrl = new URL(request.url || '/ui-live/events', 'http://localhost');
+        const since = Number(parsedUrl.searchParams.get('since') || '0');
+        const rawCmdSince = parsedUrl.searchParams.get('cmdSince');
+        const cmdSince = rawCmdSince === null ? undefined : Number(rawCmdSince);
+        sendJson(liveDevHub.eventsSince(since, cmdSince));
+        return;
+      }
+      if (liveDevHub && !closing && pathname === '/ui-live/snapshot') {
+        if (request.method === 'POST') {
+          readJsonBody(4 * 1024 * 1024, (parsed) => {
+            sendJson(liveDevHub!.updateSnapshot(parsed));
+          });
+          return;
+        }
+        const snap = liveDevHub.getSnapshot();
+        sendJson(snap ? { ok: true, available: true, ...snap } : { ok: true, available: false });
+        return;
+      }
+      if (liveDevHub && !closing && pathname === '/ui-live/cmd') {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { Allow: 'POST' }).end();
+          return;
+        }
+        readJsonBody(256 * 1024, (parsed) => {
+          sendJson(liveDevHub!.enqueueCommand(parsed));
+        });
+        return;
+      }
+      if (liveDevHub && !closing && pathname === '/ui-live/edits') {
+        if (request.method === 'DELETE') {
+          sendJson(liveDevHub.clearEdits());
+          return;
+        }
+        if (request.method === 'POST') {
+          readJsonBody(MAX_LIVE_EDITS_BODY_BYTES, (parsed) => {
+            const edits = (parsed as { edits?: unknown } | null)?.edits;
+            sendJson(liveDevHub!.saveEdits(edits));
+          });
+          return;
+        }
+        const existing = liveDevHub.readEdits();
+        sendJson(existing ?? { schema: 1, edits: [], prompt: '' });
+        return;
+      }
+      if (pathname === '/' && !closing) {
+        if (request.url === '/') {
+          response.writeHead(302, { Location: '/' + playerSearch }).end();
+          return;
+        }
+        if (request.url !== '/' + playerSearch) {
+          response.writeHead(400).end();
+          return;
+        }
+        response.setHeader('Content-Type', 'text/html; charset=utf-8');
+        response.end(request.method === 'HEAD' ? undefined : web.playerHtml);
+        return;
+      }
+      if (webRuntimeBundle && !closing && pathname.startsWith('/web-runtime/')) {
+        if (pathname === '/web-runtime/shell/src/index.min.js') {
+          const body = Buffer.from(webRuntimeBundle.indexJsContent, 'utf8');
+          response.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          response.setHeader('Content-Length', body.length);
+          response.end(request.method === 'HEAD' ? undefined : body);
+          return;
+        }
+        if (pathname.startsWith('/web-runtime/shell/')) {
+          const shellRel = pathname.slice('/web-runtime/shell/'.length);
+          const shellFile = webRuntimeBundle.shellFiles.get(shellRel);
+          if (!shellFile) {
+            response.writeHead(404).end();
+            return;
+          }
+          serveLocalFile(request, response, shellFile, false);
+          return;
+        }
+        if (pathname === '/web-runtime/engine/stable.json') {
+          serveLocalFile(request, response, webRuntimeBundle.stableJsonPath, false);
+          return;
+        }
+        if (pathname === '/web-runtime/engine/' + webRuntimeBundle.manifestRoutePath) {
+          serveLocalFile(request, response, webRuntimeBundle.manifestPath, true);
+          return;
+        }
+        if (pathname.startsWith('/web-runtime/engine/assets/')) {
+          const assetName = pathname.slice('/web-runtime/engine/assets/'.length);
+          const assetEntry = webRuntimeBundle.engineAssets.get(assetName);
+          if (!assetEntry) {
+            response.writeHead(404).end();
+            return;
+          }
+          if (fs.existsSync(assetEntry.path)) {
+            serveLocalFile(request, response, assetEntry.path, true);
+            return;
+          }
+          // Single-flight lazy cache download for UrhoXRuntime.data (Safari / non-OPFS fallback)
+          request.setTimeout(300000);
+          response.setTimeout(300000);
+          const bundleDir = webRuntimeBundle.directory;
+          void ensureWebRuntimeDataAsset(bundleDir, assetEntry.file, signal)
+            .then((resolvedPath) => {
+              if (closing || response.writableEnded || response.destroyed) return;
+              serveLocalFile(request, response, resolvedPath, true);
+            })
+            .catch(() => {
+              if (!response.headersSent && !response.writableEnded && !response.destroyed) {
+                response.writeHead(502).end();
+              } else if (!response.destroyed) {
+                response.destroy();
+              }
+            });
+          return;
+        }
+        response.writeHead(404).end();
+        return;
+      }
+    }
+    const routeRel = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : undefined;
+    const filename = routeRel ? files.get(routeRel) : undefined;
+    if (!filename || closing) {
+      response.writeHead(404).end();
+      return;
+    }
+    if (web && webRuntimeBundle && engineManifestKey && routeRel === engineManifestKey) {
+      try {
+        if (fs.realpathSync(filename) !== filename) throw new Error('Asset changed.');
+        const raw = fs.readFileSync(filename, 'utf8');
+        const rewritten = rewriteEngineManifestForLocalWebRuntime(
+          raw,
+          'http://' + host + '/web-runtime/engine/'
+        );
+        const body = Buffer.from(rewritten, 'utf8');
+        response.setHeader('Content-Type', 'application/json');
+        response.setHeader('Content-Length', body.length);
+        response.end(request.method === 'HEAD' ? undefined : body);
+        return;
+      } catch {
+        if (!response.headersSent) response.writeHead(404).end();
+        return;
+      }
+    }
+    serveLocalFile(request, response, filename, false);
   });
   server.maxConnections = 32;
-  server.requestTimeout = 10000;
+  server.requestTimeout = web ? 300000 : 10000;
   server.headersTimeout = 5000;
   server.keepAliveTimeout = 1000;
-  server.setTimeout(30000, (socket) => socket.destroy());
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.removeListener('error', reject);
-      resolve();
+  server.setTimeout(web ? 300000 : 30000, (socket) => socket.destroy());
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(web?.port ?? 0, '127.0.0.1', () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
     });
-  });
+  } catch (error) {
+    liveDevHub?.close();
+    throw error;
+  }
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Preview assets did not start.');
-  host = '127.0.0.1:' + address.port;
+  host = (web?.hostname ?? '127.0.0.1') + ':' + address.port;
+  if (web) {
+    const params: Record<string, string> =
+      web.authMode === 'player'
+        ? {
+            // A loopback HTTP page needs useSSL=1 to reach the production WSS login gateway.
+            game_url: 'http://' + host + prefix,
+            game: web.game!,
+            tag: PLAYER_PREVIEW_TAG,
+            production: '',
+            server: PLAYER_PREVIEW_GATEWAY,
+            useSSL: '1',
+          }
+        : web.directConnectParams
+          ? {
+              // Web DirectConnectStep routes through ws-gate-pd.spark.xd.com/<pod_ip>/<ws_port> with port=0,
+              // so a loopback HTTP page needs useSSL=1 to build wss://.../ without appending :0.
+              game_url: 'http://' + host + prefix,
+              production: '',
+              server: 'entrance-new-pd.spark.xd.com',
+              tag: PLAYER_PREVIEW_TAG,
+              useSSL: '1',
+              directConnectParams: web.directConnectParams,
+            }
+          : {
+              game_url: 'http://' + host + prefix,
+            };
+    if (web.screenOrientation === 'portrait') {
+      params.screen_orientation = 'portrait';
+    }
+    playerSearch = '?' + new URLSearchParams(params).toString();
+  }
   const close = (): Promise<void> => {
     if (!closing) {
       signal?.removeEventListener('abort', onAbort);
+      liveDevHub?.close();
       closing = new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();

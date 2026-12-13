@@ -112,6 +112,16 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
       buildFailureDetails, luaLspPresentation, luaCheckBlocksBuild, runtimePresentation,
       previewPresentation: typeof previewPresentation === 'function' ? previewPresentation : undefined,
       previewStateLabel: typeof previewStateLabel === 'function' ? previewStateLabel : undefined,
+      evaluatePreviewDraft: typeof evaluatePreviewDraft === 'function' ? evaluatePreviewDraft : undefined,
+      currentPreviewDraft: typeof currentPreviewDraft === 'function' ? currentPreviewDraft : undefined,
+      setPreviewMenuDraft: typeof setPreviewMenuDraft === 'function' ? setPreviewMenuDraft : undefined,
+      openPreviewMenu: typeof openPreviewMenu === 'function' ? openPreviewMenu : undefined,
+      closePreviewMenu: typeof closePreviewMenu === 'function' ? closePreviewMenu : undefined,
+      rememberedPreviewMode: typeof rememberedPreviewMode === 'function' ? rememberedPreviewMode : undefined,
+      applyPreviewModePrefs: typeof applyPreviewModePrefs === 'function' ? applyPreviewModePrefs : undefined,
+      previewMenuOpenState: () => previewMenuOpen,
+      setPreviewState: value => { preview = value; },
+      runRefreshPreview: refreshPreview,
       taskOutputText: typeof taskOutputText === 'function' ? taskOutputText : undefined,
       taskStartsOpen: typeof taskStartsOpen === 'function' ? taskStartsOpen : undefined,
       luaCheckSummary: typeof luaCheckSummary === 'function' ? luaCheckSummary : undefined,
@@ -1632,7 +1642,9 @@ describe('Maker console standalone UI', () => {
 
   it('separates primary preview/build/QR actions from Lua checks and build status', () => {
     const source = script();
-    expect(source).toContain("primary.append(local,build,button('测试二维码'");
+    expect(source).toContain('split.append(local,toggle)');
+    expect(getConsoleHtml()).toContain('id="preview-mode-menu"');
+    expect(source).toContain("primary.append(split,build,button('测试二维码'");
     expect(source).toContain('return [primary]');
     expect(source).toContain('checkActions.append(luaCheckOption())');
     expect(source).not.toContain("className:'primary build-button'");
@@ -2594,5 +2606,431 @@ describe('Maker console standalone UI', () => {
       'old-current',
     ]);
     expect(catalog.hiddenCount).toBe(1);
+  });
+
+  it('supports desktop player preview selection, mode switch confirmation, and blocks unsupported projects', async () => {
+    const project = {
+      key: 'alpha',
+      name: 'Alpha',
+      path: '/alpha',
+      projectid: 'p_alpha',
+      valid: true,
+    };
+    const response = (body: unknown) => ({
+      ok: true,
+      status: 200,
+      json: async () => body,
+    });
+    const uiHooks = () => ({
+      render: jest.fn(),
+      refresh: jest.fn(async () => {}),
+      confirm: jest.fn(async () => true),
+      notify: jest.fn(),
+      announce: jest.fn(),
+    });
+
+    // 1. Selecting player mode forwards previewAuthMode='player'
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: false,
+          install_state: 'ready',
+          player_preview: { supported: true, project_id: 'p_alpha' },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'start-player',
+          projectKey: 'alpha',
+          action: 'preview.start',
+          previewAuthMode: 'player',
+          status: 'succeeded',
+        }) as never
+      );
+      await api.runAction('preview.start', { previewAuthMode: 'player' });
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.start',
+        previewAuthMode: 'player',
+      });
+    }
+
+    // 2. Switching mode while running prompts preview.switch confirmation before restarting
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: true,
+          install_state: 'ready',
+          auth_mode: 'guest',
+          player_preview: { supported: true, project_id: 'p_alpha' },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'switch-player',
+          projectKey: 'alpha',
+          action: 'preview.start',
+          previewAuthMode: 'player',
+          status: 'succeeded',
+        }) as never
+      );
+      await api.runAction('preview.start', {
+        previewAuthMode: 'player',
+        allowModeSwitch: true,
+      });
+      expect(ui.confirm).toHaveBeenCalledWith(
+        'preview.switch',
+        project.name,
+        false,
+        'player',
+        'desktop'
+      );
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.start',
+        previewAuthMode: 'player',
+      });
+    }
+
+    // 3. Unsupported (e.g. multiplayer) project surfaces explicit error without calling /api/tasks
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: false,
+          install_state: 'ready',
+          player_preview: {
+            supported: false,
+            reason: '玩家登录预览目前仅支持单机客户端。',
+          },
+        }) as never
+      );
+      await api.runAction('preview.start', { previewAuthMode: 'player' });
+      expect(ui.notify).toHaveBeenCalledWith('玩家登录预览目前仅支持单机客户端。');
+      expect(fetch.mock.calls.some(([url]) => url === '/api/tasks')).toBe(false);
+    }
+
+    // 4. Web guest preview can launch even when desktop Runtime is missing
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: false,
+          install_state: 'missing',
+          web_preview: {
+            guest: { supported: true },
+            player: { supported: true, project_id: 'p_alpha' },
+          },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'start-web-guest',
+          projectKey: 'alpha',
+          action: 'preview.start',
+          previewTarget: 'web',
+          previewAuthMode: 'guest',
+          status: 'succeeded',
+          result: {
+            ok: true,
+            preview_url: 'http://maker-0123456789abcdef01234567.localhost:22344/',
+          },
+        }) as never
+      );
+      await api.runAction('preview.start', {
+        previewTarget: 'web',
+        previewAuthMode: 'guest',
+      });
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.start',
+        previewTarget: 'web',
+        previewAuthMode: 'guest',
+      });
+    }
+
+    // 5. Switching from running desktop guest to Web player prompts preview.switch with target='web'
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: true,
+          install_state: 'ready',
+          target: 'desktop',
+          auth_mode: 'guest',
+          web_preview: {
+            guest: { supported: true },
+            player: { supported: true, project_id: 'p_alpha' },
+          },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'switch-web-player',
+          projectKey: 'alpha',
+          action: 'preview.start',
+          previewTarget: 'web',
+          previewAuthMode: 'player',
+          status: 'succeeded',
+        }) as never
+      );
+      await api.runAction('preview.start', {
+        previewTarget: 'web',
+        previewAuthMode: 'player',
+        allowModeSwitch: true,
+      });
+      expect(ui.confirm).toHaveBeenCalledWith(
+        'preview.switch',
+        project.name,
+        false,
+        'player',
+        'web'
+      );
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.start',
+        previewTarget: 'web',
+        previewAuthMode: 'player',
+      });
+    }
+
+    // 6. Multiplayer project blocks Web preview without posting /api/tasks
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: false,
+          install_state: 'ready',
+          web_preview: {
+            guest: { supported: false, reason: 'Web Runtime 预览目前仅支持单机客户端。' },
+            player: { supported: false, reason: 'Web Runtime 预览目前仅支持单机客户端。' },
+          },
+        }) as never
+      );
+      await api.runAction('preview.start', {
+        previewTarget: 'web',
+        previewAuthMode: 'guest',
+      });
+      expect(ui.notify).toHaveBeenCalledWith('Web Runtime 预览目前仅支持单机客户端。');
+      expect(fetch.mock.calls.some(([url]) => url === '/api/tasks')).toBe(false);
+    }
+  });
+
+  it('evaluates compact target + auth radio draft and preserves draft across background preview refresh', async () => {
+    const project = {
+      key: 'alpha',
+      name: 'Alpha',
+      path: '/alpha',
+      projectid: 'p_alpha',
+      valid: true,
+    };
+    const response = (body: unknown) => ({
+      ok: true,
+      status: 200,
+      json: async () => body,
+    });
+    const { api, fetch } = harness();
+    const ui = {
+      render: jest.fn(),
+      refresh: jest.fn(async () => {}),
+      confirm: jest.fn(async () => true),
+      notify: jest.fn(),
+      announce: jest.fn(),
+    };
+    api.setup([project], ui);
+
+    // Stopped project defaults to desktop + guest, and switching draft evaluates single apply button
+    const stoppedStatus = {
+      process_alive: false,
+      install_state: 'ready',
+      player_preview: { supported: true, project_id: 'p_alpha' },
+      web_preview: {
+        guest: { supported: true },
+        player: { supported: true, project_id: 'p_alpha' },
+      },
+    };
+    api.setPreviewState(stoppedStatus);
+    api.openPreviewMenu();
+    expect(api.previewMenuOpenState()).toBe(true);
+    expect(api.currentPreviewDraft()).toEqual({
+      projectKey: 'alpha',
+      target: 'desktop',
+      authMode: 'guest',
+    });
+
+    // User edits draft to Web + Player inside open popover
+    api.setPreviewMenuDraft({ target: 'web', authMode: 'player' });
+    const webPlayerEval = api.evaluatePreviewDraft(stoppedStatus, api.currentPreviewDraft());
+    expect(webPlayerEval.supported).toBe(true);
+    expect(webPlayerEval.buttonLabel).toBe('启动 Web 预览');
+
+    // Background refresh returns running desktop guest status; draft must NOT be cleared or overwritten
+    fetch.mockResolvedValueOnce(
+      response({
+        process_alive: true,
+        install_state: 'ready',
+        target: 'desktop',
+        auth_mode: 'guest',
+        player_preview: { supported: true, project_id: 'p_alpha' },
+        web_preview: {
+          guest: { supported: true },
+          player: { supported: true, project_id: 'p_alpha' },
+        },
+      }) as never
+    );
+    await api.runRefreshPreview({ quiet: true });
+    expect(api.previewMenuOpenState()).toBe(true);
+    expect(api.currentPreviewDraft()).toEqual({
+      projectKey: 'alpha',
+      target: 'web',
+      authMode: 'player',
+    });
+
+    // Same draft against running desktop guest evaluates as single switch action
+    const switchEval = api.evaluatePreviewDraft(
+      {
+        process_alive: true,
+        install_state: 'ready',
+        target: 'desktop',
+        auth_mode: 'guest',
+        web_preview: {
+          guest: { supported: true },
+          player: { supported: true, project_id: 'p_alpha' },
+        },
+      },
+      api.currentPreviewDraft()
+    );
+    expect(switchEval.buttonLabel).toBe('切换并重启');
+    expect(switchEval.isSameAsActive).toBe(false);
+
+    // Multiplayer restriction disables apply button and exposes explicit reason
+    const multiEval = api.evaluatePreviewDraft(
+      {
+        process_alive: false,
+        install_state: 'ready',
+        web_preview: {
+          guest: { supported: false, reason: 'Web Runtime 预览目前仅支持单机客户端。' },
+          player: { supported: false, reason: 'Web Runtime 预览目前仅支持单机客户端。' },
+        },
+      },
+      { target: 'web', authMode: 'guest' }
+    );
+    expect(multiEval.supported).toBe(false);
+    expect(multiEval.hint).toBe('Web Runtime 预览目前仅支持单机客户端。');
+  });
+
+  it('remembers selected preview target and auth mode per project after closing menu or stopping preview', async () => {
+    const project = {
+      key: 'alpha',
+      name: 'Alpha',
+      path: '/alpha',
+      projectid: 'p_alpha',
+      valid: true,
+    };
+    const { api, fetch } = harness();
+    api.setup([project], {
+      render: jest.fn(),
+      refresh: jest.fn(async () => {}),
+      confirm: jest.fn(async () => true),
+      notify: jest.fn(),
+      announce: jest.fn(),
+    });
+    const stoppedStatus = {
+      process_alive: false,
+      install_state: 'ready',
+      player_preview: { supported: true, project_id: 'p_alpha' },
+      web_preview: {
+        guest: { supported: true },
+        player: { supported: true, project_id: 'p_alpha' },
+      },
+    };
+    api.setPreviewState(stoppedStatus);
+    api.openPreviewMenu();
+    api.setPreviewMenuDraft({ target: 'desktop', authMode: 'player' });
+    expect(api.rememberedPreviewMode('alpha')).toEqual({ target: 'desktop', authMode: 'player' });
+    expect(fetch.mock.calls.some(([url]) => url === '/api/console-preferences')).toBe(true);
+
+    // Closing with clearDraft and reopening must restore the remembered choice, not reset to guest
+    api.closePreviewMenu(false, true);
+    api.openPreviewMenu();
+    expect(api.currentPreviewDraft()).toEqual({
+      projectKey: 'alpha',
+      target: 'desktop',
+      authMode: 'player',
+    });
+    const evaluated = api.evaluatePreviewDraft(stoppedStatus, api.currentPreviewDraft());
+    expect(evaluated.activeLabel).toBe('当前 · 本地桌面 · 玩家登录');
+
+    // Hydrating persisted preferences restores Web + Player on next load
+    api.applyPreviewModePrefs({ alpha: { target: 'web', authMode: 'player' } });
+    api.closePreviewMenu(false, true);
+    api.openPreviewMenu();
+    expect(api.currentPreviewDraft()).toEqual({
+      projectKey: 'alpha',
+      target: 'web',
+      authMode: 'player',
+    });
+  });
+
+  it('presents Web Runtime installation and update status symmetrically with desktop Runtime', () => {
+    const { api } = harness();
+    expect(
+      api.runtimePresentation(
+        { process_alive: false, web_runtime: { install_state: 'missing' } },
+        '',
+        'web'
+      )
+    ).toEqual({
+      label: '未安装',
+      detail: '约 46 MB · 多项目共享',
+      tone: 'pending',
+      action: 'preview.install',
+    });
+    expect(
+      api.runtimePresentation(
+        {
+          process_alive: false,
+          web_runtime: { install_state: 'ready', version: '1.42.5' },
+          web_runtime_update_version: '1.42.6',
+        },
+        '',
+        'web'
+      )
+    ).toEqual({
+      label: '已安装',
+      detail: '1.42.5',
+      tone: 'good',
+      update: '可更新至 1.42.6',
+      action: 'preview.update',
+    });
+    const draftMissing = api.evaluatePreviewDraft(
+      {
+        process_alive: false,
+        install_state: 'ready',
+        web_runtime: { install_state: 'missing' },
+        web_preview: {
+          guest: { supported: true },
+          player: { supported: true, project_id: 'p_alpha' },
+        },
+      },
+      { target: 'web', authMode: 'guest' }
+    );
+    expect(draftMissing.needsInstall).toBe(true);
+    expect(draftMissing.action).toBe('preview.install');
+    expect(draftMissing.buttonLabel).toBe('安装并启动 Web 预览');
   });
 });
