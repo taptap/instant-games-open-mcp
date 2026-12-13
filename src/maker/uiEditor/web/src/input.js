@@ -469,6 +469,7 @@
       app.draw();
       app.refreshInspector();
       app.updateMeta();
+      window.dispatchEvent(new Event("urhox:interactionend"));
     }
     canvas.addEventListener("maker-cancel-canvas-drag", function () { finishDrag(null, true); });
     canvas.addEventListener("pointerup", function (event) { finishDrag(event, false); });

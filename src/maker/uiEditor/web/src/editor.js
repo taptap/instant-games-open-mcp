@@ -523,6 +523,7 @@
     if (value) dirtyPaths[path] = true;
     else delete dirtyPaths[path];
     updateDirtyUi();
+    if (!value && path === currentFilePath() && !saving && !opening) flushPendingAutoSync();
   }
 
   var documentLoadingTimer;
@@ -722,6 +723,10 @@
         ? extra.text
         : await window.UrhoxConfig.readText(file.path);
     var json = JSON.parse(text);
+    var designDraft =
+      extra && Object.prototype.hasOwnProperty.call(extra, 'designDraft')
+        ? extra.designDraft
+        : await readDesignDraft(file.path);
     if (window.UrhoxPreview) {
       if (window.UrhoxPreview.setProjectConfig) {
         window.UrhoxPreview.setProjectConfig(targetProject.config || null);
@@ -730,7 +735,7 @@
         path: file.path,
         assetRoot: file.assetRoot || window.UrhoxConfig.DEFAULT_ASSET_ROOT,
         projectConfig: targetProject.config || null,
-        designDraft: await readDesignDraft(file.path),
+        designDraft: designDraft,
         comparisonKey: targetProject.name + ':' + file.path,
         shouldAbort: extra && typeof extra.shouldAbort === 'function' ? extra.shouldAbort : null,
         referenceImage: (function () {
@@ -746,8 +751,15 @@
         })(),
       };
       if (window.UrhoxPreview.loadTreeAsync) {
-        var applied = await window.UrhoxPreview.loadTreeAsync(json, opts);
-        if (applied === false) return false;
+        try {
+          var applied = await window.UrhoxPreview.loadTreeAsync(json, opts);
+          if (applied === false) return false;
+        } catch (err) {
+          if (err && typeof err === 'object' && opts.dependencyTexts) {
+            err.dependencyTexts = opts.dependencyTexts;
+          }
+          throw err;
+        }
       } else {
         window.UrhoxPreview.loadTree(json, opts);
       }
@@ -756,6 +768,10 @@
       }
     }
     loadedText[file.path] = extra && typeof extra.baselineText === 'string' ? extra.baselineText : text;
+    lastLoadedConfigSig = JSON.stringify(targetProject.config || null);
+    lastLoadedDesignDraftSig = JSON.stringify(designDraft || null);
+    pendingCleanSync = false;
+    pendingCleanAssetsChanged = false;
     if (lastSaveError && lastSaveError.path === file.path) lastSaveError = null;
     if (extra && extra.draft && window.UrhoxConfig.forgetDraft) window.UrhoxConfig.forgetDraft(file.path);
     setDirty(file.path, !!(extra && extra.draft));
@@ -900,11 +916,18 @@
   var queuedSyncOptions = null;
   var autoSyncTimer = null;
   var parseRetryTimer = null;
+  var lastParseErrorKey = null;
   var lastParseErrorText = null;
+  var lastParseErrorDeps = null;
   var parseErrorRetries = 0;
   var lastVisibilitySyncAt = 0;
   var pendingAutoSync = false;
   var pendingAutoAssetsChanged = false;
+  var pendingAutoSpeculativeAssets = false;
+  var pendingCleanSync = false;
+  var pendingCleanAssetsChanged = false;
+  var lastLoadedConfigSig = '';
+  var lastLoadedDesignDraftSig = '';
   var lastManifestSignature = '';
 
   function flashStatus(message, durationMs) {
@@ -953,10 +976,8 @@
     return false;
   }
 
-  async function hasDependencyChanges() {
-    var preview = window.UrhoxPreview;
-    if (!preview || typeof preview.getDependencySnapshot !== 'function') return false;
-    var deps = preview.getDependencySnapshot();
+  async function hasDependencySnapshotChanges(deps) {
+    if (!deps || typeof deps !== 'object') return false;
     var urls = Object.keys(deps);
     for (var i = 0; i < urls.length; i++) {
       var url = urls[i];
@@ -983,12 +1004,30 @@
     return false;
   }
 
+  async function hasDependencyChanges() {
+    var preview = window.UrhoxPreview;
+    if (!preview || typeof preview.getDependencySnapshot !== 'function') return false;
+    return hasDependencySnapshotChanges(preview.getDependencySnapshot());
+  }
+
+  async function isSameParseErrorState(text) {
+    if (parseErrorRetries <= 2 || text !== lastParseErrorText) return false;
+    if (lastParseErrorDeps && (await hasDependencySnapshotChanges(lastParseErrorDeps))) {
+      return false;
+    }
+    return true;
+  }
+
   function mergeSyncOptions(prev, next) {
     if (!prev) return Object.assign({}, next);
+    var bothSpeculative =
+      (!prev.assetsChanged || prev.speculativeAssets) &&
+      (!next.assetsChanged || next.speculativeAssets);
     return {
       force: !!(prev.force || next.force),
       reason: prev.reason === 'manual' || next.reason === 'manual' ? 'manual' : 'auto',
       assetsChanged: !!(prev.assetsChanged || next.assetsChanged),
+      speculativeAssets: !!(prev.assetsChanged || next.assetsChanged) && bothSpeculative,
     };
   }
 
@@ -1013,14 +1052,18 @@
       window.UrhoxConfig.bumpAssetRevision();
     }
     try {
-      var loaded = await loadUiFile(file, null, {
+      var loadExtra = {
         text: text,
         shouldAbort: silent
           ? function () {
               return isDirty() || isUserBusyEditing() || file.path !== currentFilePath();
             }
           : null,
-      });
+      };
+      if (Object.prototype.hasOwnProperty.call(options, 'designDraft')) {
+        loadExtra.designDraft = options.designDraft;
+      }
+      var loaded = await loadUiFile(file, null, loadExtra);
       if (loaded === false) {
         if (silent) {
           pendingAutoSync = true;
@@ -1028,7 +1071,9 @@
         }
         return false;
       }
+      lastParseErrorKey = null;
       lastParseErrorText = null;
+      lastParseErrorDeps = null;
       parseErrorRetries = 0;
       if (selection && selection.length && window.UrhoxPreview && window.UrhoxPreview.restoreSelectionSnapshot) {
         window.UrhoxPreview.restoreSelectionSnapshot(selection);
@@ -1041,9 +1086,16 @@
       return true;
     } catch (err) {
       if (silent) {
-        if (text === lastParseErrorText) parseErrorRetries += 1;
+        var failedDeps =
+          err && err.dependencyTexts && typeof err.dependencyTexts === 'object'
+            ? Object.assign({}, err.dependencyTexts)
+            : null;
+        var errorKey = JSON.stringify({ text: text, deps: failedDeps || {} });
+        if (errorKey === lastParseErrorKey) parseErrorRetries += 1;
         else {
+          lastParseErrorKey = errorKey;
           lastParseErrorText = text;
+          lastParseErrorDeps = failedDeps;
           parseErrorRetries = 1;
         }
         if (parseErrorRetries <= 2) {
@@ -1082,11 +1134,16 @@
     var force = !!(options && options.force);
     var reason = (options && options.reason) || 'auto';
     var assetsChanged = !!(options && options.assetsChanged);
+    var speculativeAssets = !!(options && options.speculativeAssets);
     if (reason === 'auto') {
       if (!resourceIndexReady) return false;
       if (opening || saving || refreshing || isUserBusyEditing()) {
         pendingAutoSync = true;
-        if (assetsChanged) pendingAutoAssetsChanged = true;
+        if (assetsChanged) {
+          if (!pendingAutoAssetsChanged) pendingAutoSpeculativeAssets = speculativeAssets;
+          else if (!speculativeAssets) pendingAutoSpeculativeAssets = false;
+          pendingAutoAssetsChanged = true;
+        }
         return false;
       }
     } else if (opening || saving || refreshing) {
@@ -1119,25 +1176,31 @@
       return false;
     var mainChanged = text !== loadedText[path];
     var depsChanged = !mainChanged ? await hasDependencyChanges() : false;
+    var configChanged = JSON.stringify(project.config || null) !== lastLoadedConfigSig;
+    var nextDesignDraft = await readDesignDraft(file.path);
+    var draftChanged = JSON.stringify(nextDesignDraft || null) !== lastLoadedDesignDraftSig;
     if (path !== currentFilePath() || loadedText[path] !== baseline || saving || opening)
       return false;
     if (reason === 'auto' && isUserBusyEditing()) {
       pendingAutoSync = true;
-      if (assetsChanged) pendingAutoAssetsChanged = true;
+      if (assetsChanged) {
+        if (!pendingAutoAssetsChanged) pendingAutoSpeculativeAssets = speculativeAssets;
+        else if (!speculativeAssets) pendingAutoSpeculativeAssets = false;
+        pendingAutoAssetsChanged = true;
+      }
       return false;
     }
     if (
       reason === 'auto' &&
       !force &&
-      mainChanged &&
-      !depsChanged &&
       !assetsChanged &&
-      text === lastParseErrorText &&
-      parseErrorRetries > 2
+      !configChanged &&
+      !draftChanged &&
+      (await isSameParseErrorState(text))
     ) {
       return false;
     }
-    if (!mainChanged && !depsChanged && !assetsChanged && !force) {
+    if (!mainChanged && !depsChanged && !configChanged && !draftChanged && !assetsChanged && !force) {
       if (externalBar && !externalBar.hidden) hideExternalChange();
       if (reason === 'manual') flashStatus('已是最新内容', 2000);
       return false;
@@ -1159,11 +1222,16 @@
           preserveSelection: true,
           bumpAssets: true,
           silent: false,
+          designDraft: nextDesignDraft,
           statusMessage: '已刷新',
         });
       }
-      if (depsChanged || assetsChanged) {
-        flashStatus('关联资源已更新，保存或刷新后可查看最新效果。', 3000);
+      if (depsChanged || configChanged || draftChanged || assetsChanged) {
+        pendingCleanSync = true;
+        if (assetsChanged) pendingCleanAssetsChanged = true;
+        if (depsChanged || configChanged || draftChanged || !speculativeAssets) {
+          flashStatus('关联资源或配置已更新，保存或刷新后可查看最新效果。', 3000);
+        }
       }
       return false;
     }
@@ -1171,7 +1239,13 @@
       preserveSelection: true,
       bumpAssets: assetsChanged || force,
       silent: reason === 'auto',
-      statusMessage: reason === 'auto' ? '已自动同步最新修改' : '已刷新',
+      designDraft: nextDesignDraft,
+      statusMessage:
+        reason === 'auto'
+          ? mainChanged || depsChanged || configChanged || draftChanged || !speculativeAssets
+            ? '已自动同步最新修改'
+            : ''
+          : '已刷新',
     });
   }
   function syncFromDisk(options) {
@@ -1179,6 +1253,7 @@
       force: !!(options && options.force),
       reason: (options && options.reason) || 'auto',
       assetsChanged: !!(options && options.assetsChanged),
+      speculativeAssets: !!(options && options.speculativeAssets),
     };
     if (syncTask) {
       queuedSyncOptions = mergeSyncOptions(queuedSyncOptions, normalized);
@@ -1200,24 +1275,44 @@
     }
     return syncFromDisk({ force: true, reason: 'manual', assetsChanged: true });
   }
-  function scheduleAutoSync(assetsChanged, delayMs) {
+  function scheduleAutoSync(assetsChanged, delayMs, extra) {
     if (!window.UrhoxConfig.AUTO_SYNC) return;
-    if (assetsChanged) pendingAutoAssetsChanged = true;
+    var speculative = !!(extra && extra.speculativeAssets);
+    if (assetsChanged) {
+      if (!pendingAutoAssetsChanged) pendingAutoSpeculativeAssets = speculative;
+      else if (!speculative) pendingAutoSpeculativeAssets = false;
+      pendingAutoAssetsChanged = true;
+    }
     if (autoSyncTimer) clearTimeout(autoSyncTimer);
     autoSyncTimer = setTimeout(function () {
       autoSyncTimer = null;
       var changedAssets = pendingAutoAssetsChanged;
+      var isSpeculative = pendingAutoSpeculativeAssets;
       pendingAutoAssetsChanged = false;
-      void syncFromDisk({ reason: 'auto', assetsChanged: changedAssets });
+      pendingAutoSpeculativeAssets = false;
+      void syncFromDisk({
+        reason: 'auto',
+        assetsChanged: changedAssets,
+        speculativeAssets: changedAssets && isSpeculative,
+      });
     }, delayMs == null ? 250 : delayMs);
   }
   function flushPendingAutoSync() {
-    if (!pendingAutoSync || !window.UrhoxConfig.AUTO_SYNC) return;
+    if (!window.UrhoxConfig.AUTO_SYNC) return;
     if (opening || saving || refreshing || isUserBusyEditing()) return;
-    var changedAssets = pendingAutoAssetsChanged;
+    var runCleanFlush = pendingCleanSync && !isDirty();
+    if (!pendingAutoSync && !runCleanFlush) return;
+    var changedAssets = pendingAutoAssetsChanged || (runCleanFlush && pendingCleanAssetsChanged);
+    var isSpeculative =
+      !runCleanFlush && pendingAutoSync && pendingAutoAssetsChanged && pendingAutoSpeculativeAssets;
     pendingAutoSync = false;
     pendingAutoAssetsChanged = false;
-    scheduleAutoSync(changedAssets, 150);
+    pendingAutoSpeculativeAssets = false;
+    if (runCleanFlush) {
+      pendingCleanSync = false;
+      pendingCleanAssetsChanged = false;
+    }
+    scheduleAutoSync(changedAssets, 150, { speculativeAssets: isSpeculative });
   }
 
   refreshButtons.forEach(function (button) {
@@ -1572,14 +1667,17 @@
         var now = Date.now();
         if (now - lastVisibilitySyncAt < 3000) return;
         lastVisibilitySyncAt = now;
-        scheduleAutoSync(false, 150);
+        scheduleAutoSync(true, 150, { speculativeAssets: true });
       });
     }
-    document.addEventListener('pointerup', flushPendingAutoSync, true);
-    document.addEventListener('focusout', function () {
+    function deferredFlushPendingAutoSync() {
       setTimeout(flushPendingAutoSync, 0);
-    }, true);
-    document.addEventListener('close', flushPendingAutoSync, true);
+    }
+    window.addEventListener('urhox:interactionend', flushPendingAutoSync);
+    document.addEventListener('pointerup', deferredFlushPendingAutoSync, false);
+    document.addEventListener('pointercancel', deferredFlushPendingAutoSync, false);
+    document.addEventListener('focusout', deferredFlushPendingAutoSync, true);
+    document.addEventListener('close', deferredFlushPendingAutoSync, true);
     window.addEventListener('pagehide', function () {
       if (autoSyncTimer) clearTimeout(autoSyncTimer);
       if (parseRetryTimer) clearTimeout(parseRetryTimer);

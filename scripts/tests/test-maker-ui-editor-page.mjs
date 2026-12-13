@@ -808,6 +808,31 @@ try {
   );
   await page.keyboard.press('Escape');
 
+  // Asset update arriving while dirty is preserved and automatically flushed once the document is saved.
+  await page.evaluate(() => {
+    window.UrhoxPreview.selectNode(window.UrhoxPreview.tree.children[0], true);
+    window.UrhoxPreview.nudge(5, 0);
+  });
+  await page.waitForFunction(() => window.UrhoxProject.isDirty());
+  const revBeforeDirtyAsset = await page.evaluate(() => window.__lastAssetRevision);
+  await page.evaluate(() => window.__emitExternalChange({ assetsChanged: true }));
+  await page.waitForTimeout(450);
+  assert.equal(await page.evaluate(() => window.UrhoxPreview.tree.children[0].left), 60);
+  assert.equal(
+    await page.evaluate(() => window.__lastAssetRevision),
+    revBeforeDirtyAsset,
+    'asset refresh waits while document is dirty'
+  );
+  const savedDirtyDoc = JSON.parse(documentText);
+  savedDirtyDoc.children[0].left = 60;
+  liveDocumentText = JSON.stringify(savedDirtyDoc);
+  await page.evaluate(() => window.UrhoxProject.saveCurrent());
+  await page.waitForFunction(
+    (rev) => !window.UrhoxProject.isDirty() && window.__lastAssetRevision > rev,
+    revBeforeDirtyAsset,
+    { timeout: 5000 }
+  );
+
   // Dirty edits are never overwritten by external push; external-change banner appears instead.
   await page.evaluate(() => {
     window.UrhoxPreview.selectNode(window.UrhoxPreview.tree.children[0], true);
@@ -819,7 +844,7 @@ try {
   liveDocumentText = JSON.stringify(conflictDoc);
   await page.evaluate(() => window.__emitExternalChange({ assetsChanged: false }));
   await page.locator('.external-change').waitFor({ state: 'visible' });
-  assert.equal(await page.evaluate(() => window.UrhoxPreview.tree.children[0].left), 65);
+  assert.equal(await page.evaluate(() => window.UrhoxPreview.tree.children[0].left), 70);
   assert.deepEqual(errors, []);
   console.log(
     'PASS: single-page host, document loading and recovery, inspector visibility, document snapshots, inspector transforms, NanoVG blur/validation/undo, safe fit, asset URLs, dual-platform auto-sync & context-menu refresh'
