@@ -1186,7 +1186,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     eventSeq: 0,
     serverCmdSeq: 0,
     lastSnapshotPostedAt: 0,
-    forceSnapshotPost: false,
+    forceSnapshotUntil: 0,
     seenHotReloadIds: new Set(),
     lastHotStatus: 'ready',
     drag: null,
@@ -3088,8 +3088,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   function maybePostSnapshotToServer(snap) {
     if (snapshotPostInFlight || !snap) return;
     const now = Date.now();
-    if (!state.forceSnapshotPost && now - state.lastSnapshotPostedAt < 650) return;
-    state.forceSnapshotPost = false;
+    const inBurst = now < state.forceSnapshotUntil;
+    if (!inBurst && now - state.lastSnapshotPostedAt < 650) return;
     state.lastSnapshotPostedAt = now;
     snapshotPostInFlight = true;
     fetch('/ui-live/snapshot', {
@@ -3125,14 +3125,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   function handleServerCommand(cmd) {
     if (!cmd || typeof cmd.type !== 'string') return;
+    state.forceSnapshotUntil = Date.now() + 1400;
     if (cmd.type === 'viewport.set') {
       applyViewportPreset(cmd.preset || state.vpPreset, cmd.orientation || state.vpOrientation, true);
-      state.forceSnapshotPost = true;
       return;
     }
     if (cmd.type === 'ui.external_mode') {
       setEditing(cmd.enabled === true);
-      state.forceSnapshotPost = true;
       return;
     }
     if (cmd.type === 'ui.revert_all') {
@@ -3140,7 +3139,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       state.tempHiddenIds.clear();
       sendCommand({ type: 'ui.restore_temp_hidden' });
       updateTreeHeaderTools();
-      state.forceSnapshotPost = true;
       return;
     }
     if (cmd.type === 'ui.patch' && cmd.nodeId) {
@@ -3152,7 +3150,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       } else {
         sendCommand(cmd);
       }
-      state.forceSnapshotPost = true;
       return;
     }
     if (cmd.type === 'ui.temp_hide' && cmd.nodeId) {
@@ -3164,11 +3161,9 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       } else {
         sendCommand(cmd);
       }
-      state.forceSnapshotPost = true;
       return;
     }
     sendCommand(cmd);
-    state.forceSnapshotPost = true;
   }
 
   function pollTreeLoop() {
@@ -3179,8 +3174,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (snap) {
       state.bridgeReady = true;
       handleHotReloadFeedback(snap.hotReloadEvents);
-      if (snap.revision !== state.lastTreeRevision || state.forceSnapshotPost) {
-        const revChanged = snap.revision !== state.lastTreeRevision;
+      if (snap.revision !== state.lastTreeRevision) {
+        const revChanged = true;
         state.lastTreeRevision = snap.revision;
         state.viewport = snap.viewport || null;
         state.nvgViewport = snap.nvgViewport || null;
