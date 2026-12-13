@@ -52,6 +52,15 @@ remote test version; it never builds or uploads server code automatically.
    the same `--target-dir`. Incremental logs use the returned `--session-id`, `--reload-id`,
    `--cursor` and optionally `--limit` (1–500). Reset cursor after a reload. Keep local evidence
    separate from `.maker/logs/runtime/`, which belongs to the remote watcher.
+7. For Web live UI tweaking and hot-reload collaboration, use the 3 lightweight `preview ui`
+   commands with `--target-dir <PROJECT>`:
+   - `taptap-maker preview ui edits [--clear]`: read or clear user-saved UI tweaks from
+     `.maker-preview/live-ui-edits.json` (works even after preview stops).
+   - `taptap-maker preview ui tree [--nvg] [--visible-only] [--filter TEXT]`: inspect the live
+     UI/NanoVG tree and out-of-bounds diagnostics of an active Web preview.
+   - `taptap-maker preview ui apply [--node ID --left/--top/--width/--height/--text/--visible]
+[--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset]`:
+     preview coordinate, visibility, or viewport changes live without editing source files.
 
 ### AI Local Preview Launch Playbook
 
