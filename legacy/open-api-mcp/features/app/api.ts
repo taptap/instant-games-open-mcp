@@ -564,6 +564,29 @@ export async function ensureAppInfo(
  * @param projectPath - Optional project path for cache storage
  * @returns Selected app information
  */
+async function fetchNonLevelAppType(
+  developerId: number,
+  appId: number,
+  ctx?: ResolvedContext
+): Promise<AppType | undefined> {
+  try {
+    const client = new HttpClient(ctx);
+    const nonLevelResponse = await client.get<NonLevelListResponse>('/level/v1/non-level-list');
+    for (const dev of nonLevelResponse.list ?? []) {
+      if (developerId !== 0 && dev.developer_id !== developerId) {
+        continue;
+      }
+      const matched = dev.apps?.find((item) => item.app_id === appId);
+      if (matched?.app_type === 'app' || matched?.app_type === 'game') {
+        return matched.app_type;
+      }
+    }
+  } catch {
+    // Non-fatal fallback: keep app selection resilient if non-level-list lookup fails
+  }
+  return undefined;
+}
+
 export async function selectApp(
   developerId: number,
   appId: number,
@@ -586,6 +609,19 @@ export async function selectApp(
       );
     }
 
+    const resolvedDeveloperId = appDetail.developerId || developerId;
+    const existingForLookup = readAppCache(cacheKey);
+    const canReuseCachedType =
+      existingForLookup?.app_id === appDetail.appId &&
+      (existingForLookup.developer_id === appDetail.developerId ||
+        existingForLookup.developer_id === developerId) &&
+      existingForLookup.app_type !== undefined;
+    const discoveredAppType =
+      appType ??
+      (canReuseCachedType
+        ? existingForLookup?.app_type
+        : await fetchNonLevelAppType(resolvedDeveloperId, appDetail.appId, ctx));
+
     let appInfo: AppCacheInfo | undefined;
     mutateAppCache(cacheKey, (existingCache) => {
       const isSameApp =
@@ -593,12 +629,12 @@ export async function selectApp(
         (existingCache.developer_id === appDetail.developerId ||
           existingCache.developer_id === developerId);
       appInfo = {
-        developer_id: appDetail.developerId || developerId, // Use passed ID if detail has 0
+        developer_id: resolvedDeveloperId, // Use passed ID if detail has 0
         developer_name: appDetail.developerName || existingCache?.developer_name,
         app_id: appDetail.appId,
         app_title: appDetail.appTitle,
         miniapp_id: appDetail.miniappId,
-        app_type: appType ?? (isSameApp ? existingCache?.app_type : undefined),
+        app_type: appType ?? (isSameApp ? existingCache?.app_type : undefined) ?? discoveredAppType,
         level: appDetail.level,
         upload_level: appDetail.uploadLevel,
         ad_config_request_id: isSameApp ? existingCache.ad_config_request_id : undefined,

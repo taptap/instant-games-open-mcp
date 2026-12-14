@@ -874,7 +874,7 @@ export async function createApp(
     const trimmed = String(args.appType).trim();
     if (trimmed === 'game' || trimmed === 'app') {
       normalizedAppType = trimmed;
-    } else if (trimmed !== '') {
+    } else {
       throw new Error('appType 仅支持 "game" 或 "app"');
     }
   }
