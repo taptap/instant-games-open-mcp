@@ -504,12 +504,37 @@ export function createSequenceEditor(options: {
             : settings.pixel
               ? 'pixel-crisp'
               : 'smart-matte';
+        const isUnpremult =
+          initialMode === 'black-unpremultiply' || initialMode === 'white-unpremultiply';
+        const initialSettings = {
+          tolerance: settings.tolerance,
+          despill:
+            settings.cutoutDespill ??
+            (isUnpremult ? 1 : initialMode === 'smart-matte' ? 0.82 : undefined),
+          ...(settings.cutoutChoke !== undefined ? { choke: settings.cutoutChoke } : {}),
+          ...(settings.cutoutAlphaBlack !== undefined
+            ? { alphaBlack: settings.cutoutAlphaBlack }
+            : {}),
+          ...(settings.cutoutAlphaWhite !== undefined
+            ? { alphaWhite: settings.cutoutAlphaWhite }
+            : {}),
+          ...(settings.cutoutAlphaGamma !== undefined
+            ? { alphaGamma: settings.cutoutAlphaGamma }
+            : {}),
+          ...(settings.cutoutColorBrightness !== undefined
+            ? { colorBrightness: settings.cutoutColorBrightness }
+            : {}),
+          ...(settings.cutoutColorSaturation !== undefined
+            ? { colorSaturation: settings.cutoutColorSaturation }
+            : {}),
+        };
         return options.openBackgroundEditor({
           frames: baseline,
           currentFrames: editable,
           index: selectedFrame,
           removal: options.backgroundRemoval,
           initialMode,
+          initialSettings,
           apply: (result) => options.controller.replaceBackgroundFrames(id, result, baseline),
         });
       });
@@ -887,7 +912,7 @@ export function createSequenceEditor(options: {
       );
       modeLabel.append(modeSelect);
 
-      function sliderField(
+      const sliderField = (
         labelText: string,
         key: keyof SequenceSettings,
         min: number,
@@ -895,7 +920,7 @@ export function createSequenceEditor(options: {
         step: number,
         fallback: number,
         parent: HTMLElement = panel
-      ) {
+      ) => {
         const wrapper = document.createElement('label');
         wrapper.className = 'sequence-editor-field';
         const caption = document.createElement('span');
@@ -920,7 +945,7 @@ export function createSequenceEditor(options: {
         sync();
         wrapper.append(caption, input);
         parent.append(wrapper);
-      }
+      };
 
       const hint = document.createElement('p');
       hint.textContent =

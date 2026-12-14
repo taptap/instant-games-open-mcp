@@ -136,6 +136,13 @@ export function canvasParameterSchema() {
         },
         backgroundColor: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
         tolerance: { type: 'number', minimum: 0, maximum: 255 },
+        cutoutDespill: { type: 'number', minimum: 0, maximum: 1 },
+        cutoutChoke: { type: 'number', minimum: 0, maximum: 3 },
+        cutoutAlphaBlack: { type: 'number', minimum: 0, maximum: 0.95 },
+        cutoutAlphaWhite: { type: 'number', minimum: 0.05, maximum: 1 },
+        cutoutAlphaGamma: { type: 'number', minimum: 0.25, maximum: 4 },
+        cutoutColorBrightness: { type: 'number', minimum: -0.5, maximum: 0.5 },
+        cutoutColorSaturation: { type: 'number', minimum: -1, maximum: 1 },
       },
       'x-constraints': {
         interval: 'end === 0 || end > start',

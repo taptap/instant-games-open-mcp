@@ -103,12 +103,12 @@ export const SEQUENCE_EDITOR_STYLES = String.raw`
 .background-stage-group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .background-stage-bar button { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
 .background-stage-bar button[aria-pressed="true"] { background: var(--seq-accent); color: #0c1418; border-color: var(--seq-accent); font-weight: 600; }
-.background-canvas-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; border-radius: 10px; border: 1px solid var(--seq-line); padding: 8px; }
+.background-canvas-wrap { flex: 1; min-height: 0; display: flex; overflow: auto; border-radius: 10px; border: 1px solid var(--seq-line); padding: 8px; }
 .background-canvas-wrap[data-backdrop="checker"] { background: repeating-conic-gradient(#262d32 0% 25%,#21272c 0% 50%) 0/24px 24px; }
 .background-canvas-wrap[data-backdrop="black"] { background: #000000; }
 .background-canvas-wrap[data-backdrop="white"] { background: #ffffff; }
 .background-canvas-wrap[data-backdrop="green"] { background: #00b140; }
-.background-canvas-wrap > canvas { max-width: 100%; max-height: 100%; object-fit: contain; image-rendering: pixelated; }
+.background-canvas-wrap > canvas { margin: auto; flex-shrink: 0; max-width: 100%; max-height: 100%; object-fit: contain; image-rendering: pixelated; }
 .background-canvas-wrap[data-zoom="2"] > canvas,
 .background-canvas-wrap[data-zoom="4"] > canvas,
 .background-canvas-wrap[data-zoom="8"] > canvas { max-width: none; max-height: none; }

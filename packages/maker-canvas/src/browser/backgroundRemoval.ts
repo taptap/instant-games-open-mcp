@@ -711,7 +711,11 @@ export function createBackgroundRemoval() {
           const loMax = Math.max(...lowCh.map((channel) => data[o + channel]));
           const excess = hiMin - loMax;
           const spill = excess / keySpan;
-          if (spill >= 0.24 && hiMin > loMax * 1.32 && distAt(pixel) <= Math.max(holeSoftLimit * 2.2, 118)) {
+          if (
+            spill >= 0.24 &&
+            hiMin > loMax * 1.32 &&
+            distAt(pixel) <= Math.max(holeSoftLimit * 2.2, 118)
+          ) {
             return true;
           }
           // Catch darkened olive-green / deep-magenta 1-2px crevices inside chains, rings, and limb gaps
@@ -822,7 +826,8 @@ export function createBackgroundRemoval() {
           for (let x = 1; x < width - 1; x++) {
             const p = row + x;
             if (!alphaSnap[p]) continue;
-            const n4 = alphaSnap[p - 1] + alphaSnap[p + 1] + alphaSnap[p - width] + alphaSnap[p + width];
+            const n4 =
+              alphaSnap[p - 1] + alphaSnap[p + 1] + alphaSnap[p - width] + alphaSnap[p + width];
             if (n4 === 0) {
               const o = p * 4;
               data[o] = data[o + 1] = data[o + 2] = data[o + 3] = 0;
@@ -954,7 +959,8 @@ export function createBackgroundRemoval() {
         transparentRatio,
         semiTransparentRatio,
         reason: 'barely-removed',
-        message: '几乎未抠除背景（可能是复杂非纯色背景），建议调高容差或切换「GPT 智能精抠（消耗少量积分）」。',
+        message:
+          '几乎未抠除背景（可能是复杂非纯色背景），建议调高容差或切换「GPT 智能精抠（消耗少量积分）」。',
         suggestGpt: true,
       };
     }
@@ -964,7 +970,8 @@ export function createBackgroundRemoval() {
         transparentRatio,
         semiTransparentRatio,
         reason: 'over-removed',
-        message: '主体大部分区域被抠除（可能主体与背景撞色），建议降低容差、换模式或改用「GPT 智能精抠（消耗少量积分）」。',
+        message:
+          '主体大部分区域被抠除（可能主体与背景撞色），建议降低容差、换模式或改用「GPT 智能精抠（消耗少量积分）」。',
         suggestGpt: true,
       };
     }
@@ -974,7 +981,8 @@ export function createBackgroundRemoval() {
         transparentRatio,
         semiTransparentRatio,
         reason: 'heavy-spill',
-        message: '检测到较多绿幕/洋红残留，建议增大容差、提高去溢色或使用「GPT 智能精抠（消耗少量积分）」。',
+        message:
+          '检测到较多绿幕/洋红残留，建议增大容差、提高去溢色或使用「GPT 智能精抠（消耗少量积分）」。',
         suggestGpt: true,
       };
     }
@@ -983,31 +991,80 @@ export function createBackgroundRemoval() {
 
   /**
    * 3-frame temporal alpha stabilization for sprite sequences: suppresses single-frame
-   * H.264 compression flicker along silhouette boundaries without smearing motion.
+   * H.264 compression flicker along static silhouette boundaries without erasing moving
+   * details or turning cleared background pixels opaque black.
    */
   function stabilizeSequenceAlpha(frames: Uint8ClampedArray[], width: number, height: number) {
     if (frames.length < 3) return;
-    const total = width * height;
-    const originalAlphas = frames.map((buf) => {
-      const a = new Uint8Array(total);
-      for (let p = 0; p < total; p++) a[p] = buf[p * 4 + 3];
-      return a;
-    });
+    const originals = frames.map((buf) => new Uint8ClampedArray(buf));
+    const countOpaqueNeighbors = (buf: Uint8ClampedArray, x: number, y: number) => {
+      let n = 0;
+      if (x > 0 && buf[(y * width + x - 1) * 4 + 3] >= 220) n++;
+      if (x + 1 < width && buf[(y * width + x + 1) * 4 + 3] >= 220) n++;
+      if (y > 0 && buf[((y - 1) * width + x) * 4 + 3] >= 220) n++;
+      if (y + 1 < height && buf[((y + 1) * width + x) * 4 + 3] >= 220) n++;
+      return n;
+    };
     for (let f = 1; f < frames.length - 1; f++) {
-      const prev = originalAlphas[f - 1];
-      const curr = originalAlphas[f];
-      const next = originalAlphas[f + 1];
+      const prev = originals[f - 1];
+      const curr = originals[f];
+      const next = originals[f + 1];
       const out = frames[f];
-      for (let p = 0; p < total; p++) {
-        const a0 = prev[p];
-        const a1 = curr[p];
-        const a2 = next[p];
-        // Only suppress isolated single-frame spikes where prev & next agree closely
-        if (Math.abs(a0 - a2) <= 28 && Math.abs(a1 - (a0 + a2) * 0.5) >= 48) {
-          const stabilized = Math.round((a0 + a2) * 0.5);
-          out[p * 4 + 3] = stabilized;
-          if (stabilized === 0) {
-            out[p * 4] = out[p * 4 + 1] = out[p * 4 + 2] = 0;
+      for (let y = 0; y < height; y++) {
+        const row = y * width;
+        for (let x = 0; x < width; x++) {
+          const p = row + x;
+          const idx = p * 4;
+          const a0 = prev[idx + 3];
+          const a1 = curr[idx + 3];
+          const a2 = next[idx + 3];
+          const target = Math.round((a0 + a2) * 0.5);
+          if (Math.abs(a0 - a2) > 28 || Math.abs(a1 - target) < 48) continue;
+
+          // Motion guard: if prev & next are both visible, require consistent RGB (static region)
+          if (a0 > 20 && a2 > 20) {
+            const rgbDiff =
+              Math.abs(prev[idx] - next[idx]) +
+              Math.abs(prev[idx + 1] - next[idx + 1]) +
+              Math.abs(prev[idx + 2] - next[idx + 2]);
+            if (rgbDiff > 45) continue;
+          }
+
+          if (a1 > target) {
+            // Suppressing spike (e.g. 0, X, 0): preserve any connected foreground detail (weapons/thin lines)
+            const opaqueNeighbors = countOpaqueNeighbors(curr, x, y);
+            if (a1 >= 220 && opaqueNeighbors >= 1) continue;
+            if (opaqueNeighbors >= 2) continue;
+            out[idx + 3] = target;
+            if (target === 0) {
+              out[idx] = out[idx + 1] = out[idx + 2] = 0;
+            }
+          } else {
+            // Restoring dropout (e.g. 255, X, 255): never turn a zeroed-RGB background pixel opaque black
+            const rgbZeroed =
+              a1 === 0 || (curr[idx] === 0 && curr[idx + 1] === 0 && curr[idx + 2] === 0);
+            if (rgbZeroed) {
+              // Only heal strict 1px interior pinholes completely surrounded by opaque foreground in curr
+              if (countOpaqueNeighbors(curr, x, y) === 4 && a0 >= 220 && a2 >= 220) {
+                out[idx] = (prev[idx] + next[idx]) >> 1;
+                out[idx + 1] = (prev[idx + 1] + next[idx + 1]) >> 1;
+                out[idx + 2] = (prev[idx + 2] + next[idx + 2]) >> 1;
+                out[idx + 3] = target;
+              }
+              continue;
+            }
+            // Partially transparent pixel with valid RGB: confirm RGB agrees with static neighbors
+            const distPrev =
+              Math.abs(curr[idx] - prev[idx]) +
+              Math.abs(curr[idx + 1] - prev[idx + 1]) +
+              Math.abs(curr[idx + 2] - prev[idx + 2]);
+            const distNext =
+              Math.abs(curr[idx] - next[idx]) +
+              Math.abs(curr[idx + 1] - next[idx + 1]) +
+              Math.abs(curr[idx + 2] - next[idx + 2]);
+            if (distPrev <= 60 && distNext <= 60) {
+              out[idx + 3] = target;
+            }
           }
         }
       }
@@ -1087,21 +1144,102 @@ export function createBackgroundRemoval() {
     return (frame: Pick<ImageData, 'width' | 'height' | 'data'>, tolerance: number) => {
       if (Math.abs(frame.width / frame.height / (width / height) - 1) > 0.02)
         throw new Error('视频与透明首图比例不一致，无法对齐立绘。');
-      const cache = new Map<number, number>();
+      const fw = frame.width;
+      const fh = frame.height;
+      const fTotal = fw * fh;
       const pixels = frame.data;
-      for (let row = 0; row < frame.height; row++) {
-        const y = Math.min(height - 1, Math.round((row * height) / frame.height / 2) * 2);
-        const refRow = Math.min(height - 1, Math.round((row * height) / frame.height));
-        for (let col = 0; col < frame.width; col++) {
-          const i = (row * frame.width + col) * 4;
+
+      // Flood-fill current-frame outer black backdrop from transparent-reference border pixels
+      // so moving limbs/garments exposing black background inside frame-0 coreMask never leave black ghosts.
+      const frameBgMask = new Uint8Array(fTotal);
+      const bfsQueue = new Int32Array(fTotal);
+      let qHead = 0;
+      let qTail = 0;
+      const trySeedBg = (fx: number, fy: number) => {
+        const fp = fy * fw + fx;
+        if (frameBgMask[fp]) return;
+        const fi = fp * 4;
+        if (Math.max(pixels[fi], pixels[fi + 1], pixels[fi + 2]) > tolerance) return;
+        const rx = Math.min(width - 1, Math.round((fx * width) / fw));
+        const ry = Math.min(height - 1, Math.round((fy * height) / fh));
+        if (opaqueRef[ry * width + rx]) return;
+        frameBgMask[fp] = 1;
+        bfsQueue[qTail++] = fp;
+      };
+      for (let fx = 0; fx < fw; fx++) {
+        trySeedBg(fx, 0);
+        trySeedBg(fx, fh - 1);
+      }
+      for (let fy = 1; fy < fh - 1; fy++) {
+        trySeedBg(0, fy);
+        trySeedBg(fw - 1, fy);
+      }
+      while (qHead < qTail) {
+        const cur = bfsQueue[qHead++];
+        const cx = cur % fw;
+        const cy = (cur - cx) / fw;
+        if (cx > 0) {
+          const np = cur - 1;
+          const ni = np * 4;
+          if (
+            !frameBgMask[np] &&
+            Math.max(pixels[ni], pixels[ni + 1], pixels[ni + 2]) <= tolerance
+          ) {
+            frameBgMask[np] = 1;
+            bfsQueue[qTail++] = np;
+          }
+        }
+        if (cx + 1 < fw) {
+          const np = cur + 1;
+          const ni = np * 4;
+          if (
+            !frameBgMask[np] &&
+            Math.max(pixels[ni], pixels[ni + 1], pixels[ni + 2]) <= tolerance
+          ) {
+            frameBgMask[np] = 1;
+            bfsQueue[qTail++] = np;
+          }
+        }
+        if (cy > 0) {
+          const np = cur - fw;
+          const ni = np * 4;
+          if (
+            !frameBgMask[np] &&
+            Math.max(pixels[ni], pixels[ni + 1], pixels[ni + 2]) <= tolerance
+          ) {
+            frameBgMask[np] = 1;
+            bfsQueue[qTail++] = np;
+          }
+        }
+        if (cy + 1 < fh) {
+          const np = cur + fw;
+          const ni = np * 4;
+          if (
+            !frameBgMask[np] &&
+            Math.max(pixels[ni], pixels[ni + 1], pixels[ni + 2]) <= tolerance
+          ) {
+            frameBgMask[np] = 1;
+            bfsQueue[qTail++] = np;
+          }
+        }
+      }
+
+      const cache = new Map<number, number>();
+      for (let row = 0; row < fh; row++) {
+        const y = Math.min(height - 1, Math.round((row * height) / fh / 2) * 2);
+        const refRow = Math.min(height - 1, Math.round((row * height) / fh));
+        for (let col = 0; col < fw; col++) {
+          const fp = row * fw + col;
+          const i = fp * 4;
           const red = pixels[i],
             green = pixels[i + 1],
             blue = pixels[i + 2];
           const peak = Math.max(red, green, blue);
-          const refCol = Math.min(width - 1, Math.round((col * width) / frame.width));
+          const refCol = Math.min(width - 1, Math.round((col * width) / fw));
           if (peak <= tolerance) {
-            // Protect dark hair / black pupils / dark costumes inside the opaque portrait core!
-            if (coreMask[refRow * width + refCol]) {
+            // Protect dark hair / black pupils / dark costumes enclosed by current frame foreground,
+            // while clearing any exposed black backdrop connected to the outer border.
+            if (coreMask[refRow * width + refCol] && !frameBgMask[fp]) {
               pixels[i + 3] = 255;
             } else {
               pixels[i + 3] = 0;

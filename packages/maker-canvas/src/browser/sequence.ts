@@ -1017,7 +1017,11 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
         typeof document !== 'undefined'
       ) {
         try {
-          const decoded: Array<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; image: ImageData }> = [];
+          const decoded: Array<{
+            canvas: HTMLCanvasElement;
+            ctx: CanvasRenderingContext2D;
+            image: ImageData;
+          }> = [];
           for (const item of output) {
             const bmp = await createImageBitmap(item.blob);
             const c = document.createElement('canvas');

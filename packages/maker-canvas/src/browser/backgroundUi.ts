@@ -14,6 +14,8 @@ export async function openBackgroundEditor(options: {
   apply: (frames: SequenceFrame[]) => void | Promise<void>;
   /** Optional initial mode hint inferred from template or asset type. */
   initialMode?: BackgroundMode;
+  /** Optional initial tuning parameters (e.g. from sequence cutout settings). */
+  initialSettings?: Partial<BackgroundOptions>;
   /** Single-image mode: one primary action; an async apply failure keeps the dialog open. */
   confirm?: { label: string; hint: string };
   /** Optional fallback to Maker MCP built-in GPT transparent image edit (paid credits). */
@@ -57,15 +59,22 @@ export async function openBackgroundEditor(options: {
   actions.className = 'sequence-editor-footer';
   const saveHint = document.createElement('span');
   saveHint.className = 'background-save-hint';
+  const definedInitial: Partial<BackgroundOptions> = {};
+  if (options.initialSettings) {
+    for (const [k, v] of Object.entries(options.initialSettings)) {
+      if (v !== undefined) (definedInitial as Record<string, unknown>)[k] = v;
+    }
+  }
   const settings: BackgroundOptions = {
     ...CANVAS_BACKGROUND_DEFAULTS,
-    ...(options.initialMode ? { mode: options.initialMode } : {}),
     choke: 0.5,
     alphaBlack: 0,
     alphaWhite: 1,
     alphaGamma: 1,
     colorBrightness: 0,
     colorSaturation: 0,
+    ...definedInitial,
+    ...(options.initialMode ? { mode: options.initialMode } : {}),
   };
   let revision = 0;
   let closed = false;
@@ -203,9 +212,9 @@ export async function openBackgroundEditor(options: {
     all.title = reason;
     if (single) cancel.disabled = applying;
     panel
-      .querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
-        'input,select,button'
-      )
+      .querySelectorAll<
+        HTMLInputElement | HTMLSelectElement | HTMLButtonElement
+      >('input,select,button')
       .forEach((control) => (control.disabled = applying));
     strategy.disabled = applying || unpremult;
     colorInput.disabled = applying || unpremult || settings.automatic;
@@ -295,9 +304,7 @@ export async function openBackgroundEditor(options: {
       }
       const result = await options.removal.apply(source.blob, { ...settings }, controller.signal);
       if (closed || ticket !== revision) return;
-      const bitmap = await createImageBitmap(
-        viewMode === 'original' ? source.blob : result.blob
-      );
+      const bitmap = await createImageBitmap(viewMode === 'original' ? source.blob : result.blob);
       try {
         if (closed || ticket !== revision) return;
         canvas.width = bitmap.width;
@@ -437,7 +444,7 @@ export async function openBackgroundEditor(options: {
   const modeCaption = document.createElement('span');
   modeCaption.textContent = '抠图方案（本地 0 积分）';
   const mode = document.createElement('select');
-  mode.setAttribute('aria-label', '抠图方案');
+  mode.setAttribute('aria-label', '背景处理范围');
   for (const [value, text] of [
     ['smart-matte', '纯色幕布（推荐 · 抗阴影/自动清内孔）'],
     ['black-unpremultiply', '发光特效 · 黑底反混合（火焰/刀光/光晕）'],

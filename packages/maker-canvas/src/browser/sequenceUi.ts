@@ -583,20 +583,42 @@ export function createSequenceUiControllerWithMedia(options: SequenceUiOptions) 
             ? { colorSaturation: settings.cutoutColorSaturation }
             : {}),
         };
-        activeRun.frames = await options.processor.cutout(
-          baseline,
-          node.sequenceSettings!.backgroundColor,
-          node.sequenceSettings!.tolerance,
-          signal,
-          (current, total) => {
-            activeRun.progress = current;
-            activeRun.total = total;
-            if (current === total || current % 3 === 0) refresh(nodeId);
-          },
-          node.sequenceSettings!.cutoutMode || 'connected',
-          reference,
-          tuning
-        );
+        const onCutoutProgress = (current: number, total: number) => {
+          activeRun.progress = current;
+          activeRun.total = total;
+          if (current === total || current % 3 === 0) refresh(nodeId);
+        };
+        const hasTuning = Object.keys(tuning).length > 0;
+        const cutoutMode = node.sequenceSettings!.cutoutMode || 'connected';
+        activeRun.frames = hasTuning
+          ? await options.processor.cutout(
+              baseline,
+              node.sequenceSettings!.backgroundColor,
+              node.sequenceSettings!.tolerance,
+              signal,
+              onCutoutProgress,
+              cutoutMode,
+              reference,
+              tuning
+            )
+          : reference
+            ? await options.processor.cutout(
+                baseline,
+                node.sequenceSettings!.backgroundColor,
+                node.sequenceSettings!.tolerance,
+                signal,
+                onCutoutProgress,
+                cutoutMode,
+                reference
+              )
+            : await options.processor.cutout(
+                baseline,
+                node.sequenceSettings!.backgroundColor,
+                node.sequenceSettings!.tolerance,
+                signal,
+                onCutoutProgress,
+                cutoutMode
+              );
         activeRun.backgroundFrames = baseline.slice();
         if (activeRun.frames.length < baseline.length)
           options.setError(
@@ -774,7 +796,14 @@ export function createSequenceUiControllerWithMedia(options: SequenceUiOptions) 
           ? key === 'backgroundColor' ||
             key === 'tolerance' ||
             key === 'cutout' ||
-            key === 'cutoutMode'
+            key === 'cutoutMode' ||
+            key === 'cutoutDespill' ||
+            key === 'cutoutChoke' ||
+            key === 'cutoutAlphaBlack' ||
+            key === 'cutoutAlphaWhite' ||
+            key === 'cutoutAlphaGamma' ||
+            key === 'cutoutColorBrightness' ||
+            key === 'cutoutColorSaturation'
           : stage === 'dedupe' || stage === 'dedupe-review'
             ? key === 'duplicateThreshold'
             : stage === 'resize'
@@ -787,6 +816,17 @@ export function createSequenceUiControllerWithMedia(options: SequenceUiOptions) 
       if (!allowed) return;
     }
     if (typeof value === 'number' && !Number.isFinite(value)) return;
+    const tuningRange: Partial<Record<keyof SequenceSettings, readonly [number, number]>> = {
+      cutoutDespill: [0, 1],
+      cutoutChoke: [0, 3],
+      cutoutAlphaBlack: [0, 0.95],
+      cutoutAlphaWhite: [0.05, 1],
+      cutoutAlphaGamma: [0.25, 4],
+      cutoutColorBrightness: [-0.5, 0.5],
+      cutoutColorSaturation: [-1, 1],
+    };
+    const bounds = tuningRange[key];
+    if (bounds && (typeof value !== 'number' || value < bounds[0] || value > bounds[1])) return;
     if (
       key === 'fps' &&
       (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 30)

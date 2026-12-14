@@ -313,4 +313,56 @@ describe('black video with a transparent first frame', () => {
     expect(pixel(79)[3]).toBe(0);
     expect(() => matte({ width: 40, height: 2, data: frame }, 8)).toThrow('比例不一致');
   });
+
+  test('clears exposed border-connected black backdrop when a limb moves while protecting enclosed black pupils', () => {
+    const w = 16;
+    const h = 16;
+    const ref = new Uint8ClampedArray(w * h * 4);
+    // Opaque body occupies [3..12, 3..12] in reference frame
+    for (let y = 3; y <= 12; y++) {
+      for (let x = 3; x <= 12; x++) {
+        ref.set([180, 140, 120, 255], (y * w + x) * 4);
+      }
+    }
+    const matte = removal.createPortraitMatte({ width: w, height: h, data: ref });
+    // Current frame: left arm [3..6, 6..10] moved away exposing black backdrop connected to left border;
+    // right eye pupil at (9, 8) is black but enclosed inside the character body [7..12, 3..12]
+    const frame = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) frame.set([0, 0, 0, 255], i * 4);
+    for (let y = 3; y <= 12; y++) {
+      for (let x = 7; x <= 12; x++) {
+        frame.set([180, 140, 120, 255], (y * w + x) * 4);
+      }
+    }
+    // Black pupil inside enclosed body
+    frame.set([2, 2, 2, 255], (8 * w + 9) * 4);
+    matte({ width: w, height: h, data: frame }, 8);
+    // Exposed area inside frame-0 coreMask (5, 8) must become transparent (no black ghost)
+    expect(frame[(8 * w + 5) * 4 + 3]).toBe(0);
+    // Enclosed black pupil inside current body (9, 8) stays opaque
+    expect(frame[(8 * w + 9) * 4 + 3]).toBe(255);
+  });
+
+  test('stabilizeSequenceAlpha preserves moving thin details and never turns cleared pixels opaque black', () => {
+    const w = 6;
+    const h = 6;
+    const makeFrame = () => new Uint8ClampedArray(w * h * 4);
+    const f0 = makeFrame();
+    const f1 = makeFrame();
+    const f2 = makeFrame();
+    // 1. Moving thin 3px weapon stroke only present in f1 at row y=1, x=1..3 (0, 255, 0)
+    for (let x = 1; x <= 3; x++) f1.set([220, 220, 240, 255], (1 * w + x) * 4);
+    // 2. Real cleared gap in f1 at (4, 4) where f0 & f2 were opaque red (255, 0, 255)
+    f0.set([200, 40, 40, 255], (4 * w + 4) * 4);
+    f2.set([200, 40, 40, 255], (4 * w + 4) * 4);
+    // 3. Isolated 1px semi-transparent flicker speck at (0, 5) in f1 only
+    f1.set([90, 90, 90, 120], (5 * w + 0) * 4);
+    removal.stabilizeSequenceAlpha([f0, f1, f2], w, h);
+    // Moving connected weapon stroke must stay opaque
+    expect(f1[(1 * w + 2) * 4 + 3]).toBe(255);
+    // Cleared gap must stay transparent (never opaque black [0, 0, 0, 255])
+    expect(f1[(4 * w + 4) * 4 + 3]).toBe(0);
+    // Isolated 1px flicker speck is suppressed
+    expect(f1[(5 * w + 0) * 4 + 3]).toBe(0);
+  });
 });
