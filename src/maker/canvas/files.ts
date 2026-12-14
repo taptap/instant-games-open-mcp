@@ -74,7 +74,7 @@ const RESOURCE_RELATIVE = new RegExp(
 const VIDEO_RELATIVE =
   /^(?:\.maker\/canvases\/[0-9a-f-]{36}\/videos\/video-[0-9a-f-]{36}|maker-demo\/[a-f0-9]{64})\.(?:mp4|mov|webm)$/i;
 const AUDIO_RELATIVE =
-  /^\.maker\/canvases\/[0-9a-f-]{36}\/audio\/audio-[0-9a-f-]{36}\.(?:mp3|wav|ogg|m4a)$/i;
+  /^(?:\.maker\/canvases\/[0-9a-f-]{36}\/audio\/audio-[0-9a-f-]{36}|maker-demo\/[a-f0-9]{64})\.(?:mp3|wav|ogg|m4a)$/i;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 
@@ -247,8 +247,13 @@ function keepThumbhash(
 }
 
 interface AudioReceipt {
+  receiptId?: string;
+  operationId?: string;
+  jobId?: string;
+  snapshot?: object;
   id: string;
-  status: 'unconfirmed' | 'ready' | 'rejected';
+  status: 'unconfirmed' | 'ready' | 'rejected' | 'failed';
+  error?: string;
   result?: object;
 }
 
@@ -471,6 +476,32 @@ export class MakerCanvasFiles {
     return { bytes: fs.readFileSync(media.file), type: media.type };
   }
 
+  async readTemplatePreviewMedia(
+    id: string,
+    revision: number,
+    nodeId: string,
+    field?: string
+  ): Promise<{ bytes?: Buffer; file?: string; type: string }> {
+    const template = this.getTemplate(id);
+    if (template.revision !== revision) fail('模板已更新，请刷新列表。', 409, 'CONFLICT');
+    const node = template.nodes.find((item) => item.id === nodeId);
+    const assetPath =
+      field === 'avatar'
+        ? node?.voiceInfo?.avatarAssetPath
+        : node && ['audio', 'voice', 'video', 'video-source'].includes(node.type)
+          ? node.assetPath
+          : undefined;
+    if (!assetPath) fail('模板没有此预览媒体。', 404, 'NOT_FOUND');
+    if (template.builtin) {
+      const asset = canvasPresets().find((preset) => preset.id === id)!.assets[assetPath];
+      if (!asset) fail('模板没有此预览媒体。', 404, 'NOT_FOUND');
+      const resource = demoResourceInfo(asset.resourceId);
+      return { bytes: await readDemoResource(asset.resourceId), type: resource.type };
+    }
+    const media = await this.loadMedia(assetPath);
+    return { file: media.file, type: media.type };
+  }
+
   async readTemplateCover(
     id: string,
     revision: number,
@@ -595,6 +626,11 @@ export class MakerCanvasFiles {
       !template.nodes.some((node) => node.id === input.coverNodeId)
     )
       fail('模板封面卡片不存在，请重新选择。', 400, 'INVALID_DOCUMENT');
+    if (
+      input.coverAssetPath !== undefined &&
+      (typeof input.coverAssetPath !== 'string' || !isLocalCanvasImagePath(input.coverAssetPath))
+    )
+      fail('模板封面图路径无效。', 400, 'INVALID_DOCUMENT');
     return {
       ...template,
       id: input.id,
@@ -605,6 +641,7 @@ export class MakerCanvasFiles {
       ...(description ? { description } : {}),
       ...(category ? { category } : {}),
       ...(input.coverNodeId ? { coverNodeId: input.coverNodeId } : {}),
+      ...(input.coverAssetPath ? { coverAssetPath: input.coverAssetPath } : {}),
       ...(input.modelExample === 'voxel' ? { modelExample: input.modelExample } : {}),
       ...(input.workflowOverview ? { workflowOverview: input.workflowOverview } : {}),
       ...(input.previewChapters?.length ? { previewChapters: [...input.previewChapters] } : {}),
@@ -636,14 +673,24 @@ export class MakerCanvasFiles {
       for (const source of references) {
         const content = archive.assets.get(source)!;
         const video = VIDEO_RELATIVE.test(source);
-        const type = source.endsWith('.webm')
+        const audio = AUDIO_RELATIVE.test(source);
+        const videoType = source.endsWith('.webm')
           ? 'video/webm'
           : source.endsWith('.mov')
             ? 'video/quicktime'
             : 'video/mp4';
+        const audioType = source.endsWith('.wav')
+          ? 'audio/wav'
+          : source.endsWith('.ogg')
+            ? 'audio/ogg'
+            : source.endsWith('.m4a')
+              ? 'audio/mp4'
+              : 'audio/mpeg';
         const destination = video
-          ? this.writeVideo(template.id, content, type).relativePath
-          : (await this.importImage(content)).relativePath;
+          ? this.writeVideo(template.id, content, videoType).relativePath
+          : audio
+            ? this.writeAudio(template.id, content, audioType).relativePath
+            : (await this.importImage(content)).relativePath;
         imported.push(destination);
         paths.set(source, destination);
       }
@@ -669,6 +716,8 @@ export class MakerCanvasFiles {
     this.assertAssets({ nodes: template.nodes } as CanvasDocument);
     if (template.workflowOverview && !this.imageInfo(template.workflowOverview))
       fail('模板流程总图不可读。', 400, 'INVALID_IMAGE');
+    if (template.coverAssetPath && !this.imageInfo(template.coverAssetPath))
+      fail('模板封面图不可读。', 400, 'INVALID_IMAGE');
     const saved = { ...template, revision: revision + 1 };
     const bytes = Buffer.from(JSON.stringify(saved));
     if (bytes.length > CANVAS_JSON_LIMIT) fail('模板过大。', 413, 'STORAGE_LIMIT');
@@ -1148,7 +1197,7 @@ export class MakerCanvasFiles {
       !ID.test(canvasId) ||
       typeof nodeId !== 'string' ||
       !ID.test(nodeId) ||
-      (action !== 'generate' && action !== 'separate')
+      (action !== 'generate' && action !== 'separate' && action !== 'register-voice')
     )
       fail('缺少原音频卡标识。', 400, 'INVALID_ID');
     return '.maker/canvases/' + canvasId + '/audio-requests/' + nodeId + '-' + action + '.json';
@@ -1165,7 +1214,8 @@ export class MakerCanvasFiles {
     nodeId: unknown,
     action: unknown,
     previousId: unknown,
-    run: () => Promise<object>
+    run: (progress: (ids: { operationId: string; jobId?: string }) => void) => Promise<object>,
+    snapshot?: object
   ) {
     const relative = this.audioReceiptPath(canvasId, nodeId, action);
     const folder = this.ensureDir(path.dirname(path.join(this.root, relative)));
@@ -1181,17 +1231,54 @@ export class MakerCanvasFiles {
       const id = randomUUID();
       const write = (record: AudioReceipt) =>
         this.atomicWrite(folder, name, Buffer.from(JSON.stringify(record)));
-      write({ id, status: 'unconfirmed' });
+      if (previous?.status === 'unconfirmed')
+        fail('原请求尚未确认，请先核对原任务和积分。', 409, 'AUDIO_BUSY');
+      if (previous?.status === 'ready') {
+        const saved = await this.load(canvasId);
+        const card = saved.nodes.find((node) => node.id === nodeId);
+        const prior = previous.result as {
+          fileId?: string;
+          relativePath?: string;
+          stems?: Array<{ relativePath: string }>;
+        };
+        const applied =
+          action === 'register-voice'
+            ? !!prior.fileId && card?.voiceInfo?.fileId === prior.fileId
+            : action === 'separate'
+              ? prior.stems?.every((stem) =>
+                  saved.nodes.some((node) => node.assetPath === stem.relativePath)
+                )
+              : card?.audioInfo?.receiptId === previous.id ||
+                (!previous.receiptId &&
+                  !!prior.relativePath &&
+                  card?.assetPath === prior.relativePath);
+        if (!applied) fail('请先取回并保存原请求结果。', 409, 'AUDIO_BUSY');
+      }
+      const pending: AudioReceipt = { id, receiptId: id, status: 'unconfirmed', snapshot };
+      write(pending);
       let result: object;
       try {
-        result = await run();
+        result = await run((ids) => {
+          Object.assign(pending, ids);
+          write(pending);
+        });
       } catch (error) {
         const status = (error as { status?: number })?.status;
-        if (status && status >= 400 && status < 500) write({ id, status: 'rejected' });
+        const terminalFailure = Boolean((error as { terminalFailure?: boolean })?.terminalFailure);
+        if (terminalFailure) {
+          write({
+            ...pending,
+            status: 'failed',
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } else if (!pending.jobId && status && status >= 400 && status < 500 && status !== 408) {
+          write({ ...pending, status: 'rejected' });
+        }
         throw error;
       }
-      write({ id, status: 'ready', result });
-      return result;
+      const completed = { ...result, receiptId: id };
+      write({ ...pending, status: 'ready', result: completed });
+      return completed;
     } finally {
       await release();
     }
@@ -1274,6 +1361,14 @@ export class MakerCanvasFiles {
     this.assertStorageShape();
     await this.assertIgnored();
     await this.load(canvasId);
+    return this.writeAudio(canvasId, bytes, contentType);
+  }
+
+  private writeAudio(
+    canvasId: string,
+    bytes: Buffer,
+    contentType: string
+  ): { relativePath: string } {
     if (bytes.length < 16 || bytes.length > MAX_AUDIO_BYTES) {
       fail('音频为空或超过 50 MiB。', 413, 'STORAGE_LIMIT');
     }

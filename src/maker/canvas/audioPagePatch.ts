@@ -1,1992 +1,2649 @@
-/*
- * Isolated local-only audio & voice workbench patch for Maker Canvas.
+/**
+ * Local-only audio & character-voice canvas UI patch.
  *
- * All UI entries and runtime controllers are gated by `canvasFeatureEnabled(host, 'audio')`
- * (opt-in `true`, set only by the local host). Web hosts never see any audio UI or behavior changes.
+ * Strictly adheres to Maker Canvas card design principles:
+ * - Zero <input>, <textarea>, <select>, <dialog>, window.prompt, or window.confirm
+ * - Zero new top-header toolbar buttons (drag-and-drop / CLI import only)
+ * - Native card header (Title + compact meta + top-right ⋯ via decorateCanvasCard)
+ * - Genuine single-click select -> auto loop play; blur/deselect/Esc/tab-hide -> auto pause
+ * - All secondary actions live in native #canvas-context-menu (⋯), multi-select in #selection-menu,
+ *   and non-destructive trim/gain/fade controls in #selection-toolbar (custom pointer sliders).
+ * - Gated strictly on canvasFeatureEnabled(host, 'audio') so Web hosts remain 100% isolated.
  */
 
 function replaceOnceAudio(page: string, search: string, replacement: string): string {
-  const first = page.indexOf(search);
-  if (first < 0 || page.indexOf(search, first + search.length) >= 0) {
-    throw new Error('Canvas audio patch is out of sync: ' + search.slice(0, 96));
+  if (!page.includes(search)) {
+    throw new Error('Audio canvas page patch anchor out of sync: ' + search.slice(0, 96));
   }
-  return page.slice(0, first) + replacement + page.slice(first + search.length);
+  return page.replace(search, () => replacement);
 }
 
 const AUDIO_STYLES = `<style id="maker-audio-styles">
 .card.audio, .card.voice {
-  padding: 0;
   display: flex;
   flex-direction: column;
-  background: var(--maker-card-bg, #161b26);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  color: var(--maker-text, #f1f5f9);
-  overflow: visible;
+  padding: 10px 12px 11px;
+  transition: border-color .14s ease, box-shadow .14s ease, opacity .14s ease;
 }
-.card.audio.audio-cat-sfx { border-color: rgba(245, 158, 11, 0.52); }
-.card.audio.audio-cat-voice { border-color: rgba(59, 130, 246, 0.52); }
-.card.audio.audio-cat-bgm { border-color: rgba(168, 85, 247, 0.52); }
-.card.audio.audio-cat-scene { border-color: rgba(6, 182, 212, 0.52); }
-.card.audio.audio-cat-stem { border-color: rgba(16, 185, 129, 0.52); }
-.card.voice { border-color: rgba(59, 130, 246, 0.55); }
-.card.audio.audio-stem-muted { opacity: 0.48; }
-.card.audio.audio-stem-solo { box-shadow: 0 0 0 2px #f59e0b; }
-
-.maker-audio-body {
-  padding: 8px 10px 10px;
+.card.audio.ma-playing, .card.voice.ma-playing {
+  border-color: #e6b15c;
+  box-shadow: 0 0 0 2px rgba(230, 177, 92, .68), 0 0 22px rgba(230, 177, 92, .16);
+}
+.card.audio.ma-char-hl, .card.voice.ma-char-hl {
+  border-color: #63c594;
+  box-shadow: 0 0 0 2px rgba(99, 197, 148, .55), 0 0 18px rgba(99, 197, 148, .18);
+}
+.card.audio.ma-char-dim, .card.voice.ma-char-dim {
+  opacity: .36;
+}
+.card.audio .canvas-card-content, .card.voice .canvas-card-content {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-  font-size: 12px;
+  padding-top: 2px;
 }
-.maker-audio-badges {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+.ma-segs {
+  position: relative;
+  height: 22px;
+  flex: 0 0 auto;
+  margin: 0 9px 0 35px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .03);
 }
-.maker-audio-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.ma-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 6px;
+  border-radius: 5px;
+  padding: 0 5px;
+  display: block;
+  line-height: 19px;
+  text-align: left;
   font-size: 10.5px;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 6px;
-  line-height: 1.3;
+  font-weight: 600;
+  color: #fff;
+  opacity: .76;
+  border: 1.5px solid transparent;
+  cursor: pointer;
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  box-sizing: border-box;
+  transition: opacity .12s, border-color .12s;
 }
-.maker-audio-pill.sfx { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
-.maker-audio-pill.voice { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
-.maker-audio-pill.bgm { background: rgba(168, 85, 247, 0.2); color: #c084fc; }
-.maker-audio-pill.scene { background: rgba(6, 182, 212, 0.2); color: #22d3ee; }
-.maker-audio-pill.stem { background: rgba(16, 185, 129, 0.2); color: #34d399; }
-.maker-audio-pill.muted { background: rgba(148, 163, 184, 0.14); color: #94a3b8; font-weight: 600; }
-
-.maker-audio-desc {
-  margin: 0;
-  font-size: 11.5px;
-  color: #94a3b8;
-  line-height: 1.4;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+.ma-seg:hover { opacity: .96; z-index: 2; }
+.ma-seg.active,
+.ma-seg.ma-seg-now {
+  opacity: 1;
+  border-color: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .4);
+  z-index: 3;
 }
-
-.maker-audio-segs {
+.ma-wave {
   position: relative;
-  height: 24px;
-  display: flex;
-  gap: 2px;
+  flex: 0 0 52px;
+  height: 52px;
+  border-radius: 8px;
+  background: #12151b;
+  border: 1px solid #2b303d;
+  overflow: hidden;
+  cursor: pointer;
+  touch-action: none;
+}
+.ma-wave.ma-mini {
+  flex: 0 0 32px;
+  height: 32px;
+  border-radius: 7px;
+}
+.ma-wave.ma-no-seek { cursor: default; }
+.ma-wave-canvas {
+  display: block;
   width: 100%;
-  border-radius: 6px;
-  overflow: hidden;
-  background: rgba(15, 23, 42, 0.55);
-}
-.maker-audio-seg {
-  position: relative;
   height: 100%;
-  min-width: 18px;
+  pointer-events: none;
+}
+.ma-play-dot {
+  position: absolute;
+  left: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0 5px;
-  font-size: 10.5px;
-  font-weight: 700;
-  color: #f8fafc;
+  font-size: 9px;
+  line-height: 1;
+  color: #c8c3b8;
+  background: rgba(16, 17, 20, .82);
+  border: 1px solid #3c4252;
   cursor: pointer;
-  border: 1px solid rgba(255,255,255,0.14);
-  border-radius: 5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: filter 0.12s, transform 0.12s;
-  box-sizing: border-box;
+  z-index: 3;
 }
-.maker-audio-seg:hover { filter: brightness(1.18); }
-.maker-audio-seg.active {
-  outline: 2px solid #ffffff;
-  filter: brightness(1.25);
-  z-index: 2;
+.ma-wave.ma-mini .ma-play-dot {
+  width: 18px;
+  height: 18px;
+  left: 5px;
+  font-size: 8px;
 }
-
-.maker-audio-wave {
-  position: relative;
-  height: 54px;
-  border-radius: 8px;
-  background: #0b101b;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  padding: 6px 8px;
-  display: flex;
-  align-items: center;
-  gap: 1.5px;
-  cursor: pointer;
-  user-select: none;
-  overflow: hidden;
-  flex-shrink: 0;
+.card.ma-playing .ma-play-dot {
+  background: #e6b15c;
+  border-color: #f4d292;
+  color: #15171c;
 }
-.maker-audio-bar {
-  flex: 1;
-  border-radius: 2px;
-  background: rgba(148, 163, 184, 0.34);
-  min-height: 3px;
-  pointer-events: none;
-}
-.maker-audio-bar.played { background: linear-gradient(180deg, #fbbf24, #f97316); }
-.card.audio.audio-cat-voice .maker-audio-bar.played { background: linear-gradient(180deg, #60a5fa, #2563eb); }
-.card.audio.audio-cat-bgm .maker-audio-bar.played { background: linear-gradient(180deg, #c084fc, #7e22ce); }
-.card.audio.audio-cat-scene .maker-audio-bar.played { background: linear-gradient(180deg, #22d3ee, #0284c7); }
-.card.audio.audio-cat-stem .maker-audio-bar.played { background: linear-gradient(180deg, #34d399, #059669); }
-.maker-audio-bar.trimmed { opacity: 0.18; }
-.maker-audio-head {
+.ma-playhead {
   position: absolute;
   top: 0;
   bottom: 0;
   width: 2px;
-  background: #ffffff;
-  box-shadow: 0 0 8px rgba(255,255,255,0.9);
-  left: 0%;
+  left: 0;
+  background: #e6b15c;
   pointer-events: none;
+  opacity: 0;
+  z-index: 2;
 }
-.maker-audio-trim-l, .maker-audio-trim-r {
+.card.ma-playing .ma-playhead,
+.card.selected .ma-playhead.ma-visible {
+  opacity: .95;
+}
+.ma-time {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #c4cad6;
+  background: rgba(15, 17, 21, .82);
+  padding: 1px 5px;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 3;
+}
+.ma-retry-badge {
+  position: absolute;
+  left: 36px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: #fff1cf;
+  background: rgba(91, 71, 40, .92);
+  border: 1px solid #c99649;
+  padding: 2px 7px;
+  border-radius: 5px;
+  pointer-events: none;
+  z-index: 4;
+}
+.ma-trim-mask {
   position: absolute;
   top: 0;
   bottom: 0;
-  background: rgba(239, 68, 68, 0.22);
+  background: rgba(8, 10, 14, .70);
   pointer-events: none;
+  z-index: 3;
 }
-.maker-audio-trim-l { left: 0; border-right: 2px solid #f87171; }
-.maker-audio-trim-r { right: 0; border-left: 2px solid #f87171; }
-.maker-audio-time {
+.ma-trim-mask-l { left: 0; border-right: 2px solid #e6b15c; }
+.ma-trim-mask-r { right: 0; border-left: 2px solid #e6b15c; }
+.ma-trim-handle {
   position: absolute;
-  right: 6px;
-  bottom: 3px;
-  font-size: 10px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: rgba(241, 245, 249, 0.8);
-  background: rgba(11, 16, 27, 0.72);
-  padding: 1px 4px;
-  border-radius: 4px;
-  pointer-events: none;
-}
-
-.maker-audio-karaoke {
-  padding: 5px 8px;
-  border-radius: 7px;
-  background: rgba(11, 16, 27, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  font-size: 12px;
-  line-height: 1.55;
-  max-height: 48px;
-  overflow-y: auto;
-}
-.maker-audio-kchar { padding: 0 0.5px; border-radius: 3px; color: #cbd5e1; }
-.maker-audio-kchar.on { background: #facc15; color: #0f172a; font-weight: 800; }
-.maker-audio-kchar.done { color: #60a5fa; }
-
-.maker-audio-controls {
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  cursor: ew-resize;
+  z-index: 5;
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  justify-content: center;
+  touch-action: none;
 }
-.maker-audio-btn {
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  background: rgba(255, 255, 255, 0.06);
-  color: #f1f5f9;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 4px 8px;
-  border-radius: 6px;
+.ma-trim-handle::after {
+  content: "";
+  width: 6px;
+  height: 24px;
+  border-radius: 3px;
+  background: #e6b15c;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .55);
+}
+.ma-text {
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: #c9c4b9;
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   cursor: pointer;
-  line-height: 1.2;
-  white-space: nowrap;
+  flex: 0 1 auto;
+  min-height: 0;
 }
-.maker-audio-btn:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.24);
-  border-color: rgba(96, 165, 250, 0.65);
+.ma-text.expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow-y: auto;
+  max-height: 96px;
+  padding-right: 4px;
 }
-.maker-audio-btn:disabled { opacity: 0.45; cursor: wait; }
-.maker-audio-btn.primary {
-  background: #d97706;
-  border-color: #f59e0b;
-  color: #fff;
-}
-.maker-audio-btn.primary:hover:not(:disabled) { background: #f59e0b; }
-.maker-audio-btn.active {
-  background: rgba(245, 158, 11, 0.25);
-  border-color: #f59e0b;
-  color: #fcd34d;
-}
-
-.maker-audio-drawer {
-  background: rgba(11, 16, 27, 0.85);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+.ma-skeleton {
+  flex: 0 0 50px;
+  height: 50px;
   border-radius: 8px;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.maker-audio-row {
+  border: 1px solid #52452f;
+  background: linear-gradient(90deg, #161922 25%, #232836 50%, #161922 75%);
+  background-size: 200% 100%;
+  animation: ma-shimmer 1.8s infinite;
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: #cbd5e1;
+  justify-content: center;
+  color: #e6b15c;
+  font-size: 12px;
+  padding: 0 10px;
+  text-align: center;
 }
-.maker-audio-row label { min-width: 48px; color: #94a3b8; }
-.maker-audio-row input[type="range"] { flex: 1; accent-color: #f59e0b; }
-.maker-audio-row input[type="text"],
-.maker-audio-row input[type="number"],
-.maker-audio-row select,
-.maker-audio-drawer textarea {
-  background: #161d2d;
-  color: #f1f5f9;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 5px;
-  padding: 3px 6px;
-  font-size: 11px;
-  font-family: inherit;
+.ma-skeleton.ma-static {
+  animation: none;
+  background: #141720;
+  border-color: #363c4b;
+  color: #a6adb9;
 }
-.maker-audio-drawer textarea {
+@keyframes ma-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.ma-voice-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.ma-v-avatar {
+  flex: 0 0 54px;
+  width: 54px;
+  height: 54px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #45516d;
+  background: linear-gradient(135deg, #2d3e5e, #1a2233);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #e6b15c;
+  font-weight: 700;
+  font-size: 20px;
+}
+.ma-v-avatar img {
   width: 100%;
-  min-height: 56px;
-  resize: vertical;
-  box-sizing: border-box;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
-.maker-audio-seg-list {
+.ma-v-info {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 120px;
+  gap: 6px;
+}
+.ma-v-sub {
+  font-size: 12px;
+  color: #9fa6b5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ma-v-nosample {
+  font-size: 11.5px;
+  color: #7d8494;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #13161d;
+  border: 1px dashed #2e3442;
+}
+#canvas-context-menu {
+  max-height: calc(100vh - 24px);
   overflow-y: auto;
 }
-.maker-audio-seg-item {
-  display: grid;
-  grid-template-columns: 14px 52px 52px 1fr 22px;
-  gap: 4px;
-  align-items: center;
+.ma-ctx-sep {
+  height: 1px;
+  background: #2f3542;
+  margin: 4px 2px;
 }
-.maker-audio-empty {
+.ma-ctx-confirm {
+  background: #5b4728 !important;
+  color: #fff1cf !important;
+}
+.ma-trim-panel {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 4px 0;
+  gap: 9px;
 }
-.maker-audio-stem-bar {
+.ma-trim-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding-top: 2px;
-  border-top: 1px dashed rgba(148, 163, 184, 0.18);
-  font-size: 11px;
-  color: #cbd5e1;
+  font-size: 12.5px;
+  color: #d8d3c9;
 }
-.maker-audio-status {
-  font-size: 11px;
-  color: #38bdf8;
-  padding: 3px 6px;
-  border-radius: 5px;
-  background: rgba(56, 189, 248, 0.12);
+.ma-trim-range {
+  font-variant-numeric: tabular-nums;
+  color: #e6b15c;
+  font-size: 12px;
 }
-
-/* Keep the segment ruler aligned with source time, including silent gaps. */
-.maker-audio-segs{flex:none;height:26px}
-.maker-audio-seg{position:absolute;top:0;min-width:0;display:block;padding:0 3px;text-align:center;border-right:2px solid #161b26}
-.maker-audio-count{color:#9ba9b6;font-size:11px}
-.maker-audio-wave{height:42px;padding-inline:0;border-radius:5px}
-.maker-audio-tools{padding-top:5px;border-top:1px solid rgba(148,163,184,.24)}
-.maker-audio-clip{display:inline-flex;min-width:0;align-items:center;gap:6px;font-size:11px}
-.maker-audio-clip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.maker-audio-clip button{background:transparent;border:0;padding:1px 3px;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}
-.maker-audio-clip[hidden]{display:none}
-.maker-audio-controls button:focus-visible,.maker-audio-seg:focus-visible{outline:2px solid #e6b15c;outline-offset:-2px}
-.maker-audio-seg[aria-pressed="true"]{box-shadow:inset 0 -3px 0 #fff}
-.card.audio .canvas-card-meta,.card.voice .canvas-card-meta{overflow:visible;line-height:1.4}
-.card.audio .canvas-card-header,.card.voice .canvas-card-header{min-height:36px}
-.maker-audio-controls{gap:6px}.maker-audio-btn{padding:5px 9px}
-.maker-audio-body{gap:8px}.maker-audio-clip button{flex:none}
-@media (max-height:650px) {
-  .card.audio .maker-audio-body{gap:5px;padding-top:5px}
-  .card.audio .maker-audio-wave{height:30px}
+.ma-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: #c8c3b8;
 }
-/* Light theme compatibility */
-:root[data-theme="light"] .card.audio,
-:root[data-theme="light"] .card.voice {
-  background: #ffffff;
-  color: #16202a;
+.ma-slider-label {
+  flex: 0 0 54px;
+  color: #aeb4c0;
 }
-:root[data-theme="light"] .maker-audio-wave,
-:root[data-theme="light"] .maker-audio-karaoke,
-:root[data-theme="light"] .maker-audio-drawer {
-  background: #f1f5f9;
-  color: #16202a;
+.ma-slider-track {
+  position: relative;
+  flex: 1 1 auto;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
 }
-:root[data-theme="light"] .maker-audio-btn {
-  background: #ffffff;
-  color: #16202a;
-  border-color: #cbd5e1;
+.ma-slider-track:focus-visible .ma-slider-rail {
+  box-shadow: 0 0 0 2px rgba(230, 177, 92, .55);
 }
-:root[data-theme="light"] .maker-audio-btn.primary {
-  background: #d97706;
-  color: #ffffff;
+.ma-slider-rail {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: #2c313d;
 }
-:root[data-theme="light"] .maker-audio-kchar { color: #334155; }
-:root[data-theme="light"] .maker-audio-row input[type="text"],
-:root[data-theme="light"] .maker-audio-row input[type="number"],
-:root[data-theme="light"] .maker-audio-row select,
-:root[data-theme="light"] .maker-audio-drawer textarea {
-  background: #ffffff;
-  color: #16202a;
-  border-color: #cbd5e1;
+.ma-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 99px;
+  background: #e6b15c;
+}
+.ma-slider-knob {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid #e6b15c;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .45);
+}
+.ma-slider-val {
+  flex: 0 0 54px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #e6b15c;
+}
+.ma-trim-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+.ma-trim-actions button {
+  background: #20242d;
+  color: #e8e3d8;
+  border: 1px solid #414957;
+  border-radius: 7px;
+  padding: 5px 11px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ma-trim-actions button:hover {
+  background: #2b303d;
+}
+.ma-trim-actions button.ma-primary {
+  background: #5b4728;
+  border-color: #c99649;
+  color: #fff1cf;
 }
 </style>`;
 
 const AUDIO_CONTROLLER_SOURCE = `
 function createCanvasAudioUi(ctx) {
-  const { store, current, remember, markDirty, render, setError, select, nextPlacement, world } = ctx;
-  const SEG_COLORS = ['#a855f7', '#3b82f6', '#f59e0b', '#06b6d4', '#10b981', '#ec4899'];
+  const store = ctx.store;
+  const current = ctx.current;
+  const remember = ctx.remember;
+  const markDirty = ctx.markDirty;
+  const render = ctx.render;
+  const setError = ctx.setError;
+  const nextPlacement = ctx.nextPlacement;
+  const board = ctx.board;
+  const world = ctx.world;
+
+  const SEG_COLORS = ['#7c6ef2', '#e09132', '#2ea8c4', '#4eb882', '#d96b86', '#8d84e8'];
+
   const uiState = {
-    openPanel: {},      // nodeId -> 'trim' | 'segments' | 'generate' | null
-    busy: {},           // nodeId -> status text
-    stemMuted: {},      // nodeId -> boolean
-    presetVoices: null,
-    syncActive: null,   // { audioEl, videoEl, timer }
-    mixActive: null,    // { els: HTMLAudioElement[] }
+    canvasId: '',
+    busy: {},           // nodeId -> status message
+    activeSeg: {},      // nodeId -> segId (temporary audition lock only)
+    expandedText: {},   // nodeId -> boolean
+    highlightCharId: '',// voice characterId or voiceNodeId highlight filter
+    highlightVoiceId: '',
+    editNodeId: '',     // active trim/tune node id
+    editDraft: null,    // { trimStart, trimEnd, gainDb, fadeIn, fadeOut, origEdit }
+    retryNodeId: '',    // browser blocked autoplay notice
+    registering: {},    // voiceId/charId mutex
   };
-  const liveAudios = new Map(); // nodeId -> { audio: HTMLAudioElement, updateUi: () => void }
 
-  function stopAllAudio(exceptId) {
-    if (uiState.syncActive) {
-      const session = uiState.syncActive;
-      uiState.syncActive = null;
-      session.controller.abort();
-      clearTimeout(session.timer);
-      session.audioEl.pause();
-      if (session.videoEl) { session.videoEl.pause(); session.videoEl.muted = session.muted; }
-      const button = liveAudios.get(session.nodeId)?.syncButton;
-      if (button) button.textContent = '音画同播';
-    }
-    if (uiState.mixActive) {
-      uiState.mixActive.els.forEach(function (a) { try { a.pause(); a.currentTime = 0; } catch (_) {} });
-      uiState.mixActive = null;
-    }
-    liveAudios.forEach(function (entry, id) {
-      if (id !== exceptId) {
-        try { entry.audio.pause(); } catch (_) {}
-        try { entry.updateUi(); } catch (_) {}
-      }
-    });
-  }
+  // Single mutually-exclusive playback session across solo / mix / sync
+  const session = {
+    seq: 0,
+    mode: 'idle', // 'idle' | 'solo' | 'mix' | 'sync'
+    canvasId: '',
+    nodeId: '',
+    participantIds: [],
+    ownerSelectionIds: [],
+    assetVersion: '',
+    playing: false,
+    currentTime: 0,
+    entries: [], // { nodeId, audio, srcNode, gainNode, dur, start, end, gainDb, fadeIn, fadeOut }
+    videoEl: null,
+    videoNodeId: '',
+    origVideoMuted: false,
+    rafId: 0,
+  };
 
-  function formatSec(sec) {
-    const v = Math.max(0, Number(sec) || 0);
-    return v.toFixed(1) + 's';
-  }
-
-  function stopDrag(el) {
-    el.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
-    el.addEventListener('mousedown', function (e) { e.stopPropagation(); });
-  }
+  let sharedAudioCtx = null;
+  const audioSourceMap = new WeakMap();
+  const waveViews = new Map(); // nodeId -> { box, canvas, playhead, timeEl, card }
+  let pendingPointer = null;
 
   function findNode(id) {
     const doc = current();
-    return doc ? doc.nodes.find(function (n) { return n.id === id; }) : null;
+    return doc && doc.nodes ? doc.nodes.find(function (n) { return n.id === id; }) : null;
   }
 
-  function connectedSources(nodeId) {
-    const doc = current();
-    if (!doc) return [];
-    return doc.edges
-      .filter(function (e) { return e.to === nodeId; })
-      .map(function (e) { return doc.nodes.find(function (n) { return n.id === e.from; }); })
-      .filter(Boolean);
+  function mediaUrl(assetPath) {
+    if (!assetPath) return '';
+    return store.mediaUrl ? store.mediaUrl(assetPath) : assetPath;
   }
 
-  function addAudioNode(opts) {
-    const doc = current();
-    if (!doc) return null;
-    remember();
-    const pos = opts.pos || nextPlacement('audio');
-    const id = crypto.randomUUID();
-    const node = {
-      id: id,
-      type: 'audio',
-      x: pos.x,
-      y: pos.y,
-      width: opts.width || 380,
-      height: opts.height || 240,
-      title: opts.title || '音频卡片',
-      ...(opts.sectionId ? { sectionId: opts.sectionId } : {}),
-      ...(opts.assetPath ? { assetPath: opts.assetPath } : {}),
-      audioInfo: Object.assign(
-        { category: 'sfx', duration: 0, mode: 'timeline' },
-        opts.audioInfo || {}
-      ),
-    };
-    doc.nodes.push(node);
-    if (opts.edgeFrom) {
-      doc.edges.push({
-        id: crypto.randomUUID(),
-        from: opts.edgeFrom,
-        to: id,
-        kind: opts.edgeKind || 'audio-source',
-      });
+  function formatSec(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '0.0s';
+    return sec.toFixed(1) + 's';
+  }
+
+  function srtPlainText(srt) {
+    if (!srt || typeof srt !== 'string') return '';
+    return srt
+      .replace(/\\r/g, '')
+      .split('\\n')
+      .map(function (l) { return l.trim(); })
+      .filter(function (l) { return l && !/^\\d+$/.test(l) && l.indexOf('-->') < 0; })
+      .join(' ');
+  }
+
+  function extractDialogueText(info) {
+    if (!info) return '';
+    if (info.auditionState === 'candidate') return info.prompt || '';
+    if (info.generatedSnapshot && info.generatedSnapshot.dialogueText) return info.generatedSnapshot.dialogueText;
+    if (info.prompt && String(info.prompt).trim()) return String(info.prompt).trim();
+    if (info.srt) {
+      const parsed = srtPlainText(info.srt);
+      if (parsed) return parsed;
     }
-    if (!opts.assetPath) uiState.openPanel[id] = 'generate';
-    if (opts.select !== false) select([id]);
-    markDirty({ immediate: true });
-    render();
-    return node;
+    if (info.description && String(info.description).trim()) return String(info.description).trim();
+    return '';
   }
 
-  function addVoiceNode(opts) {
-    const doc = current();
-    if (!doc) return null;
-    remember();
-    const pos = opts.pos || nextPlacement('image');
-    const id = crypto.randomUUID();
-    const node = {
-      id: id,
-      type: 'voice',
-      x: pos.x,
-      y: pos.y,
-      width: opts.width || 310,
-      height: opts.height || 210,
-      title: opts.title || '角色音色卡',
-      ...(opts.sectionId ? { sectionId: opts.sectionId } : {}),
-      ...(opts.assetPath ? { assetPath: opts.assetPath } : {}),
-      voiceInfo: Object.assign(
-        {
-          name: opts.title || '清亮女主 · VV',
-          source: 'preset',
-          voiceUri: 'speaker://zh_female_vv_uranus_bigtts',
-          description: '预置精品音色（零槽位占用），拖线连到音频卡即可复用声线',
-        },
-        opts.voiceInfo || {}
-      ),
-    };
-    doc.nodes.push(node);
-    if (opts.edgeFrom) {
-      doc.edges.push({
-        id: crypto.randomUUID(),
-        from: opts.edgeFrom,
-        to: id,
-        kind: 'voice-ref',
-      });
+  function nodeDuration(node) {
+    if (!node) return 0;
+    if (node.type === 'voice') return Number(node.voiceInfo && node.voiceInfo.sampleDuration) || 0;
+    return Number(node.audioInfo && node.audioInfo.duration) || 0;
+  }
+
+  function activeEditFor(node) {
+    if (!node || node.type !== 'audio') return {};
+    if (uiState.editNodeId === node.id && uiState.editDraft) return uiState.editDraft;
+    return (node.audioInfo && node.audioInfo.edit) || {};
+  }
+
+  function effectiveRangeFor(node) {
+    const dur = nodeDuration(node);
+    if (!node || node.type !== 'audio' || dur <= 0) {
+      return { start: 0, end: dur > 0 ? dur : 0, seg: null };
     }
-    if (opts.select !== false) select([id]);
-    markDirty({ immediate: true });
-    render();
-    return node;
+    const segId = uiState.activeSeg[node.id];
+    const segs = (node.audioInfo && node.audioInfo.segments) || [];
+    if (segId && uiState.editNodeId !== node.id) {
+      const seg = segs.find(function (s) { return s.id === segId; });
+      if (seg && seg.end > seg.start) {
+        return {
+          start: Math.max(0, Math.min(dur, seg.start)),
+          end: Math.max(0, Math.min(dur, seg.end)),
+          seg: seg,
+        };
+      }
+    }
+    const edit = activeEditFor(node);
+    const start = typeof edit.trimStart === 'number' && edit.trimStart > 0 ? Math.min(dur, edit.trimStart) : 0;
+    const end = typeof edit.trimEnd === 'number' && edit.trimEnd > start ? Math.min(dur, edit.trimEnd) : dur;
+    return { start: start, end: end, seg: null };
   }
 
-  async function runAnalyzeSegments(nodeId) {
-    const doc = current();
-    const node = findNode(nodeId);
-    if (!doc || !node || !node.assetPath || !store.audioAction) return;
-    uiState.busy[nodeId] = '正在解析音频分段…';
-    render();
+  function ensureAudioContext() {
+    if (sharedAudioCtx) {
+      if (sharedAudioCtx.state === 'suspended' && sharedAudioCtx.resume) {
+        sharedAudioCtx.resume().catch(function () {});
+      }
+      return sharedAudioCtx;
+    }
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
     try {
-      const info = node.audioInfo || { category: 'sfx', duration: 0 };
-      const res = await store.audioAction(doc.id, 'analyze-segments', {
-        assetPath: node.assetPath,
-        title: node.title,
-        semantic: true,
-        prompt: info.prompt || info.description || '',
-        srt: info.srt || '',
-        category: info.category || 'sfx',
-      });
-      if (current()?.id !== doc.id) return;
-      const live = findNode(nodeId);
-      if (live && live.assetPath === node.assetPath) {
-        if (res.probe?.probeWarning && !res.probe.peaks.length) {
-          setError(res.probe.probeWarning);
+      sharedAudioCtx = new Ctx();
+      if (sharedAudioCtx.state === 'suspended' && sharedAudioCtx.resume) {
+        sharedAudioCtx.resume().catch(function () {});
+      }
+      return sharedAudioCtx;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function gainLinear(gainDb) {
+    const db = typeof gainDb === 'number' && Number.isFinite(gainDb) ? Math.max(-12, Math.min(12, gainDb)) : 0;
+    return Math.pow(10, db / 20);
+  }
+
+  function computeEnvelopeGain(entry, timeSec) {
+    const base = gainLinear(entry.gainDb);
+    const span = Math.max(0.05, entry.end - entry.start);
+    const rel = Math.max(0, timeSec - entry.start);
+    const fadeIn = entry.fadeIn > 0 ? Math.min(span * 0.45, entry.fadeIn) : 0;
+    const fadeOut = entry.fadeOut > 0 ? Math.min(span * 0.45, entry.fadeOut) : 0;
+    let env = 1;
+    if (fadeIn > 0 && rel < fadeIn) env = Math.min(env, Math.max(0, rel / fadeIn));
+    if (fadeOut > 0 && rel > span - fadeOut) env = Math.min(env, Math.max(0, (span - rel) / fadeOut));
+    return base * env;
+  }
+
+  function applyEntryGain(entry, timeSec) {
+    const level = computeEnvelopeGain(entry, timeSec);
+    if (entry.gainNode) {
+      try {
+        entry.gainNode.gain.value = level;
+        entry.audio.volume = 1;
+        return;
+      } catch (_) {}
+    }
+    try {
+      entry.audio.volume = Math.max(0, Math.min(1, level));
+    } catch (_) {}
+  }
+
+  function attachWebAudioGain(audio) {
+    const ac = ensureAudioContext();
+    if (!ac || typeof ac.createMediaElementSource !== 'function') return null;
+    try {
+      let cached = audioSourceMap.get(audio);
+      if (!cached) {
+        const src = ac.createMediaElementSource(audio);
+        const gain = ac.createGain();
+        src.connect(gain);
+        gain.connect(ac.destination);
+        cached = { src: src, gain: gain };
+        audioSourceMap.set(audio, cached);
+      }
+      return cached.gain;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function drawWaveCanvas(node, canvas, curTime) {
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(120, Math.round(rect.width || 280));
+    const cssH = Math.max(24, Math.round(rect.height || 50));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (canvas.width !== cssW * dpr || canvas.height !== cssH * dpr) {
+      canvas.width = cssW * dpr;
+      canvas.height = cssH * dpr;
+    }
+    const g = canvas.getContext && canvas.getContext('2d');
+    if (!g) return;
+    g.save();
+    g.scale(dpr, dpr);
+    g.clearRect(0, 0, cssW, cssH);
+
+    const peaks = node.type === 'voice'
+      ? (node.voiceInfo && node.voiceInfo.peaks) || []
+      : (node.audioInfo && node.audioInfo.peaks) || [];
+    const dur = nodeDuration(node);
+    const range = effectiveRangeFor(node);
+    const padL = node.type === 'voice' ? 28 : 34;
+    const padR = 8;
+    const usableW = Math.max(20, cssW - padL - padR);
+    const midY = cssH / 2;
+    const maxAmp = (cssH - 10) / 2;
+
+    if (!peaks.length) {
+      // Honest flat baseline when waveform peaks are absent (never fabricate fake random waves)
+      g.strokeStyle = '#36435c';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(padL, midY);
+      g.lineTo(padL + usableW, midY);
+      g.stroke();
+      g.restore();
+      return;
+    }
+
+    const barCount = Math.min(peaks.length, Math.max(18, Math.floor(usableW / 4)));
+    const step = usableW / barCount;
+    const barW = Math.max(1.5, step - 1.8);
+    const progressRatio = dur > 0 ? Math.max(0, Math.min(1, curTime / dur)) : 0;
+    const startRatio = dur > 0 ? range.start / dur : 0;
+    const endRatio = dur > 0 ? range.end / dur : 1;
+    const isPlayingCard = session.playing && session.entries.some(function (e) { return e.nodeId === node.id; });
+
+    for (let i = 0; i < barCount; i++) {
+      const pIdx = Math.min(peaks.length - 1, Math.floor((i / barCount) * peaks.length));
+      const amp = Math.max(0.08, Math.min(1, Number(peaks[pIdx]) || 0.08));
+      const h = Math.max(3, amp * maxAmp * 2);
+      const x = padL + i * step;
+      const ratio = (i + 0.5) / barCount;
+      const inRange = ratio >= startRatio && ratio <= endRatio;
+      const passed = isPlayingCard && ratio <= progressRatio && ratio >= startRatio;
+      g.fillStyle = passed ? '#e6b15c' : inRange ? '#4772b0' : '#263042';
+      g.fillRect(x, midY - h / 2, barW, h);
+    }
+    g.restore();
+  }
+
+  function updateWaveView(nodeId, timeSec, isPlaying) {
+    const view = waveViews.get(nodeId);
+    const node = findNode(nodeId);
+    if (!view || !node) return;
+    const dur = nodeDuration(node);
+    const padL = node.type === 'voice' ? 28 : 34;
+    const padR = 8;
+    const width = view.box.clientWidth || 280;
+    const usableW = Math.max(20, width - padL - padR);
+    const ratio = dur > 0 ? Math.max(0, Math.min(1, timeSec / dur)) : 0;
+    if (view.playhead) {
+      view.playhead.style.left = Math.round(padL + ratio * usableW) + 'px';
+      view.playhead.classList.toggle('ma-visible', timeSec > 0 || isPlaying);
+    }
+    if (view.card) {
+      view.card.classList.toggle('ma-playing', Boolean(isPlaying));
+      const dot = view.card.querySelector('.ma-play-dot');
+      if (dot) dot.textContent = isPlaying ? '❚❚' : '▶';
+      const segEls = view.card.querySelectorAll('.ma-seg[data-seg-start]');
+      for (let i = 0; i < segEls.length; i++) {
+        const s = Number(segEls[i].getAttribute('data-seg-start'));
+        const e = Number(segEls[i].getAttribute('data-seg-end'));
+        const hit = Boolean(isPlaying) && Number.isFinite(s) && Number.isFinite(e) && timeSec >= s && timeSec <= e;
+        segEls[i].classList.toggle('ma-seg-now', hit);
+      }
+    }
+    if (view.timeEl) {
+      if (dur <= 0) {
+        view.timeEl.textContent = '未知时长';
+      } else if (uiState.editNodeId === nodeId) {
+        const range = effectiveRangeFor(node);
+        view.timeEl.textContent = formatSec(range.start) + ' – ' + formatSec(range.end);
+      } else {
+        const range = effectiveRangeFor(node);
+        if (range.seg) {
+          view.timeEl.textContent = range.seg.label + ' ' + formatSec(timeSec) + ' / ' + formatSec(range.end);
+        } else if (isPlaying || timeSec > 0.05) {
+          view.timeEl.textContent = formatSec(timeSec) + ' / ' + formatSec(dur);
+        } else {
+          view.timeEl.textContent = formatSec(dur);
+        }
+      }
+    }
+    drawWaveCanvas(node, view.canvas, timeSec);
+  }
+
+  function stopPlayback() {
+    session.seq += 1;
+    if (session.rafId) {
+      cancelAnimationFrame(session.rafId);
+      session.rafId = 0;
+    }
+    const prevIds = session.entries.map(function (e) { return e.nodeId; });
+    session.entries.forEach(function (entry) {
+      try { entry.audio.pause(); } catch (_) {}
+    });
+    if (session.videoEl) {
+      try {
+        session.videoEl.pause();
+        session.videoEl.muted = Boolean(session.origVideoMuted);
+      } catch (_) {}
+      session.videoEl = null;
+      session.videoNodeId = '';
+    }
+    session.mode = 'idle';
+    session.nodeId = '';
+    session.participantIds = [];
+    session.ownerSelectionIds = [];
+    session.playing = false;
+    session.entries = [];
+    uiState.retryNodeId = '';
+    prevIds.forEach(function (id) { updateWaveView(id, 0, false); });
+  }
+
+  function tickPlayback(mySeq) {
+    if (mySeq !== session.seq || !session.playing) return;
+    const doc = current();
+    if (!doc || doc.id !== session.canvasId) { stopPlayback(); return; }
+
+    // Check participant integrity (stop whole group if any node deleted or video detached)
+    if (session.videoNodeId) {
+      if (!findNode(session.videoNodeId) || (session.videoEl && !session.videoEl.isConnected)) {
+        stopPlayback();
+        return;
+      }
+    }
+    for (let i = 0; i < session.entries.length; i++) {
+      const entry = session.entries[i];
+      const node = findNode(entry.nodeId);
+      if (!node || !node.assetPath) { stopPlayback(); return; }
+      const range = effectiveRangeFor(node);
+      const edit = activeEditFor(node);
+      const dur = nodeDuration(node) || (Number.isFinite(entry.audio.duration) ? entry.audio.duration : 0);
+      entry.start = range.start;
+      entry.end = range.end > range.start ? range.end : dur;
+      entry.gainDb = typeof edit.gainDb === 'number' ? edit.gainDb : 0;
+      entry.fadeIn = typeof edit.fadeIn === 'number' ? edit.fadeIn : 0;
+      entry.fadeOut = typeof edit.fadeOut === 'number' ? edit.fadeOut : 0;
+
+      const cur = Number.isFinite(entry.audio.currentTime) ? entry.audio.currentTime : 0;
+      if (entry.end > entry.start && (cur >= entry.end - 0.03 || cur < entry.start - 0.08)) {
+        try {
+          entry.audio.currentTime = entry.start;
+          if (entry.audio.paused && session.playing) {
+            entry.audio.play().catch(function () {});
+          }
+        } catch (_) {}
+      }
+      applyEntryGain(entry, Number.isFinite(entry.audio.currentTime) ? entry.audio.currentTime : entry.start);
+      updateWaveView(entry.nodeId, entry.audio.currentTime || entry.start, true);
+      if (i === 0) session.currentTime = entry.audio.currentTime || entry.start;
+    }
+    session.rafId = requestAnimationFrame(function () { tickPlayback(mySeq); });
+  }
+
+  function buildAudioEntry(node, startAt) {
+    const audio = new Audio(mediaUrl(node.assetPath));
+    audio.crossOrigin = 'anonymous';
+    audio.preload = 'auto';
+    audio.loop = true;
+    const range = effectiveRangeFor(node);
+    const edit = activeEditFor(node);
+    const dur = nodeDuration(node);
+    const start = typeof startAt === 'number' && Number.isFinite(startAt)
+      ? Math.max(range.start, range.end > range.start ? Math.min(range.end, startAt) : startAt)
+      : range.start;
+    const gainNode = attachWebAudioGain(audio);
+    const entry = {
+      nodeId: node.id,
+      audio: audio,
+      gainNode: gainNode,
+      dur: dur,
+      start: range.start,
+      end: range.end > range.start ? range.end : dur,
+      gainDb: typeof edit.gainDb === 'number' ? edit.gainDb : 0,
+      fadeIn: typeof edit.fadeIn === 'number' ? edit.fadeIn : 0,
+      fadeOut: typeof edit.fadeOut === 'number' ? edit.fadeOut : 0,
+    };
+    applyEntryGain(entry, start);
+    if (start > 0) {
+      const seekInitial = function () {
+        try { audio.currentTime = start; } catch (_) {}
+      };
+      if (audio.readyState >= 1) seekInitial();
+      else audio.addEventListener('loadedmetadata', seekInitial, { once: true });
+    }
+    return entry;
+  }
+
+  function startSoloPlay(node, startAt) {
+    const doc = current();
+    if (!doc || !node || !node.assetPath) return;
+    stopPlayback();
+    const mySeq = session.seq;
+    session.mode = 'solo';
+    session.canvasId = doc.id;
+    session.nodeId = node.id;
+    session.participantIds = [node.id];
+    session.assetVersion = node.assetVersion || node.assetPath;
+    session.playing = true;
+    uiState.retryNodeId = '';
+
+    const entry = buildAudioEntry(node, startAt);
+    session.entries = [entry];
+    session.currentTime = typeof startAt === 'number' ? startAt : entry.start;
+    updateWaveView(node.id, session.currentTime, true);
+
+    const p = entry.audio.play();
+    if (p && typeof p.then === 'function') {
+      p.then(function () {
+        if (mySeq !== session.seq) {
+          try { entry.audio.pause(); } catch (_) {}
           return;
         }
-        remember();
-        live.audioInfo = Object.assign({}, live.audioInfo || { category: 'sfx', duration: 0 }, {
-          duration: res.probe && res.probe.duration ? res.probe.duration : (live.audioInfo && live.audioInfo.duration) || 0,
-          probeWarning: res.probe?.probeWarning,
-          sampleRate: res.probe && res.probe.sampleRate,
-          lufs: res.probe && res.probe.lufs,
-          peaks: (res.probe && res.probe.peaks) || (live.audioInfo && live.audioInfo.peaks),
-          segments: res.segments || [],
-        });
-        markDirty();
-        setError(res.source ? '分段已更新 · ' + res.source : '未检测到可用分段。');
-      }
-    } catch (err) {
-      setError('分段失败：' + (err && err.message ? err.message : String(err)));
-    } finally {
-      delete uiState.busy[nodeId];
-      render();
-    }
-  }
-
-  async function paidAudioAction(doc,node,operation,payload,description,lookupOnly) {
-    const { record } = await store.audioAction(doc.id,'request-status',{nodeId:node.id,operation});
-    if (current()?.id !== doc.id || !findNode(node.id)) return null;
-    if (record?.status === 'ready') {
-      const prior = record.result;
-      const active = current();
-      const applied = operation === 'generate' ? findNode(node.id)?.assetPath === prior.relativePath && (!prior.videoRelativePath || active.nodes.some(n => n.assetPath === prior.videoRelativePath)) : prior.stems?.every(stem => active.nodes.some(n => n.assetPath === stem.relativePath));
-      if (!applied) return prior;
-    }
-    if (lookupOnly) { setError(record?.status === 'unconfirmed' ? '原请求仍在执行或结果待核对。稍后可再取回，也可核对方舟用量。' : record?.status === 'ready' ? '该结果已在当前画布中。' : '这张卡还没有可取回的结果。'); return null; }
-    const caution = record?.status === 'unconfirmed' ? '上一次请求尚未确认。请先核对方舟用量及产物。再次提交可能重复计费。' : '';
-    if (!window.confirm([caution, description,'将使用已配置的方舟 Key，按供应商规则计费。确认提交？'].filter(Boolean).join('\\n'))) return null;
-    try { return await store.audioAction(doc.id,operation,Object.assign({},payload,{nodeId:node.id,previousId:record?.id || null})); }
-    catch(error) { throw new Error((error.message || '连接中断') + '。再次操作会先检查原卡片的本地结果。'); }
-  }
-
-  async function runGenerateAudio(nodeId, params) {
-    let doc = current();
-    const node = findNode(nodeId);
-    if (!doc || !node || !store.audioAction || uiState.busy[nodeId]) return;
-    uiState.busy[nodeId] = '正在调用 Seed Audio 1.5 生成…';
-    setError('');
-    render();
-    try {
-      const sources = connectedSources(nodeId);
-      const voiceRefs = sources
-        .filter(function (s) { return s.type === 'voice' && (s.voiceInfo || s.assetPath); })
-        .map(function (s) {
-          return {
-            name: s.title,
-            uri: s.voiceInfo && s.voiceInfo.voiceUri && (s.voiceInfo.voiceUri.startsWith('file://') || s.voiceInfo.voiceUri.startsWith('speaker://'))
-              ? s.voiceInfo.voiceUri
-              : undefined,
-            assetPath: s.assetPath,
-          };
-        });
-      const imgSource = sources.find(function (s) { return s.type === 'image' && s.assetPath; });
-      const vidSource = sources.find(function (s) { return s.type === 'video-source' && s.assetPath; });
-
-      let mode = params.mode || (vidSource ? 'tav2a' : imgSource ? 'ti2a' : 'timeline');
-      const res = await paidAudioAction(doc, node, 'generate', {
-        mode: mode,
-        prompt: params.prompt,
-        voiceRefs: voiceRefs,
-        imageAssetPath: imgSource ? imgSource.assetPath : undefined,
-        videoAssetPath: vidSource ? vidSource.assetPath : undefined,
-        targetLanguage: params.targetLanguage || 'en',
-        includeSubtitles: mode !== 'ti2a',
-        category: params.category || (mode === 'voice' ? 'voice' : mode === 'ti2a' ? 'sfx' : 'scene'),
-      }, '发送生成描述' + (sources.length ? '及关联素材（' + sources.map(s=>s.title).join('、') + '）' : '') + '到方舟。',params.lookupOnly);
-      if (!res || current()?.id !== doc.id) return;
-      doc = current();
-      if (res.draft) { params = res.draft; mode = params.mode; }
-      const live = findNode(nodeId);
-      if (live) {
-        remember();
-        live.assetPath = res.relativePath;
-        live.audioInfo = Object.assign({}, live.audioInfo || {}, {
-          category: params.category || (mode === 'voice' ? 'voice' : mode === 'ti2a' ? 'sfx' : 'scene'),
-          duration: res.duration || 0,
-          sampleRate: res.sampleRate,
-          lufs: res.lufs,
-          probeWarning: res.probeWarning,
-          peaks: res.peaks,
-          prompt: params.prompt,
-          model: res.model || 'doubao-seed-audio-1-5-261128',
-          mode: mode,
-          srt: res.srt,
-          sourceSrt: res.sourceSrt,
-          words: res.words,
-          segments: res.segments || [],
-          targetLanguage: mode === 'dubbing' ? (params.targetLanguage || 'en') : undefined,
-        });
-        if (res.videoRelativePath && !doc.nodes.some(n => n.assetPath === res.videoRelativePath)) {
-          const vidNodeId = crypto.randomUUID();
-          doc.nodes.push({
-            id: vidNodeId,
-            type: 'video-source',
-            x: live.x + live.width + 48,
-            y: live.y,
-            width: 340,
-            height: 230,
-            title: (mode === 'dubbing' ? '翻配成品视频 (' + (params.targetLanguage || 'en') + ')' : '配声成品视频'),
-            assetPath: res.videoRelativePath,
-            videoInfo: { duration: res.duration || 10, width: 1280, height: 720 },
-          });
-          doc.edges.push({
-            id: crypto.randomUUID(),
-            from: live.id,
-            to: vidNodeId,
-            kind: 'audio-sync',
-          });
-        }
-        uiState.openPanel[nodeId] = null;
-        markDirty({ immediate: true });
-      }
-    } catch (err) {
-      setError('音频生成：' + (err && err.message ? err.message : String(err)));
-    } finally {
-      delete uiState.busy[nodeId];
-      render();
-    }
-  }
-
-  async function runSeparateStems(nodeId,lookupOnly) {
-    let doc = current();
-    const node = findNode(nodeId);
-    if (!doc || !node || !node.assetPath || !store.audioAction) return;
-    const dur = (node.audioInfo && node.audioInfo.duration) || 15;
-    if (uiState.busy[nodeId]) return;
-    uiState.busy[nodeId] = '正在执行 1.5 原生分轨（约 30s）…';
-    render();
-    try {
-      const res = await paidAudioAction(doc,node,'separate',{assetPath:node.assetPath},'将上传「' + node.title + '」并拆分人声、音效和配乐，费用按输出各轨累计。',lookupOnly);
-      if (!res || current()?.id !== doc.id) return;
-      doc = current();
-      const stems = (res.stems || []).filter(stem => !doc.nodes.some(n => n.assetPath === stem.relativePath));
-      if (!stems.length) throw new Error('未返回独立音轨');
-      if (current()?.id !== doc.id) return;
-      const live = findNode(nodeId);
-      if (!live) return;
-      remember();
-      const groupId = crypto.randomUUID();
-      const baseX = live.x + live.width + 80;
-      const baseY = live.y - 20;
-      const stemW = 340;
-      const stemH = 200;
-      const cols = 2;
-      const rows = Math.ceil(stems.length / cols);
-      doc.nodes.push({
-        id: groupId,
-        type: 'section',
-        x: baseX - 24,
-        y: baseY - 54,
-        width: cols * stemW + (cols - 1) * 24 + 48,
-        height: rows * stemH + (rows - 1) * 20 + 78,
-        title: '🎛️ 分轨混音台 · ' + live.title,
+        tickPlayback(mySeq);
+      }).catch(function () {
+        if (mySeq !== session.seq) return;
+        session.playing = false;
+        uiState.retryNodeId = node.id;
+        updateWaveView(node.id, session.currentTime, false);
+        render();
       });
-      const createdIds = [groupId];
-      stems.forEach(function (stem, idx) {
-        const sid = crypto.randomUUID();
-        const col = idx % cols;
-        const row = Math.floor(idx / cols);
-        const typeLabel = stem.stemType === 'speaker' ? '人声轨' : stem.stemType === 'bgm' ? '音乐轨' : '音效轨';
-        doc.nodes.push({
-          id: sid,
-          type: 'audio',
-          sectionId: groupId,
-          x: baseX + col * (stemW + 24),
-          y: baseY + row * (stemH + 20),
-          width: stemW,
-          height: stemH,
-          title: '轨' + (idx + 1) + ' · ' + typeLabel,
-          assetPath: stem.relativePath,
-          audioInfo: {
-            category: 'stem',
-            stemType: stem.stemType,
-            sourceAudioId: live.id,
-            description: stem.description,
-            duration: stem.duration || dur,
-            sampleRate: stem.sampleRate,
-            lufs: stem.lufs,
-            probeWarning: stem.probeWarning,
-            peaks: stem.peaks,
-            model: res.model,
-            mode: 'separate',
-          },
-        });
-        doc.edges.push({
-          id: crypto.randomUUID(),
-          from: live.id,
-          to: sid,
-          kind: 'audio-stem',
-        });
-        createdIds.push(sid);
-      });
-      select([groupId]);
-      markDirty({ immediate: true });
-    } catch (err) {
-      setError('音频分轨：' + (err && err.message ? err.message : String(err)));
-    } finally {
-      delete uiState.busy[nodeId];
-      render();
+    } else {
+      tickPlayback(mySeq);
     }
   }
 
-  async function runApplyEdit(nodeId, asNewCard, normalizeLufs, clip) {
-    const doc = current();
-    const node = findNode(nodeId);
-    if (!doc || !node || !node.assetPath || !store.audioAction || uiState.busy[nodeId]) return;
-    uiState.busy[nodeId] = '正在应用裁切与调音…';
-    render();
-    try {
-      const info = node.audioInfo || { category: 'sfx', duration: 0 };
-      const edit = Object.assign({}, info.edit || {}, normalizeLufs ? { normalizeLufs: true } : {});
-      if (clip) Object.assign(edit, {trimStart: clip.start, trimEnd: clip.end});
-      const res = await store.audioAction(doc.id, 'apply-edit', {
-        assetPath: node.assetPath,
-        edit: edit,
-        segments: info.segments || [], words: info.words, srt: info.srt, sourceSrt: info.sourceSrt,
-      });
-      if (current()?.id !== doc.id) return;
-      const live = findNode(nodeId);
-      if (!live) return;
-      if (asNewCard) {
-        let x = live.x + live.width + 32;
-        const others = doc.nodes.filter(n => n.type !== 'section' && n.y < live.y + 240 && n.y + n.height > live.y);
-        for (const n of others.sort((a,b) => a.x-b.x)) if (x < n.x+n.width+16 && x+380+16 > n.x) x = n.x+n.width+32;
-        addAudioNode({
-          title: clip ? clip.label : live.title + ' · 裁切',
-          assetPath: res.relativePath,
-          pos: { x: x, y: live.y },
-          edgeFrom: live.id,
-          edgeKind: 'audio-source',
-          audioInfo: {
-            category: info.category || 'sfx',
-            duration: res.duration,
-            sampleRate: res.sampleRate,
-            lufs: res.lufs,
-            probeWarning: res.probeWarning,
-            peaks: res.peaks,
-            description: info.description,
-            prompt: info.prompt,
-            segments: res.segments || [], words: res.words, srt: res.srt, sourceSrt: res.sourceSrt,
-            edit: { loop: Boolean(info.edit && info.edit.loop) },
-          },
-        });
+  function toggleSoloPauseResume(node) {
+    if (!node || !node.assetPath) return;
+    if (session.mode === 'solo' && session.nodeId === node.id && session.entries.length === 1) {
+      const entry = session.entries[0];
+      if (session.playing) {
+        session.playing = false;
+        if (session.rafId) { cancelAnimationFrame(session.rafId); session.rafId = 0; }
+        try { entry.audio.pause(); } catch (_) {}
+        session.currentTime = entry.audio.currentTime || session.currentTime;
+        updateWaveView(node.id, session.currentTime, false);
       } else {
-        remember();
-        live.assetPath = res.relativePath;
-        live.audioInfo = Object.assign({}, info, {
-          duration: res.duration,
-          sampleRate: res.sampleRate,
-          lufs: res.lufs,
-          probeWarning: res.probeWarning,
-          peaks: res.peaks,
-          segments: res.segments || [], words: res.words, srt: res.srt, sourceSrt: res.sourceSrt,
-          edit: { loop: Boolean(info.edit && info.edit.loop), syncOffsetMs: info.edit?.syncOffsetMs },
-        });
-        uiState.openPanel[nodeId] = null;
-        markDirty({ immediate: true });
+        const mySeq = session.seq;
+        session.playing = true;
+        uiState.retryNodeId = '';
+        updateWaveView(node.id, session.currentTime, true);
+        const p = entry.audio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(function () {
+            if (mySeq !== session.seq) { try { entry.audio.pause(); } catch (_) {} return; }
+            tickPlayback(mySeq);
+          }).catch(function () {
+            if (mySeq !== session.seq) return;
+            session.playing = false;
+            uiState.retryNodeId = node.id;
+            updateWaveView(node.id, session.currentTime, false);
+            render();
+          });
+        } else {
+          tickPlayback(mySeq);
+        }
       }
-    } catch (err) {
-      setError('裁切应用失败：' + (err && err.message ? err.message : String(err)));
-    } finally {
-      delete uiState.busy[nodeId];
-      render();
+      return;
+    }
+    startSoloPlay(node);
+  }
+
+  function seekSoloCard(node, targetSec) {
+    if (!node || !node.assetPath) return;
+    const dur = nodeDuration(node);
+    if (dur <= 0) return;
+    const range = effectiveRangeFor(node);
+    const clamped = Math.max(range.start, Math.min(range.end > range.start ? range.end : dur, targetSec));
+    if (session.mode === 'solo' && session.nodeId === node.id && session.entries.length === 1) {
+      const entry = session.entries[0];
+      try { entry.audio.currentTime = clamped; } catch (_) {}
+      session.currentTime = clamped;
+      // Preserve paused state if user manually paused; keep playing if currently playing
+      updateWaveView(node.id, clamped, session.playing);
+      return;
+    }
+    startSoloPlay(node, clamped);
+  }
+
+  function startMixPlay(audioNodes, ownerIds) {
+    const doc = current();
+    const playable = (audioNodes || []).filter(function (n) { return n && n.type === 'audio' && n.assetPath; });
+    if (!doc || playable.length < 2) return;
+    stopPlayback();
+    const mySeq = session.seq;
+    session.mode = 'mix';
+    session.canvasId = doc.id;
+    session.nodeId = playable[0].id;
+    session.participantIds = playable.map(function (n) { return n.id; });
+    session.ownerSelectionIds = Array.isArray(ownerIds) && ownerIds.length ? ownerIds.slice() : session.participantIds.slice();
+    session.playing = true;
+    session.entries = playable.map(function (n) { return buildAudioEntry(n); });
+    session.entries.forEach(function (entry) {
+      updateWaveView(entry.nodeId, entry.start, true);
+      const p = entry.audio.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(function () {
+          if (mySeq !== session.seq) return;
+          setError('浏览器阻止了部分音轨合播，请再点击一次同步合播。');
+        });
+      }
+    });
+    tickPlayback(mySeq);
+  }
+
+  function startSyncPlay(videoNode, audioNode, ownerIds) {
+    const doc = current();
+    if (!doc || !videoNode || !audioNode || !audioNode.assetPath) return;
+    stopPlayback();
+    const mySeq = session.seq;
+    session.mode = 'sync';
+    session.canvasId = doc.id;
+    session.nodeId = audioNode.id;
+    session.participantIds = [videoNode.id, audioNode.id];
+    session.ownerSelectionIds = Array.isArray(ownerIds) && ownerIds.length ? ownerIds.slice() : [videoNode.id, audioNode.id];
+    session.playing = true;
+
+    const vidCard = world.querySelector('.card[data-id="' + videoNode.id + '"]');
+    const videoEl = vidCard ? vidCard.querySelector('video') : null;
+    if (videoEl) {
+      session.videoEl = videoEl;
+      session.videoNodeId = videoNode.id;
+      session.origVideoMuted = Boolean(videoEl.muted);
+      try {
+        videoEl.muted = true;
+        videoEl.currentTime = 0;
+        videoEl.play().catch(function () {});
+      } catch (_) {}
+    }
+
+    const entry = buildAudioEntry(audioNode);
+    session.entries = [entry];
+    updateWaveView(audioNode.id, entry.start, true);
+    const p = entry.audio.play();
+    if (p && typeof p.then === 'function') {
+      p.then(function () {
+        if (mySeq !== session.seq) { try { entry.audio.pause(); } catch (_) {} return; }
+        tickPlayback(mySeq);
+      }).catch(function () {
+        if (mySeq !== session.seq) return;
+        stopPlayback();
+        setError('浏览器阻止了音画同播，请重试。');
+      });
+    } else {
+      tickPlayback(mySeq);
     }
   }
 
-  async function runExportNodes(nodesToExport, normalizeLufs) {
+  function linkedVideoForAudio(node) {
     const doc = current();
-    if (!doc || !store.audioAction) return;
-    const items = nodesToExport
-      .filter(function (n) { return n.type === 'audio' && n.assetPath; })
+    if (!doc || !node) return null;
+    for (let i = 0; i < doc.edges.length; i++) {
+      const e = doc.edges[i];
+      const otherId = e.from === node.id ? e.to : e.to === node.id ? e.from : '';
+      if (!otherId) continue;
+      const other = findNode(otherId);
+      if (other && other.type === 'video-source' && other.assetPath) return other;
+    }
+    return null;
+  }
+
+  // Genuine user click detection (capture phase runs BEFORE board bubble pointerup clears drag)
+  function clearPendingPointer() {
+    pendingPointer = null;
+  }
+
+  function onBoardPointerDown(event) {
+    if (pendingPointer && pendingPointer.pointerId !== event.pointerId) {
+      clearPendingPointer();
+      return;
+    }
+    if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+      clearPendingPointer();
+      return;
+    }
+    if ((ctx.isHandMode && ctx.isHandMode()) || (ctx.isSpace && ctx.isSpace())) {
+      clearPendingPointer();
+      return;
+    }
+    const target = event.target;
+    if (!target || !target.closest) { clearPendingPointer(); return; }
+    if (target.closest('.canvas-card-menu, .port, .resize-handle, .ma-trim-handle, [data-ma-expand]')) {
+      clearPendingPointer();
+      return;
+    }
+    const card = target.closest('.card.audio[data-id], .card.voice[data-id]');
+    if (!card) { clearPendingPointer(); return; }
+    const node = findNode(card.dataset.id);
+    const doc = current();
+    if (!doc || !node || !node.assetPath) { clearPendingPointer(); return; }
+
+    const sel = ctx.getSelected ? ctx.getSelected() : new Set();
+    const segEl = target.closest('[data-ma-seg]');
+    const dotEl = target.closest('[data-ma-toggle]');
+    const waveEl = target.closest('.ma-wave');
+    const region = segEl ? 'seg' : dotEl ? 'toggle' : waveEl ? 'wave' : 'body';
+    pendingPointer = {
+      pointerId: event.pointerId,
+      canvasId: doc.id,
+      nodeId: node.id,
+      assetVersion: node.assetVersion || node.assetPath,
+      startX: event.clientX,
+      startY: event.clientY,
+      maxDist: 0,
+      wasSelected: sel.size === 1 && sel.has(node.id),
+      region: region,
+      segId: segEl ? segEl.getAttribute('data-ma-seg') : '',
+    };
+  }
+
+  function onBoardPointerMove(event) {
+    if (!pendingPointer || event.pointerId !== pendingPointer.pointerId) return;
+    const dist = Math.hypot(event.clientX - pendingPointer.startX, event.clientY - pendingPointer.startY);
+    if (dist > pendingPointer.maxDist) pendingPointer.maxDist = dist;
+  }
+
+  function onBoardPointerUp(event) {
+    const pending = pendingPointer;
+    clearPendingPointer();
+    if (!pending || event.pointerId !== pending.pointerId) return;
+    const drag = ctx.getDrag ? ctx.getDrag() : null;
+    if (drag && (drag.moved || (drag.kind && drag.kind !== 'move'))) return;
+    const endDist = Math.hypot(event.clientX - pending.startX, event.clientY - pending.startY);
+    if (pending.maxDist > 3 || endDist > 3) return;
+
+    const doc = current();
+    if (!doc || doc.id !== pending.canvasId) return;
+    const sel = ctx.getSelected ? ctx.getSelected() : new Set();
+    if (sel.size !== 1 || !sel.has(pending.nodeId)) return;
+    const node = findNode(pending.nodeId);
+    if (!node || !node.assetPath || (node.assetVersion || node.assetPath) !== pending.assetVersion) return;
+
+    if (typeof document.elementFromPoint === 'function') {
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      const hitCard = hit && hit.closest && hit.closest('.card[data-id]');
+      if (hitCard && hitCard.dataset.id !== pending.nodeId) return;
+    }
+
+    if (pending.region === 'seg' && pending.segId) {
+      if (uiState.activeSeg[node.id] === pending.segId) {
+        delete uiState.activeSeg[node.id];
+      } else {
+        uiState.activeSeg[node.id] = pending.segId;
+      }
+      const range = effectiveRangeFor(node);
+      startSoloPlay(node, range.start);
+      render();
+      return;
+    }
+
+    if (pending.region === 'wave') {
+      if (!pending.wasSelected) {
+        startSoloPlay(node);
+        return;
+      }
+      const view = waveViews.get(node.id);
+      const dur = nodeDuration(node);
+      if (view && dur > 0) {
+        const rect = view.box.getBoundingClientRect();
+        const unscaledW = view.box.clientWidth || rect.width || 280;
+        const scale = rect.width > 0 ? rect.width / unscaledW : 1;
+        const localX = (event.clientX - rect.left) / scale;
+        const padL = node.type === 'voice' ? 28 : 34;
+        const padR = 8;
+        const usableW = Math.max(20, unscaledW - padL - padR);
+        const ratio = Math.max(0, Math.min(1, (localX - padL) / usableW));
+        seekSoloCard(node, ratio * dur);
+        return;
+      }
+      toggleSoloPauseResume(node);
+      return;
+    }
+
+    // region === 'toggle' or 'body'
+    if (!pending.wasSelected) {
+      startSoloPlay(node);
+    } else {
+      toggleSoloPauseResume(node);
+    }
+  }
+
+  if (board) {
+    board.addEventListener('pointerdown', onBoardPointerDown, true);
+    board.addEventListener('pointermove', onBoardPointerMove, true);
+    board.addEventListener('pointerup', onBoardPointerUp, true);
+    board.addEventListener('pointercancel', clearPendingPointer, true);
+    board.addEventListener('lostpointercapture', clearPendingPointer);
+  }
+
+  // Blur / visibility / Esc / Enter lifecycle (NEVER touch Space — reserved for canvas pan)
+  window.addEventListener('blur', function () {
+    clearPendingPointer();
+    stopPlayback();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      clearPendingPointer();
+      stopPlayback();
+    }
+  });
+  window.addEventListener('pagehide', function () {
+    clearPendingPointer();
+    stopPlayback();
+  });
+  window.addEventListener('keydown', function (event) {
+    if (event.isComposing) return;
+    const active = document.activeElement;
+    const inEditable = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable);
+    if (event.key === 'Escape') {
+      const menu = ctx.contextMenuEl && ctx.contextMenuEl();
+      if (menu && !menu.hidden) {
+        if (ctx.hideContextMenu) ctx.hideContextMenu();
+        stopPlayback();
+        return;
+      }
+      if (uiState.editNodeId) {
+        event.preventDefault();
+        cancelTrimEdit();
+        stopPlayback();
+        return;
+      }
+      if (session.playing || session.mode !== 'idle') {
+        stopPlayback();
+      }
+      return;
+    }
+    if (event.key === 'Enter' && !inEditable && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const sel = ctx.getSelected ? ctx.getSelected() : new Set();
+      if (sel.size === 1) {
+        const onlyId = Array.from(sel)[0];
+        const node = findNode(onlyId);
+        if (node && (node.type === 'audio' || node.type === 'voice') && node.assetPath) {
+          event.preventDefault();
+          toggleSoloPauseResume(node);
+        }
+      }
+    }
+  });
+
+  // Trim & Tune edit session (non-destructive, 1 undo step on commit, Esc reverts)
+  function beginTrimEdit(node) {
+    if (!node || node.type !== 'audio' || !node.assetPath || nodeDuration(node) <= 0) return;
+    if (uiState.editNodeId && uiState.editNodeId !== node.id) commitTrimEdit(false);
+    const dur = nodeDuration(node);
+    const cur = (node.audioInfo && node.audioInfo.edit) || {};
+    uiState.editNodeId = node.id;
+    uiState.editDraft = {
+      trimStart: typeof cur.trimStart === 'number' && cur.trimStart > 0 ? Math.min(dur, cur.trimStart) : 0,
+      trimEnd: typeof cur.trimEnd === 'number' && cur.trimEnd > 0 ? Math.min(dur, cur.trimEnd) : dur,
+      gainDb: typeof cur.gainDb === 'number' ? cur.gainDb : 0,
+      fadeIn: typeof cur.fadeIn === 'number' ? cur.fadeIn : 0,
+      fadeOut: typeof cur.fadeOut === 'number' ? cur.fadeOut : 0,
+      origEdit: JSON.parse(JSON.stringify(cur)),
+    };
+    render();
+  }
+
+  function commitTrimEdit(shouldRender) {
+    const id = uiState.editNodeId;
+    const draft = uiState.editDraft;
+    uiState.editNodeId = '';
+    uiState.editDraft = null;
+    if (!id || !draft) { if (shouldRender !== false) render(); return; }
+    const node = findNode(id);
+    if (!node || node.type !== 'audio') { if (shouldRender !== false) render(); return; }
+    const dur = nodeDuration(node);
+    const nextEdit = Object.assign({}, (node.audioInfo && node.audioInfo.edit) || {});
+    if (draft.trimStart > 0.01) nextEdit.trimStart = Math.round(draft.trimStart * 100) / 100;
+    else delete nextEdit.trimStart;
+    if (dur > 0 && draft.trimEnd < dur - 0.01) nextEdit.trimEnd = Math.round(draft.trimEnd * 100) / 100;
+    else delete nextEdit.trimEnd;
+    if (Math.abs(draft.gainDb) >= 0.1) nextEdit.gainDb = Math.round(draft.gainDb * 10) / 10;
+    else delete nextEdit.gainDb;
+    if (draft.fadeIn > 0.01) nextEdit.fadeIn = Math.round(draft.fadeIn * 100) / 100;
+    else delete nextEdit.fadeIn;
+    if (draft.fadeOut > 0.01) nextEdit.fadeOut = Math.round(draft.fadeOut * 100) / 100;
+    else delete nextEdit.fadeOut;
+    const beforeStr = JSON.stringify(draft.origEdit || {});
+    const afterStr = JSON.stringify(nextEdit);
+    if (beforeStr !== afterStr) {
+      remember();
+      node.audioInfo = Object.assign({}, node.audioInfo || { category: 'sfx', duration: dur }, {
+        edit: Object.keys(nextEdit).length ? nextEdit : undefined,
+      });
+      markDirty();
+    }
+    if (shouldRender !== false) render();
+  }
+
+  function cancelTrimEdit() {
+    uiState.editNodeId = '';
+    uiState.editDraft = null;
+    render();
+  }
+
+  function renderTrimToolbar(node, selectionToolbar) {
+    const draft = uiState.editDraft;
+    if (!draft) return;
+    const dur = nodeDuration(node);
+    const panel = document.createElement('div');
+    panel.className = 'selection-panel ma-trim-panel';
+
+    const head = document.createElement('div');
+    head.className = 'ma-trim-head';
+    const headTitle = document.createElement('strong');
+    headTitle.textContent = '裁切与调音';
+    const rangeLabel = document.createElement('span');
+    rangeLabel.className = 'ma-trim-range';
+    rangeLabel.textContent = formatSec(draft.trimStart) + ' – ' + formatSec(draft.trimEnd) + ' (共 ' + formatSec(Math.max(0, draft.trimEnd - draft.trimStart)) + ')';
+    head.append(headTitle, rangeLabel);
+    panel.append(head);
+
+    function addTrackSlider(label, min, max, step, getVal, fmt, setVal) {
+      const row = document.createElement('div');
+      row.className = 'ma-slider-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'ma-slider-label';
+      lbl.textContent = label;
+      const track = document.createElement('div');
+      track.className = 'ma-slider-track';
+      track.setAttribute('role', 'slider');
+      track.setAttribute('tabindex', '0');
+      track.setAttribute('aria-label', label);
+      track.setAttribute('aria-valuemin', String(min));
+      track.setAttribute('aria-valuemax', String(max));
+
+      const rail = document.createElement('div');
+      rail.className = 'ma-slider-rail';
+      const fill = document.createElement('div');
+      fill.className = 'ma-slider-fill';
+      const knob = document.createElement('div');
+      knob.className = 'ma-slider-knob';
+      rail.append(fill, knob);
+      track.append(rail);
+
+      const valEl = document.createElement('span');
+      valEl.className = 'ma-slider-val';
+
+      function syncVisual() {
+        const v = getVal();
+        const pct = Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100));
+        fill.style.width = pct + '%';
+        knob.style.left = pct + '%';
+        valEl.textContent = fmt(v);
+        track.setAttribute('aria-valuenow', String(v));
+      }
+      syncVisual();
+
+      function applyFromClientX(clientX) {
+        const rect = rail.getBoundingClientRect();
+        if (!rect.width) return;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const raw = min + ratio * (max - min);
+        const snapped = Math.round(raw / step) * step;
+        setVal(Math.max(min, Math.min(max, Math.round(snapped * 1000) / 1000)));
+        syncVisual();
+      }
+
+      track.addEventListener('pointerdown', function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+        if (track.setPointerCapture) track.setPointerCapture(e.pointerId);
+        applyFromClientX(e.clientX);
+        const onMove = function (ev) { if (ev.pointerId === e.pointerId) applyFromClientX(ev.clientX); };
+        const onUp = function (ev) {
+          if (ev.pointerId !== e.pointerId) return;
+          track.removeEventListener('pointermove', onMove);
+          track.removeEventListener('pointerup', onUp);
+          track.removeEventListener('pointercancel', onUp);
+        };
+        track.addEventListener('pointermove', onMove);
+        track.addEventListener('pointerup', onUp);
+        track.addEventListener('pointercancel', onUp);
+      });
+
+      track.addEventListener('keydown', function (e) {
+        const delta = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? step : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -step : 0;
+        if (!delta) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const next = Math.max(min, Math.min(max, Math.round((getVal() + delta) * 1000) / 1000));
+        setVal(next);
+        syncVisual();
+      });
+
+      row.append(lbl, track, valEl);
+      panel.append(row);
+    }
+
+    addTrackSlider('音量增益', -12, 12, 0.5, function () { return draft.gainDb; }, function (v) { return (v > 0 ? '+' : '') + v.toFixed(1) + ' dB'; }, function (v) { draft.gainDb = v; });
+    addTrackSlider('淡入', 0, Math.min(2, Math.max(0.2, dur * 0.45)), 0.05, function () { return draft.fadeIn; }, function (v) { return v.toFixed(2) + 's'; }, function (v) { draft.fadeIn = v; });
+    addTrackSlider('淡出', 0, Math.min(2, Math.max(0.2, dur * 0.45)), 0.05, function () { return draft.fadeOut; }, function (v) { return v.toFixed(2) + 's'; }, function (v) { draft.fadeOut = v; });
+
+    const actions = document.createElement('div');
+    actions.className = 'ma-trim-actions';
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.textContent = '重置';
+    resetBtn.onclick = function (e) {
+      e.stopPropagation();
+      draft.trimStart = 0;
+      draft.trimEnd = dur;
+      draft.gainDb = 0;
+      draft.fadeIn = 0;
+      draft.fadeOut = 0;
+      render();
+    };
+    const doneBtn = document.createElement('button');
+    doneBtn.type = 'button';
+    doneBtn.className = 'ma-primary';
+    doneBtn.textContent = '完成';
+    doneBtn.onclick = function (e) {
+      e.stopPropagation();
+      commitTrimEdit(true);
+    };
+    actions.append(resetBtn, doneBtn);
+    panel.append(actions);
+    selectionToolbar.append(panel);
+  }
+
+  // Server actions (zero window.prompt / window.confirm)
+  async function runExportNodes(nodes, normalizeLufs, segmentOverride) {
+    const doc = current();
+    if (!doc || !store.audioAction || !nodes.length) return;
+    const items = nodes
+      .filter(function (n) { return n && n.type === 'audio' && n.assetPath; })
       .map(function (n) {
         const info = n.audioInfo || {};
+        const edit = Object.assign({}, info.edit || {});
+        if (segmentOverride && nodes.length === 1) {
+          edit.trimStart = segmentOverride.start;
+          edit.trimEnd = segmentOverride.end;
+        }
         return {
-          title: n.title,
+          nodeId: n.id,
           assetPath: n.assetPath,
+          title: segmentOverride && nodes.length === 1 ? n.title + '_' + segmentOverride.label : n.title,
           category: info.category || 'sfx',
-          edit: info.edit,
+          edit: edit,
           segments: info.segments,
-          srt: info.srt,
           words: info.words,
+          srt: info.srt,
+          sourceSrt: info.sourceSrt,
         };
       });
-    if (!items.length) { setError('所选卡片没有可导出的音频。'); return; }
+    if (!items.length) return;
+    setError('正在导出 ' + items.length + ' 条音频到游戏目录…');
     try {
-      setError('正在导出 ' + items.length + ' 条音频到项目 assets/audio/ …');
       const res = await store.audioAction(doc.id, 'export', {
         items: items,
-        normalizeLufs: Boolean(normalizeLufs),
+        normalizeLufs: normalizeLufs !== false,
       });
-      const paths = res.exported.map(item => item.relativePath.slice('assets/'.length));
-      setError('已导出至项目 assets/，游戏资源路径：' + paths.join('、'));
+      const count = (res && res.exported && res.exported.length) || items.length;
+      setError('已导出 ' + count + ' 条音频到项目 assets/audio/。');
     } catch (err) {
       setError('导出失败：' + (err && err.message ? err.message : String(err)));
     }
   }
 
-  function videoPartner(node) {
-    for (const edge of current().edges) {
-      if (!['audio-sync','audio-source'].includes(edge.kind)) continue;
-      const id = edge.to === node.id ? edge.from : edge.from === node.id ? edge.to : null;
-      if (!id) continue;
-      const partner = findNode(id);
-      if (partner?.type === 'video-source' && partner.assetPath) return partner;
+  async function runClipSegmentToNewCard(node, seg) {
+    const doc = current();
+    if (!doc || !node || !node.assetPath || !seg || !store.audioAction) return;
+    if (uiState.busy[node.id]) return;
+    uiState.busy[node.id] = '正在截取分段…';
+    render();
+    try {
+      const srcInfo = node.audioInfo || {};
+      const edit = Object.assign({}, srcInfo.edit || {}, {
+        trimStart: seg.start,
+        trimEnd: seg.end,
+      });
+      const res = await store.audioAction(doc.id, 'apply-edit', {
+        assetPath: node.assetPath,
+        edit: edit,
+        segments: srcInfo.segments,
+        words: srcInfo.words,
+        srt: srcInfo.srt,
+        sourceSrt: srcInfo.sourceSrt,
+      });
+      if (current()?.id !== doc.id) return;
+      const live = findNode(node.id);
+      if (!live || !res || !res.relativePath) return;
+      remember();
+      const newId = crypto.randomUUID();
+      doc.nodes.push({
+        id: newId,
+        type: 'audio',
+        x: live.x + live.width + 36,
+        y: live.y,
+        width: live.width,
+        height: live.height,
+        title: live.title + ' · ' + seg.label,
+        assetPath: res.relativePath,
+        audioInfo: {
+          category: (live.audioInfo && live.audioInfo.category) || 'sfx',
+          duration: res.duration || Math.max(0.1, seg.end - seg.start),
+          sampleRate: res.sampleRate,
+          lufs: res.lufs,
+          peaks: res.peaks || [],
+          segments: res.segments || [],
+          words: res.words,
+          srt: res.srt,
+          sourceSrt: res.sourceSrt,
+          sourceAudioId: live.id,
+          description: seg.note || seg.label,
+        },
+      });
+      markDirty();
+      setError('已截取分段「' + seg.label + '」为新音频卡。');
+    } catch (err) {
+      setError('截取分段失败：' + (err && err.message ? err.message : String(err)));
+    } finally {
+      delete uiState.busy[node.id];
+      render();
     }
-    return null;
   }
 
-  function startSyncPlay(visualNode, audioNode) {
-    stopAllAudio();
-    if (!audioNode?.assetPath) return;
-    const visualCard = world.querySelector('.card[data-id="' + CSS.escape(visualNode.id) + '"]');
-    const videoEl = visualCard?.querySelector('video');
-    if (!videoEl) { setError('请选用含视频素材的卡片进行音画同播。'); return; }
-    const audioEl = new Audio(store.mediaUrl(audioNode.assetPath));
-    const edit = audioNode.audioInfo?.edit || {};
-    audioEl.volume = Math.min(1, Math.pow(10,(edit.gainDb || 0)/20));
-    audioEl.playbackRate = edit.speed || 1;
-    const offset = edit.syncOffsetMs || 0;
-    const controller = new AbortController();
-    const session = {nodeId:audioNode.id, audioEl, videoEl, muted:videoEl.muted, timer:0, controller};
-    uiState.syncActive = session;
-    const button = liveAudios.get(audioNode.id)?.syncButton;
-    if (button) button.textContent = '停止同播';
-    videoEl.muted = true;
-    videoEl.currentTime = 0;
-    audioEl.currentTime = edit.trimStart || 0;
-    const stop = () => { if (uiState.syncActive === session) stopAllAudio(); };
-    const failed = () => { if (uiState.syncActive === session) { stop(); setError('同播未能启动，请确认两份素材可播放后重试。'); } };
-    const options = {signal:controller.signal};
-    for (const el of [audioEl,videoEl]) { el.addEventListener('error',failed,options); el.addEventListener('ended',stop,options); }
-    audioEl.addEventListener('timeupdate',()=>{ if (edit.trimEnd && audioEl.currentTime >= edit.trimEnd) stop(); },options);
-    const start = () => {
-      if (uiState.syncActive !== session || audioEl.readyState < 3 || videoEl.readyState < 3 || session.started) return;
-      session.started = true;
-      clearTimeout(session.timer);
-      const first = offset >= 0 ? videoEl : audioEl;
-      const second = offset >= 0 ? audioEl : videoEl;
-      first.play().then(()=>{
-        if (uiState.syncActive === session) session.timer = setTimeout(()=>{ void second.play().catch(failed); },Math.abs(offset));
-      }).catch(failed);
-    };
-    for (const el of [audioEl,videoEl]) { el.addEventListener('canplay',start,options); el.preload='auto'; }
-    session.timer = setTimeout(failed,15000);
-    start();
-  }
-
-  function startMixPlay(audioNodes) {
-    stopAllAudio();
-    const els = [];
-    audioNodes.forEach(function (n) {
-      if (!n.assetPath) return;
-      const a = new Audio(store.mediaUrl(n.assetPath));
-      a.muted = Boolean(uiState.stemMuted[n.id]);
-      a.dataset.nodeId = n.id;
-      const edit = (n.audioInfo && n.audioInfo.edit) || {};
-      a.volume = Math.min(1, Math.max(0.05, Math.pow(10, (edit.gainDb || 0) / 20)));
-      els.push(a);
+  function applySeparateResultToDoc(doc, live, res) {
+    const stems = (res && res.stems ? res.stems : []).filter(function (stem) {
+      return stem && stem.relativePath && !doc.nodes.some(function (n) { return n.assetPath === stem.relativePath; });
     });
-    if (!els.length) return;
-    uiState.mixActive = { els: els };
-    els.forEach(function (a) { a.currentTime = 0; void a.play().catch(function () {}); });
-  }
-
-  function syncLiveMixMutes() {
-    if (!uiState.mixActive) return;
-    uiState.mixActive.els.forEach(function (a) {
-      a.muted = Boolean(uiState.stemMuted[a.dataset.nodeId]);
+    if (!stems.length) return { groupId: '', stemIds: [] };
+    remember();
+    const groupId = crypto.randomUUID();
+    const baseX = live.x + live.width + 64;
+    const baseY = live.y - 16;
+    const stemW = 340;
+    const stemH = 182;
+    const cols = 2;
+    const rows = Math.ceil(stems.length / cols);
+    doc.nodes.push({
+      id: groupId,
+      type: 'section',
+      x: baseX - 20,
+      y: baseY - 48,
+      width: cols * stemW + (cols - 1) * 20 + 40,
+      height: rows * stemH + (rows - 1) * 18 + 68,
+      title: '分轨混音台 · ' + live.title,
     });
+    const stemIds = [];
+    stems.forEach(function (stem, idx) {
+      const sid = crypto.randomUUID();
+      stemIds.push(sid);
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const typeLabel = stem.stemType === 'speaker' ? '人声轨' : stem.stemType === 'bgm' ? '音乐轨' : '音效轨';
+      doc.nodes.push({
+        id: sid,
+        type: 'audio',
+        sectionId: groupId,
+        x: baseX + col * (stemW + 20),
+        y: baseY + row * (stemH + 18),
+        width: stemW,
+        height: stemH,
+        title: typeLabel + ' · ' + live.title,
+        assetPath: stem.relativePath,
+        audioInfo: {
+          category: 'stem',
+          stemType: stem.stemType,
+          sourceAudioId: live.id,
+          description: stem.description,
+          duration: stem.duration || nodeDuration(live),
+          sampleRate: stem.sampleRate,
+          lufs: stem.lufs,
+          peaks: stem.peaks || [],
+          segments: stem.segments || [],
+        },
+      });
+      doc.edges.push({
+        id: crypto.randomUUID(),
+        from: live.id,
+        to: sid,
+        kind: 'audio-stem',
+      });
+    });
+    markDirty({ immediate: true });
+    return { groupId: groupId, stemIds: stemIds };
   }
 
-  function renderAudioCard(card, node) {
-    card.querySelector('.canvas-card-content')?.remove();
-    const info = node.audioInfo || { category: 'sfx', duration: 0 };
-    const cat = info.category || 'sfx';
-    card.classList.add('audio-cat-' + cat);
-    if (cat === 'stem') {
-      card.classList.toggle('audio-stem-muted', Boolean(uiState.stemMuted[node.id]));
-    }
-    if (node.assetPath && uiState.openPanel[node.id] === 'generate') delete uiState.openPanel[node.id];
-    if (uiState.openPanel[node.id] || !node.assetPath) {
-      card.style.height = 'auto';
-      card.style.minHeight = node.height + 'px';
-      if (uiState.openPanel[node.id]) card.style.zIndex = '25';
-    }
-
-    const body = document.createElement('div');
-    body.className = 'maker-audio-body';
-    card.append(body);
-
-    // Top pills
-    const badges = document.createElement('div');
-    badges.className = 'maker-audio-badges';
-    const catNames = { sfx: '音效', voice: '对白', bgm: '配乐', scene: '场景', stem: '分轨' };
-    const pill = document.createElement('span');
-    pill.className = 'maker-audio-pill ' + cat;
-    const parentEdge = current().edges.find(edge => edge.to === node.id && edge.kind === 'audio-source' && findNode(edge.from)?.type === 'audio');
-    pill.textContent = parentEdge ? '截取片段' : catNames[cat] || cat.toUpperCase();
-    if (parentEdge) pill.title = '来源：' + findNode(parentEdge.from).title;
-    badges.append(pill);
-
-    if (info.segments?.length) {
-      const count = document.createElement('span'); count.className = 'maker-audio-count';
-      count.textContent = info.segments.length + ' 段'; badges.append(count);
-    }
-    if (info.duration) { const duration = document.createElement('span'); duration.className='maker-audio-count'; duration.textContent=formatSec(info.duration); badges.append(duration); }
-    if (info.model || info.description) badges.title = [info.model, info.description].filter(Boolean).join(' · ');
-    if (info.targetLanguage) {
-      const lang = document.createElement('span');
-      lang.className = 'maker-audio-pill voice';
-      lang.textContent = '🌍 ' + info.targetLanguage.toUpperCase();
-      badges.append(lang);
-    }
-    const meta = card.querySelector('.canvas-card-meta');
-    if (meta) { meta.replaceChildren(badges); meta.title = info.model || ''; } else body.append(badges);
-
-    if (canvasUploadingCards.has(node.id)) return;
-    if (uiState.busy[node.id]) {
-      const st = document.createElement('div');
-      st.className = 'maker-audio-status';
-      st.textContent = '⏳ ' + uiState.busy[node.id];
-      body.append(st);
-    }
-
-    if (!node.assetPath && (info.description || info.prompt)) {
-      const desc = document.createElement('p');
-      desc.className = 'maker-audio-desc';
-      desc.textContent = info.description || info.prompt;
-      desc.title = info.description || info.prompt;
-      body.append(desc);
-    }
-
-    // If audio exists: render Timeline Segments + Real Waveform + Karaoke + Controls
-    if (node.assetPath) {
-      const dur = Math.max(0.1, Number(info.duration) || 1);
-      const edit = info.edit || {};
-      let trimStart = Math.max(0, Math.min(dur - 0.1, Number(edit.trimStart || 0)));
-      let trimEnd = edit.trimEnd && edit.trimEnd > trimStart ? Math.min(dur, edit.trimEnd) : dur;
-
-      if (info.probeWarning) {
-        const warning = document.createElement('div');
-        warning.className = 'maker-audio-status';
-        warning.textContent = info.probeWarning;
-        body.append(warning);
+  async function runSeparateStems(nodeId, lookupOnly) {
+    const doc = current();
+    const node = findNode(nodeId);
+    if (!doc || !node || !node.assetPath || !store.audioAction || uiState.busy[nodeId]) return;
+    uiState.busy[nodeId] = lookupOnly ? '正在核对分轨结果…' : '正在分离音轨…';
+    render();
+    try {
+      if (!lookupOnly && (!(await ctx.save()) || current()?.id !== doc.id)) {
+        throw new Error('请先保存当前画布');
       }
-
-      // Setup audio element
-      let entry = liveAudios.get(node.id);
-      const srcUrl = store.mediaUrl(node.assetPath);
-      if (!entry || entry.assetPath !== node.assetPath) {
-        if (entry) { entry.audio.pause(); clearTimeout(entry.boundaryTimer); }
-        const audio = new Audio(srcUrl);
-        audio.preload = 'metadata';
-        entry = { audio: audio, assetPath: node.assetPath, updateUi: function () {} };
-        liveAudios.set(node.id, entry);
-      }
-      const audioEl = entry.audio;
-      audioEl.loop = false;
-      audioEl.volume = Math.min(1, Math.max(0.05, Math.pow(10, (edit.gainDb || 0) / 20)));
-      audioEl.playbackRate = Math.max(0.5, Math.min(2, Number(edit.speed || 1)));
-
-      // 1. Visual Timeline Segments Strip
-      const segments = Array.isArray(info.segments) ? info.segments : [];
-      function selectedClip() {
-        const segment = segments.find(item => item.id === entry.selectedSegmentId);
-        if (!segment) return null;
-        const start = Math.max(trimStart, segment.start);
-        const end = Math.min(trimEnd, segment.end);
-        return end > start ? { id:segment.id, label:segment.label, start, end } : null;
-      }
-      let clip = selectedClip();
-      if (entry.selectedSegmentId && !clip) { entry.selectedSegmentId = null; audioEl.pause(); }
-      const segDomList = [];
-      if (segments.length) {
-        const segBar = document.createElement('div');
-        segBar.className = 'maker-audio-segs';
-        stopDrag(segBar);
-        segments.forEach(function (seg, idx) {
-          const segBtn = document.createElement('button');
-          segBtn.type = 'button';
-          segBtn.className = 'maker-audio-seg';
-          segBtn.style.left = (100 * Math.max(0, seg.start) / dur) + '%';
-          segBtn.style.width = (100 * Math.max(0, Math.min(dur, seg.end) - seg.start) / dur) + '%';
-          segBtn.style.backgroundColor = seg.color || SEG_COLORS[idx % SEG_COLORS.length];
-          segBtn.textContent = seg.label;
-          segBtn.title = seg.label + ' · ' + formatSec(seg.start) + ' – ' + formatSec(seg.end);
-          segBtn.setAttribute('aria-label','试听' + segBtn.title);
-          segBtn.onclick = function (e) {
-            e.stopPropagation();
-            if (seg.end <= trimStart || seg.start >= trimEnd || seg.end <= seg.start) { setError('该分段在当前裁切范围之外。'); return; }
-            entry.selectedSegmentId = seg.id;
-            clip = selectedClip();
-            playFrom(clip.start);
-          };
-          segBar.append(segBtn);
-          segDomList.push({ el: segBtn, seg: seg });
-        });
-        body.append(segBar);
-      }
-
-      // 2. Interactive Real Waveform
-      const wave = document.createElement('div');
-      wave.className = 'maker-audio-wave';
-      wave.title = '点击波形，从该位置试听';
-      stopDrag(wave);
-      const peaks = Array.isArray(info.peaks) && info.peaks.length
-        ? info.peaks
-        : [];
-      if (!peaks.length) wave.textContent = '暂无波形数据';
-      const barEls = [];
-      peaks.forEach(function (p, idx) {
-        const bar = document.createElement('div');
-        bar.className = 'maker-audio-bar';
-        bar.style.height = Math.max(10, Math.round(Math.min(1, p) * 100)) + '%';
-        const frac = idx / peaks.length;
-        if (frac < trimStart / dur || frac > trimEnd / dur) bar.classList.add('trimmed');
-        wave.append(bar);
-        barEls.push(bar);
-      });
-      const shadeL = document.createElement('div');
-      shadeL.className = 'maker-audio-trim-l';
-      shadeL.style.width = ((trimStart / dur) * 100).toFixed(1) + '%';
-      const shadeR = document.createElement('div');
-      shadeR.className = 'maker-audio-trim-r';
-      shadeR.style.width = (((dur - trimEnd) / dur) * 100).toFixed(1) + '%';
-      const head = document.createElement('div');
-      head.className = 'maker-audio-head';
-      const timeLabel = document.createElement('span');
-      timeLabel.className = 'maker-audio-time';
-      timeLabel.textContent = formatSec(0) + ' / ' + formatSec(dur);
-      wave.append(shadeL, shadeR, head, timeLabel);
-
-      wave.addEventListener('click', function (e) {
-        e.stopPropagation();
-        const rect = wave.getBoundingClientRect();
-        const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-        entry.selectedSegmentId = null;
-        clip = null;
-        playFrom(Math.min(trimEnd, Math.max(trimStart, frac * dur)));
-      });
-      body.append(wave);
-
-      // 3. Word-level Karaoke Subtitles (when JSONL words or SRT exist)
-      const kSpans = [];
-      if (Array.isArray(info.words) && info.words.length) {
-        const kBox = document.createElement('div');
-        kBox.className = 'maker-audio-karaoke';
-        stopDrag(kBox);
-        info.words.forEach(function (w) {
-          const sp = document.createElement('span');
-          sp.className = 'maker-audio-kchar';
-          sp.textContent = w.char;
-          kBox.append(sp);
-          kSpans.push({ el: sp, s: w.start, e: w.end });
-        });
-        body.append(kBox);
-      } else if (info.srt) {
-        const srtPreview = document.createElement('div');
-        srtPreview.className = 'maker-audio-karaoke';
-        stopDrag(srtPreview);
-        const cleanText = info.srt
-          .split(/\\r?\\n/)
-          .filter(function (l) { return l.trim() && !/^\\d+$/.test(l.trim()) && !l.includes('-->'); })
-          .join(' ');
-        srtPreview.textContent = cleanText;
-        body.append(srtPreview);
-      }
-
-      // 4. Primary Controls
-      const controls = document.createElement('div');
-      controls.className = 'maker-audio-controls';
-      stopDrag(controls);
-
-      const playBtn = document.createElement('button');
-      playBtn.type = 'button';
-      playBtn.className = 'maker-audio-btn primary';
-      playBtn.textContent = audioEl.paused ? '▶ 播放' : '⏸ 暂停';
-      playBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        if (!audioEl.paused) {
-          audioEl.pause();
-          entry.updateUi();
-          return;
-        }
-        const start = clip ? clip.start : trimStart;
-        const end = clip ? clip.end : trimEnd;
-        const time = audioEl.currentTime;
-        playFrom(audioEl.ended || time < start || time >= end - 0.012 ? start : time);
-      });
-
-      const loopBtn = document.createElement('button');
-      loopBtn.type = 'button';
-      loopBtn.className = 'maker-audio-btn' + (edit.loop ? ' active' : '');
-      loopBtn.textContent = '循环'; loopBtn.setAttribute('aria-pressed', String(Boolean(edit.loop)));
-      loopBtn.title = '切换循环试听';
-      loopBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
+      const statusRes = await store.audioAction(doc.id, 'request-status', { nodeId: node.id, operation: 'separate' });
+      const record = statusRes && statusRes.record;
+      if (current()?.id !== doc.id || !findNode(node.id)) return;
+      let res = null;
+      if (record && record.status === 'ready') {
+        res = record.result;
+      } else if (lookupOnly) {
+        setError(record && record.status === 'unconfirmed' ? '原分轨请求仍在执行或待核对，请勿重复提交。' : '当前卡片暂无可取回的分轨结果。');
+        return;
+      } else if (record && record.status === 'unconfirmed') {
+        throw new Error('上一次分轨请求结果待核对，请先核对积分及产物，不能重复提交。');
+      } else {
         remember();
-        const latest = node.audioInfo || info;
-        node.audioInfo = Object.assign({}, latest, { edit: Object.assign({}, latest.edit, {loop: !latest.edit?.loop}) });
-        markDirty();
-        render();
-      });
-
-      const segBtn = document.createElement('button');
-      segBtn.type = 'button';
-      segBtn.className = 'maker-audio-btn' + (uiState.openPanel[node.id] === 'segments' ? ' active' : '');
-      segBtn.textContent = '编辑分段';
-      segBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        uiState.openPanel[node.id] = uiState.openPanel[node.id] === 'segments' ? 'tools' : 'segments'; render();
-      });
-
-      const trimBtn = document.createElement('button');
-      trimBtn.type = 'button';
-      trimBtn.className = 'maker-audio-btn' + (uiState.openPanel[node.id] === 'trim' ? ' active' : '');
-      trimBtn.textContent = '裁切与调音';
-      trimBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        uiState.openPanel[node.id] = uiState.openPanel[node.id] === 'trim' ? null : 'trim';
-        render();
-      });
-
-      const sepBtn = document.createElement('button');
-      sepBtn.type = 'button';
-      sepBtn.className = 'maker-audio-btn';
-      sepBtn.textContent = 'AI 分轨';
-      sepBtn.title = 'Seed Audio 1.5 原生拆成独立人声/音效/BGM轨';
-      sepBtn.disabled = Boolean(uiState.busy[node.id]);
-      sepBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        void runSeparateStems(node.id);
-      });
-
-      const expBtn = document.createElement('button');
-      expBtn.type = 'button';
-      expBtn.className = 'maker-audio-btn';
-      expBtn.textContent = (edit.trimStart > 0 || (edit.trimEnd > 0 && edit.trimEnd < dur)) ? '导出裁区' : parentEdge ? '导出片段' : '导出整条';
-      expBtn.title = '导出到项目 assets/audio/（带字幕与分段清单）';
-      expBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        void runExportNodes([node], false);
-      });
-
-      function playFrom(time) {
-        stopAllAudio(node.id);
-        if (audioEl.currentTime !== time) audioEl.currentTime = time;
-        void audioEl.play().catch(function (err) { if (err.name !== 'AbortError') setError('无法试听，请重新载入素材。'); });
-        entry.updateUi();
-      }
-      const toolsBtn = document.createElement('button');
-      toolsBtn.type = 'button'; toolsBtn.className = 'maker-audio-btn'; toolsBtn.textContent = '编辑';
-      toolsBtn.setAttribute('aria-expanded',String(Boolean(uiState.openPanel[node.id])));
-      toolsBtn.onclick = e => { e.stopPropagation(); uiState.openPanel[node.id] = uiState.openPanel[node.id] ? null : 'tools'; render(); };
-      controls.append(playBtn, loopBtn);
-      const linkedVideo = videoPartner(node);
-      if (linkedVideo) {
-        const sync = document.createElement('button'); sync.type = 'button'; sync.className = 'maker-audio-btn';
-        sync.textContent = '音画同播'; sync.title = linkedVideo.title;
-        sync.onclick = e => { e.stopPropagation(); if (uiState.syncActive?.nodeId === node.id) stopAllAudio(); else startSyncPlay(linkedVideo,node); };
-        entry.syncButton = sync;
-        if (uiState.syncActive?.nodeId === node.id) sync.textContent = '停止同播';
-        controls.append(sync);
-      }
-      controls.append(toolsBtn, expBtn); body.append(controls);
-      const clipRow = document.createElement('span'); clipRow.className = 'maker-audio-clip'; stopDrag(clipRow);
-      const clipLabel = document.createElement('span');
-      const full = document.createElement('button'); full.type = 'button'; full.textContent = '听全段';
-      full.title = '退出选段，从起裁点试听';
-      full.onclick = e => { e.stopPropagation(); entry.selectedSegmentId = null; clip = null; playFrom(trimStart); };
-      const extract = document.createElement('button'); extract.type = 'button'; extract.className = 'maker-audio-btn'; extract.textContent = '截为新卡';
-      extract.onclick = e => { e.stopPropagation(); if (clip) void runApplyEdit(node.id,true,false,clip); };
-      controls.insertBefore(extract,loopBtn);
-      const summaryFields = Array.from(badges.querySelectorAll('.maker-audio-count'));
-      clipRow.append(clipLabel,full); badges.append(clipRow);
-      if (uiState.openPanel[node.id]) {
-        const tools = document.createElement('div'); tools.className = 'maker-audio-controls maker-audio-tools'; stopDrag(tools);
-        if (cat !== 'stem') {
-          const usage = document.createElement('select'); usage.setAttribute('aria-label','导出分类'); usage.title='导出分类';
-          for (const value of ['sfx','voice','bgm','scene']) { const opt=document.createElement('option'); opt.value=value; opt.textContent=catNames[value]; usage.append(opt); }
-          usage.value=cat; usage.onchange=()=>{remember();node.audioInfo=Object.assign({},node.audioInfo,{category:usage.value});markDirty();render();}; tools.append(usage);
-        }
-        tools.append(trimBtn,segBtn);
-        if (['timeline','voice','ti2a','tav2a','dubbing'].includes(info.mode)) {
-          const recover = document.createElement('button'); recover.type='button'; recover.className='maker-audio-btn'; recover.textContent='取回上次生成';
-          recover.onclick=e=>{e.stopPropagation();void runGenerateAudio(node.id,{lookupOnly:true});}; tools.append(recover);
-        }
-        if (cat !== 'stem') {
-          const recover = document.createElement('button'); recover.type='button'; recover.className='maker-audio-btn'; recover.textContent='取回上次分轨';
-          recover.onclick=e=>{e.stopPropagation();void runSeparateStems(node.id,true);}; tools.append(sepBtn,recover);
-        }
-        body.append(tools);
-        if (linkedVideo) {
-          const label = document.createElement('label'); label.className='maker-audio-row'; stopDrag(label);
-          const offset = document.createElement('input'); offset.type='range'; offset.min='-1000'; offset.max='1000'; offset.step='10'; offset.value=String(edit.syncOffsetMs || 0);
-          offset.setAttribute('aria-label','音画偏移'); const value = document.createElement('span');
-          const show = ()=>{ const n=Number(offset.value); value.textContent=n===0?'同步':(n>0?'晚 ':'早 ')+Math.abs(n)+' ms'; }; show();
-          offset.oninput=()=>{ node.audioInfo.edit=Object.assign({},node.audioInfo.edit,{syncOffsetMs:Number(offset.value)}); show(); markDirty(); };
-          label.append('声音起点',offset,value); body.append(label);
-        }
-      }
-
-      // Stem Solo/Mute footer
-      if (cat === 'stem') {
-        const stemBar = document.createElement('div');
-        stemBar.className = 'maker-audio-stem-bar';
-        stopDrag(stemBar);
-        const lbl = document.createElement('label');
-        lbl.style.display = 'flex';
-        lbl.style.alignItems = 'center';
-        lbl.style.gap = '5px';
-        lbl.style.cursor = 'pointer';
-        const chk = document.createElement('input');
-        chk.type = 'checkbox';
-        chk.checked = !uiState.stemMuted[node.id];
-        chk.addEventListener('change', function () {
-          uiState.stemMuted[node.id] = !chk.checked;
-          card.classList.toggle('audio-stem-muted', !chk.checked);
-          syncLiveMixMutes();
+        node.audioInfo = Object.assign({}, node.audioInfo || {}, { pendingOperation: 'separate' });
+        markDirty({ immediate: true });
+        res = await store.audioAction(doc.id, 'separate', {
+          assetPath: node.assetPath,
+          nodeId: node.id,
+          previousId: record ? record.id : null,
         });
-        lbl.append(chk, document.createTextNode('参与同步合播'));
-
-        const solo = document.createElement('button');
-        solo.type = 'button';
-        solo.className = 'maker-audio-btn';
-        solo.textContent = 'Solo 独奏';
-        solo.addEventListener('click', function (e) {
-          e.stopPropagation();
-          const doc = current();
-          const siblings = doc
-            ? doc.nodes.filter(function (n) {
-                return n.type === 'audio' && n.sectionId && n.sectionId === node.sectionId;
-              })
-            : [node];
-          siblings.forEach(function (s) { uiState.stemMuted[s.id] = s.id !== node.id; });
-          startMixPlay(siblings);
-          render();
-        });
-        stemBar.append(lbl, solo);
-        body.append(stemBar);
       }
+      if (!res || current()?.id !== doc.id) return;
+      const live = findNode(nodeId);
+      if (!live) return;
+      if (live.audioInfo && live.audioInfo.pendingOperation === 'separate') {
+        live.audioInfo.pendingOperation = undefined;
+      }
+      const applied = applySeparateResultToDoc(current(), live, res);
+      setError(applied.stemIds.length ? '已分离并落卡 ' + applied.stemIds.length + ' 条音轨。' : '该分轨结果已在当前画布中。');
+    } catch (err) {
+      setError('分轨：' + (err && err.message ? err.message : String(err)));
+    } finally {
+      delete uiState.busy[nodeId];
+      render();
+    }
+  }
 
-      // Live playback progress animation
-      entry.updateUi = function () {
-        clearTimeout(entry.boundaryTimer);
-        clipRow.hidden = extract.hidden = !clip;
-        summaryFields.forEach(field => { field.hidden = Boolean(clip); });
-        if (clip) clipLabel.textContent = clip.label + ' · ' + formatSec(clip.start) + ' – ' + formatSec(clip.end);
-        const t = audioEl.currentTime || 0;
-        const start = clip ? clip.start : trimStart;
-        const end = clip ? clip.end : trimEnd;
-        const pct = Math.min(1, Math.max(0, t / dur));
-        head.style.left = (pct * 100).toFixed(2) + '%';
-        timeLabel.textContent = formatSec(t) + ' / ' + formatSec(dur);
-        playBtn.textContent = !audioEl.paused ? '⏸ 暂停' : clip ? (audioEl.ended || t >= end - 0.012 ? '▶ 重听本段' : '▶ 继续本段') : '▶ 播放';
-        barEls.forEach(function (b, i) { b.classList.toggle('played', i / barEls.length <= pct); });
-        segDomList.forEach(function (item) {
-          item.el.setAttribute('aria-pressed', String(Boolean(clip && item.seg.id === clip.id)));
-          item.el.classList.toggle('active', !audioEl.paused && t >= item.seg.start && t < item.seg.end);
+  async function runCheckOrApplyGenerate(nodeId, expectedReceiptId) {
+    const doc = current();
+    const node = findNode(nodeId);
+    if (!doc || !node || !store.audioAction || uiState.busy[nodeId]) return false;
+    uiState.busy[nodeId] = '正在核对原任务…';
+    render();
+    try {
+      const statusRes = await store.audioAction(doc.id, 'request-status', { nodeId: node.id, operation: 'generate' });
+      const record = statusRes && statusRes.record;
+      if (current()?.id !== doc.id) return false;
+      if (!record) {
+        const msg = '未查到该卡的已提交任务记录。';
+        if (expectedReceiptId) throw new Error(msg);
+        setError(msg);
+        return false;
+      }
+      if (expectedReceiptId && record.id !== expectedReceiptId) {
+        throw new Error('回执编号与最新请求不匹配，请重新 inspect。');
+      }
+      if (record.status === 'unconfirmed') {
+        const msg = '原生成任务仍在执行或结果待核对，请稍后再核对，切勿重复提交。';
+        if (expectedReceiptId) throw new Error(msg);
+        setError(msg);
+        return false;
+      }
+      if (record.status !== 'ready' || !record.result) {
+        const msg = record.error ? '原任务失败：' + record.error : '原任务状态：' + record.status;
+        if (expectedReceiptId) throw new Error(msg);
+        setError(msg);
+        return false;
+      }
+      const res = record.result;
+      const live = findNode(nodeId);
+      if (!live) return false;
+      remember();
+      live.assetPath = res.relativePath;
+      live.audioInfo = Object.assign({}, live.audioInfo || { category: 'sfx', duration: 0 }, {
+        pendingOperation: undefined,
+        receiptId: record.id,
+        generatedSnapshot: res.generatedSnapshot || (live.audioInfo && live.audioInfo.generatedSnapshot),
+        duration: res.duration || 0,
+        sampleRate: res.sampleRate,
+        lufs: res.lufs,
+        probeWarning: res.probeWarning,
+        peaks: res.peaks || [],
+        model: res.model || 'doubao-seed-audio-1-5-261128',
+        srt: res.srt,
+        sourceSrt: res.sourceSrt,
+        words: res.words,
+        segments: res.segments || [],
+      });
+      if (res.videoRelativePath && !current().nodes.some(function (n) { return n.assetPath === res.videoRelativePath; })) {
+        const vidId = crypto.randomUUID();
+        current().nodes.push({
+          id: vidId,
+          type: 'video-source',
+          x: live.x + live.width + 44,
+          y: live.y,
+          width: 340,
+          height: 220,
+          title: live.title + ' · 成品视频',
+          assetPath: res.videoRelativePath,
+          videoInfo: { duration: res.duration || 10, width: 1280, height: 720 },
         });
-        kSpans.forEach(function (ks) {
-          ks.el.classList.toggle('on', !audioEl.paused && t >= ks.s && t <= ks.e + 0.08);
-          ks.el.classList.toggle('done', t > ks.e + 0.08);
+        current().edges.push({ id: crypto.randomUUID(), from: live.id, to: vidId, kind: 'audio-sync' });
+      }
+      markDirty({ immediate: true });
+      setError('已取回并应用音频结果。');
+      return true;
+    } catch (err) {
+      setError('取回失败：' + (err && err.message ? err.message : String(err)));
+      if (expectedReceiptId) throw err;
+      return false;
+    } finally {
+      delete uiState.busy[nodeId];
+      render();
+    }
+  }
+
+  function auditionVoiceNodeFor(audioNode) {
+    if (!audioNode || audioNode.type !== 'audio' || !audioNode.audioInfo) return null;
+    const vid = audioNode.audioInfo.auditionForVoiceId;
+    if (!vid) return null;
+    const vn = findNode(vid);
+    return vn && vn.type === 'voice' ? vn : null;
+  }
+
+  async function runBindCandidateAsVoice(audioNode, voiceNode) {
+    const doc = current();
+    if (!doc || !audioNode || !audioNode.assetPath || !voiceNode || !store.audioAction) return;
+    if (uiState.registering[voiceNode.id] || uiState.busy[audioNode.id] || uiState.busy[voiceNode.id]) return;
+
+    // Validate character name, aliases, and ASCII character ID BEFORE uploading / consuming a cloud slot
+    const charName = String((voiceNode.voiceInfo && voiceNode.voiceInfo.name) || voiceNode.title || '').trim();
+    if (!charName || charName.length > 256) {
+      setError('角色名称无效（不能为空且不超过 256 字符），未上传音色。');
+      return;
+    }
+    const aliases = (voiceNode.voiceInfo && Array.isArray(voiceNode.voiceInfo.aliases))
+      ? voiceNode.voiceInfo.aliases.map(function (a) { return String(a || '').trim(); }).filter(function (a) { return Boolean(a) && a.length <= 256; })
+      : [];
+    const existingCharId = voiceNode.voiceInfo && typeof voiceNode.voiceInfo.characterId === 'string'
+      ? voiceNode.voiceInfo.characterId.trim()
+      : '';
+    const rawVoiceKey = String(voiceNode.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const charId = /^[a-zA-Z0-9_-]{1,128}$/.test(existingCharId) ? existingCharId : ('char-' + rawVoiceKey).slice(0, 128);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(charId)) {
+      setError('角色 ID 无效，未上传音色。');
+      return;
+    }
+
+    uiState.registering[voiceNode.id] = true;
+    uiState.busy[voiceNode.id] = '正在注册并绑定角色音色…';
+    render();
+    try {
+      if (!(await ctx.save()) || current()?.id !== doc.id) throw new Error('请先保存当前画布');
+      const statusRes = await store.audioAction(doc.id, 'request-status', { nodeId: voiceNode.id, operation: 'register-voice' });
+      const record = statusRes && statusRes.record;
+      if (current()?.id !== doc.id) return;
+      if (record && record.status === 'unconfirmed') {
+        throw new Error('上次音色注册结果待核对，请勿重复上传占槽。');
+      }
+      let regResult = null;
+      if (record && record.status === 'ready' && record.snapshot && record.snapshot.assetPath === audioNode.assetPath) {
+        // Reuse prior registered fileId without re-uploading
+        regResult = record.result;
+      } else {
+        regResult = await store.audioAction(doc.id, 'register-voice', {
+          assetPath: audioNode.assetPath,
+          nodeId: voiceNode.id,
+          previousId: record ? record.id : null,
         });
-        if (!audioEl.paused && !audioEl.seeking) {
-          if (t < start - 0.012) audioEl.currentTime = start;
-          else if (t >= end - 0.012) {
-            if (edit.loop) audioEl.currentTime = start;
-            else { audioEl.pause(); if (t > end) audioEl.currentTime = end; }
-          } else entry.boundaryTimer = setTimeout(entry.updateUi,Math.max(20,(end-t)*1000/audioEl.playbackRate));
-        }
+      }
+      if (!regResult || !regResult.fileId || current()?.id !== doc.id) throw new Error('未获取到有效音色 fileId');
+
+      const charsData = await store.audioAction(doc.id, 'characters');
+      const prev = (charsData.characters || []).find(function (c) { return c.id === charId; });
+      const binding = {
+        kind: 'registered',
+        env: charsData.env || 'prod',
+        projectId: charsData.projectId || '',
+        fileId: regResult.fileId,
       };
-      audioEl.ontimeupdate = audioEl.onplaying = audioEl.onseeked = audioEl.onpause = function () { entry.updateUi(); };
-      audioEl.onended = function () { if (edit.loop && !uiState.syncActive) playFrom(clip ? clip.start : trimStart); else entry.updateUi(); };
-      entry.updateUi();
+      const recordBody = {
+        id: charId,
+        name: charName,
+        aliases: aliases,
+        binding: binding,
+      };
+      if (prev && typeof prev.persona === 'string') recordBody.persona = prev.persona;
+      if (prev && typeof prev.legacyElevenLabsName === 'string' && prev.legacyElevenLabsName.trim()) {
+        recordBody.legacyElevenLabsName = prev.legacyElevenLabsName.trim();
+      }
+      // Do NOT blindly overwrite on revision conflict; if 409 occurs, user retries and reuses the saved register-voice receipt
+      const saved = await store.audioAction(doc.id, 'save-character', {
+        revision: charsData.revision,
+        id: charId,
+        record: recordBody,
+      });
+      if (current()?.id !== doc.id) return;
+      const liveVoice = findNode(voiceNode.id);
+      const liveAudio = findNode(audioNode.id);
+      if (!liveVoice || !liveAudio) return;
 
-      // 5. Expandable Trim / Edit Drawer
-      if (uiState.openPanel[node.id] === 'trim') {
-        const drawer = document.createElement('div');
-        drawer.className = 'maker-audio-drawer';
-        stopDrag(drawer);
-
-        function addSlider(label, min, max, step, val, fmt, onChange) {
-          const row = document.createElement('div');
-          row.className = 'maker-audio-row';
-          const l = document.createElement('label');
-          l.textContent = label;
-          const inp = document.createElement('input');
-          inp.type = 'range'; inp.setAttribute('aria-label',label);
-          inp.min = String(min);
-          inp.max = String(max);
-          inp.step = String(step);
-          inp.value = String(val);
-          const out = document.createElement('span');
-          out.style.minWidth = '42px';
-          out.textContent = fmt(val);
-          inp.addEventListener('input', function () {
-            const v = Number(inp.value);
-            out.textContent = fmt(v);
-            onChange(v);
-          });
-          row.append(l, inp, out);
-          drawer.append(row); return inp;
+      remember();
+      const savedChar = saved && saved.characters && saved.characters[charId];
+      liveVoice.assetPath = liveAudio.assetPath;
+      liveVoice.voiceInfo = Object.assign({}, liveVoice.voiceInfo || { name: charName, source: 'registered', voiceUri: '' }, {
+        characterId: charId,
+        voiceRevision: savedChar ? savedChar.voiceRevision : ((liveVoice.voiceInfo && liveVoice.voiceInfo.voiceRevision) || 0) + 1,
+        name: charName,
+        aliases: aliases,
+        source: 'registered',
+        fileId: regResult.fileId,
+        voiceUri: 'file://' + regResult.fileId,
+        sampleDuration: nodeDuration(liveAudio),
+        peaks: (liveAudio.audioInfo && liveAudio.audioInfo.peaks) || [],
+      });
+      current().nodes.forEach(function (n) {
+        if (n.type === 'audio' && n.audioInfo && n.audioInfo.auditionForVoiceId === liveVoice.id) {
+          n.audioInfo.auditionState = n.id === liveAudio.id ? 'selected' : 'rejected';
         }
+      });
+      markDirty({ immediate: true });
+      await ctx.save();
+      setError('已将所选音频设为「' + charName + '」角色音色并写入项目角色表。');
+    } catch (err) {
+      setError('定声失败：' + (err && err.message ? err.message : String(err)));
+    } finally {
+      delete uiState.registering[voiceNode.id];
+      delete uiState.busy[voiceNode.id];
+      render();
+    }
+  }
 
-        const updateEdit = function (patch) {
-          node.audioInfo = Object.assign({}, node.audioInfo || info, {
-            edit: Object.assign({}, (node.audioInfo && node.audioInfo.edit) || edit, patch),
-          });
-          markDirty();
-          // Live update visual trim overlays
-          const e2 = node.audioInfo.edit;
-          const ts = Math.max(0, Number(e2.trimStart || 0));
-          const te = e2.trimEnd && e2.trimEnd > ts ? Math.min(dur, e2.trimEnd) : dur;
-          trimStart = ts; trimEnd = te;
-          clip = selectedClip();
-          if (entry.selectedSegmentId && !clip) { entry.selectedSegmentId = null; audioEl.pause(); }
-          barEls.forEach((bar, i) => { bar.classList.toggle('trimmed', i / peaks.length < ts / dur || i / peaks.length > te / dur); });
-          shadeL.style.width = ((ts / dur) * 100).toFixed(1) + '%';
-          shadeR.style.width = (((dur - te) / dur) * 100).toFixed(1) + '%';
-          audioEl.volume = Math.min(1, Math.max(0.05, Math.pow(10, (e2.gainDb || 0) / 20)));
-          audioEl.playbackRate = Math.max(0.5, Math.min(2, Number(e2.speed || 1)));
-          expBtn.textContent = ts > 0 || te < dur ? '导出裁区' : parentEdge ? '导出片段' : '导出整条';
-          entry.updateUi();
-        };
+  // Renderers: strictly fill .canvas-card-content inside native decorateCanvasCard shell
+  function renderAudioCard(card, node) {
+    const content = card.querySelector('.canvas-card-content');
+    if (!content) return;
+    content.replaceChildren();
+    const info = node.audioInfo || { category: 'sfx', duration: 0 };
+    const isPlaying = session.playing && session.entries.some(function (e) { return e.nodeId === node.id; });
+    card.classList.toggle('ma-playing', Boolean(isPlaying));
 
-        const startSlider = addSlider('起裁点', 0, Math.max(0, trimEnd - 0.05), 0.01, trimStart, formatSec, function (v) { endSlider.min=String(v+0.05); updateEdit({ trimStart: v }); });
-        const endSlider = addSlider('终裁点', Math.min(dur, trimStart+0.05), dur, 0.01, trimEnd, formatSec, function (v) { startSlider.max=String(Math.max(0,v-0.05)); updateEdit({ trimEnd: v }); });
-        addSlider('淡入', 0, Math.min(3, dur / 2), 0.1, Number(edit.fadeIn || 0), formatSec, function (v) { updateEdit({ fadeIn: v }); });
-        addSlider('淡出', 0, Math.min(3, dur / 2), 0.1, Number(edit.fadeOut || 0), formatSec, function (v) { updateEdit({ fadeOut: v }); });
-        addSlider('音量', -12, 12, 0.5, Number(edit.gainDb || 0), function (v) { return (v > 0 ? '+' : '') + v + 'dB'; }, function (v) { updateEdit({ gainDb: v }); });
-        addSlider('语速', 0.7, 1.4, 0.05, Number(edit.speed || 1), function (v) { return v.toFixed(2) + 'x'; }, function (v) { updateEdit({ speed: v }); });
-
-        const btns = document.createElement('div');
-        btns.className = 'maker-audio-controls';
-        const bakeNew = document.createElement('button');
-        bakeNew.type = 'button';
-        bakeNew.className = 'maker-audio-btn primary';
-        bakeNew.textContent = '✂ 裁切生成新卡';
-        bakeNew.onclick = function (e) { e.stopPropagation(); void runApplyEdit(node.id, true, false); };
-
-        const bakeOver = document.createElement('button');
-        bakeOver.type = 'button';
-        bakeOver.className = 'maker-audio-btn';
-        bakeOver.textContent = '覆盖原音频';
-        bakeOver.onclick = function (e) { e.stopPropagation(); void runApplyEdit(node.id, false, false); };
-
-        const lufsBtn = document.createElement('button');
-        lufsBtn.type = 'button';
-        lufsBtn.className = 'maker-audio-btn';
-        lufsBtn.textContent = '统一 -16 LUFS';
-        lufsBtn.onclick = function (e) { e.stopPropagation(); void runApplyEdit(node.id, false, true); };
-
-        btns.append(bakeNew, bakeOver, lufsBtn);
-        drawer.append(btns);
-        body.append(drawer);
-      }
-
-      // 6. Expandable Segment Editor Drawer
-      if (uiState.openPanel[node.id] === 'segments') {
-        const drawer = document.createElement('div');
-        drawer.className = 'maker-audio-drawer';
-        stopDrag(drawer);
-
-        const topBtns = document.createElement('div');
-        topBtns.className = 'maker-audio-controls';
-        const aiSeg = document.createElement('button');
-        aiSeg.type = 'button';
-        aiSeg.className = 'maker-audio-btn primary';
-        aiSeg.textContent = '重新分析分段'; aiSeg.title = '如配置了语义服务，会使用标题、描述、字幕和能量摘要';
-        aiSeg.onclick = function (e) { e.stopPropagation(); void runAnalyzeSegments(node.id); };
-
-        const splitNow = document.createElement('button');
-        splitNow.type = 'button';
-        splitNow.className = 'maker-audio-btn';
-        splitNow.textContent = '+ 在当前播放点切一刀';
-        splitNow.onclick = function (e) {
-          e.stopPropagation();
-          const t = Number(audioEl.currentTime.toFixed(2));
-          const list = (node.audioInfo && node.audioInfo.segments ? node.audioInfo.segments.slice() : []);
-          const idx = list.findIndex(s => t > s.start && t < s.end);
-          if (t <= 0 || t >= dur || (list.length && idx < 0)) {
-            setError('请点波形，把播放头移到要拆分的段内。', 'info'); return;
-          }
-          remember(); setError('');
-          if (idx >= 0) {
-            const orig = list[idx];
-            list.splice(idx, 1,
-              Object.assign({}, orig, { end: t }),
-              { id: crypto.randomUUID(), start: t, end: orig.end, label: '新分段', color: SEG_COLORS[list.length % SEG_COLORS.length] }
-            );
-          } else {
-            list.push({ id: crypto.randomUUID(), start: 0, end: t, label: '前段', color: SEG_COLORS[0] });
-            list.push({ id: crypto.randomUUID(), start: t, end: dur, label: '后段', color: SEG_COLORS[2] });
-          }
-          node.audioInfo = Object.assign({}, info, { segments: list });
-          markDirty();
-          render();
-        };
-        topBtns.append(aiSeg, splitNow);
-        drawer.append(topBtns);
-
-        const listEl = document.createElement('div');
-        listEl.className = 'maker-audio-seg-list';
-        segments.forEach(function (seg, idx) {
-          const item = document.createElement('div');
-          item.className = 'maker-audio-seg-item';
-          const dot = document.createElement('span');
-          dot.style.width = '10px';
-          dot.style.height = '10px';
-          dot.style.borderRadius = '50%';
-          dot.style.background = seg.color || SEG_COLORS[idx % SEG_COLORS.length];
-
-          const sIn = document.createElement('input');
-          sIn.type = 'number'; sIn.step = '0.1'; sIn.value = String(seg.start);
-          const eIn = document.createElement('input');
-          eIn.type = 'number'; eIn.step = '0.1'; eIn.value = String(seg.end);
-          const lIn = document.createElement('input');
-          lIn.type = 'text'; lIn.value = seg.label;
-          const del = document.createElement('button');
-          del.type = 'button'; del.className = 'maker-audio-btn'; del.textContent = '×';
-          del.style.padding = '2px 4px';
-
-          sIn.setAttribute('aria-label', '分段起点'); eIn.setAttribute('aria-label', '分段终点');
-          lIn.setAttribute('aria-label', '分段名称'); lIn.maxLength = 80;
-          del.setAttribute('aria-label', '删除分段 ' + seg.label);
-          const commit = function () {
-            const start = sIn.valueAsNumber, end = eIn.valueAsNumber;
-            const label = lIn.value.trim() || '分段';
-            if (start === seg.start && end === seg.end && label === seg.label) return;
-            if (start !== seg.start || end !== seg.end) {
-              if (!(start >= 0 && start < end && end <= dur)) {
-                setError('起点须早于终点，且两者须在音频时长内。'); return;
-              }
-              if (segments.some((other, i) => i !== idx && start < other.end && end > other.start)) {
-                setError('时间与其他分段重叠，请调整分界。'); return;
-              }
-            }
-            remember(); setError('');
-            const next = segments.slice();
-            next[idx] = Object.assign({}, seg, {
-              start, end, label,
-            });
-            node.audioInfo = Object.assign({}, info, { segments: next });
-            markDirty();
-          };
-          sIn.onchange = function () { commit(); render(); };
-          eIn.onchange = function () { commit(); render(); };
-          lIn.onchange = function () { commit(); render(); };
-          del.onclick = function (e) {
-            e.stopPropagation();
-            remember();
-            const next = segments.filter(function (_, i) { return i !== idx; });
-            node.audioInfo = Object.assign({}, info, { segments: next });
-            markDirty();
-            render();
-          };
-          item.append(dot, sIn, eIn, lIn, del);
-          listEl.append(item);
-        });
-        drawer.append(listEl);
-        body.append(drawer);
-      }
+    // Character highlight filter (pure view class, zero selection/playback side effects)
+    if (uiState.highlightCharId || uiState.highlightVoiceId) {
+      const matches = Boolean(
+        (uiState.highlightCharId && (info.characterId === uiState.highlightCharId || (info.generatedSnapshot && info.generatedSnapshot.characterId === uiState.highlightCharId))) ||
+        (uiState.highlightVoiceId && info.auditionForVoiceId === uiState.highlightVoiceId)
+      );
+      card.classList.toggle('ma-char-hl', matches);
+      card.classList.toggle('ma-char-dim', !matches);
     } else {
-      // Empty Audio Card: Generation Composer + Direct Import
-      const empty = document.createElement('div');
-      empty.className = 'maker-audio-empty';
-      stopDrag(empty);
+      card.classList.remove('ma-char-hl', 'ma-char-dim');
+    }
 
-      const sources = connectedSources(node.id);
-      if (sources.length) {
-        const srcRow = document.createElement('div');
-        srcRow.className = 'maker-audio-badges';
-        sources.forEach(function (s) {
-          const sp = document.createElement('span');
-          sp.className = 'maker-audio-pill scene';
-          sp.textContent = '已连入：' + s.title;
-          srcRow.append(sp);
+    const busyMsg = uiState.busy[node.id];
+    if (!node.assetPath) {
+      const skel = document.createElement('div');
+      skel.className = 'ma-skeleton' + (!busyMsg && !info.pendingOperation ? ' ma-static' : '');
+      skel.textContent = busyMsg
+        ? busyMsg
+        : info.pendingOperation
+          ? '结果待核对（点击右上角 ⋯ 核对或取回）'
+          : '等待 AI 生成音频落卡';
+      content.append(skel);
+      const previewText = extractDialogueText(info);
+      if (previewText && node.height >= 150) {
+        const p = document.createElement('div');
+        p.className = 'ma-text' + (uiState.expandedText[node.id] ? ' expanded' : '');
+        p.setAttribute('data-ma-expand', '1');
+        p.textContent = previewText;
+        p.addEventListener('pointerdown', function (e) {
+          e.stopPropagation();
+          uiState.expandedText[node.id] = !uiState.expandedText[node.id];
+          p.classList.toggle('expanded', Boolean(uiState.expandedText[node.id]));
         });
-        empty.append(srcRow);
+        content.append(p);
       }
+      return;
+    }
 
-      const modeRow = document.createElement('div');
-      modeRow.className = 'maker-audio-row';
-      const modeSel = document.createElement('select');
-      modeSel.style.flex = '1'; modeSel.setAttribute('aria-label', '生成方式');
-      const hasImage = sources.some(s => s.type === 'image' && s.assetPath);
-      const hasVideo = sources.some(s => s.type === 'video-source' && s.assetPath);
-      const modes = [
-        ['timeline', '音效与时间轴', true], ['voice', '角色台词', true],
-        ['ti2a', '看图生音', hasImage], ['tav2a', '视频配声', hasVideo], ['dubbing', '视频翻配', hasVideo],
-      ];
-      for (const [value, label, available] of modes) {
-        if (!available && info.mode !== value) continue;
-        const opt = document.createElement('option');
-        opt.value = value; opt.textContent = label + (available ? '' : value === 'ti2a' ? '（需连接图片）' : '（需连接视频）');
-        modeSel.append(opt);
-        opt.selected = info.mode === value;
-      }
-      const langSel = document.createElement('select'); langSel.setAttribute('aria-label', '翻配语言');
-      for (const [value, label] of [['en', '英语'], ['ja', '日语'], ['ko', '韩语'], ['zh', '中文']]) {
-        const opt = document.createElement('option'); opt.value = value; opt.textContent = label; langSel.append(opt);
-      }
-      langSel.value = info.targetLanguage || 'en';
-      langSel.onchange = () => { node.audioInfo.targetLanguage = langSel.value; markDirty(); };
-      modeSel.onchange = function () {
-        node.audioInfo = Object.assign({}, node.audioInfo, { mode: modeSel.value });
-        updateComposer(); markDirty();
-      };
-      modeRow.append(modeSel, langSel);
-      const promptArea = document.createElement('textarea');
-      promptArea.setAttribute('aria-label','生成描述');
-      promptArea.value = info.prompt || '';
-      promptArea.oninput = function () {
-        node.audioInfo = Object.assign({}, node.audioInfo, { prompt: promptArea.value }); updateComposer(); markDirty();
-      };
-      function updateComposer() {
-        const mode = modeSel.value;
-        const available = modes.find(item => item[0] === mode)?.[2];
-        langSel.hidden = mode !== 'dubbing';
-        promptArea.placeholder = mode === 'voice' ? '输入角色要说的台词' : mode === 'timeline' ? '描述音效，也可标时间，如「0–2 秒蓄力，2–3 秒落雷」' : '补充声音要求（可选）';
-        genBtn.disabled = Boolean(uiState.busy[node.id]) || !available || (['voice','timeline'].includes(mode) && !promptArea.value.trim());
-      }
+    const dur = nodeDuration(node);
+    const segs = Array.isArray(info.segments) ? info.segments.filter(function (s) { return s && s.end > s.start; }) : [];
+    if (segs.length && dur > 0 && uiState.editNodeId !== node.id) {
+      const segBar = document.createElement('div');
+      segBar.className = 'ma-segs';
+      segs.forEach(function (seg, idx) {
+        const startRatio = Math.max(0, Math.min(1, seg.start / dur));
+        const endRatio = Math.max(startRatio, Math.min(1, seg.end / dur));
+        const leftPct = startRatio * 100;
+        const widthPct = Math.min(Math.max(1.5, (endRatio - startRatio) * 100), Math.max(0, 100 - leftPct));
+        const el = document.createElement('div');
+        el.className = 'ma-seg' + (uiState.activeSeg[node.id] === seg.id ? ' active' : '');
+        el.setAttribute('data-ma-seg', seg.id);
+        el.setAttribute('data-seg-start', String(seg.start));
+        el.setAttribute('data-seg-end', String(seg.end));
+        el.style.left = leftPct.toFixed(3) + '%';
+        el.style.width = 'calc(' + widthPct.toFixed(3) + '% - 1px)';
+        el.style.background = seg.color || SEG_COLORS[idx % SEG_COLORS.length];
+        el.title = seg.label + ' (' + formatSec(seg.start) + '–' + formatSec(seg.end) + ')';
+        el.textContent = seg.label;
+        segBar.append(el);
+      });
+      content.append(segBar);
+    }
 
-      const actRow = document.createElement('div');
-      actRow.className = 'maker-audio-controls';
-      const genBtn = document.createElement('button');
-      genBtn.type = 'button';
-      genBtn.className = 'maker-audio-btn primary';
-      genBtn.textContent = '生成音频'; genBtn.title = '使用方舟生成，已有本地结果时优先取回';
-      updateComposer();
-      genBtn.onclick = function (e) {
-        e.stopPropagation();
-        void runGenerateAudio(node.id, {
-          mode: modeSel.value,
-          prompt: promptArea.value,
-          targetLanguage: langSel.value,
-          category: modeSel.value === 'voice' ? 'voice' : modeSel.value === 'ti2a' ? 'sfx' : 'scene',
+    const waveBox = document.createElement('div');
+    waveBox.className = 'ma-wave' + (dur <= 0 ? ' ma-no-seek' : '');
+    const dot = document.createElement('div');
+    dot.className = 'ma-play-dot';
+    dot.setAttribute('data-ma-toggle', '1');
+    dot.textContent = isPlaying ? '❚❚' : '▶';
+    const canvas = document.createElement('canvas');
+    canvas.className = 'ma-wave-canvas';
+    const playhead = document.createElement('div');
+    playhead.className = 'ma-playhead';
+    const timeEl = document.createElement('span');
+    timeEl.className = 'ma-time';
+    waveBox.append(dot, canvas, playhead, timeEl);
+
+    if (uiState.retryNodeId === node.id) {
+      const retry = document.createElement('span');
+      retry.className = 'ma-retry-badge';
+      retry.textContent = '点击重试播放';
+      waveBox.append(retry);
+    }
+
+    // In-card waveform trim handles ONLY when trim edit mode is active
+    // Align trim masks & handles strictly to the waveform drawing region [padL .. width - padR]
+    if (uiState.editNodeId === node.id && uiState.editDraft && dur > 0) {
+      const draft = uiState.editDraft;
+      const padL = 34;
+      const padR = 8;
+      const maskL = document.createElement('div');
+      maskL.className = 'ma-trim-mask ma-trim-mask-l';
+      const maskR = document.createElement('div');
+      maskR.className = 'ma-trim-mask ma-trim-mask-r';
+
+      const handleL = document.createElement('div');
+      handleL.className = 'ma-trim-handle ma-trim-handle-l';
+      handleL.title = '拖动调整起点';
+
+      const handleR = document.createElement('div');
+      handleR.className = 'ma-trim-handle ma-trim-handle-r';
+      handleR.title = '拖动调整终点';
+
+      function layoutTrimOverlay() {
+        const w = waveBox.clientWidth || Math.max(180, (node.width || 340) - 24);
+        const usableW = Math.max(24, w - padL - padR);
+        const xStart = padL + Math.max(0, Math.min(1, draft.trimStart / dur)) * usableW;
+        const xEnd = padL + Math.max(0, Math.min(1, draft.trimEnd / dur)) * usableW;
+        maskL.style.left = padL + 'px';
+        maskL.style.width = Math.max(0, xStart - padL) + 'px';
+        maskR.style.left = xEnd + 'px';
+        maskR.style.right = '0';
+        maskR.style.width = 'auto';
+        handleL.style.left = Math.round(xStart - 7) + 'px';
+        handleR.style.left = Math.round(xEnd - 7) + 'px';
+      }
+      queueMicrotask(layoutTrimOverlay);
+
+      function bindTrimHandle(handleEl, side) {
+        handleEl.addEventListener('pointerdown', function (e) {
+          e.stopPropagation();
+          e.preventDefault();
+          if (handleEl.setPointerCapture) handleEl.setPointerCapture(e.pointerId);
+          const minGap = Math.min(0.25, dur * 0.2);
+          function updateAt(clientX) {
+            const rect = waveBox.getBoundingClientRect();
+            const unscaledW = waveBox.clientWidth || rect.width || Math.max(180, (node.width || 340) - 24);
+            const scale = rect.width > 0 ? rect.width / unscaledW : 1;
+            const localX = (clientX - rect.left) / scale;
+            const usableW = Math.max(24, unscaledW - padL - padR);
+            const ratio = Math.max(0, Math.min(1, (localX - padL) / usableW));
+            const sec = Math.round(ratio * dur * 100) / 100;
+            if (side === 'start') {
+              draft.trimStart = Math.max(0, Math.min(draft.trimEnd - minGap, sec));
+            } else {
+              draft.trimEnd = Math.min(dur, Math.max(draft.trimStart + minGap, sec));
+            }
+            layoutTrimOverlay();
+            timeEl.textContent = formatSec(draft.trimStart) + ' – ' + formatSec(draft.trimEnd);
+            const rangeSpan = document.querySelector('.ma-trim-range');
+            if (rangeSpan) rangeSpan.textContent = formatSec(draft.trimStart) + ' – ' + formatSec(draft.trimEnd) + ' (共 ' + formatSec(Math.max(0, draft.trimEnd - draft.trimStart)) + ')';
+            drawWaveCanvas(node, canvas, session.currentTime || draft.trimStart);
+          }
+          const onMove = function (ev) { if (ev.pointerId === e.pointerId) updateAt(ev.clientX); };
+          const onUp = function (ev) {
+            if (ev.pointerId !== e.pointerId) return;
+            handleEl.removeEventListener('pointermove', onMove);
+            handleEl.removeEventListener('pointerup', onUp);
+            handleEl.removeEventListener('pointercancel', onUp);
+          };
+          handleEl.addEventListener('pointermove', onMove);
+          handleEl.addEventListener('pointerup', onUp);
+          handleEl.addEventListener('pointercancel', onUp);
         });
-      };
+      }
+      bindTrimHandle(handleL, 'start');
+      bindTrimHandle(handleR, 'end');
+      waveBox.append(maskL, maskR, handleL, handleR);
+    }
 
-      const impBtn = document.createElement('button');
-      impBtn.type = 'button';
-      impBtn.className = 'maker-audio-btn';
-      impBtn.textContent = '导入音频文件';
-      impBtn.onclick = function (e) {
+    content.append(waveBox);
+    waveViews.set(node.id, { box: waveBox, canvas: canvas, playhead: playhead, timeEl: timeEl, card: card });
+
+    queueMicrotask(function () {
+      const liveEntry = session.entries.find(function (e) { return e.nodeId === node.id; });
+      const livePlaying = session.playing && Boolean(liveEntry);
+      const liveTime = liveEntry && Number.isFinite(liveEntry.audio.currentTime) ? liveEntry.audio.currentTime : 0;
+      updateWaveView(node.id, liveTime, livePlaying);
+    });
+
+    const text = extractDialogueText(info);
+    if (text && node.height >= 165) {
+      const p = document.createElement('div');
+      p.className = 'ma-text' + (uiState.expandedText[node.id] ? ' expanded' : '');
+      if (!uiState.expandedText[node.id] && node.height >= 240) {
+        p.style.webkitLineClamp = String(Math.max(3, Math.floor((node.height - 148) / 20)));
+      }
+      p.setAttribute('data-ma-expand', '1');
+      p.textContent = text;
+      p.title = '点击展开/收起全文';
+      p.addEventListener('pointerdown', function (e) {
         e.stopPropagation();
-        const picker = document.createElement('input');
-        picker.type = 'file';
-        picker.accept = '.mp3,.wav,.ogg,.m4a';
-        picker.onchange = function () {
-          if (picker.files?.length && findNode(node.id) === node) void ctx.importFiles(picker.files, null, node);
-        };
-        picker.click();
-      };
-      const recover = document.createElement('button'); recover.type='button'; recover.className='maker-audio-btn'; recover.textContent='取回上次生成';
-      recover.onclick=e=>{e.stopPropagation();void runGenerateAudio(node.id,{lookupOnly:true});};
-      const more = document.createElement('details');
-      const summary = document.createElement('summary'); summary.textContent = '恢复生成结果'; more.append(summary,recover);
-      actRow.append(genBtn, impBtn);
-
-      const box = document.createElement('div');
-      box.className = 'maker-audio-drawer';
-      box.append(modeRow, promptArea, actRow, more);
-      empty.append(box);
-      body.append(empty);
+        uiState.expandedText[node.id] = !uiState.expandedText[node.id];
+        p.classList.toggle('expanded', Boolean(uiState.expandedText[node.id]));
+      });
+      content.append(p);
     }
   }
 
   function renderVoiceCard(card, node) {
-    card.querySelector('.canvas-card-content')?.remove();
-    const info = node.voiceInfo || {
-      name: node.title,
-      source: 'preset',
-      voiceUri: 'speaker://zh_female_vv_uranus_bigtts',
-    };
+    const content = card.querySelector('.canvas-card-content');
+    if (!content) return;
+    content.replaceChildren();
+    const vi = node.voiceInfo || { name: node.title || '角色', source: 'sample', voiceUri: '' };
+    const isPlaying = session.playing && session.entries.some(function (e) { return e.nodeId === node.id; });
+    card.classList.toggle('ma-playing', Boolean(isPlaying));
 
-    const body = document.createElement('div');
-    body.className = 'maker-audio-body';
-    card.append(body);
+    const hlActive = Boolean(uiState.highlightCharId || uiState.highlightVoiceId);
+    const hlMatch = Boolean(
+      (uiState.highlightVoiceId && uiState.highlightVoiceId === node.id) ||
+      (uiState.highlightCharId && vi.characterId === uiState.highlightCharId)
+    );
+    card.classList.toggle('ma-char-hl', hlActive && hlMatch);
+    card.classList.toggle('ma-char-dim', hlActive && !hlMatch);
 
-    const badges = document.createElement('div');
-    badges.className = 'maker-audio-badges';
-    const srcPill = document.createElement('span');
-    srcPill.className = 'maker-audio-pill ' + (info.source === 'registered' ? 'stem' : 'voice');
-    srcPill.textContent = info.source === 'registered'
-      ? '已注册音色'
-      : info.source === 'preset'
-        ? '预置音色'
-        : '本地样本（未注册）';
-    badges.append(srcPill);
-    const meta = card.querySelector('.canvas-card-meta');
-    if (meta) meta.replaceChildren(badges); else body.append(badges);
+    const row = document.createElement('div');
+    row.className = 'ma-voice-row';
 
-    if (canvasUploadingCards.has(node.id)) return;
-    if (uiState.busy[node.id]) {
-      const st = document.createElement('div');
-      st.className = 'maker-audio-status';
-      st.textContent = '⏳ ' + uiState.busy[node.id];
-      body.append(st);
+    const avatar = document.createElement('div');
+    avatar.className = 'ma-v-avatar';
+    const initial = String(vi.name || node.title || '角').trim().slice(0, 1);
+    if (vi.avatarAssetPath) {
+      const img = document.createElement('img');
+      img.src = mediaUrl(vi.avatarAssetPath);
+      img.alt = vi.name || node.title || '角色';
+      img.draggable = false;
+      img.onerror = function () { avatar.textContent = initial; };
+      avatar.append(img);
+    } else {
+      avatar.textContent = initial;
     }
 
-    const desc = document.createElement('p');
-    desc.className = 'maker-audio-desc';
-    desc.textContent = info.description || ''; desc.title = info.voiceUri || '';
-    if (!desc.textContent) desc.hidden = true;
-    body.append(desc);
+    const infoCol = document.createElement('div');
+    infoCol.className = 'ma-v-info';
+    const subParts = [];
+    if (Array.isArray(vi.aliases) && vi.aliases.length) subParts.push(vi.aliases.join(' / '));
+    if (vi.description) subParts.push(vi.description);
+    if (subParts.length) {
+      const sub = document.createElement('div');
+      sub.className = 'ma-v-sub';
+      sub.textContent = subParts.join(' · ');
+      sub.title = sub.textContent;
+      infoCol.append(sub);
+    }
 
     if (node.assetPath) {
-      const wave = document.createElement('div');
-      wave.className = 'maker-audio-wave';
-      wave.style.height = '38px';
-      stopDrag(wave);
-      const peaks = Array.isArray(info.peaks) && info.peaks.length
-        ? info.peaks
-        : [];
-      if (!peaks.length) wave.textContent = '音色样本';
-      peaks.forEach(function (p) {
-        const b = document.createElement('div');
-        b.className = 'maker-audio-bar';
-        b.style.height = Math.max(12, Math.round(p * 100)) + '%';
-        wave.append(b);
+      const waveBox = document.createElement('div');
+      waveBox.className = 'ma-wave ma-mini' + (nodeDuration(node) <= 0 ? ' ma-no-seek' : '');
+      const dot = document.createElement('div');
+      dot.className = 'ma-play-dot';
+      dot.setAttribute('data-ma-toggle', '1');
+      dot.textContent = isPlaying ? '❚❚' : '▶';
+      const canvas = document.createElement('canvas');
+      canvas.className = 'ma-wave-canvas';
+      const playhead = document.createElement('div');
+      playhead.className = 'ma-playhead';
+      const timeEl = document.createElement('span');
+      timeEl.className = 'ma-time';
+      waveBox.append(dot, canvas, playhead, timeEl);
+      infoCol.append(waveBox);
+      waveViews.set(node.id, { box: waveBox, canvas: canvas, playhead: playhead, timeEl: timeEl, card: card });
+      queueMicrotask(function () {
+        const liveEntry = session.entries.find(function (e) { return e.nodeId === node.id; });
+        const livePlaying = session.playing && Boolean(liveEntry);
+        const liveTime = liveEntry && Number.isFinite(liveEntry.audio.currentTime) ? liveEntry.audio.currentTime : 0;
+        updateWaveView(node.id, liveTime, livePlaying);
       });
-      body.append(wave);
+    } else {
+      const noSample = document.createElement('div');
+      noSample.className = 'ma-v-nosample';
+      noSample.textContent = uiState.busy[node.id] || '暂无试听样本';
+      infoCol.append(noSample);
     }
 
-    const controls = document.createElement('div');
-    controls.className = 'maker-audio-controls';
-    stopDrag(controls);
-
-    if (node.assetPath) {
-      const playBtn = document.createElement('button');
-      playBtn.type = 'button';
-      playBtn.className = 'maker-audio-btn primary';
-      playBtn.textContent = '▶ 试听原声';
-      playBtn.onclick = function (e) {
-        e.stopPropagation();
-        stopAllAudio();
-        const a = new Audio(store.mediaUrl(node.assetPath));
-        liveAudios.set(node.id, { audio: a, srcUrl: store.mediaUrl(node.assetPath), updateUi: function () {} });
-        void a.play().catch(function () {});
-      };
-      controls.append(playBtn);
-    }
-
-    const spawnBtn = document.createElement('button');
-    spawnBtn.type = 'button';
-    spawnBtn.className = 'maker-audio-btn';
-    spawnBtn.textContent = '+ 连出语音卡';
-    spawnBtn.onclick = function (e) {
-      e.stopPropagation();
-      addAudioNode({
-        title: node.title + ' · 新台词',
-        pos: { x: node.x + node.width + 64, y: node.y },
-        edgeFrom: node.id,
-        edgeKind: 'voice-ref',
-        audioInfo: { category: 'voice', duration: 0, mode: 'voice' },
-      });
-    };
-    controls.append(spawnBtn);
-
-    const presetBtn = document.createElement('button');
-    presetBtn.type = 'button';
-    presetBtn.className = 'maker-audio-btn';
-    presetBtn.textContent = '换预置音色';
-    presetBtn.onclick = async function (e) {
-      e.stopPropagation();
-      const doc = current();
-      if (!doc || !store.audioAction) return;
-      if (!uiState.presetVoices) {
-        const res = await store.audioAction(doc.id, 'preset-voices', {});
-        uiState.presetVoices = res.presets || [];
-      }
-      const list = uiState.presetVoices;
-      if (!list.length) return;
-      const curIdx = list.findIndex(function (p) { return p.voiceUri === info.voiceUri; });
-      const next = list[(curIdx + 1) % list.length];
-      remember();
-      node.title = next.name;
-      node.voiceInfo = Object.assign({}, info, {
-        name: next.name,
-        source: 'preset',
-        voiceUri: next.voiceUri,
-        description: next.description,
-      });
-      markDirty();
-      render();
-    };
-    controls.append(presetBtn);
-
-    if (node.assetPath && info.source !== 'registered') {
-      const regBtn = document.createElement('button');
-      regBtn.type = 'button';
-      regBtn.className = 'maker-audio-btn';
-      regBtn.textContent = '注册 1.5 音色';
-      regBtn.onclick = async function (e) {
-        e.stopPropagation();
-        const doc = current();
-        if (!doc || !store.audioAction) return;
-        uiState.busy[node.id] = '正在注册方舟音色池…';
-        render();
-        try {
-          const res = await store.audioAction(doc.id, 'register-voice', { assetPath: node.assetPath });
-          remember();
-          node.voiceInfo = Object.assign({}, info, {
-            source: 'registered',
-            fileId: res.fileId,
-            voiceUri: res.voiceUri,
-          });
-          markDirty({ immediate: true });
-        } catch (err) {
-          setError('音色注册失败：' + (err && err.message ? err.message : String(err)));
-        } finally {
-          delete uiState.busy[node.id];
-          render();
-        }
-      };
-      controls.append(regBtn);
-    }
-
-    if (info.source === 'registered' && info.fileId) {
-      const delSlot = document.createElement('button');
-      delSlot.type = 'button';
-      delSlot.className = 'maker-audio-btn';
-      delSlot.textContent = '回收槽位';
-      delSlot.onclick = async function (e) {
-        e.stopPropagation();
-        const doc = current();
-        if (!doc || !store.audioAction) return;
-        if (!window.confirm('确认从方舟音色池删除 ' + info.fileId + ' 回收槽位？')) return;
-        try {
-          await store.audioAction(doc.id, 'delete-voice', { fileId: info.fileId });
-          remember();
-          node.voiceInfo = Object.assign({}, info, { source: 'sample', fileId: undefined, voiceUri: '' });
-          markDirty({ immediate: true });
-          render();
-        } catch (err) {
-          setError('回收槽位失败：' + (err && err.message ? err.message : String(err)));
-        }
-      };
-      controls.append(delSlot);
-    }
-
-    body.append(controls);
+    row.append(avatar, infoCol);
+    content.append(row);
   }
 
-  function renderSelection(chosen, selectionMenu, selectionToolbar) {
-    const doc = current();
-    if (!doc || !chosen || !chosen.length) return;
-
-    function ensureActions() {
-      selectionMenu.hidden = false;
-      let actions = selectionMenu.querySelector('.selection-actions');
-      if (!actions) {
-        actions = document.createElement('div');
-        actions.className = 'selection-actions';
-        selectionMenu.append(actions);
-      }
-      return actions;
-    }
-
-    // Case 1: Section containing 2+ audio cards -> Group Stem Mixer Bar
-    if (chosen.length === 1 && chosen[0].type === 'section') {
-      const members = doc.nodes.filter(function (n) {
-        return n.sectionId === chosen[0].id && n.type === 'audio' && n.assetPath;
-      });
-      if (members.length >= 2) {
-        const actions = ensureActions();
-        const playMix = document.createElement('button');
-        playMix.type = 'button';
-        playMix.textContent = '🎛️ 同步合播 (' + members.length + '轨)';
-        playMix.onclick = function (e) { e.stopPropagation(); startMixPlay(members); };
-
-        const stopMix = document.createElement('button');
-        stopMix.type = 'button';
-        stopMix.textContent = '■ 停止';
-        stopMix.onclick = function (e) { e.stopPropagation(); stopAllAudio(); };
-
-        const allOn = document.createElement('button');
-        allOn.type = 'button';
-        allOn.textContent = '全选音轨';
-        allOn.onclick = function (e) {
-          e.stopPropagation();
-          members.forEach(function (m) { uiState.stemMuted[m.id] = false; });
-          syncLiveMixMutes();
-          render();
-        };
-
-        const expAll = document.createElement('button');
-        expAll.type = 'button';
-        expAll.textContent = '⬇ 导出全组 (-16 LUFS)';
-        expAll.onclick = function (e) { e.stopPropagation(); void runExportNodes(members, false); };
-
-        actions.append(playMix, stopMix, allOn, expAll);
-        return;
-      }
-    }
-
-    // Case 2: Multi-select containing visual + audio -> Sync Play & Bind!
-    const audioPicked = chosen.filter(function (n) { return n.type === 'audio'; });
-    const visualPicked = chosen.filter(function (n) {
-      return ['video-source', 'animation', 'image'].includes(n.type) && n.assetPath;
+  // Native #selection-menu & #selection-toolbar integration (runs BEFORE page.ts:3981 early return)
+  function positionMultiOverlay(chosen, surface, isToolbar) {
+    if (!board || !chosen.length || surface.hidden) return;
+    const bRect = board.getBoundingClientRect();
+    let minL = Infinity, minT = Infinity, maxR = -Infinity, maxB = -Infinity;
+    chosen.forEach(function (n) {
+      const el = world.querySelector('.card[data-id="' + n.id + '"]');
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      minL = Math.min(minL, r.left - bRect.left);
+      minT = Math.min(minT, r.top - bRect.top);
+      maxR = Math.max(maxR, r.right - bRect.left);
+      maxB = Math.max(maxB, r.bottom - bRect.top);
     });
-    if (audioPicked.length === 1 && visualPicked.length === 1) {
-      const actions = ensureActions();
-      const vis = visualPicked[0];
-      const aud = audioPicked[0];
-      const syncBtn = document.createElement('button');
-      syncBtn.type = 'button';
-      syncBtn.textContent = '▶ 音画同播';
-      syncBtn.onclick = function (e) { e.stopPropagation(); startSyncPlay(vis, aud); };
+    if (!Number.isFinite(minL)) return;
+    const gap = 12;
+    const rail = document.querySelector('.workspace-toolbar')?.getBoundingClientRect();
+    const railRight = rail ? Math.max(0, rail.right - bRect.left) : 0;
+    const w = surface.offsetWidth || 320;
+    const h = surface.offsetHeight || 48;
+    if (!isToolbar) {
+      const top = Math.max(gap, minT - h - gap);
+      const minLeft = railRight && top < (rail ? rail.bottom - bRect.top : 0) ? Math.max(gap, railRight + gap) : gap;
+      const left = minL + (maxR - minL - w) / 2;
+      surface.style.left = Math.max(minLeft, Math.min(left, bRect.width - w - gap)) + 'px';
+      surface.style.top = top + 'px';
+    } else {
+      surface.style.width = Math.min(420, Math.max(260, bRect.width - railRight - gap * 2)) + 'px';
+      const tw = surface.offsetWidth || 360;
+      const th = surface.offsetHeight || 160;
+      let left = minL + (maxR - minL - tw) / 2;
+      let top = maxB + gap;
+      if (top + th > bRect.height - gap) {
+        if (maxR + gap + tw <= bRect.width - gap) { left = maxR + gap; top = minT; }
+        else if (minL - gap - tw >= railRight + gap) { left = minL - gap - tw; top = minT; }
+        else { top = Math.max(gap, minT - th - gap); }
+      }
+      surface.style.left = Math.max(railRight + gap, Math.min(left, bRect.width - tw - gap)) + 'px';
+      surface.style.top = Math.max(gap, Math.min(top, bRect.height - th - gap)) + 'px';
+    }
+  }
 
-      const stopBtn = document.createElement('button');
-      stopBtn.type = 'button';
-      stopBtn.textContent = '■ 停止';
-      stopBtn.onclick = function (e) { e.stopPropagation(); stopAllAudio(); };
+  function appendMixActions(actions, playableAudioNodes, ownerIds) {
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.textContent = '同步合播 (' + playableAudioNodes.length + '轨)';
+    playBtn.onclick = function (e) { e.stopPropagation(); startMixPlay(playableAudioNodes, ownerIds); };
 
-      const bindBtn = document.createElement('button');
-      bindBtn.type = 'button';
-      bindBtn.textContent = '🔗 绑定音画同步';
-      bindBtn.onclick = function (e) {
-        e.stopPropagation();
-        if (!doc.edges.some(function (ed) { return ed.from === vis.id && ed.to === aud.id && ed.kind === 'audio-sync'; })) {
-          remember();
-          doc.edges.push({ id: crypto.randomUUID(), from: vis.id, to: aud.id, kind: 'audio-sync' });
-          markDirty({ immediate: true });
-          render();
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.textContent = '停止';
+    stopBtn.onclick = function (e) { e.stopPropagation(); stopPlayback(); };
+
+    const expBtn = document.createElement('button');
+    expBtn.type = 'button';
+    expBtn.textContent = '批量导出 ' + playableAudioNodes.length + ' 条';
+    expBtn.onclick = function (e) { e.stopPropagation(); void runExportNodes(playableAudioNodes, true); };
+
+    actions.append(playBtn, stopBtn, expBtn);
+  }
+
+  function handleSelection(chosen, selectionMenu, selectionToolbar) {
+    const doc = current();
+    if (!doc || !chosen || !chosen.length) return false;
+
+    // Single audio or voice card: keep #selection-menu hidden; show #selection-toolbar ONLY when trim editing
+    if (chosen.length === 1 && (chosen[0].type === 'audio' || chosen[0].type === 'voice')) {
+      const node = chosen[0];
+      selectionMenu.hidden = true;
+      if (node.type === 'audio' && uiState.editNodeId === node.id && uiState.editDraft) {
+        selectionToolbar.hidden = false;
+        renderTrimToolbar(node, selectionToolbar);
+        positionMultiOverlay([node], selectionToolbar, true);
+      } else {
+        selectionToolbar.hidden = true;
+      }
+      return true;
+    }
+
+    // Single section containing 2+ playable audio cards
+    if (chosen.length === 1 && chosen[0].type === 'section') {
+      const sec = chosen[0];
+      const audioMembers = doc.nodes.filter(function (n) {
+        return n.sectionId === sec.id && n.type === 'audio' && n.assetPath;
+      });
+      const stemMembers = audioMembers.filter(function (n) {
+        return n.audioInfo && n.audioInfo.category === 'stem';
+      });
+      const mixMembers = stemMembers.length >= 2 ? stemMembers : audioMembers;
+      if (mixMembers.length >= 2) {
+        const hasOtherResources = doc.nodes.some(function (n) {
+          return n.sectionId === sec.id && n.type !== 'audio' && n.type !== 'voice' && n.assetPath;
+        });
+        if (!hasOtherResources) {
+          selectionToolbar.hidden = true;
+          selectionMenu.hidden = false;
+          const actions = document.createElement('div');
+          actions.className = 'selection-actions';
+          appendMixActions(actions, mixMembers, [sec.id]);
+          selectionMenu.append(actions);
+          positionMultiOverlay([sec], selectionMenu, false);
+          return true;
         }
-      };
-      actions.append(syncBtn, stopBtn, bindBtn);
-      return;
+        // Mixed section: let native resource buttons render first, then append audio mix buttons
+        queueMicrotask(function () {
+          let actions = selectionMenu.querySelector('.selection-actions');
+          if (!actions) {
+            selectionMenu.hidden = false;
+            actions = document.createElement('div');
+            actions.className = 'selection-actions';
+            selectionMenu.append(actions);
+          }
+          appendMixActions(actions, mixMembers, [sec.id]);
+          positionMultiOverlay([sec], selectionMenu, false);
+        });
+        return false;
+      }
     }
 
-    // Case 3: Multi-select 2+ audio cards -> Mix Play & Batch Export
-    if (audioPicked.length >= 2 && chosen.length === audioPicked.length) {
-      const actions = ensureActions();
-      const playMix = document.createElement('button');
-      playMix.type = 'button';
-      playMix.textContent = '🎛️ 同步合播 (' + audioPicked.length + '轨)';
-      playMix.onclick = function (e) { e.stopPropagation(); startMixPlay(audioPicked); };
-
-      const stopMix = document.createElement('button');
-      stopMix.type = 'button';
-      stopMix.textContent = '■ 停止';
-      stopMix.onclick = function (e) { e.stopPropagation(); stopAllAudio(); };
-
-      const expAll = document.createElement('button');
-      expAll.type = 'button';
-      expAll.textContent = '⬇ 批量导出 (-16 LUFS)';
-      expAll.onclick = function (e) { e.stopPropagation(); void runExportNodes(audioPicked, false); };
-      actions.append(playMix, stopMix, expAll);
-      return;
+    // Multi-select: 2+ playable audio cards only
+    const audioPicked = chosen.filter(function (n) { return n.type === 'audio' && n.assetPath; });
+    if (chosen.length >= 2 && audioPicked.length === chosen.length) {
+      selectionToolbar.hidden = true;
+      selectionMenu.hidden = false;
+      const actions = document.createElement('div');
+      actions.className = 'selection-actions';
+      appendMixActions(actions, audioPicked);
+      selectionMenu.append(actions);
+      positionMultiOverlay(chosen, selectionMenu, false);
+      return true;
     }
 
-    // Case 4: Single audio card with linked video/animation -> Sync-Play + Offset slider!
-    if (chosen.length === 1 && chosen[0].type === 'audio' && chosen[0].assetPath) {
-      const aud = chosen[0];
-      const partner = videoPartner(aud);
-      if (partner) {
-        const actions = ensureActions();
+    // Multi-select: exactly 1 playable video + 1 playable audio
+    if (chosen.length === 2) {
+      const vid = chosen.find(function (n) { return n.type === 'video-source' && n.assetPath; });
+      const aud = chosen.find(function (n) { return n.type === 'audio' && n.assetPath; });
+      if (vid && aud) {
+        selectionToolbar.hidden = true;
+        selectionMenu.hidden = false;
+        const actions = document.createElement('div');
+        actions.className = 'selection-actions';
+
         const syncBtn = document.createElement('button');
         syncBtn.type = 'button';
-        syncBtn.textContent = '▶ 与「' + partner.title.slice(0, 10) + '」音画同播';
-        syncBtn.onclick = function (e) { e.stopPropagation(); startSyncPlay(partner, aud); };
+        syncBtn.textContent = '音画同播';
+        syncBtn.onclick = function (e) { e.stopPropagation(); startSyncPlay(vid, aud); };
 
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
-        stopBtn.textContent = '■ 停止';
-        stopBtn.onclick = function (e) { e.stopPropagation(); stopAllAudio(); };
+        stopBtn.textContent = '停止';
+        stopBtn.onclick = function (e) { e.stopPropagation(); stopPlayback(); };
 
-        const curOff = Number((aud.audioInfo && aud.audioInfo.edit && aud.audioInfo.edit.syncOffsetMs) || 0);
-        const offWrap = document.createElement('span');
-        offWrap.className = 'selection-label';
-        offWrap.style.display = 'inline-flex';
-        offWrap.style.alignItems = 'center';
-        offWrap.style.gap = '4px';
-        const offIn = document.createElement('input');
-        offIn.type = 'range';
-        offIn.min = '-1000';
-        offIn.max = '1000';
-        offIn.step = '50';
-        offIn.value = String(curOff);
-        offIn.style.width = '82px';
-        stopDrag(offIn);
-        const offTxt = document.createElement('span');
-        offTxt.textContent = '偏移 ' + (curOff > 0 ? '+' : '') + curOff + 'ms';
-        offIn.oninput = function () {
-          const v = Number(offIn.value);
-          offTxt.textContent = '偏移 ' + (v > 0 ? '+' : '') + v + 'ms';
-          aud.audioInfo = Object.assign({}, aud.audioInfo || { category: 'sfx', duration: 0 }, {
-            edit: Object.assign({}, (aud.audioInfo && aud.audioInfo.edit) || {}, { syncOffsetMs: v }),
-          });
-          markDirty();
+        const existingEdge = doc.edges.find(function (ed) {
+          return ((ed.from === vid.id && ed.to === aud.id) || (ed.from === aud.id && ed.to === vid.id)) && ed.kind === 'audio-sync';
+        });
+        const bindBtn = document.createElement('button');
+        bindBtn.type = 'button';
+        bindBtn.textContent = existingEdge ? '解除同步绑定' : '绑定音画同步';
+        bindBtn.onclick = function (e) {
+          e.stopPropagation();
+          remember();
+          if (existingEdge) {
+            doc.edges = doc.edges.filter(function (ed) { return ed.id !== existingEdge.id; });
+          } else {
+            doc.edges.push({ id: crypto.randomUUID(), from: vid.id, to: aud.id, kind: 'audio-sync' });
+          }
+          markDirty({ immediate: true });
+          render();
         };
-        offWrap.append(offTxt, offIn);
-        actions.append(syncBtn, stopBtn, offWrap);
+
+        actions.append(syncBtn, stopBtn, bindBtn);
+        selectionMenu.append(actions);
+        positionMultiOverlay(chosen, selectionMenu, false);
+        return true;
       }
-      return;
     }
 
-    // Case 5: Single image card -> Quick TI2A button
-    if (chosen.length === 1 && chosen[0].type === 'image' && chosen[0].assetPath) {
-      const img = chosen[0];
-      const actions = ensureActions();
-      const ti2aBtn = document.createElement('button');
-      ti2aBtn.type = 'button';
-      ti2aBtn.textContent = '🔊 看图生音';
-      ti2aBtn.onclick = function (e) {
+    return false;
+  }
+
+  // Native #canvas-context-menu (⋯) integration with measured viewport clamping
+  function contextMenu(menu, card, selSet) {
+    if (!menu) return;
+    menu.querySelectorAll('.ma-ctx-item, .ma-ctx-sep').forEach(function (el) { el.remove(); });
+    const doc = current();
+    if (!doc || !card || !card.dataset || !card.dataset.id) return;
+    if (selSet && selSet.size !== 1) return;
+    const node = findNode(card.dataset.id);
+    if (!node || (node.type !== 'audio' && node.type !== 'voice')) return;
+
+    const firstNative = menu.querySelector('[data-menu-scope="card"]');
+    function addItem(label, onClick, twoStepLabel) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ma-ctx-item';
+      btn.textContent = label;
+      let armed = false;
+      btn.addEventListener('click', function (e) {
         e.stopPropagation();
-        addAudioNode({
-          title: img.title + ' · 场景音效',
-          pos: { x: img.x, y: img.y + img.height + 36 },
-          edgeFrom: img.id,
-          edgeKind: 'audio-sync',
-          audioInfo: { category: 'sfx', duration: 0, mode: 'ti2a' },
-        });
-      };
-      actions.append(ti2aBtn);
-      return;
+        if (twoStepLabel && !armed) {
+          armed = true;
+          btn.textContent = twoStepLabel;
+          btn.classList.add('ma-ctx-confirm');
+          return;
+        }
+        if (ctx.hideContextMenu) ctx.hideContextMenu();
+        const latestDoc = current();
+        if (!latestDoc || latestDoc.id !== doc.id) return;
+        const latestNode = findNode(node.id);
+        if (!latestNode) return;
+        onClick(latestNode);
+      });
+      if (firstNative) menu.insertBefore(btn, firstNative);
+      else menu.append(btn);
+      return btn;
+    }
+    function addSep() {
+      const sep = document.createElement('div');
+      sep.className = 'ma-ctx-sep';
+      if (firstNative) menu.insertBefore(sep, firstNative);
+      else menu.append(sep);
     }
 
-    // Case 6: Single video-source card -> Quick Audio Sync / Voicing / Dubbing buttons
-    if (chosen.length === 1 && chosen[0].type === 'video-source' && chosen[0].assetPath) {
-      const vid = chosen[0];
-      const actions = ensureActions();
+    let addedCount = 0;
 
-      const voiceBtn = document.createElement('button');
-      voiceBtn.type = 'button';
-      voiceBtn.textContent = '🎙️ 1.5 配声';
-      voiceBtn.onclick = function (e) {
-        e.stopPropagation();
-        addAudioNode({
-          title: vid.title + ' · 配声',
-          pos: { x: vid.x, y: vid.y + vid.height + 36 },
-          edgeFrom: vid.id,
-          edgeKind: 'audio-sync',
-          audioInfo: { category: 'scene', duration: 0, mode: 'tav2a' },
-        });
-      };
+    if (node.type === 'audio') {
+      const info = node.audioInfo || { category: 'sfx', duration: 0 };
+      const busy = Boolean(uiState.busy[node.id]);
 
-      const dubBtn = document.createElement('button');
-      dubBtn.type = 'button';
-      dubBtn.textContent = '🌍 1.5 出海翻配';
-      dubBtn.onclick = function (e) {
-        e.stopPropagation();
-        addAudioNode({
-          title: vid.title + ' · 出海翻配',
-          pos: { x: vid.x + vid.width + 52, y: vid.y },
-          edgeFrom: vid.id,
-          edgeKind: 'audio-source',
-          audioInfo: { category: 'scene', duration: 0, mode: 'dubbing', targetLanguage: 'en' },
-        });
+      if (node.assetPath && !busy) {
+        const dur = nodeDuration(node);
+        if (dur > 0) {
+          if (uiState.editNodeId === node.id) {
+            addItem('完成裁切与调音', function () { commitTrimEdit(true); });
+          } else {
+            addItem('裁切与调音', function (live) { beginTrimEdit(live); });
+          }
+          addedCount++;
+        }
+
+        const range = effectiveRangeFor(node);
+        if (range.seg) {
+          addItem('导出当前分段 (-16 LUFS)', function (live) { void runExportNodes([live], true, range.seg); });
+          addItem('截为新音频卡', function (live) { void runClipSegmentToNewCard(live, range.seg); });
+          addedCount += 2;
+        }
+
+        addItem('导出到游戏 (-16 LUFS)', function (live) { void runExportNodes([live], true); });
+        addedCount++;
+
+        const alreadyStem = info.category === 'stem';
+        const alreadySeparated = doc.nodes.some(function (n) { return n.type === 'audio' && n.audioInfo && n.audioInfo.sourceAudioId === node.id && n.audioInfo.category === 'stem'; });
+        if (!alreadyStem && !alreadySeparated) {
+          addItem(
+            '分离音轨 (AI)',
+            function (live) { void runSeparateStems(live.id, false); },
+            '确认分离音轨（按输出轨扣积分）'
+          );
+          addedCount++;
+        }
+
+        const auditionVoice = auditionVoiceNodeFor(node);
+        if (auditionVoice && (!auditionVoice.voiceInfo || auditionVoice.voiceInfo.source !== 'registered' || auditionVoice.assetPath !== node.assetPath)) {
+          const vName = (auditionVoice.voiceInfo && auditionVoice.voiceInfo.name) || auditionVoice.title || '该角色';
+          addItem(
+            '设为「' + vName + '」音色',
+            function (live) {
+              const latestVoice = auditionVoiceNodeFor(live);
+              if (latestVoice) void runBindCandidateAsVoice(live, latestVoice);
+            },
+            '确认上传并占槽定声「' + vName + '」'
+          );
+          addedCount++;
+        }
+
+        const linkedVid = linkedVideoForAudio(node);
+        if (linkedVid) {
+          addItem('音画同播', function (live) {
+            const latestVid = linkedVideoForAudio(live);
+            if (latestVid) startSyncPlay(latestVid, live, [live.id]);
+          });
+          addedCount++;
+        }
+      }
+
+      if (!busy && (!node.assetPath || info.pendingOperation)) {
+        addItem(
+          info.pendingOperation === 'separate' ? '核对分轨任务' : '核对 / 取回音频结果',
+          function (live) {
+            if (live.audioInfo && live.audioInfo.pendingOperation === 'separate') {
+              void runSeparateStems(live.id, true);
+            } else {
+              void runCheckOrApplyGenerate(live.id);
+            }
+          }
+        );
+        addedCount++;
+      }
+    }
+
+    if (node.type === 'voice') {
+      const vi = node.voiceInfo || { name: node.title || '角色', source: 'sample', voiceUri: '' };
+      const matchingLines = doc.nodes.filter(function (n) {
+        if (n.type !== 'audio' || !n.audioInfo) return false;
+        const cid = vi.characterId;
+        return Boolean(
+          (cid && (n.audioInfo.characterId === cid || (n.audioInfo.generatedSnapshot && n.audioInfo.generatedSnapshot.characterId === cid))) ||
+          n.audioInfo.auditionForVoiceId === node.id
+        );
+      });
+      if (matchingLines.length) {
+        const isHighlighted = (vi.characterId && uiState.highlightCharId === vi.characterId) || uiState.highlightVoiceId === node.id;
+        addItem(
+          isHighlighted ? '取消角色台词高亮' : '高亮该角色台词 (' + matchingLines.length + ')',
+          function () {
+            if (isHighlighted) {
+              uiState.highlightCharId = '';
+              uiState.highlightVoiceId = '';
+            } else {
+              uiState.highlightCharId = vi.characterId || '';
+              uiState.highlightVoiceId = node.id;
+            }
+            render();
+          }
+        );
+        addedCount++;
+      }
+
+      if (node.assetPath) {
+        const sourceCard = doc.nodes.find(function (n) { return n.type === 'audio' && n.assetPath === node.assetPath; });
+        if (sourceCard) {
+          addItem('定位参考音来源', function () {
+            if (ctx.select) ctx.select([sourceCard.id]);
+            render();
+          });
+          addedCount++;
+        }
+      }
+
+      // Protect voice root cards from accidental duplicate cloning
+      menu.querySelectorAll('[data-canvas-action="duplicate"]').forEach(function (item) { item.hidden = true; });
+    }
+
+    if (addedCount > 0) addSep();
+  }
+
+  function clampContextMenu(menu, position) {
+    if (!menu || menu.hidden) return;
+    const pad = 12;
+    const w = menu.offsetWidth || 200;
+    const h = menu.offsetHeight || 220;
+    const left = Math.max(pad, Math.min(position.clientX, window.innerWidth - w - pad));
+    const top = Math.max(pad, Math.min(position.clientY, window.innerHeight - h - pad));
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+  }
+
+  // Controlled page actions (AI CLI -> page -> atomic save, NEVER auto-plays)
+  function placeRightOf(anchorNode, index, width, height) {
+    if (!anchorNode) {
+      const p = nextPlacement('audio') || { x: 120, y: 120 };
+      return { x: p.x, y: p.y + index * (height + 24) };
+    }
+    return {
+      x: anchorNode.x + anchorNode.width + 64,
+      y: anchorNode.y + index * (height + 24),
+    };
+  }
+
+  async function audioCommand(action, input) {
+    const doc = current();
+    if (!doc) throw new Error('当前没有打开画布');
+    const rev = doc.revision;
+
+    if (action === 'audio-create-audition-set') {
+      const name = typeof input.name === 'string' ? input.name.trim() : '';
+      const sampleText = typeof input.sampleText === 'string' ? input.sampleText.trim() : '';
+      const candidates = Array.isArray(input.candidates) ? input.candidates : [];
+      if (!name || !sampleText || !candidates.length || candidates.length > 3) {
+        throw new Error('请提供角色名、统一试音台词和 1–3 组试音描述');
+      }
+      if (doc.nodes.length + 1 + candidates.length > 400) throw new Error('当前画布卡片数量已达上限');
+      const aliases = Array.isArray(input.aliases)
+        ? input.aliases.filter(function (a) { return typeof a === 'string' && a.trim(); }).map(function (a) { return a.trim(); })
+        : [];
+      const basePos = nextPlacement('voice') || { x: 100, y: 120 };
+      const voiceId = crypto.randomUUID();
+      const voiceNode = {
+        id: voiceId,
+        type: 'voice',
+        x: basePos.x,
+        y: basePos.y,
+        width: 340,
+        height: 148,
+        title: name,
+        voiceInfo: {
+          name: name,
+          aliases: aliases,
+          source: 'sample',
+          voiceUri: '',
+          description: typeof input.description === 'string' ? input.description.trim() : undefined,
+          sampleText: sampleText,
+          avatarAssetPath: typeof input.avatarAssetPath === 'string' && input.avatarAssetPath.trim() ? input.avatarAssetPath.trim() : undefined,
+        },
       };
-      actions.append(voiceBtn, dubBtn);
+      remember();
+      doc.nodes.push(voiceNode);
+      const slots = ['A', 'B', 'C'];
+      const candidateIds = [];
+      candidates.forEach(function (cand, idx) {
+        const slot = slots[idx] || String(idx + 1);
+        const cid = crypto.randomUUID();
+        candidateIds.push(cid);
+        const pos = placeRightOf(voiceNode, idx, 360, 178);
+        doc.nodes.push({
+          id: cid,
+          type: 'audio',
+          x: pos.x,
+          y: pos.y,
+          width: 360,
+          height: 178,
+          title: name + ' · 试音 ' + slot,
+          audioInfo: {
+            category: 'voice',
+            mode: 'voice',
+            duration: 0,
+            prompt: sampleText,
+            auditionForVoiceId: voiceId,
+            auditionState: 'candidate',
+            auditionSlot: slot,
+            auditionDescription: cand && typeof cand.description === 'string' ? cand.description.trim() : undefined,
+          },
+        });
+        doc.edges.push({
+          id: crypto.randomUUID(),
+          from: voiceId,
+          to: cid,
+          kind: 'voice-ref',
+        });
+      });
+      markDirty({ immediate: true });
+      render();
+      return { voiceNodeId: voiceId, candidateIds: candidateIds };
+    }
+
+    if (action === 'audio-create-draft') {
+      const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+      if (!prompt || prompt.length > 8000) throw new Error('请提供有效台词或音效描述');
+      if (input.sceneTag !== undefined && (typeof input.sceneTag !== 'string' || input.sceneTag.length > 64)) {
+        throw new Error('场景标签长度不能超过 64 字符');
+      }
+      if (doc.nodes.length >= 400) throw new Error('当前画布卡片数量已达上限');
+
+      if (typeof input.characterId === 'string' && input.characterId.trim()) {
+        const data = await store.audioAction(doc.id, 'characters');
+        const person = (data.characters || []).find(function (item) { return item.id === input.characterId; });
+        if (!person || person.voiceRevision !== input.voiceRevision || current() !== doc || doc.revision !== rev) {
+          throw new Error('请刷新画布并核对角色音色版本');
+        }
+        const voiceAnchor = doc.nodes.find(function (n) {
+          return n.type === 'voice' && n.voiceInfo && n.voiceInfo.characterId === person.id;
+        });
+        const existingLines = voiceAnchor
+          ? doc.nodes.filter(function (n) { return n.type === 'audio' && n.audioInfo && n.audioInfo.characterId === person.id; }).length
+          : 0;
+        const pos = voiceAnchor ? placeRightOf(voiceAnchor, existingLines, 360, 186) : (nextPlacement('audio') || { x: 120, y: 120 });
+        const nodeId = crypto.randomUUID();
+        const sceneTag = typeof input.sceneTag === 'string' ? input.sceneTag.trim() : '';
+        remember();
+        doc.nodes.push({
+          id: nodeId,
+          type: 'audio',
+          x: pos.x,
+          y: pos.y,
+          width: 360,
+          height: 186,
+          title: typeof input.title === 'string' && input.title.trim() ? input.title.trim() : (person.name + ' · ' + (sceneTag || '台词')),
+          audioInfo: {
+            category: 'voice',
+            mode: 'voice',
+            duration: 0,
+            characterId: person.id,
+            characterName: person.name,
+            voiceRevision: person.voiceRevision,
+            prompt: prompt,
+            sceneTag: sceneTag,
+          },
+        });
+        markDirty({ immediate: true });
+        render();
+        return { nodeId: nodeId };
+      }
+
+      // Non-voice / video-synced / SFX / BGM draft
+      const mode = typeof input.mode === 'string' ? input.mode : 'timeline';
+      const allowedModes = ['timeline', 'ti2a', 'tav2a', 'dubbing', 'voice'];
+      if (allowedModes.indexOf(mode) < 0) throw new Error('不支持的音频模式：' + mode);
+      let sourceNode = null;
+      if (typeof input.sourceId === 'string' && input.sourceId.trim()) {
+        sourceNode = findNode(input.sourceId.trim());
+        if (!sourceNode) throw new Error('未在当前画布找到关联源卡片');
+      }
+      const pos = sourceNode
+        ? { x: sourceNode.x, y: sourceNode.y + sourceNode.height + 32 }
+        : (nextPlacement('audio') || { x: 120, y: 120 });
+      const nodeId = crypto.randomUUID();
+      const cat = typeof input.category === 'string' ? input.category : (mode === 'ti2a' ? 'sfx' : mode === 'tav2a' || mode === 'dubbing' ? 'scene' : 'sfx');
+      remember();
+      doc.nodes.push({
+        id: nodeId,
+        type: 'audio',
+        x: pos.x,
+        y: pos.y,
+        width: 360,
+        height: 186,
+        title: typeof input.title === 'string' && input.title.trim() ? input.title.trim() : '音频',
+        audioInfo: {
+          category: cat,
+          mode: mode,
+          duration: 0,
+          prompt: prompt,
+          sceneTag: typeof input.sceneTag === 'string' ? input.sceneTag.trim() : '',
+          targetLanguage: mode === 'dubbing' && typeof input.targetLanguage === 'string' ? input.targetLanguage : undefined,
+        },
+      });
+      if (sourceNode) {
+        doc.edges.push({
+          id: crypto.randomUUID(),
+          from: sourceNode.id,
+          to: nodeId,
+          kind: mode === 'dubbing' ? 'audio-source' : 'audio-sync',
+        });
+      }
+      markDirty({ immediate: true });
+      render();
+      return { nodeId: nodeId };
+    }
+
+    if (action === 'audio-apply-result') {
+      const card = findNode(input.nodeId);
+      const op = input.operation === 'separate' ? 'separate' : 'generate';
+      if (!card || !input.receiptId || uiState.busy[card.id]) {
+        throw new Error('请提供可用的音频卡和回执编号');
+      }
+      if (op === 'separate') {
+        const statusRes = await store.audioAction(doc.id, 'request-status', { nodeId: card.id, operation: 'separate' });
+        const record = statusRes && statusRes.record;
+        if (!record || record.id !== input.receiptId || record.status !== 'ready' || !record.result) {
+          throw new Error('分轨回执未就绪或编号不匹配');
+        }
+        const applied = applySeparateResultToDoc(current(), findNode(card.id), record.result);
+        render();
+        return { nodeId: card.id, groupId: applied.groupId, stemIds: applied.stemIds };
+      }
+      await runCheckOrApplyGenerate(card.id, input.receiptId);
+      return { nodeId: card.id };
+    }
+
+    throw new Error('不支持的音频命令：' + action);
+  }
+
+  function beforeRender(doc) {
+    waveViews.clear();
+    if (!doc) return;
+    if (uiState.canvasId !== doc.id) {
+      stopPlayback();
+      uiState.editNodeId = '';
+      uiState.editDraft = null;
+      uiState.highlightCharId = '';
+      uiState.highlightVoiceId = '';
+      uiState.canvasId = doc.id;
+    }
+    const sel = ctx.getSelected ? ctx.getSelected() : new Set();
+
+    // Commit trim edit if user selected away from the edited card
+    if (uiState.editNodeId && !(sel.size === 1 && sel.has(uiState.editNodeId))) {
+      commitTrimEdit(false);
+    }
+
+    // Stop solo playback whenever selection leaves the playing card
+    if (session.mode === 'solo' && !(sel.size === 1 && sel.has(session.nodeId))) {
+      stopPlayback();
+    } else if (session.mode === 'mix' || session.mode === 'sync') {
+      const owners = session.ownerSelectionIds || [];
+      const sameOwnerSelection =
+        owners.length > 0 &&
+        sel.size === owners.length &&
+        owners.every(function (id) { return sel.has(id); });
+      if (!sameOwnerSelection) {
+        stopPlayback();
+      } else {
+        const liveIds = new Set(doc.nodes.map(function (n) { return n.id; }));
+        if (session.participantIds.some(function (id) { return !liveIds.has(id); })) {
+          stopPlayback();
+        }
+      }
+    } else if (session.mode !== 'idle') {
+      const liveIds = new Set(doc.nodes.map(function (n) { return n.id; }));
+      if (session.participantIds.some(function (id) { return !liveIds.has(id); })) {
+        stopPlayback();
+      }
     }
   }
 
   return {
-    addAudioNode: addAudioNode,
-    addVoiceNode: addVoiceNode,
+    audioCommand: audioCommand,
     isBusy: function (nodeId) { return Boolean(uiState.busy[nodeId]); },
     renderCard: function (card, node) {
       if (node.type === 'audio') renderAudioCard(card, node);
       else if (node.type === 'voice') renderVoiceCard(card, node);
     },
-    renderSelection: renderSelection,
-    beforeRender: function (doc) {
-      if (uiState.canvasId !== doc.id) { stopAllAudio(); liveAudios.clear(); uiState.canvasId = doc.id; }
-      const ids = new Set(doc.nodes.filter(n => n.type === 'audio' || n.type === 'voice').map(n=>n.id));
-      if (uiState.syncActive && !ids.has(uiState.syncActive.nodeId)) stopAllAudio();
-      for (const [id, entry] of liveAudios) if (!ids.has(id)) { entry.audio.pause(); clearTimeout(entry.boundaryTimer); liveAudios.delete(id); }
-    },
-    stopAll: stopAllAudio,
+    handleSelection: handleSelection,
+    contextMenu: contextMenu,
+    clampContextMenu: clampContextMenu,
+    beforeRender: beforeRender,
+    stopAll: stopPlayback,
   };
 }
 `;
@@ -1994,26 +2651,16 @@ function createCanvasAudioUi(ctx) {
 export function applyAudioPagePatch(source: string): string {
   let page = source;
 
-  // 1. Inject isolated CSS
+  // 1. Inject isolated minimal audio CSS (zero top-bar buttons, zero hidden file inputs)
   page = replaceOnceAudio(page, '</head>', AUDIO_STYLES + '\n</head>');
 
-  // 2. Inject local-only audio toolbar buttons & file input (hidden unless features.audio === true)
-  page = replaceOnceAudio(
-    page,
-    '<button id="add-note" type="button">便签</button>',
-    '<button id="add-note" type="button">便签</button>\n' +
-      '  <button id="add-audio" type="button" hidden>生成音频</button>\n' +
-      '  <button id="add-voice" type="button" hidden>角色音色</button>\n' +
-      '  <button id="import-audio" type="button" hidden>导入音频文件</button>\n' +
-      '  <input id="audio-file" type="file" accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp3,.wav,.ogg,.m4a" multiple hidden>'
-  );
-
-  // 3. Inject controller factory + initialization right before wireUi
+  // 2. Inject controller right before wireUi (local-only feature gate)
   page = replaceOnceAudio(
     page,
     '  wireUi = createCanvasWireUi({',
     AUDIO_CONTROLLER_SOURCE +
       "\n  const canvasAudioUi = canvasFeatureEnabled(host, 'audio') ? createCanvasAudioUi({\n" +
+      '    save: flush,\n' +
       '    store: store,\n' +
       '    importFiles: importCanvasFiles,\n' +
       '    current: function () { return documentState; },\n' +
@@ -2022,52 +2669,69 @@ export function applyAudioPagePatch(source: string): string {
       '    render: render,\n' +
       '    setError: setError,\n' +
       '    select: function (ids) { selected.clear(); ids.forEach(function (id) { selected.add(id); }); },\n' +
-      '    nextPlacement: nextPlacement,\n' +
+      '    getSelected: function () { return selected; },\n' +
+      '    getDrag: function () { return drag; },\n' +
+      '    isHandMode: function () { return handMode(); },\n' +
+      '    isSpace: function () { return space; },\n' +
+      '    hideContextMenu: function () { if (typeof hideContextMenu === "function") hideContextMenu(); },\n' +
+      '    contextMenuEl: function () { return typeof contextMenu !== "undefined" ? contextMenu : document.getElementById("canvas-context-menu"); },\n' +
+      '    board: board,\n' +
       '    world: world,\n' +
+      '    nextPlacement: nextPlacement,\n' +
       '  }) : null;\n' +
-      '  if (canvasAudioUi) {\n' +
-      '    window.addEventListener("pagehide", () => canvasAudioUi.stopAll());\n' +
-      "    const addAudioBtn = document.getElementById('add-audio');\n" +
-      "    const addVoiceBtn = document.getElementById('add-voice');\n" +
-      "    const importAudioBtn = document.getElementById('import-audio');\n" +
-      "    const audioFileInput = document.getElementById('audio-file');\n" +
-      "    document.getElementById('add-note').before(importAudioBtn, addAudioBtn, addVoiceBtn);\n" +
-      '    if (addAudioBtn) { addAudioBtn.hidden = false; addAudioBtn.addEventListener("click", function () { canvasAudioUi.addAudioNode({}); }); }\n' +
-      '    if (addVoiceBtn) { addVoiceBtn.hidden = false; addVoiceBtn.addEventListener("click", function () { canvasAudioUi.addVoiceNode({}); }); }\n' +
-      '    if (importAudioBtn && audioFileInput) {\n' +
-      '      importAudioBtn.hidden = false;\n' +
-      '      importAudioBtn.addEventListener("click", function () { audioFileInput.value = ""; audioFileInput.click(); });\n' +
-      '      audioFileInput.addEventListener("change", function () { if (audioFileInput.files && audioFileInput.files.length) void importCanvasFiles(audioFileInput.files); });\n' +
-      '    }\n' +
-      '  }\n' +
       '  wireUi = createCanvasWireUi({'
   );
 
+  // 3. Selection/canvas lifecycle sync before render rebuilds #world
   page = replaceOnceAudio(
     page,
     '    animationCards.beginRender(documentState.nodes);',
-    '    if (canvasAudioUi) canvasAudioUi.beforeRender(documentState);\n    animationCards.beginRender(documentState.nodes);'
+    '    if (typeof canvasAudioUi !== "undefined" && canvasAudioUi) canvasAudioUi.beforeRender(documentState);\n    animationCards.beginRender(documentState.nodes);'
   );
 
+  // 4. Protect busy audio slots from overwrite on drop
   page = replaceOnceAudio(
     page,
     '  function canvasFillableSlot(node) {',
-    '  function canvasFillableSlot(node) {\n    if (node?.type === "audio" && canvasAudioUi?.isBusy(node.id)) return null;'
+    '  function canvasFillableSlot(node) {\n    if (node?.type === "audio" && typeof canvasAudioUi !== "undefined" && canvasAudioUi?.isBusy(node.id)) return null;'
   );
 
-  // 4. Render audio & voice cards inside render()
+  // 5. Render audio & voice cards inside native .canvas-card-content
   page = replaceOnceAudio(
     page,
     'if (node.type === "mark") renderCanvasMark(card, node); else decorateCanvasCard(card, node, title, showContextMenu);',
     'if (node.type === "mark") renderCanvasMark(card, node); else decorateCanvasCard(card, node, title, showContextMenu);\n' +
-      '      if (canvasAudioUi && (node.type === "audio" || node.type === "voice")) { canvasAudioUi.renderCard(card, node); }'
+      '      if (typeof canvasAudioUi !== "undefined" && canvasAudioUi && (node.type === "audio" || node.type === "voice")) { canvasAudioUi.renderCard(card, node); }'
   );
 
-  // 5. Render audio selection menu actions right before positionSelectionToolbar()
+  // 6. Intercept selection menu/toolbar BEFORE page.ts:3981 early return
   page = replaceOnceAudio(
     page,
-    '      positionSelectionToolbar();\n    }\n    decorateWebCards();',
-    '      if (typeof canvasAudioUi !== "undefined" && canvasAudioUi) canvasAudioUi.renderSelection(chosen, selectionMenu, selectionToolbar);\n      positionSelectionToolbar();\n    }\n    decorateWebCards();'
+    '      const chosen = documentState.nodes.filter(function (item) { return selected.has(item.id); });',
+    '      const chosen = documentState.nodes.filter(function (item) { return selected.has(item.id); });\n' +
+      '      if (typeof canvasAudioUi !== "undefined" && canvasAudioUi && canvasAudioUi.handleSelection(chosen, selectionMenu, selectionToolbar)) return;'
+  );
+
+  // 7. Hook native #canvas-context-menu (⋯ & right-click) + measured viewport clamping
+  page = replaceOnceAudio(
+    page,
+    '    if (modelUi) modelUi.contextMenu(contextMenu, card && selected.size === 1 ? card : null);',
+    '    if (modelUi) modelUi.contextMenu(contextMenu, card && selected.size === 1 ? card : null);\n' +
+      '    if (typeof canvasAudioUi !== "undefined" && canvasAudioUi) canvasAudioUi.contextMenu(contextMenu, card, selected);'
+  );
+  page = replaceOnceAudio(
+    page,
+    "    contextMenu.style.top = Math.min(position.clientY, window.innerHeight - 300) + 'px';",
+    "    contextMenu.style.top = Math.min(position.clientY, window.innerHeight - 300) + 'px';\n" +
+      '    if (typeof canvasAudioUi !== "undefined" && canvasAudioUi) canvasAudioUi.clampContextMenu(contextMenu, position);'
+  );
+
+  // 8. Wire controlled automation audioCommand
+  page = replaceOnceAudio(
+    page,
+    '    beginDocumentCommand: beginDocumentCommand,',
+    '    audioCommand: function (action, input) { if (typeof canvasAudioUi === "undefined" || !canvasAudioUi) throw new Error("音频未启用"); return canvasAudioUi.audioCommand(action, input); },\n' +
+      '    beginDocumentCommand: beginDocumentCommand,'
   );
 
   return page;

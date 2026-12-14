@@ -200,11 +200,19 @@ mediaTest(
       process.env.MAKER_AUDIO_LLM_BASE_URL = 'https://fixture.invalid';
       process.env.MAKER_AUDIO_LLM_API_KEY = 'fixture';
       const imported = await service.importAudioBytes(canvas.id, fs.readFileSync(wav), 'audio/wav');
-      expect(imported.segments.length).toBeGreaterThan(0);
-      await service.analyzeSegments({
+      expect(imported.segments).toEqual([]);
+      const analyzed = await service.analyzeSegments({
         assetPath: imported.relativePath,
         title: 'private filename',
+        prompt: '[0-2s] 蓄力 [2-4s] 爆发',
+        semantic: true,
       });
+      expect(analyzed.segments).toEqual([]);
+      const fromSrt = await service.analyzeSegments({
+        assetPath: imported.relativePath,
+        srt: '1\n00:00:01,000 --> 00:00:03,000\n真实字幕',
+      });
+      expect(fromSrt.segments).toMatchObject([{ start: 1, end: 3, label: '真实字幕' }]);
       expect(request).not.toHaveBeenCalled();
       const input = {
         assetPath: imported.relativePath,

@@ -15,6 +15,8 @@ export interface CanvasWorkflowTemplate extends CanvasPlatformScope {
   category?: string;
   /** Card whose saved result represents the template; falls back to the default cover choice. */
   coverNodeId?: string;
+  /** Optional dedicated cover image for templates without an image card (e.g. audio/video). */
+  coverAssetPath?: string;
   /** Optional reader labels for illustrated rows, ordered from top to bottom. */
   previewChapters?: string[];
   workflowOverview?: string;

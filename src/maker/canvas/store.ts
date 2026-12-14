@@ -198,6 +198,16 @@ export function createBrowserCanvasDocumentStore(
         '&revision=' +
         revision +
         '&mode=template',
+      previewMediaUrl: (id, revision, nodeId, field) =>
+        base +
+        '/canvases/templates/' +
+        id +
+        '/preview-media?revision=' +
+        revision +
+        '&node=' +
+        encodeURIComponent(nodeId) +
+        (field ? '&field=' + encodeURIComponent(field) : ''),
+      mediaUrl: (assetPath: string) => base + '/canvas-media?path=' + encodeURIComponent(assetPath),
       prepareTemplate: (id, canvasId) =>
         request<CanvasWorkflowTemplate>('/canvases/templates/' + id + '/prepare', {
           method: 'POST',
@@ -334,13 +344,26 @@ export function createBrowserCanvasDocumentStore(
       payload?: Record<string, unknown>,
       signal?: AbortSignal
     ) => {
+      if (action === 'characters')
+        return request<T>(
+          '/canvases/audio-characters' +
+            (payload?.characterId
+              ? '?withLines=true&q=' + encodeURIComponent(String(payload.characterId))
+              : '')
+        );
+      if (action === 'save-character')
+        return request<T>('/canvases/audio-characters/' + encodeURIComponent(String(payload?.id)), {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
       const response = await fetcher(
         base + '/canvases/' + canvasId + '/audio/' + encodeURIComponent(action),
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(payload || {}),
-          signal: signal || AbortSignal.timeout(10 * 60 * 1000),
+          signal: signal || AbortSignal.timeout(14 * 60 * 1000),
         }
       );
       const body = (await response.json().catch(() => ({}))) as T & { error?: string };

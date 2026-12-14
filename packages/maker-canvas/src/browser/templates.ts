@@ -67,6 +67,7 @@ export function templateCoverSource(
 ): string | undefined {
   const cover = template.builtin && templatePresentation(template.id).previews?.[slot]?.assetPath;
   if (cover) return cover;
+  if (slot === 0 && template.coverAssetPath) return template.coverAssetPath;
   return templateCoverNode(template, slot)?.assetPath;
 }
 
@@ -246,6 +247,49 @@ export function createCanvasTemplateModel(createId: () => string = () => crypto.
       Boolean(template.previewChapters?.length) ||
       (template.builtin && template.id === '7e1cb6ad-732f-4dc3-a951-000000000016');
     const modelWorkflow = nodes.some((node) => node.type === 'model-views');
+    const privateSources = template.builtin
+      ? new Set<string>()
+      : new Set(
+          nodes
+            .filter(
+              (node) =>
+                node.type === 'voice' ||
+                node.audioInfo?.auditionForVoiceId ||
+                node.audioInfo?.auditionState
+            )
+            .map((node) => node.assetPath)
+            .filter(Boolean)
+        );
+    for (const node of nodes) {
+      if (node.assetPath && privateSources.has(node.assetPath)) {
+        delete node.assetPath;
+        delete node.assetVersion;
+      }
+      if (node.type === 'voice') {
+        if (!template.builtin) {
+          delete node.voiceInfo;
+        } else if (node.voiceInfo) {
+          delete node.voiceInfo.fileId;
+          delete node.voiceInfo.characterId;
+          delete node.voiceInfo.voiceRevision;
+        }
+      }
+      if (node.audioInfo) {
+        const info = node.audioInfo;
+        delete info.characterId;
+        delete info.voiceRevision;
+        delete info.generatedSnapshot;
+        delete info.receiptId;
+        delete info.pendingOperation;
+        if (!template.builtin) {
+          delete info.characterName;
+          delete info.auditionForVoiceId;
+          delete info.auditionState;
+          delete info.auditionSlot;
+          delete info.auditionDescription;
+        }
+      }
+    }
     const ids = new Map(nodes.map((node) => [node.id, createId()]));
     for (const node of nodes) {
       node.id = ids.get(node.id)!;
@@ -261,6 +305,16 @@ export function createCanvasTemplateModel(createId: () => string = () => crypto.
       node.x += position.x;
       node.y += position.y;
       if (node.sourceVideoId) node.sourceVideoId = ids.get(node.sourceVideoId);
+      if (node.audioInfo?.sourceAudioId) {
+        const mapped = ids.get(node.audioInfo.sourceAudioId);
+        if (mapped) node.audioInfo.sourceAudioId = mapped;
+        else delete node.audioInfo.sourceAudioId;
+      }
+      if (node.audioInfo?.auditionForVoiceId) {
+        const mapped = ids.get(node.audioInfo.auditionForVoiceId);
+        if (mapped) node.audioInfo.auditionForVoiceId = mapped;
+        else delete node.audioInfo.auditionForVoiceId;
+      }
       if (node.sourceSnapshot) node.sourceSnapshot.nodeId = ids.get(node.sourceSnapshot.nodeId)!;
       for (const snapshot of node.sourceSnapshots || [])
         snapshot.nodeId = ids.get(snapshot.nodeId)!;
@@ -275,7 +329,9 @@ export function createCanvasTemplateModel(createId: () => string = () => crypto.
       if (node.generation?.sourceImageIds)
         node.generation.sourceImageIds = node.generation.sourceImageIds.map((id) => ids.get(id)!);
       if (
-        !['model', 'model-views', 'resource-bundle', 'mark'].includes(node.type) &&
+        !['model', 'model-views', 'resource-bundle', 'mark', 'audio', 'voice'].includes(
+          node.type
+        ) &&
         !(reuseSampleAssets && node.assetPath) &&
         template.edges.some((edge) => edge.kind !== 'workflow-step' && ids.get(edge.to) === node.id)
       )

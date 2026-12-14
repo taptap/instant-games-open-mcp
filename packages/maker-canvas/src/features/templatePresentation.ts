@@ -4,6 +4,7 @@ export const templateCategories = [
   '角色与动画',
   'UI 设计',
   '3D 模型',
+  '音频与配音',
   '我的模板',
 ] as const;
 
@@ -15,7 +16,9 @@ export function templatePresentation(id: string) {
       ? 'UI 设计'
       : number === 4
         ? '3D 模型'
-        : '角色与动画';
+        : [28, 29, 30, 31, 32].includes(number)
+          ? '音频与配音'
+          : '角色与动画';
   const previews: Record<
     number,
     Array<

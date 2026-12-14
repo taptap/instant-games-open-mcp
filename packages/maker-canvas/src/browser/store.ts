@@ -28,6 +28,8 @@ export interface CanvasTemplateStore {
     itemIndex?: number
   ): Promise<Blob>;
   modelPreviewUrl?(id: string, revision: number): string;
+  previewMediaUrl?(id: string, revision: number, nodeId: string, field?: 'avatar'): string;
+  mediaUrl?(assetPath: string): string;
   /** `category` limits user templates to one library filter; hosts that ignore it list them all. */
   listTemplatePage(page: number, query: string, category?: string): Promise<CanvasTemplatePage>;
   getTemplate(id: string): Promise<CanvasWorkflowTemplate>;

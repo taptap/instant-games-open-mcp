@@ -9,16 +9,14 @@ import {
   validateVisionEndpoint,
   visionChatCompletionsUrl,
   readModelSettings,
-  resolveAudioConnection,
-  checkAudioConnection,
-  SEED_AUDIO_MODEL,
   modelSettingsForDisplay,
   updateModelSettings,
 } from '../visionSettings.js';
 import { configuredUiVisionModels } from '../canvasRecognition.js';
 import { startConsoleServer } from '../server.js';
-import { CanvasAudioService } from '../canvasAudio.js';
+import { CanvasAudioService, validateArtifactUrl } from '../canvasAudio.js';
 import { MakerCanvasFiles } from '../../canvas/files.js';
+import { saveProjectConfig, saveTapAuth } from '../../storage.js';
 import { ConsoleProjects } from '../projects.js';
 
 let home: string;
@@ -280,169 +278,130 @@ test('recognition uses the selected custom model instead of the old fixed model'
   expect(configuredUiVisionModels()).toMatchObject([{ model: 'other-model', source: 'custom' }]);
 });
 
-test('audio settings preserve image profiles and bind saved keys to the chosen address', () => {
-  const env = process.env.ARK_AUDIO_API_KEY;
-  process.env.ARK_AUDIO_API_KEY = 'environment-fixture';
-  try {
-    const official = modelSettingsForDisplay().audio;
-    expect(official.source).toBe('environment');
-    const input = {
+test('standalone audio model settings are disabled while legacy audio entries remain readable on disk', () => {
+  const display = modelSettingsForDisplay() as Record<string, unknown>;
+  expect(display.audio).toBeUndefined();
+  expect(() =>
+    updateModelSettings({
       action: 'save-audio',
       name: '工作室',
       baseUrl: 'https://studio.invalid/ark/',
       apiKey: 'audio-fixture',
-    };
-    expect(() => updateModelSettings({ ...input, apiKey: '' })).toThrow('API Key');
-    fs.writeFileSync(
-      path.join(home, 'ui-vision.json'),
-      JSON.stringify({
-        source: 'custom',
-        apiKey: 'image-fixture',
-        baseUrl: 'https://image.invalid/v1',
-      })
-    );
-    const saved = updateModelSettings(input);
-    for (const suffix of ['?', '#']) {
-      expect(
-        updateModelSettings({ ...input, baseUrl: input.baseUrl + suffix, apiKey: '' }).audio
-      ).toEqual(saved.audio);
-    }
-    expect(saved.audio).toEqual({
-      source: 'saved',
-      name: '工作室',
-      baseUrl: 'https://studio.invalid/ark',
-    });
-    expect(JSON.stringify(saved)).not.toContain('fixture');
-    expect(readVisionSettings()?.apiKey).toBe('image-fixture');
-    saveVisionSettings({ source: 'server' });
-    updateModelSettings({ action: 'select', kind: 'generation', source: 'local' });
-    updateModelSettings({ ...input, name: '录音室', apiKey: '' });
-    expect(resolveAudioConnection()).toEqual({
-      baseUrl: saved.audio.baseUrl,
-      apiKey: input.apiKey,
-    });
-    for (const baseUrl of ['https://other.invalid/ark', 'https://studio.invalid/new'])
-      expect(() => updateModelSettings({ ...input, baseUrl, apiKey: '' })).toThrow('重新填写');
-    expect(() =>
-      updateModelSettings({ ...input, baseUrl: 'https://studio.invalid?key=x' })
-    ).toThrow('Base URL');
-    expect(updateModelSettings({ action: 'delete-audio' }).audio).toEqual(official);
-    expect(resolveAudioConnection()).toEqual({
-      baseUrl: official.baseUrl,
-      apiKey: 'environment-fixture',
-    });
-    expect(readModelSettings().generation.source).toBe('local');
-  } finally {
-    if (env === undefined) delete process.env.ARK_AUDIO_API_KEY;
-    else process.env.ARK_AUDIO_API_KEY = env;
-  }
+    })
+  ).toThrow('设置操作无效');
+  expect(() => updateModelSettings({ action: 'delete-audio' })).toThrow('设置操作无效');
+
+  fs.writeFileSync(
+    path.join(home, 'ui-vision.json'),
+    JSON.stringify({
+      version: 2,
+      visionConfigured: true,
+      vision: { source: 'server' },
+      generation: { source: 'maker' },
+      profiles: [],
+      audio: {
+        name: '旧音频配置',
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        apiKey: 'legacy-fixture',
+      },
+    })
+  );
+  expect(readModelSettings().generation.source).toBe('maker');
+  expect((modelSettingsForDisplay() as Record<string, unknown>).audio).toBeUndefined();
 });
 
-test('audio connection checks the draft or saved credentials without changing settings', async () => {
-  const baseUrl = 'https://ark.invalid/api/v3';
-  updateModelSettings({ action: 'save-audio', baseUrl, name: 'Studio', apiKey: 'saved-fixture' });
-  const original = readModelSettings();
-  const request = jest.spyOn(globalThis, 'fetch');
-  try {
-    await expect(checkAudioConnection({ baseUrl: baseUrl + '/other' })).rejects.toThrow('重新填写');
-    expect(request).not.toHaveBeenCalled();
-    request.mockResolvedValueOnce(Response.json({ data: [{ id: SEED_AUDIO_MODEL }] }));
-    await expect(checkAudioConnection({ baseUrl })).resolves.toEqual({ modelVisible: true });
-    expect(request).toHaveBeenLastCalledWith(
-      baseUrl + '/models',
-      expect.objectContaining({
-        headers: { Authorization: 'Bearer saved-fixture' },
-        redirect: 'error',
-      })
-    );
-    request.mockResolvedValueOnce(Response.json({ data: [{ id: 'other' }] }));
-    await expect(
-      checkAudioConnection({ baseUrl: baseUrl + '/draft', apiKey: 'draft-fixture' })
-    ).resolves.toEqual({ modelVisible: false });
-    expect(request).toHaveBeenLastCalledWith(
-      baseUrl + '/draft/models',
-      expect.objectContaining({
-        headers: { Authorization: 'Bearer draft-fixture' },
-        redirect: 'error',
-      })
-    );
-    expect(readModelSettings()).toEqual(original);
-  } finally {
-    request.mockRestore();
-  }
-});
+test('CanvasAudioService routes dubbing, polling and voice deletion through the Maker audio-v15 gateway', async () => {
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-audio-gw-proj-'));
+  const prevServerUrl = process.env.TAPTAP_MAKER_REMOTE_MCP_SERVER_URL;
+  const projectId = '11111111-1111-4111-8111-111111111111';
+  const userId = '22222222-2222-4222-8222-222222222222';
+  const macKey = 'mac-secret-fixture-xyz';
+  process.env.TAPTAP_MAKER_REMOTE_MCP_SERVER_URL = 'https://fuping.invalid/mcp/v1';
+  saveProjectConfig(projectRoot, {
+    project_id: projectId,
+    user_id: userId,
+    project_name: '测试音频项目',
+    git_url: 'https://fuping.invalid/git/test.git',
+  });
+  saveTapAuth({
+    kid: 'kid-fixture',
+    mac_key: macKey,
+    token_type: 'mac',
+    mac_algorithm: 'hmac-sha-1',
+  });
 
-test.each([
-  [401, '鉴权失败'],
-  [403, '访问被拒绝'],
-  [404, '找不到模型目录'],
-  [429, '限流'],
-  [200, '有效的模型目录'],
-] as const)(
-  'audio probe diagnoses HTTP %s without disclosing the upstream body',
-  async (status, message) => {
-    const request = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json({ error: 'private-fixture' }, { status }));
-    try {
-      const check = checkAudioConnection({
-        baseUrl: 'https://ark.invalid',
-        apiKey: 'private-fixture',
-      });
-      await expect(check).rejects.toThrow(message);
-      await expect(check).rejects.not.toThrow('private-fixture');
-    } finally {
-      request.mockRestore();
-    }
-  }
-);
-
-test('dubbing pins its Ark credentials through upload, polling and generation, and masks reflected keys', async () => {
-  const first = {
-    action: 'save-audio',
-    name: 'A',
-    baseUrl: 'https://a.invalid/api/v3',
-    apiKey: 'audio-fixture-A',
-  };
-  const second = {
-    ...first,
-    name: 'B',
-    baseUrl: 'https://b.invalid/api/v3',
-    apiKey: 'audio-fixture-B',
-  };
-  updateModelSettings(first);
-  const file = path.join(home, 'clip.mp4');
-  fs.writeFileSync(file, 'fixture');
-  const files = new MakerCanvasFiles(home);
+  const file = path.join(projectRoot, 'clip.mp4');
+  fs.writeFileSync(file, 'fixture-video-bytes');
+  const files = new MakerCanvasFiles(projectRoot);
   jest.spyOn(files, 'loadMedia').mockResolvedValue({ file, type: 'video/mp4' });
-  const service = new CanvasAudioService(files);
-  const calls: string[] = [];
+  const service = new CanvasAudioService(files, { pollIntervalMs: 1, pollTimeoutMs: 5000 });
+  const calls: Array<{ url: string; method: string; headers: Headers; body?: unknown }> = [];
   const mock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-    calls.push(String(url));
-    const active = calls.length > 3 ? second : first;
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + active.apiKey);
+    const headers = new Headers(init?.headers);
+    calls.push({ url: String(url), method: init?.method || 'GET', headers, body: init?.body });
     if (calls.length === 1) {
-      updateModelSettings(second);
-      return Response.json({ id: 'file-fixture', status: 'processing' });
+      return Response.json({ fileId: 'file-gw-1', status: 'active', purpose: 'user_data' });
     }
-    if (calls.length === 2) return Response.json({ status: 'active' });
-    return Response.json(
-      { error: { code: 'Denied', message: 'invalid ' + active.apiKey } },
-      { status: 403 }
-    );
+    if (calls.length === 2) {
+      return Response.json(
+        { jobId: '33333333-3333-4333-8333-333333333333', status: 'running' },
+        { status: 202 }
+      );
+    }
+    if (calls.length === 3) {
+      return Response.json({ jobId: '33333333-3333-4333-8333-333333333333', status: 'running' });
+    }
+    if (calls.length === 4) {
+      return Response.json({
+        jobId: '33333333-3333-4333-8333-333333333333',
+        status: 'failed',
+        error: { code: 'UPSTREAM_ERR', message: 'denied ' + macKey },
+        requestId: 'req-1',
+      });
+    }
+    return Response.json({ fileId: 'file-gw-1', deleted: true });
   });
   try {
     await expect(
       service.generate('canvas', { mode: 'dubbing', videoAssetPath: 'clip.mp4' })
-    ).rejects.toThrow('[Denied] invalid [已隐藏]');
-    await expect(service.deleteVoice('file-fixture')).rejects.toThrow('[Denied] invalid [已隐藏]');
-    expect(calls).toEqual([
-      first.baseUrl + '/files',
-      first.baseUrl + '/files/file-fixture',
-      first.baseUrl + '/contents/generations',
-      second.baseUrl + '/files/file-fixture',
+    ).rejects.toThrow('denied [已隐藏] [UPSTREAM_ERR] (requestId: req-1)');
+    await expect(service.deleteVoice('file-gw-1')).resolves.toEqual({ deleted: true });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST https://fuping.invalid/mcp/v1/audio-v15/files?purpose=user_data',
+      'POST https://fuping.invalid/mcp/v1/audio-v15/jobs',
+      'GET https://fuping.invalid/mcp/v1/audio-v15/jobs/33333333-3333-4333-8333-333333333333',
+      'GET https://fuping.invalid/mcp/v1/audio-v15/jobs/33333333-3333-4333-8333-333333333333',
+      'DELETE https://fuping.invalid/mcp/v1/audio-v15/files/file-gw-1',
     ]);
+    for (const call of calls) {
+      expect(call.headers.get('x-taptap-project-id')).toBe(projectId);
+      expect(call.headers.get('x-taptap-user-id')).toBe(userId);
+      expect(JSON.parse(call.headers.get('x-taptap-mac-token') || '{}')).toEqual({
+        kid: 'kid-fixture',
+        mac_key: macKey,
+      });
+    }
+    expect(calls[0].headers.get('content-type')).toBe('video/mp4');
+    expect(calls[1].headers.get('x-taptap-operation-id')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    );
+    const jobPayload = JSON.parse(String(calls[1].body));
+    expect(jobPayload.model).toBeUndefined();
+    expect(jobPayload.dubbing_config).toEqual({
+      target_language: 'en',
+      dialogue_enhancement: 'medium',
+    });
+
+    expect(() =>
+      validateArtifactUrl('https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/a.mp3')
+    ).not.toThrow();
+    expect(() => validateArtifactUrl('https://evilvolces.com/a.mp3')).toThrow('受信任域名');
+    expect(() => validateArtifactUrl('http://tos.volces.com/a.mp3')).toThrow('受信任域名');
   } finally {
     mock.mockRestore();
+    if (prevServerUrl === undefined) delete process.env.TAPTAP_MAKER_REMOTE_MCP_SERVER_URL;
+    else process.env.TAPTAP_MAKER_REMOTE_MCP_SERVER_URL = prevServerUrl;
+    fs.rmSync(projectRoot, { recursive: true, force: true });
   }
 });

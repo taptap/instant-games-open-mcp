@@ -1,4 +1,7 @@
+import { previewProject } from '../preview/protocol.js';
+import { queryCharacters, updateRegistry } from '../audio/characterRegistry.js';
 import fs from 'node:fs';
+import path from 'node:path';
 import { validateImportedFrameSet } from '../../../packages/maker-canvas/src/browser/automationAssets.js';
 import { resolvedModelSettingsForDisplay } from '../console/canvasRecognition.js';
 import {
@@ -49,9 +52,23 @@ export async function runCanvasCli(
     wait: ['operation_id', 'timeout'],
     download: ['operation_id', 'output_dir'],
     models: ['canvas_id'],
+    // Audio cards: every action maps to the console audio route of the same name.
+    'audio-characters': ['q', 'with_lines'],
+    'audio-character-route': ['input', 'input_file'],
+    'audio-request-status': ['canvas_id', 'input', 'input_file'],
+    'audio-presets': ['canvas_id'],
+    'audio-import': ['canvas_id'],
+    'audio-probe': ['canvas_id', 'input', 'input_file'],
+    'audio-analyze-segments': ['canvas_id', 'input', 'input_file'],
+    'audio-apply-edit': ['canvas_id', 'input', 'input_file'],
+    'audio-generate': ['canvas_id', 'input', 'input_file'],
+    'audio-separate': ['canvas_id', 'input', 'input_file'],
+    'audio-register-voice': ['canvas_id', 'input', 'input_file'],
+    'audio-delete-voice': ['canvas_id', 'input', 'input_file'],
+    'audio-export': ['canvas_id', 'input', 'input_file'],
   };
   const automationAction = canvasAutomationCapabilities().actions.includes(action || '');
-  if (!action || (!automationAction && !Object.hasOwn(localOptions, action)))
+  if (!action || (!automationAction && !Object.prototype.hasOwnProperty.call(localOptions, action)))
     throw new Error('未知画布命令，请运行 canvas capabilities。');
   const allowed = new Set([
     'target_dir',
@@ -64,8 +81,9 @@ export async function runCanvasCli(
     ...(['run', 'recognize-ui', 'confirm-model', 'retry-changed-image'].includes(action)
       ? ['allow_paid']
       : []),
+    ...(['audio-generate', 'audio-separate'].includes(action) ? ['allow_paid'] : []),
     ...(action === 'inspect' ? ['saved', 'id'] : []),
-    ...(['import', 'fill-slot', 'replace-image'].includes(action) ? ['file'] : []),
+    ...(['import', 'fill-slot', 'replace-image', 'audio-import'].includes(action) ? ['file'] : []),
     ...(action === 'export' ? ['output_dir'] : []),
   ]);
   for (const key of Object.keys(options))
@@ -106,6 +124,30 @@ export async function runCanvasCli(
   }
   if (action === 'capabilities') {
     print(canvasAutomationCapabilities());
+    return;
+  }
+  if (action === 'audio-characters' || action === 'audio-character-route') {
+    if (
+      options.session_id !== undefined ||
+      typeof options.target_dir !== 'string' ||
+      !path.isAbsolute(options.target_dir)
+    )
+      throw new Error('请提供 --target-dir 绝对路径，不能指定 --session-id');
+    const root = new MakerCanvasFiles(options.target_dir).root;
+    if (action === 'audio-character-route') {
+      previewProject(root);
+      const change = input as { route?: string; revision?: number };
+      if (change?.route !== 'legacy' && change?.route !== 'v15')
+        throw new Error('请显式指定 route 与 revision');
+      await updateRegistry(root, change.revision, { route: change.route });
+    }
+    print(
+      queryCharacters(
+        root,
+        typeof options.q === 'string' ? options.q : '',
+        options.with_lines === true
+      )
+    );
     return;
   }
   let sessionConnection: Awaited<ReturnType<typeof canvasConsoleConnection>> | undefined;
@@ -219,6 +261,52 @@ export async function runCanvasCli(
     return;
   }
   const connection = sessionConnection || (await canvasConsoleConnection(options.target_dir));
+  if (action.startsWith('audio-') && !automationAction) {
+    // Thin CLI over the console audio routes; no second copy of generate/export logic.
+    if (typeof options.canvas_id !== 'string' || !/^[0-9a-f-]{36}$/i.test(options.canvas_id))
+      throw new Error('音频命令需要 --canvas-id 音频画布 ID；请先用 canvas list 查询。');
+    const canvasId = encodeURIComponent(options.canvas_id);
+    const paid = ['audio-generate', 'audio-separate'].includes(action);
+    if (paid && options.allow_paid !== true)
+      throw new Error(
+        action +
+          ' 会调用云端 Seed Audio 1.5 并按音频时长扣除项目积分；确认后请再次执行并追加 --allow-paid。'
+      );
+    // Generation and separation block until the cloud job finishes; edits and probes are local.
+    const timeoutMs = paid ? 18 * 60 * 1000 : 120 * 1000;
+    if (action === 'audio-import') {
+      if (typeof options.file !== 'string')
+        throw new Error('audio-import 需要 --file 本地音频绝对路径（MP3、WAV、OGG、M4A）。');
+      const filePath = options.file;
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) throw new Error('--file 必须是本地音频文件。');
+      if (stat.size > 50 * 1024 * 1024) throw new Error('音频文件不能超过 50 MiB。');
+      const bytes = fs.readFileSync(filePath);
+      const mime =
+        {
+          '.mp3': 'audio/mpeg',
+          '.wav': 'audio/wav',
+          '.ogg': 'audio/ogg',
+          '.m4a': 'audio/mp4',
+          '.mp4': 'audio/mp4',
+        }[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+      const response = await connection.transfer('/' + canvasId + '/audio/import', {
+        method: 'POST',
+        headers: { 'Content-Type': mime },
+        body: new Uint8Array(bytes),
+      });
+      print({
+        source: 'canvas-cache',
+        canvasId: options.canvas_id,
+        ...(await response.json()),
+        next: '生成、编辑与分轨只写入画布缓存；确认后再执行 audio-export 写入项目 assets/audio/。',
+      });
+      return;
+    }
+    const route = action === 'audio-presets' ? 'preset-voices' : action.slice('audio-'.length);
+    print(await connection.request('/' + canvasId + '/audio/' + route, input, timeoutMs));
+    return;
+  }
   if (action === 'sessions') {
     print({ sessions: await connection.request('/automation/sessions') });
     return;

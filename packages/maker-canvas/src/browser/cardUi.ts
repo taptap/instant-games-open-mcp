@@ -52,15 +52,36 @@ export function decorateCanvasCard(
         node.videoInfo.duration.toFixed(1) +
         ' 秒'
       : node.audioInfo
-        ? (node.audioInfo.category || 'audio').toUpperCase() +
-          (node.audioInfo.duration ? ' · ' + node.audioInfo.duration.toFixed(1) + 's' : '') +
-          (node.audioInfo.lufs !== undefined ? ' · ' + node.audioInfo.lufs.toFixed(1) + ' LUFS' : '')
+        ? (() => {
+            const info = node.audioInfo;
+            const catMap: Record<string, string> = {
+              voice: '对白',
+              sfx: '音效',
+              bgm: '配乐',
+              scene: '场景',
+              stem: info.stemType === 'speaker' ? '人声轨' : info.stemType === 'bgm' ? '音乐轨' : '音效轨',
+            };
+            const parts: string[] = [];
+            const speaker = info.generatedSnapshot?.characterName || info.characterName;
+            if (info.auditionState === 'candidate') parts.push('盲听试音');
+            else if (speaker) parts.push(speaker);
+            else parts.push(catMap[info.category || 'sfx'] || '音频');
+            const scene = info.generatedSnapshot?.sceneTag || info.sceneTag;
+            if (scene) parts.push(scene);
+            if (info.duration > 0) parts.push(info.duration.toFixed(1) + 's');
+            else if (info.pendingOperation) parts.push('结果待核对');
+            else if (!node.assetPath) parts.push('待生成');
+            return parts.join(' · ');
+          })()
         : node.voiceInfo
           ? (node.voiceInfo.source === 'registered'
-              ? '自有注册 file://'
+              ? '已定声'
               : node.voiceInfo.source === 'preset'
-                ? '预置 speaker://'
-                : '参考样本') + (node.voiceInfo.sampleDuration ? ' · ' + node.voiceInfo.sampleDuration.toFixed(1) + 's' : '')
+                ? '预置音色'
+                : '待定声') +
+            (node.voiceInfo.sampleDuration
+              ? ' · 参考音 ' + node.voiceInfo.sampleDuration.toFixed(1) + 's'
+              : '')
           : node.mergeIcons
             ? '二合图标生成器 · ' +
               node.mergeIcons.series.length +

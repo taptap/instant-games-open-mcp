@@ -96,12 +96,14 @@ const MAKER_REMOTE_PROXY_PUBLIC_DESCRIPTIONS: Readonly<Record<string, string>> =
     'The result preserves per-item failures while the local proxy attempts to materialize successful audio in the provider original format under assets/audio/sfx and record it for later Maker references; use returned local paths when present.',
   ].join(' '),
   text_to_dialogue: [
+    'First run canvas audio-characters --target-dir PATH --q NAME. Stop on ambiguity or an unavailable binding. Never use ElevenLabs on v15 routes.',
     'Generate final character dialogue audio with ElevenLabs Eleven v3.',
     'Each character needs a confirmed ElevenLabs voice mapping in .project/elevenlabs-voice-mapping.json; when one is missing, call audition_voices_for_character and then confirm_character_voice before retrying.',
     'Use stability from 0 to 1 (default 0.5) to tune variation. Eleven v3 supports audio tags such as [sad] and [laughing] plus punctuation-based pacing.',
     'The local proxy attempts to materialize successful dialogue under assets/audio/voice; use returned local paths when present.',
   ].join(' '),
   audition_voices_for_character: [
+    'First run canvas audio-characters --target-dir PATH --q NAME. Stop on ambiguity or an unavailable binding. Never use ElevenLabs on v15 routes.',
     'Create 1 to 3 temporary ElevenLabs Voice Design previews for one game character.',
     'Prepare a detailed character description and an audition line of at least 100 characters that matches the character personality and speaking style.',
     'candidate_count accepts 1 to 3 and defaults to 3.',
@@ -110,6 +112,7 @@ const MAKER_REMOTE_PROXY_PUBLIC_DESCRIPTIONS: Readonly<Record<string, string>> =
     'Preview files are temporary and are not saved as final game assets.',
   ].join(' '),
   confirm_character_voice: [
+    'First run canvas audio-characters --target-dir PATH --q NAME. Stop on ambiguity or an unavailable binding. Never use ElevenLabs on v15 routes.',
     'Confirm an ElevenLabs Voice Design selection, create the permanent voice, and persist the character voice mapping for later text_to_dialogue calls.',
     'Call this tool only after audition_voices_for_character and only after the user explicitly selects a candidate or explicitly accepts the recommended candidate.',
     'Omit selected_index only after the user explicitly accepts the recommendation; absence of a user choice is not acceptance.',

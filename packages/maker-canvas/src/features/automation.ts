@@ -26,6 +26,9 @@ export const CANVAS_SEQUENCE_SETTING_FIELDS = [
 export const CANVAS_COMMAND_ACTIONS = [
   'inspect',
   'save',
+  'audio-create-draft',
+  'audio-create-audition-set',
+  'audio-apply-result',
   'recognize-ui',
   'create',
   'open',

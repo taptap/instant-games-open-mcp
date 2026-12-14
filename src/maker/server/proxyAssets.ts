@@ -2,6 +2,8 @@
  * Remote Maker proxy asset post-processing.
  */
 
+import { readRegistry, findDoubleTableCollision } from '../audio/characterRegistry.js';
+import { getMakerEnvironment } from '../config.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -136,6 +138,30 @@ export function prepareRemoteProxyToolArgs(options: {
   targetDir: string;
   args: Record<string, unknown>;
 }): Record<string, unknown> {
+  if (
+    ['audition_voices_for_character', 'confirm_character_voice', 'text_to_dialogue'].includes(
+      options.toolName
+    )
+  ) {
+    const registry = readRegistry(options.targetDir);
+    const env = getMakerEnvironment(undefined, options.targetDir);
+    const inputs =
+      options.toolName === 'text_to_dialogue' && Array.isArray(options.args.inputs)
+        ? options.args.inputs
+        : [options.args];
+    if (
+      registry.primaryRouteByEnv[env] === 'v15' ||
+      inputs.some(
+        (input) =>
+          isRecord(input) &&
+          typeof input.character_name === 'string' &&
+          findDoubleTableCollision(registry, input.character_name)
+      )
+    )
+      throw new Error(
+        '该角色或项目已使用 Seed Audio 1.5，禁止调用 ElevenLabs。请先运行 canvas audio-characters。'
+      );
+  }
   if (options.toolName === 'audition_voices_for_character') {
     return validateVoiceAuditionArgs(options.args);
   }

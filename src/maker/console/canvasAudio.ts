@@ -10,12 +10,39 @@ import type {
   CanvasAudioWord,
 } from '../../../packages/maker-canvas/src/contracts.js';
 import type { MakerCanvasFiles } from '../canvas/files.js';
-import { resolveAudioConnection, SEED_AUDIO_MODEL } from './visionSettings.js';
+import type { MakerTapAuth } from '../types.js';
+import {
+  getMakerEndpoints,
+  getMakerEnvironment,
+  requireMakerEndpoint,
+  type MakerEnvironment,
+} from '../config.js';
+import { identifyMakerProject } from '../server/identify.js';
+import { loadJwt, loadProjectConfig, loadTapAuth } from '../storage.js';
+import { getUserIdFromMakerJwt } from '../auth/jwt.js';
+import { requestTapAuthWithPat } from '../auth/patTap.js';
 import { ConsoleError } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
-type ArkConnection = ReturnType<typeof resolveAudioConnection>;
+export const SEED_AUDIO_MODEL = 'doubao-seed-audio-1-5-261128';
+
+const GATEWAY_MAX_INLINE_MEDIA_BYTES = Math.floor(4.5 * 1024 * 1024);
+const GATEWAY_MAX_VOICE_FILE_BYTES = 10 * 1024 * 1024;
+const GATEWAY_MAX_USER_DATA_FILE_BYTES = 50 * 1024 * 1024;
+const GATEWAY_JOB_POLL_TIMEOUT_MS = 12.5 * 60 * 1000;
+const GATEWAY_JOB_POLL_INTERVAL_MS = 2000;
+const GATEWAY_MAX_CONSECUTIVE_POLL_ERRORS = 15;
+const ARTIFACT_MAX_AUDIO_BYTES = 40 * 1024 * 1024;
+const ARTIFACT_MAX_VIDEO_BYTES = 150 * 1024 * 1024;
+
+export interface AudioGatewayContext {
+  gatewayBaseUrl: string;
+  env: MakerEnvironment;
+  projectId: string;
+  userId: string;
+  tapAuth: MakerTapAuth;
+}
 
 const SEGMENT_COLORS = ['#a855f7', '#3b82f6', '#f59e0b', '#06b6d4', '#10b981', '#ec4899'];
 
@@ -36,42 +63,34 @@ export const SEED_AUDIO_PRESET_VOICES: PresetVoiceItem[] = [
     tags: ['女声', '青年', '零槽位'],
   },
   {
-    id: 'zh_male_M392_conversation_wvae_bigtts',
+    id: 'zh_male_m191_uranus_bigtts',
     name: '沉稳男声 · 战术指挥',
-    voiceUri: 'speaker://zh_male_M392_conversation_wvae_bigtts',
+    voiceUri: 'speaker://zh_male_m191_uranus_bigtts',
     description: '低沉冷静的青年男性声线，适合战术指令与旁白',
     tags: ['男声', '沉稳', '零槽位'],
   },
   {
-    id: 'zh_female_shuangkuaisisi_moon_bigtts',
-    name: '爽快少女 · 战斗伙伴',
-    voiceUri: 'speaker://zh_female_shuangkuaisisi_moon_bigtts',
+    id: 'zh_female_xiaohe_uranus_bigtts',
+    name: '明快少女 · 战斗伙伴',
+    voiceUri: 'speaker://zh_female_xiaohe_uranus_bigtts',
     description: '明快有活力的少女声线，适合技能喊招与同伴互动',
     tags: ['女声', '活力', '零槽位'],
   },
   {
-    id: 'zh_male_yangguangqingnian_moon_bigtts',
-    name: '热血少年 · 主角',
-    voiceUri: 'speaker://zh_male_yangguangqingnian_moon_bigtts',
-    description: '阳光热血的青年男声，适合动作游戏主角与大招喊话',
+    id: 'zh_male_taocheng_uranus_bigtts',
+    name: '阳光男声 · 主角',
+    voiceUri: 'speaker://zh_male_taocheng_uranus_bigtts',
+    description: '阳光自然的青年男声，适合动作游戏主角与大招喊话',
     tags: ['男声', '热血', '零槽位'],
   },
   {
-    id: 'zh_male_yuanboxiaoshu_moon_bigtts',
-    name: '渊博老者 · 剧情旁白',
-    voiceUri: 'speaker://zh_male_yuanboxiaoshu_moon_bigtts',
-    description: '厚重沧桑的叙事男声，适合世界观开场与 Boss 独白',
-    tags: ['男声', '厚重', '零槽位'],
+    id: 'zh_male_ruyayichen_uranus_bigtts',
+    name: '儒雅男声 · 剧情旁白',
+    voiceUri: 'speaker://zh_male_ruyayichen_uranus_bigtts',
+    description: '温和厚重的叙事男声，适合世界观开场与 Boss 独白',
+    tags: ['男声', '叙事', '零槽位'],
   },
 ];
-
-/** Resolve optional OpenAI-compatible chat gateway from environment for semantic segment labeling. */
-function resolveSegmentLlmConfig(): { baseUrl: string; apiKey: string; model: string } | undefined {
-  const baseUrl = process.env.MAKER_AUDIO_LLM_BASE_URL?.trim().replace(/\/+$/, '');
-  const apiKey = process.env.MAKER_AUDIO_LLM_API_KEY?.trim();
-  const model = process.env.MAKER_AUDIO_LLM_MODEL?.trim() || 'gpt-4o-mini';
-  return baseUrl && apiKey ? { baseUrl, apiKey, model } : undefined;
-}
 
 function missingAudioTool(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
@@ -256,7 +275,7 @@ export function parseWordsFromJsonl(jsonl: string): CanvasAudioWord[] {
   return words;
 }
 
-/** Smart acoustic + optional LLM timeline segmentation for ANY audio card. */
+/** Probe audio and derive timeline segments strictly from API-returned SRT subtitles. */
 export async function analyzeAudioSegments(options: {
   filePath: string;
   title?: string;
@@ -269,129 +288,12 @@ export async function analyzeAudioSegments(options: {
   const dur = probe.duration;
   if (!dur) return { segments: [], probe };
 
-  // 1. Explicit timeline in prompt
-  const fromPrompt = parseSegmentsFromPrompt(options.prompt || '', dur);
-  if (fromPrompt.length >= 2) {
-    return { segments: fromPrompt, probe, source: '时间脚本' };
-  }
-
-  // 2. Build acoustic windows from peaks (12 slices summary)
-  const sliceCount = Math.min(12, Math.max(4, Math.round(dur)));
-  const sliceSummary: Array<{ start: number; end: number; energy: number }> = [];
-  for (let i = 0; i < sliceCount; i++) {
-    const pStart = Math.floor((i / sliceCount) * probe.peaks.length);
-    const pEnd = Math.max(pStart + 1, Math.floor(((i + 1) / sliceCount) * probe.peaks.length));
-    const slice = probe.peaks.slice(pStart, pEnd);
-    const avg = slice.reduce((a, b) => a + b, 0) / Math.max(1, slice.length);
-    sliceSummary.push({
-      start: Number(((i / sliceCount) * dur).toFixed(2)),
-      end: Number((((i + 1) / sliceCount) * dur).toFixed(2)),
-      energy: Number(avg.toFixed(2)),
-    });
-  }
-
-  // 3. Try LLM semantic segmentation if configured via environment
-  const gw = options.semantic ? resolveSegmentLlmConfig() : undefined;
-  if (gw && (options.prompt || options.title || options.srt)) {
-    try {
-      const promptText = [
-        '你是游戏音频设计师。请根据以下音频的时长、能量曲线、标题/描述/字幕，把这段音频切分成 2~5 个连续且覆盖全长的时间段，并给每段一个极简中文动作/声学标签（2~8字，如“雷电蓄力”“呐喊释放”“雷霆爆发”“余波消散”）。',
-        `标题: ${options.title || '未命名音频'}`,
-        `分类: ${options.category || 'sfx'}`,
-        `总时长: ${dur.toFixed(2)}s`,
-        options.prompt ? `提示词/描述: ${options.prompt.slice(0, 600)}` : '',
-        options.srt ? `字幕: ${options.srt.slice(0, 800)}` : '',
-        `能量曲线(0~1): ${sliceSummary.map((s) => `${s.start}-${s.end}s:${s.energy}`).join(', ')}`,
-        '只返回严格 JSON 数组，不要 Markdown 代码块，格式: [{"start":0,"end":2.5,"label":"雷电蓄力","note":"简短说明"}]',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      const res = await fetch(gw.baseUrl + '/v1/chat/completions', {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          Authorization: 'Bearer ' + gw.apiKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: gw.model,
-          messages: [{ role: 'user', content: promptText }],
-          temperature: 0.2,
-        }),
-        signal: AbortSignal.timeout(25_000),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const content = data.choices?.[0]?.message?.content || '';
-        const jsonMatch = content.match(/\[[\s\S]*\]/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]) as Array<{
-            start?: number;
-            end?: number;
-            label?: string;
-            note?: string;
-          }>;
-          const valid = parsed
-            .filter(
-              (item) =>
-                typeof item.start === 'number' &&
-                typeof item.end === 'number' &&
-                item.end > item.start &&
-                typeof item.label === 'string' &&
-                item.label.trim()
-            )
-            .slice(0, 8)
-            .map((item, idx) => ({
-              id: randomUUID(),
-              start: Number(Math.max(0, item.start!).toFixed(2)),
-              end: Number(Math.min(dur, item.end!).toFixed(2)),
-              label: item.label!.trim().slice(0, 20),
-              color: SEGMENT_COLORS[idx % SEGMENT_COLORS.length],
-              note: typeof item.note === 'string' ? item.note.trim().slice(0, 120) : undefined,
-            }));
-          if (valid.length >= 2) return { segments: valid, probe, source: '语义分析' };
-        }
-      }
-    } catch {
-      // Fall through to SRT or acoustic fallback
-    }
-  }
-
-  // 4. SRT fallback
+  // Only render colored timeline segments when backed by accurate API-returned subtitles (SRT).
+  // Never guess from prompt regex, local LLM, or waveform amplitude heuristics.
   const fromSrt = parseSegmentsFromSrt(options.srt || '');
   if (fromSrt.length >= 1) return { segments: fromSrt, probe, source: '字幕' };
 
-  // 5. Pure acoustic peak-energy phase segmentation fallback
-  if (!probe.peaks.length) return { segments: [], probe };
-  if (dur <= 0.5)
-    return {
-      segments: [{ id: randomUUID(), start: 0, end: dur, label: '全段', color: SEGMENT_COLORS[0] }],
-      probe,
-    };
-  let maxIdx = 0;
-  for (let i = 1; i < probe.peaks.length; i++) {
-    if (probe.peaks[i] > probe.peaks[maxIdx]) maxIdx = i;
-  }
-  const peakTime = (maxIdx / Math.max(1, probe.peaks.length)) * dur;
-  const segs: CanvasAudioSegment[] = [];
-  if (dur <= 2.5) {
-    const mid = Number(Math.max(0.25, Math.min(dur - 0.25, peakTime || dur * 0.4)).toFixed(2));
-    segs.push(
-      { id: randomUUID(), start: 0, end: mid, label: '起音/触发', color: SEGMENT_COLORS[0] },
-      { id: randomUUID(), start: mid, end: dur, label: '后段', color: SEGMENT_COLORS[2] }
-    );
-  } else {
-    const t1 = Number(Math.max(0.4, Math.min(dur * 0.35, peakTime * 0.7)).toFixed(2));
-    const t2 = Number(Math.max(t1 + 0.5, Math.min(dur * 0.75, peakTime + dur * 0.18)).toFixed(2));
-    segs.push(
-      { id: randomUUID(), start: 0, end: t1, label: '起音', color: SEGMENT_COLORS[0] },
-      { id: randomUUID(), start: t1, end: t2, label: '强音段', color: SEGMENT_COLORS[2] },
-      { id: randomUUID(), start: t2, end: dur, label: '尾音', color: SEGMENT_COLORS[3] }
-    );
-  }
-  return { segments: segs, probe, source: '本地能量分析' };
+  return { segments: [], probe };
 }
 
 interface AudioTimeline {
@@ -507,102 +409,297 @@ export async function renderEditedAudio(
   }
 }
 
-async function fetchBuffer(url: string, timeoutMs = 120_000): Promise<Buffer> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+export function validateArtifactUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConsoleError('音频产物下载地址格式无效。', 502);
+  }
+  const host = url.hostname.toLowerCase();
+  if (
+    url.protocol !== 'https:' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    raw.length > 4096 ||
+    !(host === 'volces.com' || host.endsWith('.volces.com'))
+  ) {
+    throw new ConsoleError('音频产物下载地址不在受信任域名白名单内。', 502);
+  }
+  return url;
+}
+
+async function fetchBuffer(
+  url: string,
+  timeoutMs = 120_000,
+  maxBytes = ARTIFACT_MAX_AUDIO_BYTES
+): Promise<Buffer> {
+  validateArtifactUrl(url);
+  const res = await fetch(url, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
   if (!res.ok) throw new ConsoleError(`下载音频产物失败 (${res.status})。`, 502);
-  return Buffer.from(await res.arrayBuffer());
+  const contentLength = Number(res.headers.get('content-length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await res.body?.cancel();
+    throw new ConsoleError('下载音频产物超出允许体积上限。', 502);
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if (bytes.length > maxBytes) {
+    throw new ConsoleError('下载音频产物超出允许体积上限。', 502);
+  }
+  return bytes;
 }
 
 async function fetchText(url: string, timeoutMs = 30_000): Promise<string> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  validateArtifactUrl(url);
+  const res = await fetch(url, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
   if (!res.ok) return '';
   return res.text();
 }
 
-function arkRequestError(
-  body: { error?: { code?: string; message?: string } },
+function redactGatewaySecrets(message: string, auth: MakerTapAuth): string {
+  let out = message;
+  for (const secret of [auth.mac_key, auth.kid]) {
+    if (secret) out = out.split(secret).join('[已隐藏]');
+  }
+  return out;
+}
+
+function normalizeUploadMimeType(mimeType: string): string {
+  const clean = mimeType.split(';')[0].trim().toLowerCase();
+  if (clean === 'audio/mpeg') return 'audio/mp3';
+  if (clean === 'audio/x-m4a') return 'audio/m4a';
+  if (clean === 'image/jpg') return 'image/jpeg';
+  return clean || 'application/octet-stream';
+}
+
+function sanitizeAsciiFileName(filePath: string): string {
+  const base = path
+    .basename(filePath)
+    .replace(/[^A-Za-z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return (base || 'media').slice(0, 120);
+}
+
+interface AudioGatewayErrorBody {
+  code?: string;
+  message?: string;
+  requestId?: string;
+  operationNotStarted?: boolean;
+  error?: { code?: string; message?: string };
+}
+
+function gatewayError(
+  body: AudioGatewayErrorBody,
   status: number,
   fallback: string,
-  apiKey: string
-) {
-  const code = body?.error?.code ? '[' + body.error.code + '] ' : '';
-  const message = code + (body?.error?.message || fallback + ' (' + status + ')');
-  return new ConsoleError(
-    message.split(apiKey).join('[已隐藏]'),
-    status >= 400 && status < 500 ? 400 : 502
-  );
+  auth: MakerTapAuth
+): ConsoleError {
+  const code = body.code || body.error?.code;
+  const rawMessage = body.message || body.error?.message || '';
+  const hints: Record<string, string> = {
+    AUDIO_V15_DISABLED: '当前服务端环境未开启豆包 Seed Audio 1.5 云端音频接口。',
+    INSUFFICIENT_CREDITS: '积分余额不足，请充值后重试。',
+    USER_BLACKLISTED: '账号已受限，无法使用本地开发工具。',
+    UNSUPPORTED_MEDIA_URL: '音色引用不可用，请核对环境、项目和原样本，确认后重新注册。',
+    VOICE_SLOT_LIMIT_EXCEEDED: '当前项目角色音色槽位已满，请先回收不再使用的音色后再试。',
+    RATE_LIMITED: '当前云端音频任务较忙，请稍后重试。',
+    STORE_UNAVAILABLE: '服务端任务存储暂不可用，请稍后重试。',
+    OPERATION_CONFLICT: '请求幂等冲突，请重新发起生成。',
+    INTERRUPTED: '音频任务执行超时或服务端重启中断，请重新发起。',
+    FORBIDDEN: '当前账号无权访问此项目的云端音频能力，请检查登录状态或项目权限。',
+    PAYLOAD_TOO_LARGE: '上传或请求的媒体体积超出服务端上限。',
+    FILE_NOT_FOUND: '云端音色或素材文件不存在（可能已过期或无权访问）。',
+    JOB_NOT_FOUND: '未找到对应的云端音频任务（可能已过期）。',
+    RESULT_UNCONFIRMED: '云端音频任务状态暂未确认，请稍后核对后再决定是否重试。',
+  };
+  const baseMsg =
+    (code && hints[code]) ||
+    (rawMessage ? redactGatewaySecrets(rawMessage, auth) : `${fallback} (HTTP ${status})`);
+  const suffix = code && !hints[code] ? ` [${code}]` : '';
+  const reqId = body.requestId ? ` (requestId: ${body.requestId})` : '';
+  const httpStatus = status >= 400 && status < 500 ? status : 502;
+  return new ConsoleError(baseMsg + suffix + reqId, httpStatus);
 }
 
-/** Upload local file to Ark Files API (`purpose=voice` or `purpose=video`). */
-export async function uploadArkFile(
-  filePath: string,
-  purpose: 'voice' | 'user_data',
-  mimeType: string,
-  connection = resolveAudioConnection()
-): Promise<{ fileId: string; status: string }> {
-  const { baseUrl, apiKey } = connection;
-  const bytes = fs.readFileSync(filePath);
-  const form = new FormData();
-  form.append('purpose', purpose);
-  form.append('file', new Blob([bytes], { type: mimeType }), path.basename(filePath));
-  const res = await fetch(baseUrl + '/files', {
-    method: 'POST',
-    redirect: 'error',
-    headers: { Authorization: 'Bearer ' + apiKey },
-    body: form,
-    signal: AbortSignal.timeout(120_000),
-  });
-  const body = (await res.json().catch(() => ({}))) as {
-    id?: string;
-    status?: string;
-    error?: { message?: string };
-  };
-  if (!res.ok || !body.id) {
-    throw arkRequestError(body, res.status, '上传方舟文件失败', apiKey);
-  }
-  const fileId = body.id;
-  let status = body.status || 'processing';
-  const deadline = Date.now() + 90_000;
-  while (status !== 'active' && status !== 'failed' && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 2000));
-    const poll = await fetch(baseUrl + '/files/' + encodeURIComponent(fileId), {
-      redirect: 'error',
-      headers: { Authorization: 'Bearer ' + apiKey },
-      signal: AbortSignal.timeout(15_000),
-    });
-    const polled = (await poll.json().catch(() => ({}))) as {
-      status?: string;
-      error?: { message?: string };
-    };
-    if (!poll.ok) throw arkRequestError(polled, poll.status, '查询方舟文件状态失败', apiKey);
-    if (polled.status) status = polled.status;
-  }
-  if (status !== 'active') {
+export async function resolveAudioGatewayContext(
+  projectRoot: string
+): Promise<AudioGatewayContext> {
+  const identify = identifyMakerProject({ cwd: projectRoot });
+  const resolvedRoot = identify.projectRoot || projectRoot;
+  const projectConfig = loadProjectConfig(resolvedRoot);
+  const projectId = (projectConfig?.project_id || identify.projectId || '').trim();
+  if (!projectId) {
     throw new ConsoleError(
-      '方舟文件处理未就绪 (' + String(status).split(apiKey).join('[已隐藏]') + ')。',
-      502
+      '当前目录尚未绑定 Maker 项目，请先初始化并绑定项目后再使用云端音频能力。',
+      400
     );
   }
-  return { fileId, status };
+  const env = getMakerEnvironment(undefined, resolvedRoot);
+  const remoteMcpUrl = requireMakerEndpoint(
+    'remoteMcpServerUrl',
+    getMakerEndpoints(env).remoteMcpServerUrl,
+    env
+  ).replace(/\/+$/, '');
+
+  let userId = projectConfig?.user_id?.trim();
+  if (!userId) {
+    const jwt = loadJwt();
+    userId = jwt ? getUserIdFromMakerJwt(jwt) : undefined;
+  }
+  if (!userId) {
+    throw new ConsoleError('无法获取当前账号 user_id，请先重新登录或初始化 Maker 项目。', 401);
+  }
+
+  let tapAuth = loadTapAuth();
+  if (!tapAuth) {
+    try {
+      tapAuth = await requestTapAuthWithPat(undefined, env);
+    } catch {
+      throw new ConsoleError('尚未登录 Maker，请先完成登录后再使用云端音频能力。', 401);
+    }
+  }
+
+  return {
+    gatewayBaseUrl: remoteMcpUrl + '/audio-v15',
+    env,
+    projectId,
+    userId,
+    tapAuth,
+  };
 }
 
-export async function deleteArkFile(fileId: string): Promise<{ deleted: boolean }> {
-  const { baseUrl, apiKey } = resolveAudioConnection();
-  const res = await fetch(baseUrl + '/files/' + encodeURIComponent(fileId), {
-    method: 'DELETE',
-    redirect: 'error',
-    headers: { Authorization: 'Bearer ' + apiKey },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-    throw arkRequestError(body, res.status, '回收音色槽位失败', apiKey);
+function buildGatewayHeaders(
+  ctx: AudioGatewayContext,
+  operationId?: string,
+  extra?: Record<string, string>
+): Record<string, string> {
+  return {
+    'X-TapTap-Project-Id': ctx.projectId,
+    'X-TapTap-User-Id': ctx.userId,
+    'X-TapTap-Mac-Token': JSON.stringify({
+      kid: ctx.tapAuth.kid,
+      mac_key: ctx.tapAuth.mac_key,
+    }),
+    ...(operationId ? { 'X-TapTap-Operation-Id': operationId } : {}),
+    ...(extra || {}),
+  };
+}
+
+async function fetchAudioGateway(
+  ctx: AudioGatewayContext,
+  url: string,
+  options: {
+    method: 'GET' | 'POST' | 'DELETE';
+    operationId?: string;
+    headers?: Record<string, string>;
+    body?: BodyInit;
+    timeoutMs: number;
+  }
+): Promise<{ response: Response; body: Record<string, unknown> }> {
+  let refreshed = false;
+  for (;;) {
+    const response = await fetch(url, {
+      method: options.method,
+      redirect: 'error',
+      headers: buildGatewayHeaders(ctx, options.operationId, options.headers),
+      body: options.body,
+      signal: AbortSignal.timeout(options.timeoutMs),
+    });
+    const body = (await response.json().catch(() => ({}))) as AudioGatewayErrorBody &
+      Record<string, unknown>;
+    if (response.status === 403 && body.code === 'FORBIDDEN' && !refreshed) {
+      refreshed = true;
+      try {
+        ctx.tapAuth = await requestTapAuthWithPat(undefined, ctx.env);
+        continue;
+      } catch {
+        // Fall through and return the original 403 error.
+      }
+    }
+    return { response, body };
+  }
+}
+
+/** Upload local file to Maker audio-v15 gateway (`purpose=voice` or `purpose=user_data`). */
+export async function uploadGatewayFile(
+  ctx: AudioGatewayContext,
+  filePath: string,
+  purpose: 'voice' | 'user_data',
+  mimeType: string
+): Promise<{ fileId: string; status: string }> {
+  // Check the size before reading: a rejected upload should not hold the whole file in memory.
+  const limit =
+    purpose === 'voice' ? GATEWAY_MAX_VOICE_FILE_BYTES : GATEWAY_MAX_USER_DATA_FILE_BYTES;
+  const size = fs.statSync(filePath).size;
+  if (size === 0) {
+    throw new ConsoleError('上传的媒体文件为空。', 400);
+  }
+  if (size > limit) {
+    throw new ConsoleError(
+      purpose === 'voice' ? '音色参考音频不能超过 10MB。' : '参考音视频文件不能超过 50MB。',
+      413
+    );
+  }
+  const bytes = fs.readFileSync(filePath);
+  const { response, body } = await fetchAudioGateway(
+    ctx,
+    `${ctx.gatewayBaseUrl}/files?purpose=${encodeURIComponent(purpose)}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': normalizeUploadMimeType(mimeType),
+        'X-File-Name': sanitizeAsciiFileName(filePath),
+      },
+      body: new Uint8Array(bytes),
+      timeoutMs: 180_000,
+    }
+  );
+  if (!response.ok || typeof body.fileId !== 'string' || !body.fileId) {
+    throw gatewayError(
+      body as AudioGatewayErrorBody,
+      response.status,
+      '上传云端音频素材失败',
+      ctx.tapAuth
+    );
+  }
+  return {
+    fileId: body.fileId,
+    status: typeof body.status === 'string' ? body.status : 'active',
+  };
+}
+
+export async function deleteGatewayFile(
+  ctx: AudioGatewayContext,
+  fileId: string
+): Promise<{ deleted: boolean }> {
+  const { response, body } = await fetchAudioGateway(
+    ctx,
+    `${ctx.gatewayBaseUrl}/files/${encodeURIComponent(fileId)}`,
+    {
+      method: 'DELETE',
+      timeoutMs: 30_000,
+    }
+  );
+  if (!response.ok) {
+    throw gatewayError(
+      body as AudioGatewayErrorBody,
+      response.status,
+      '回收音色槽位失败',
+      ctx.tapAuth
+    );
   }
   return { deleted: true };
 }
 
 interface ArkAudioGenResponse {
   id?: string;
+  jobId?: string;
   model?: string;
   content?: {
     audios?: Array<{ url?: string; description?: string; type?: string }>;
@@ -612,38 +709,184 @@ interface ArkAudioGenResponse {
     subtitles_source?: Array<{ format?: string; url?: string }>;
   };
   usage?: { duration_ms?: number; final_duration_ms?: number };
+  _meta?: { credits?: number };
   error?: { code?: string; message?: string };
 }
 
-async function callSeedAudio15(
+async function submitAndPollAudioJob(
+  ctx: AudioGatewayContext,
   payload: Record<string, unknown>,
-  connection: ArkConnection
+  options: {
+    pollIntervalMs?: number;
+    timeoutMs?: number;
+    progress?: (ids: { operationId: string; jobId?: string }) => void;
+  } = {}
 ): Promise<ArkAudioGenResponse> {
-  const { baseUrl, apiKey } = connection;
-  const res = await fetch(baseUrl + '/contents/generations', {
-    method: 'POST',
-    redirect: 'error',
-    headers: {
-      Authorization: 'Bearer ' + apiKey,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: SEED_AUDIO_MODEL,
-      output_format: 'mp3',
-      audio_config: { sample_rate: 44100 },
-      ...payload,
-    }),
-    signal: AbortSignal.timeout(600_000),
+  const operationId = randomUUID();
+  options.progress?.({ operationId });
+  const requestBody = JSON.stringify({
+    output_format: 'mp3',
+    audio_config: { sample_rate: 44100 },
+    ...payload,
   });
-  const body = (await res.json().catch(() => ({}))) as ArkAudioGenResponse;
-  if (!res.ok) {
-    throw arkRequestError(body, res.status, 'Seed Audio 1.5 请求失败', apiKey);
+
+  let jobId = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const { response, body } = await fetchAudioGateway(ctx, `${ctx.gatewayBaseUrl}/jobs`, {
+        method: 'POST',
+        operationId,
+        headers: { 'Content-Type': 'application/json' },
+        body: requestBody,
+        timeoutMs: 30_000,
+      });
+      if (
+        (response.status === 202 || response.status === 200) &&
+        typeof body.jobId === 'string' &&
+        body.jobId
+      ) {
+        jobId = body.jobId;
+        options.progress?.({ operationId, jobId });
+        break;
+      }
+      const errBody = body as AudioGatewayErrorBody;
+      const retryableUnconfirmed =
+        (response.status === 502 || response.status === 503 || response.status === 504) &&
+        errBody.operationNotStarted === false;
+      if (retryableUnconfirmed && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      throw gatewayError(errBody, response.status, '提交 Seed Audio 1.5 任务失败', ctx.tapAuth);
+    } catch (error) {
+      if (error instanceof ConsoleError) throw error;
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      throw new ConsoleError('连接云端音频网关失败，请检查网络后重试。', 502);
+    }
   }
-  return body;
+
+  if (!jobId) {
+    throw new ConsoleError('云端音频网关未返回任务 ID。', 502);
+  }
+
+  const pollIntervalMs = options.pollIntervalMs ?? GATEWAY_JOB_POLL_INTERVAL_MS;
+  const deadline = Date.now() + (options.timeoutMs ?? GATEWAY_JOB_POLL_TIMEOUT_MS);
+  let consecutiveErrors = 0;
+
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+    try {
+      const { response, body } = await fetchAudioGateway(
+        ctx,
+        `${ctx.gatewayBaseUrl}/jobs/${encodeURIComponent(jobId)}`,
+        {
+          method: 'GET',
+          timeoutMs: 15_000,
+        }
+      );
+      if (response.status >= 500) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= GATEWAY_MAX_CONSECUTIVE_POLL_ERRORS) {
+          throw gatewayError(
+            body as AudioGatewayErrorBody,
+            response.status,
+            '查询音频任务状态失败',
+            ctx.tapAuth
+          );
+        }
+        continue;
+      }
+      if (!response.ok) {
+        throw gatewayError(
+          body as AudioGatewayErrorBody,
+          response.status,
+          '查询音频任务状态失败',
+          ctx.tapAuth
+        );
+      }
+      consecutiveErrors = 0;
+      const status = typeof body.status === 'string' ? body.status : '';
+      if (status === 'succeeded') {
+        return body as unknown as ArkAudioGenResponse;
+      }
+      if (status === 'failed') {
+        const err = (body.error && typeof body.error === 'object' ? body.error : {}) as {
+          code?: string;
+          message?: string;
+        };
+        throw Object.assign(
+          gatewayError(
+            {
+              code: err.code,
+              message: err.message,
+              requestId: typeof body.requestId === 'string' ? body.requestId : undefined,
+            },
+            502,
+            'Seed Audio 1.5 生成失败',
+            ctx.tapAuth
+          ),
+          { terminalFailure: true }
+        );
+      }
+    } catch (error) {
+      if (error instanceof ConsoleError) throw error;
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= GATEWAY_MAX_CONSECUTIVE_POLL_ERRORS) {
+        throw new ConsoleError(
+          `网络持续异常，无法获取音频任务结果（jobId: ${jobId}）。请恢复网络后重试。`,
+          502
+        );
+      }
+    }
+  }
+
+  throw new ConsoleError(`音频任务等待超时（jobId: ${jobId}）。请稍后重试。`, 504);
 }
 
+async function prepareMediaContentUrl(
+  ctx: AudioGatewayContext,
+  filePath: string,
+  mimeType: string
+): Promise<string> {
+  const bytes = fs.readFileSync(filePath);
+  if (bytes.length > GATEWAY_MAX_INLINE_MEDIA_BYTES) {
+    const uploaded = await uploadGatewayFile(ctx, filePath, 'user_data', mimeType);
+    return 'file://' + uploaded.fileId;
+  }
+  return `data:${normalizeUploadMimeType(mimeType)};base64,${bytes.toString('base64')}`;
+}
+
+export async function checkCharacterAudioAvailable(root: string) {
+  const env = getMakerEnvironment(undefined, root);
+  const base = requireMakerEndpoint(
+    'remoteMcpServerUrl',
+    getMakerEndpoints(env).remoteMcpServerUrl,
+    env
+  ).replace(/\/+$/, '');
+  const response = await fetch(base + '/audio-v15/capabilities', {
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => undefined);
+  const state = response?.ok
+    ? ((await response.json().catch(() => undefined)) as
+        | { enabled?: boolean; protocol?: string }
+        | undefined)
+    : undefined;
+  if (state?.enabled !== true || state.protocol !== 'audio-v15-v1')
+    throw new ConsoleError('当前环境未开启 Seed Audio 1.5 或状态未知，未提交。草稿已保留。', 503);
+}
 export class CanvasAudioService {
-  constructor(private readonly files: MakerCanvasFiles) {}
+  constructor(
+    private readonly files: MakerCanvasFiles,
+    private readonly options: {
+      pollIntervalMs?: number;
+      pollTimeoutMs?: number;
+      progress?: (ids: { operationId: string; jobId?: string }) => void;
+    } = {}
+  ) {}
 
   async importAudioBytes(canvasId: string, bytes: Buffer, contentType: string) {
     const saved = await this.files.importAudio(canvasId, bytes, contentType);
@@ -711,19 +954,25 @@ export class CanvasAudioService {
       category?: string;
     }
   ) {
-    const connection = resolveAudioConnection();
+    const ctx = await resolveAudioGatewayContext(this.files.root);
+    const pollOptions = {
+      progress: this.options.progress,
+      pollIntervalMs: this.options.pollIntervalMs,
+      timeoutMs: this.options.pollTimeoutMs,
+    };
     const content: Array<Record<string, unknown>> = [];
 
     if (input.mode === 'dubbing') {
       if (!input.videoAssetPath) throw new ConsoleError('视频翻配需要连接一张视频卡。', 400);
       const vidMedia = await this.files.loadMedia(input.videoAssetPath);
-      const uploaded = await uploadArkFile(vidMedia.file, 'user_data', vidMedia.type, connection);
+      const uploaded = await uploadGatewayFile(ctx, vidMedia.file, 'user_data', vidMedia.type);
       content.push({
         type: 'video_url',
         role: 'dubbing_video',
         video_url: { url: 'file://' + uploaded.fileId },
       });
-      const resp = await callSeedAudio15(
+      const resp = await submitAndPollAudioJob(
+        ctx,
         {
           content,
           include: ['video_url'],
@@ -733,7 +982,7 @@ export class CanvasAudioService {
             ...(input.glossaries?.length ? { glossaries: input.glossaries } : {}),
           },
         },
-        connection
+        pollOptions
       );
       return this.materializeSeedAudioResult(canvasId, resp, 'dubbing', input.prompt || '');
     }
@@ -741,7 +990,7 @@ export class CanvasAudioService {
     if (input.mode === 'tav2a') {
       if (!input.videoAssetPath) throw new ConsoleError('视频配声需要连接一张视频卡。', 400);
       const vidMedia = await this.files.loadMedia(input.videoAssetPath);
-      const uploaded = await uploadArkFile(vidMedia.file, 'user_data', vidMedia.type, connection);
+      const uploaded = await uploadGatewayFile(ctx, vidMedia.file, 'user_data', vidMedia.type);
       content.push({
         type: 'video_url',
         role: 'reference_video',
@@ -752,11 +1001,11 @@ export class CanvasAudioService {
     if (input.mode === 'ti2a') {
       if (!input.imageAssetPath) throw new ConsoleError('看图生音需要连接一张图片卡。', 400);
       const imgMedia = await this.files.loadMedia(input.imageAssetPath);
-      const b64 = fs.readFileSync(imgMedia.file).toString('base64');
+      const imageUrl = await prepareMediaContentUrl(ctx, imgMedia.file, imgMedia.type);
       content.push({
         type: 'image_url',
         role: 'reference_image',
-        image_url: { url: `data:${imgMedia.type};base64,${b64}` },
+        image_url: { url: imageUrl },
       });
     }
 
@@ -769,11 +1018,11 @@ export class CanvasAudioService {
         });
       } else if (ref.assetPath) {
         const audMedia = await this.files.loadMedia(ref.assetPath);
-        const b64 = fs.readFileSync(audMedia.file).toString('base64');
+        const audioUrl = await prepareMediaContentUrl(ctx, audMedia.file, audMedia.type);
         content.push({
           type: 'audio_url',
           role: 'reference_audio',
-          audio_url: { url: `data:${audMedia.type};base64,${b64}` },
+          audio_url: { url: audioUrl },
         });
       }
     }
@@ -786,12 +1035,13 @@ export class CanvasAudioService {
     const include: string[] = [];
     if (input.mode === 'tav2a') include.push('video_url');
 
-    const resp = await callSeedAudio15(
+    const resp = await submitAndPollAudioJob(
+      ctx,
       {
         content,
         ...(include.length ? { include } : {}),
       },
-      connection
+      pollOptions
     );
     return this.materializeSeedAudioResult(canvasId, resp, input.mode, input.prompt || '');
   }
@@ -805,7 +1055,7 @@ export class CanvasAudioService {
     try {
       return await this.importSeedResult(canvasId, resp, mode, prompt);
     } catch {
-      throw new ConsoleError('方舟已返回生成结果，本地下载或导入未完成。请核对原产物。', 502);
+      throw new ConsoleError('云端音频已返回生成结果，本地下载或导入未完成。请核对原产物。', 502);
     }
   }
 
@@ -817,7 +1067,7 @@ export class CanvasAudioService {
   ) {
     const audioUrl = resp.content?.audios?.[0]?.url;
     if (!audioUrl) throw new ConsoleError('模型未返回音频结果。', 502);
-    const audioBytes = await fetchBuffer(audioUrl);
+    const audioBytes = await fetchBuffer(audioUrl, 120_000, ARTIFACT_MAX_AUDIO_BYTES);
     const savedAudio = await this.files.importAudio(canvasId, audioBytes, 'audio/mpeg');
     const audioMedia = this.files.readMedia(savedAudio.relativePath);
     const probe = await probeAudioFile(audioMedia.file);
@@ -825,7 +1075,7 @@ export class CanvasAudioService {
     let videoRelativePath: string | undefined;
     const remoteVideoUrl = resp.content?.video_url || resp.content?.video?.url;
     if (remoteVideoUrl) {
-      const vidBytes = await fetchBuffer(remoteVideoUrl, 300_000);
+      const vidBytes = await fetchBuffer(remoteVideoUrl, 300_000, ARTIFACT_MAX_VIDEO_BYTES);
       const savedVid = await this.files.importVideo(canvasId, vidBytes, 'video/mp4');
       videoRelativePath = savedVid.relativePath;
     }
@@ -859,6 +1109,7 @@ export class CanvasAudioService {
       segments,
       model: resp.model || SEED_AUDIO_MODEL,
       usage: resp.usage,
+      ...(typeof resp._meta?.credits === 'number' ? { credits: resp._meta.credits } : {}),
     };
   }
 
@@ -870,13 +1121,14 @@ export class CanvasAudioService {
       prompt?: string;
     }
   ) {
+    const ctx = await resolveAudioGatewayContext(this.files.root);
     const media = await this.files.loadMedia(input.assetPath);
-    const b64 = fs.readFileSync(media.file).toString('base64');
+    const audioUrl = await prepareMediaContentUrl(ctx, media.file, media.type);
     const content: Array<Record<string, unknown>> = [
       {
         type: 'audio_url',
         role: 'separate_audio',
-        audio_url: { url: `data:${media.type};base64,${b64}` },
+        audio_url: { url: audioUrl },
       },
     ];
     if (input.prompt?.trim()) {
@@ -887,11 +1139,19 @@ export class CanvasAudioService {
         text: '请将该音频拆分为独立的人声轨、音效与环境声轨、背景音乐轨。',
       });
     }
-    const resp = await callSeedAudio15({ content }, resolveAudioConnection());
+    const resp = await submitAndPollAudioJob(
+      ctx,
+      { content },
+      {
+        pollIntervalMs: this.options.pollIntervalMs,
+        timeoutMs: this.options.pollTimeoutMs,
+        progress: this.options.progress,
+      }
+    );
     try {
       return await this.importStems(canvasId, resp);
     } catch {
-      throw new ConsoleError('方舟已返回分轨结果，本地下载或导入未完成。请核对原产物。', 502);
+      throw new ConsoleError('云端音频已返回分轨结果，本地下载或导入未完成。请核对原产物。', 502);
     }
   }
 
@@ -908,7 +1168,7 @@ export class CanvasAudioService {
     > = [];
     for (const item of rawAudios) {
       if (!item.url) continue;
-      const bytes = await fetchBuffer(item.url);
+      const bytes = await fetchBuffer(item.url, 120_000, ARTIFACT_MAX_AUDIO_BYTES);
       const saved = await this.files.importAudio(canvasId, bytes, 'audio/mpeg');
       const local = this.files.readMedia(saved.relativePath);
       const probe = await probeAudioFile(local.file);
@@ -926,22 +1186,35 @@ export class CanvasAudioService {
         ...probe,
       });
     }
-    return { stems, usage: resp.usage, model: resp.model || SEED_AUDIO_MODEL };
+    return {
+      stems,
+      usage: resp.usage,
+      model: resp.model || SEED_AUDIO_MODEL,
+      ...(typeof resp._meta?.credits === 'number' ? { credits: resp._meta.credits } : {}),
+    };
   }
 
   async registerVoice(assetPath: string) {
+    const ctx = await resolveAudioGatewayContext(this.files.root);
     const media = await this.files.loadMedia(assetPath);
-    const { fileId, status } = await uploadArkFile(media.file, 'voice', media.type);
+    const { fileId, status } = await uploadGatewayFile(ctx, media.file, 'voice', media.type);
     return { fileId, voiceUri: 'file://' + fileId, status };
   }
 
   async deleteVoice(fileId: string) {
-    return deleteArkFile(fileId);
+    const ctx = await resolveAudioGatewayContext(this.files.root);
+    return deleteGatewayFile(ctx, fileId);
   }
 
   /** Export audio card(s) to project assets/audio/{category}/ with optional edit/LUFS + sidecar SRT/JSONL/manifest. */
   async exportToProject(input: {
     items: Array<{
+      generatedSnapshot?: {
+        characterId: string;
+        characterName: string;
+        sceneTag: string;
+        dialogueText: string;
+      };
       title: string;
       assetPath: string;
       category?: string;
@@ -1003,6 +1276,14 @@ export class CanvasAudioService {
         gainDb: item.edit?.gainDb ?? 0,
         syncOffsetMs: item.edit?.syncOffsetMs ?? 0,
         segments: timeline.segments,
+        ...(item.generatedSnapshot
+          ? {
+              characterId: item.generatedSnapshot.characterId,
+              characterName: item.generatedSnapshot.characterName,
+              sceneTag: item.generatedSnapshot.sceneTag,
+              dialogueText: item.generatedSnapshot.dialogueText,
+            }
+          : {}),
       });
       exported.push({ title: item.title, ...result });
     }
