@@ -146,7 +146,7 @@ test('npm package includes both local workflow guides in an isolated package', (
       ])
     );
     const checkManifest = () => runCheck('--check-manifest');
-    const manifest = path.join(game, 'docs/ui-extraction.json');
+    const manifest = path.join(game, 'docs/.ui-extraction/manifest.json');
     fs.writeFileSync(ui, JSON.stringify({ type: 'Panel' }));
     expect(runCheck('--file', 'assets/ui/page.ui.json').status).toBe(0);
     const missingManifest = checkManifest();
@@ -154,7 +154,7 @@ test('npm package includes both local workflow guides in an isolated package', (
     expect(JSON.parse(missingManifest.stdout).diagnostics).toContainEqual(
       expect.objectContaining({
         code: 'UI_EXTRACTION_MANIFEST_MISSING',
-        file: 'docs/ui-extraction.json',
+        file: 'docs/.ui-extraction/manifest.json',
       })
     );
     expect(runCheck('--check-manifest', '--file', 'assets/ui/page.ui.json').status).toBe(2);
@@ -193,6 +193,22 @@ test('npm package includes both local workflow guides in an isolated package', (
           ['UI_EXTRACTION_MANIFEST_SCHEMA', '/entries/3/reason'],
         ].map(([code, pointer]) => expect.objectContaining({ code, pointer, severity: 'error' }))
       )
+    );
+
+    const otherPage = 'assets/ui/pages/other.ui.json';
+    fs.mkdirSync(path.join(game, 'assets/ui/pages'), { recursive: true });
+    fs.writeFileSync(path.join(game, otherPage), JSON.stringify({ type: 'Panel' }));
+    fs.writeFileSync(
+      path.join(game, 'assets/ui/ui-export-manifest.ui.json'),
+      JSON.stringify({ type: 'Panel', pages: ['ui/pages/other.ui.json'] })
+    );
+    expect(runCheck('--file', 'assets/ui/page.ui.json').status).toBe(0);
+    expect(runCheck().status).toBe(0);
+    fs.unlinkSync(path.join(game, otherPage));
+    const missingLegacyOutput = runCheck();
+    expect(missingLegacyOutput.status).toBe(1);
+    expect(JSON.parse(missingLegacyOutput.stdout).diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'UI_MANIFEST_MISSING_FILE', pointer: '/pages' })
     );
 
     for (const name of ['MAKER_LOCAL_PREVIEW.md', 'MAKER_CONSOLE.md']) {

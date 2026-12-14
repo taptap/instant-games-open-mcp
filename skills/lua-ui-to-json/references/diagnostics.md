@@ -14,7 +14,7 @@ node scripts/check-ui.cjs --project "/path/to/game" --file assets/ui/settings.ui
 文件上限 4 MiB，单文档最多 10000 节点、深度 128；超过限制不是通过。
 目录符号链接不递归，报告警告。显式文件和资源不能越出 assets。
 
-整项目提取验收使用 `--check-manifest`，额外读取游戏项目的 `docs/ui-extraction.json`。清单缺失、读取失败、字段或相对路径不合规、重复 ID 或产物归属、未完成条目、跳过无理由，以及已导出或复用的产物未扫描到，都会报错。已登记的产物路径须与实际扫描结果一致。普通扫描无需清单，`--check-manifest` 与 `--file` 不能同时使用。报告中的 `Lua route coverage` 表示 Lua 活动入口的穷举需要人工对照。
+整项目提取验收使用 `--check-manifest`，额外读取游戏项目的 `docs/.ui-extraction/manifest.json`。清单缺失、读取失败、字段或相对路径不合规、重复 ID 或产物归属、未完成条目、跳过无理由，以及已导出或复用的产物未扫描到，都会报错。已登记的产物路径须与实际扫描结果一致。普通扫描无需清单，`--check-manifest` 与 `--file` 不能同时使用。报告中的 `Lua route coverage` 表示 Lua 活动入口的穷举需要人工对照。
 
 退出码：`0` 执行的规则无错误，`1` 有文档错误或无 UI，`2` 参数/环境失败。
 使用 `--format json` 时，成功扫描后的结果输出到 stdout；环境失败信息在 stderr。
