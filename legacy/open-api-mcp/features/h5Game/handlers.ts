@@ -121,6 +121,13 @@ function normalizeScreenOrientation(value?: number): ScreenOrientation | undefin
   return value === 1 || value === 2 ? value : undefined;
 }
 
+function resolveValidScreenOrientation(
+  fromUpload?: number,
+  fromLevel?: number
+): ScreenOrientation | undefined {
+  return normalizeScreenOrientation(fromUpload) ?? normalizeScreenOrientation(fromLevel);
+}
+
 function getScreenOrientationFromCache(
   cache: ReturnType<typeof readAppCache>
 ): ScreenOrientation | undefined {
@@ -135,10 +142,10 @@ function getScreenOrientationFromCache(
 function getScreenOrientationFromAppDetail(
   detail: AppDetail | undefined
 ): ScreenOrientation | undefined {
-  const fromUpload = detail?.uploadLevel?.form_data?.info?.screen_orientation;
-  if (fromUpload !== undefined) return normalizeScreenOrientation(fromUpload);
-
-  return normalizeScreenOrientation(detail?.level?.data?.screen_orientation);
+  return resolveValidScreenOrientation(
+    detail?.uploadLevel?.form_data?.info?.screen_orientation,
+    detail?.level?.data?.screen_orientation
+  );
 }
 
 const SCREEN_ORIENTATION_REQUIRED = `请先选择游戏横竖屏，当前上传已暂停，尚未压缩或上传包体：

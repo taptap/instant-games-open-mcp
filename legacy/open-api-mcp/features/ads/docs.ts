@@ -7,7 +7,7 @@ import type { Documentation } from '../../core/utils/docHelpers.js';
 import type { RewardedPlacements } from './handlers.js';
 
 /** 生成当前应用的激励视频接入代码。 */
-export function getAdManagerCode(placements: RewardedPlacements): string {
+export function getAdManagerCode(_placements?: RewardedPlacements): string {
   return `/** TapTap 激励视频广告 */
 class TapAdManager {
   constructor() {
@@ -62,13 +62,12 @@ class TapAdManager {
       return;
     }
 
-    this.rewardedVideoAd.show().catch((showError) => {
-      console.warn('[AdManager] 激励视频未就绪，重新加载后重试一次:', showError);
-      return this.rewardedVideoAd.load()
-        .then(() => this.rewardedVideoAd.show())
-        .catch((retryError) => {
-          console.error('[AdManager] 激励视频重试失败:', retryError);
-        });
+    this.rewardedVideoAd.show().catch((err) => {
+      console.error(
+        '[AdManager] 显示激励视频失败，错误码:',
+        err?.errCode ?? err?.errno ?? '未知',
+        err
+      );
     });
   }
 
@@ -85,26 +84,7 @@ class TapAdManager {
    * 初始化激励视频广告
    */
   _initRewardedVideo() {
-    const placements = ${JSON.stringify(placements)};
-    let width = globalThis.innerWidth;
-    let height = globalThis.innerHeight;
-    if (!(width > 0 && height > 0)) {
-      const info = tap.getSystemInfoSync?.() || {};
-      const hasWindow = info.windowWidth > 0 && info.windowHeight > 0;
-      width = hasWindow ? info.windowWidth : info.screenWidth;
-      height = hasWindow ? info.windowHeight : info.screenHeight;
-    }
-    if (!(width > 0 && height > 0)) {
-      console.warn('[AdManager] 游戏窗口尺寸未就绪，请在布局完成后重新初始化');
-      return;
-    }
-    const orientation = width > height ? 'landscape' : 'portrait';
-    const adUnitId = placements[orientation];
-    if (!adUnitId) {
-      console.warn('[AdManager] 当前游戏方向没有可用激励位');
-      return;
-    }
-    this.rewardedVideoAd = tap.createRewardedVideoAd({ adUnitId, orientation });
+    this.rewardedVideoAd = tap.createRewardedVideoAd({});
 
     // 监听加载成功
     this.rewardedVideoAd.onLoad(() => {
@@ -114,8 +94,8 @@ class TapAdManager {
     // 监听加载失败
     this.rewardedVideoAd.onError((err) => {
       console.error('[AdManager] 激励视频错误');
-      console.error('[AdManager] 错误码:', err.errCode || '未知');
-      console.error('[AdManager] 错误信息:', err.errMsg || '未知');
+      console.error('[AdManager] 错误码:', err?.errCode ?? err?.errno ?? '未知');
+      console.error('[AdManager] 错误信息:', err?.errMsg || '未知');
     });
 
     // 监听广告关闭（核心逻辑：判断是否看完并发放奖励）
@@ -143,7 +123,11 @@ class TapAdManager {
 
     // 预加载第一次
     this.rewardedVideoAd.load().catch((err) => {
-      console.error('[AdManager] 预加载失败:', err);
+      console.error(
+        '[AdManager] 预加载失败，错误码:',
+        err?.errCode ?? err?.errno ?? '未知',
+        err
+      );
     });
 
     console.log('[AdManager] 激励视频初始化完成');
@@ -266,7 +250,7 @@ function showItemAd() {
  */
 export const ADS_DOCUMENTATION: Documentation = {
   title: 'TapTap 广告管理器 (AdManager)',
-  description: '初始化时按游戏窗口方向选择激励位，完整观看后触发 onReward。',
+  description: '初始化时由宿主按应用方向自动匹配激励位，完整观看后触发 onReward。',
 
   categories: {
     core: {

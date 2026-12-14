@@ -228,7 +228,7 @@ export const appTools: ToolRegistration[] = [
     definition: {
       name: 'update_app_info',
       description:
-        "Update the app's information on TapTap platform including name, genre, description, icon, banner, screenshots, and more.",
+        'Submit app metadata changes via `/level/v1/submit` for store review (level and level-upgraded games only), including name, genre, description, icon, banner, and screenshots. Confirm with the user before calling because every call triggers a store review submission. Do NOT use on non-level H5 games (manage versions and orientation in TapTap Developer Center or via `@taptap/cli`), and do NOT pass `screenOrientation` without an already-bound H5 store package (`package_id`).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -262,7 +262,9 @@ export const appTools: ToolRegistration[] = [
           },
           screenOrientation: {
             type: 'number',
-            description: 'The screen orientation of the app, 1: portrait, 2: landscape',
+            enum: [1, 2],
+            description:
+              'Screen orientation for an already-bound H5 store package (1: portrait, 2: landscape). Standalone updates without a bound store package are rejected; for non-level H5 games or version-only changes, configure orientation in TapTap Developer Center or via `@taptap/cli`.',
           },
           icon: {
             type: 'string',

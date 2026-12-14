@@ -11,6 +11,13 @@ async function getAdIntegrationGuide(ctx: ResolvedContext): Promise<string> {
 如果已开通但没有可用广告位，请核查广告风控或广告位配置。不要向开发者索要广告位 ID。`;
   }
 
+  const verifiedPlacements = [
+    placements.landscape ? `- 横屏激励位：\`${placements.landscape}\`` : '',
+    placements.portrait ? `- 竖屏激励位：\`${placements.portrait}\`` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   return `# 🎮 TapTap 小游戏广告接入指南
 
 ## 📌 核心理念
@@ -19,7 +26,7 @@ async function getAdIntegrationGuide(ctx: ResolvedContext): Promise<string> {
 
 - ✅ 使用封装好的 AdManager 工具类
 - ✅ 核心功能：激励视频广告（最常用）
-- ✅ MCP 自动写入本应用的激励位，创建广告时按游戏窗口方向选位
+- ✅ 无需在代码中硬编码广告位 ID 或自行判断横竖屏，调用 \`tap.createRewardedVideoAd({})\` 时由宿主按当前应用包体方向自动匹配激励位
 
 ---
 
@@ -31,7 +38,10 @@ async function getAdIntegrationGuide(ctx: ResolvedContext): Promise<string> {
 
 将下面的 AdManager.js 代码复制到你的项目中（如 \`js/AdManager.js\`）
 
-请在游戏窗口尺寸就绪后初始化。如果服务端只返回一个方向的激励位，仅该方向可以加载。
+当前应用已在服务端核验的激励位（由宿主在 \`tap.createRewardedVideoAd({})\` 时自动匹配，无需写入客户端代码）：
+${verifiedPlacements}
+
+可在游戏启动时直接初始化，无需等待 \`innerWidth\` / 窗口尺寸就绪。如果服务端只返回一个方向的激励位，仅该方向可以加载。
 游戏切换方向后，可在广告关闭后调用 \`destroy()\` 再重新初始化。
 
 #### 步骤 2️⃣：在游戏启动时初始化
@@ -141,15 +151,13 @@ function showCoinsAd() {
 }
 \`\`\`
 
-### Q2: 广告加载失败怎么办？
+### Q2: 广告加载或显示失败怎么办？
 
-**A**: AdManager 会在 \`show()\` 因广告未就绪而失败时调用 \`load()\`，并在加载完成后重试一次；
-重试仍失败时只记录错误，不发放奖励。你也可以通过监听 \`onError\` 回调补充业务提示。
+**A**: AdManager 不在 \`show()\` 失败后自动串联 \`load().then(() => show())\` 重试。请通过 \`onError\` 回调以及 \`load().catch\` / \`show().catch\` 中的 \`err?.errCode ?? err?.errno\` 排查错误码并补充业务提示。
 
 ### Q3: 如何预加载广告？
 
-**A**: AdManager 在 \`init()\`
-时预加载激励视频广告；如果显示时尚未就绪，会重新加载并只重试一次。
+**A**: AdManager 在 \`init()\` 时调用 \`load()\` 预加载激励视频广告；展示时直接调用 \`show()\`。
 
 ---
 
@@ -183,7 +191,7 @@ function getAdsIntegrationWorkflow(): string {
 
 广告状态由 \`check_ads_status\` 从服务器自动查询并缓存。
 当前选中应用的本次 \`check_ads_status\` 查询结果是广告配置的唯一来源。
-MCP 将有效激励位写入接入代码，创建广告时按游戏窗口方向选位。后台横竖屏设置无需参与广告检查。
+服务端确认存在可用激励位后，客户端调用 \`tap.createRewardedVideoAd({})\` 即可由宿主按当前应用方向自动匹配激励位，无需在代码中硬编码广告位 ID 或按窗口尺寸选位。后台横竖屏设置无需参与广告检查。
 **不要向开发者索要广告位 ID，也不要复用其他应用、历史输出或示例中的 ID。**
 
 ---
@@ -224,7 +232,7 @@ MCP 将有效激励位写入接入代码，创建广告时按游戏窗口方向�
 **前提条件：** 广告状态为"已生效"（status === 1），且本次 \`check_ads_status\` 已返回可用激励位。
 
 此工具会：
-- 生成带当前应用有效激励位的 AdManager.js 源码和激励视频示例。
+- 生成调用 \`tap.createRewardedVideoAd({})\` 的 AdManager.js 源码和激励视频示例，并列出已核验的当前应用激励位信息。
 
 ---
 
@@ -257,7 +265,7 @@ AI 应再次调用 \`check_ads_status\` 工具（该工具会强制重新查询�
 - 在 TapTap 小游戏/H5 宿主中，\`tap\` 由宿主提供；普通浏览器中不能假设该对象存在
 - 不要搜索网页，所有文档由 \`get_ad_integration_guide\` 工具提供
 - 不要向开发者索要或接受手工提供的广告位 ID
-- SDK 事件使用回调；仅在 \`show/load\` 的一次恢复重试中使用 Promise 链
+- SDK 事件使用回调（\`onLoad\` / \`onError\` / \`onClose\`）；不在 \`show()\` 失败后串联 \`load().then(() => show())\` 重试，通过 \`err?.errCode ?? err?.errno\` 记录错误码
 - H5 接入指南仅生成激励视频代码
 `;
 }

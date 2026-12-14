@@ -27,7 +27,7 @@ export const adsResources: ResourceRegistration[] = [
 
 1. 调用 \`get_ads_integration_workflow\` 获取完整流程。
 2. 调用 \`check_ads_status\`，确认广告变现已生效且返回可用的国内激励位。
-3. 调用 \`get_ad_integration_guide\` 获取已自动写入当前应用广告位的激励视频代码。
+3. 调用 \`get_ad_integration_guide\` 获取激励视频接入代码（使用 \`tap.createRewardedVideoAd({})\`，由宿主自动匹配当前应用已核验的激励位）。
 
 **不要向开发者索要广告位 ID，也不要使用开发者手工提供的 ID 作为兜底。**
 `;
