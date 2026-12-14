@@ -154,9 +154,13 @@ describe('SVG Canvas Video Workflow (Maker + External MCP / Mivo + Local)', () =
     expect(livePaid?.type === 'video' && livePaid.generation?.taskId).toBe('vid-task-12345');
   });
 
-  test.each(['pending', 'succeeded', 'failed', 'unknown'])(
-    'deduplicates paid submissions and retains a stopped slot on a late %s reply',
-    async (status) => {
+  test.each(
+    ['pending', 'succeeded', 'failed', 'unknown'].flatMap((status) =>
+      [false, true].map((replace) => ({ status, replace }))
+    )
+  )(
+    'deduplicates paid requests and keeps the original task on late $status (manual upload: $replace)',
+    async ({ status, replace }) => {
       const projectRoot = path.join(homeDir, 'project');
       const marker = getProjectConfigPath(projectRoot);
       fs.mkdirSync(path.dirname(marker), { recursive: true });
@@ -208,32 +212,78 @@ describe('SVG Canvas Video Workflow (Maker + External MCP / Mivo + Local)', () =
       expect(first.item.id).toBe(retry.item.id);
       expect(remote).toHaveBeenCalledTimes(1);
       await stopSvgCanvasVideoWait(store, id, first.item.id);
+      const upload = () =>
+        store.pushVideo(id, {
+          itemId: first.item.id,
+          manualUpload: true,
+          provider: 'local',
+          bytes: makeMinimalWebmBytes(),
+        });
+      if (replace) await upload();
+      const manual = replace ? await upload() : undefined;
       release();
       await Promise.all(tasks);
       const after = await submit();
       expect(remote).toHaveBeenCalledTimes(1);
-      expect(after.item).toMatchObject({
-        id: first.item.id,
-        status: 'stopped',
-        videoPath: '',
-        generation: { taskId: 'task-one', stopWaiting: true, executionState: 'stopped' },
-      });
-      expect(after.canvas.items?.filter((item) => item.type === 'video')).toHaveLength(1);
-      const late = await store.pushVideo(id, {
-        itemId: first.item.id,
-        attemptId: first.item.generation?.attemptId,
-        bytes: makeMinimalMp4Bytes(),
-        allowLocked: true,
-      });
-      expect(late.item.status).toBe('stopped');
-      expect(late.document.revision).toBe(after.canvas.revision);
+      if (manual) {
+        expect(after.item).toMatchObject({
+          status: 'ready',
+          videoPath: manual.item.videoPath,
+          generation: {
+            ...manual.item.generation,
+            taskId: 'task-one',
+            executionState: 'succeeded',
+          },
+        });
+        expect((await store.readCanvasVideo(id, after.item.videoPath)).content).toEqual(
+          makeMinimalWebmBytes()
+        );
+        await expect(
+          store.updateVideoGeneration(id, first.item.id, {
+            attemptId: 'unrelated',
+            taskId: 'wrong',
+          })
+        ).rejects.toMatchObject({ code: 'ATTEMPT_MISMATCH' });
+        const duplicate = await store.updateVideoGeneration(id, first.item.id, {
+          attemptId: first.item.generation?.attemptId,
+          taskId: 'other',
+          status: 'generating',
+        });
+        expect(duplicate.item).toEqual(after.item);
+        remote.mockResolvedValueOnce({
+          content: [],
+          structuredContent: { task_id: 'task-one', status: 'pending' },
+        });
+        await expect(querySvgCanvasVideo(store, id, first.item.id, manager)).rejects.toMatchObject({
+          code: 'VIDEO_NOT_AVAILABLE',
+        });
+      } else {
+        expect(after.item).toMatchObject({
+          id: first.item.id,
+          status: 'stopped',
+          videoPath: '',
+          generation: { taskId: 'task-one', stopWaiting: true, executionState: 'stopped' },
+        });
+        expect(after.canvas.items?.filter((item) => item.type === 'video')).toHaveLength(1);
+        const late = await store.pushVideo(id, {
+          itemId: first.item.id,
+          attemptId: first.item.generation?.attemptId,
+          bytes: makeMinimalMp4Bytes(),
+          allowLocked: true,
+        });
+        expect(late.item.status).toBe('stopped');
+        expect(late.document.revision).toBe(after.canvas.revision);
+      }
       fs.mkdirSync(path.dirname(path.join(projectRoot, localPath)), { recursive: true });
       fs.writeFileSync(path.join(projectRoot, localPath), makeMinimalMp4Bytes());
       const recovered = await querySvgCanvasVideo(store, id, first.item.id, manager);
       expect(recovered.item?.status).toBe('ready');
+      expect(recovered.item?.videoPath).toMatch(/.mp4$/);
+      expect(recovered.item?.generation?.paidAttemptId).toBeUndefined();
       expect(recovered.item?.generation?.stopWaiting).toBeUndefined();
       expect(remote.mock.calls.map(([call]) => call.name)).toEqual([
         'create_video_task',
+        ...(manual ? ['query_video_task'] : []),
         'query_video_task',
       ]);
     }

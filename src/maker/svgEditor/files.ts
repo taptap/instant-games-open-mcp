@@ -1891,6 +1891,9 @@ function normalizeCanvasItems(raw: unknown, validGroupIds?: ReadonlySet<string>)
               ? { refs: rawGen.refs as SvgVideoReferenceSnapshot[] }
               : {}),
             ...(typeof rawGen.attemptId === 'string' ? { attemptId: rawGen.attemptId } : {}),
+            ...(typeof rawGen.paidAttemptId === 'string'
+              ? { paidAttemptId: rawGen.paidAttemptId }
+              : {}),
             ...(typeof rawGen.requestId === 'string' ? { requestId: rawGen.requestId } : {}),
             ...(typeof rawGen.startedAt === 'string' ? { startedAt: rawGen.startedAt } : {}),
             ...(typeof rawGen.updatedAt === 'string' ? { updatedAt: rawGen.updatedAt } : {}),
@@ -7145,10 +7148,11 @@ export class SvgCanvasFiles {
     attemptId?: string,
     taskId?: string
   ) {
-    if (attemptId && prior.generation?.attemptId !== attemptId) {
+    const replaced = attemptId && prior.generation?.attemptId !== attemptId;
+    if (replaced && (!taskId || prior.generation?.paidAttemptId !== attemptId)) {
       throw new SvgStoreError('视频任务 attemptId 不匹配，已拒绝覆盖。', 409, 'ATTEMPT_MISMATCH');
     }
-    if (!prior.generation?.stopWaiting && prior.status !== 'stopped') return;
+    if (!replaced && !prior.generation?.stopWaiting && prior.status !== 'stopped') return;
     if (!taskId || prior.generation?.taskId) return { document: current, item: prior };
     return this.commitVideo(current, {
       ...prior,
@@ -7383,10 +7387,12 @@ export class SvgCanvasFiles {
         if (prior && options.manualUpload && prior.generation?.attemptId) {
           // Invalidate replies still in flight, including failures and progress updates.
           nextGen.attemptId = randomUUID();
-          if (prior.generation.provider === 'maker' && prior.generation.requestId) {
+          if (prior.generation.provider === 'maker') {
+            nextGen.paidAttemptId = prior.generation.paidAttemptId ?? prior.generation.attemptId;
             nextGen.provider = 'maker';
           }
         }
+        if (!options.manualUpload) delete nextGen.paidAttemptId;
         delete nextGen.error;
         delete nextGen.stopWaiting;
       }

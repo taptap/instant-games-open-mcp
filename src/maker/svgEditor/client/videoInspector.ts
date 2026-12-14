@@ -197,32 +197,37 @@ export function renderVideoInspector(host: HTMLElement, item: SvgVideoItem): voi
   const isStopped = item.status === 'stopped' || gen?.executionState === 'stopped';
   const isFailed = item.status === 'failed';
 
-  if (isGenerating || isFailed || isStopped || isUnknown || !item.videoPath) {
+  const canRestore = item.status === 'ready' && gen?.paidAttemptId && gen.taskId;
+  if (isGenerating || isFailed || isStopped || isUnknown || !item.videoPath || canRestore) {
     const box = document.createElement('div');
     box.className = 'img-insp-job-card';
-    box.dataset.state = isUnknown
-      ? 'unknown'
-      : isMcpTodo
-        ? 'todo'
-        : isGenerating
-          ? 'running'
-          : isStopped
-            ? 'stopped'
-            : 'failed';
+    box.dataset.state = canRestore
+      ? 'ready'
+      : isUnknown
+        ? 'unknown'
+        : isMcpTodo
+          ? 'todo'
+          : isGenerating
+            ? 'running'
+            : isStopped
+              ? 'stopped'
+              : 'failed';
 
     const title = document.createElement('div');
     title.className = 'img-insp-job-title';
-    title.textContent = isMcpTodo
-      ? '外部 MCP 视频待办（等待 Mivo / Agent 回填）'
-      : isUnknown
-        ? '远端视频状态未知（禁自动重投）'
-        : isGenerating
-          ? gen?.taskId
-            ? `Maker 后台生成中（taskId: ${gen.taskId.slice(0, 12)}…）`
-            : '正在提交 Maker 视频任务…'
-          : isStopped
-            ? '已停止本地等待（远端任务仍可查询）'
-            : '视频生成未完成';
+    title.textContent = canRestore
+      ? '当前使用手动上传的视频，取回原任务将替换此视频'
+      : isMcpTodo
+        ? '外部 MCP 视频待办（等待 Mivo / Agent 回填）'
+        : isUnknown
+          ? '远端视频状态未知（禁自动重投）'
+          : isGenerating
+            ? gen?.taskId
+              ? `Maker 后台生成中（taskId: ${gen.taskId.slice(0, 12)}…）`
+              : '正在提交 Maker 视频任务…'
+            : isStopped
+              ? '已停止本地等待（远端任务仍可查询）'
+              : '视频生成未完成';
     box.append(title);
 
     if (isMcpTodo) {
@@ -302,7 +307,7 @@ export function renderVideoInspector(host: HTMLElement, item: SvgVideoItem): voi
         const queryBtn = document.createElement('button');
         queryBtn.type = 'button';
         queryBtn.className = 'img-insp-flat-btn primary';
-        queryBtn.textContent = '查询远端状态';
+        queryBtn.textContent = canRestore ? '取回原任务并替换' : '查询远端状态';
         queryBtn.addEventListener('click', () => {
           queryBtn.disabled = true;
           void apiJson<{ canvas: SvgCanvasDocument }>(

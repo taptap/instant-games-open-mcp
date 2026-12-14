@@ -199,7 +199,11 @@ async function settleMakerVideoResult(
     // Remember the task even if the download fails, and skip automatic delivery after stop.
     if (taskId && recoverStoppedRevision === undefined) {
       const saved = await store.updateVideoGeneration(canvasId, itemId, { attemptId, taskId });
-      if (saved.item.status === 'stopped' || saved.item.generation?.stopWaiting) {
+      if (
+        saved.item.status === 'stopped' ||
+        saved.item.generation?.stopWaiting ||
+        saved.item.generation?.attemptId !== attemptId
+      ) {
         return { settled: true, pending: false, taskId };
       }
     }
@@ -257,7 +261,11 @@ async function settleMakerVideoResult(
     status: 'generating',
     allowLocked: true,
   });
-  if (updated.item.status === 'stopped' || updated.item.generation?.stopWaiting) {
+  if (
+    updated.item.status === 'stopped' ||
+    updated.item.generation?.stopWaiting ||
+    updated.item.generation?.attemptId !== attemptId
+  ) {
     return { settled: true, pending: false, taskId };
   }
   return { settled: false, pending: true, taskId, nextQueryAt };
@@ -604,6 +612,21 @@ export async function querySvgCanvasVideo(
     manager,
     args: { task_id: gen.taskId, suppress_preview_links: true },
   });
+  if (gen.paidAttemptId && item.status === 'ready') {
+    const payload = extractToolPayload(raw);
+    const status = strField(payload.status)?.toLowerCase();
+    if (
+      getRemoteProxyExecutionState(raw) === 'unknown' ||
+      (status !== 'succeeded' && status !== 'completed') ||
+      !(payload.localPath || payload.video_url || payload.url)
+    ) {
+      throw new SvgStoreError(
+        extractVideoError(payload, '原任务暂无可取回的视频，已保留手动上传的文件。')!,
+        409,
+        'VIDEO_NOT_AVAILABLE'
+      );
+    }
+  }
   await settleMakerVideoResult(
     store,
     canvasId,

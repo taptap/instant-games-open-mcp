@@ -23,6 +23,7 @@ import {
 } from '../maker/preview/session.js';
 import { runPreviewCli, executePreviewOperation } from '../maker/cli/preview.js';
 import { PreviewOwner } from '../maker/preview/owner.js';
+import { claimRecoveryMutex } from '../maker/system/recoveryMutex.js';
 
 jest.mock('node:child_process', () => ({
   ...jest.requireActual('node:child_process'),
@@ -210,14 +211,36 @@ async function callCli(
   }
 }
 
-beforeEach(() => {
+async function availablePreviewProject(directory: string): Promise<string> {
+  // Parallel CI jobs can already own the loopback port derived from a disposable project.
+  // Only change the fixture before startup. Never replay a failed preview operation.
+  const busy = new Error('Fixture preview lock port is occupied');
+  for (let index = 0; index < 8; index++) {
+    const candidate = path.join(directory, index ? 'project-' + index : 'project');
+    fs.mkdirSync(candidate, { recursive: true });
+    const locks = previewDirectory(candidate);
+    fs.mkdirSync(locks, { recursive: true });
+    try {
+      const release = await claimRecoveryMutex(
+        path.join(fs.realpathSync(locks), 'operation.lock'),
+        () => busy
+      );
+      await release();
+      return candidate;
+    } catch (error) {
+      if (error !== busy) throw error;
+    }
+  }
+  throw busy;
+}
+
+beforeEach(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-supervisor-test-')));
-  project = path.join(root, 'project');
-  fs.mkdirSync(project);
-  writePrivateJson(path.join(project, '.maker-mcp', 'config.json'), { project_id: 'fixture' });
-  fs.writeFileSync(path.join(root, 'runtime'), '');
   oldHome = process.env.TAPTAP_MAKER_HOME;
   process.env.TAPTAP_MAKER_HOME = path.join(root, 'home');
+  project = await availablePreviewProject(root);
+  writePrivateJson(path.join(project, '.maker-mcp', 'config.json'), { project_id: 'fixture' });
+  fs.writeFileSync(path.join(root, 'runtime'), '');
   runtime.mode = 'fail';
   runtime.holdStop = false;
   runtime.instances = [];
@@ -1302,6 +1325,30 @@ test('an Agent supervisor rejects a disconnected owner before opening a control 
   }
 });
 
+test('busy preview ports reject launch and the fixture selects a different project', async () => {
+  const lock = path.join(fs.realpathSync(previewDirectory(project)), 'operation.lock');
+  const release = await claimRecoveryMutex(lock, () => new Error('Fixture port busy'));
+  const owner = new PreviewOwner();
+  try {
+    const result = await executePreviewOperation(
+      'start',
+      { target_dir: project, runtime: path.join(root, 'runtime') },
+      undefined,
+      owner
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('preferred loopback port'),
+    });
+    expect(await availablePreviewProject(root)).not.toBe(project);
+    expect(owner.active).toBe(false);
+    expect(runtime.instances).toHaveLength(0);
+  } finally {
+    await release();
+    await owner.close();
+  }
+});
+
 test('in-process console ownership has no launcher and waits for Runtime cleanup', async () => {
   runtime.mode = 'running';
   const owner = new PreviewOwner();
@@ -1315,6 +1362,7 @@ test('in-process console ownership has no launcher and waits for Runtime cleanup
       undefined,
       owner
     );
+    if (!result.ok) throw new Error(String(result.error ?? result.result));
     expect(result).toMatchObject({ ok: true, state: 'running', supervisor_pid: process.pid });
     expect(spawn).not.toHaveBeenCalled();
     expect(owner.active).toBe(true);

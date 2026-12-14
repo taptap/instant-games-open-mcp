@@ -50,6 +50,8 @@ export interface SvgVideoGenerationMeta {
   sourceItemId?: string;
   refs?: SvgVideoReferenceSnapshot[];
   attemptId?: string;
+  /** Original paid submission retained when a manual upload replaces the delivery attempt. */
+  paidAttemptId?: string;
   requestId?: string;
   startedAt?: string;
   updatedAt?: string;
