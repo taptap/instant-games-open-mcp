@@ -528,6 +528,7 @@ export function createUiSplitStudio(o: {
         editor ? () => o.openEditor(g.id) : download,
         editor && done && Boolean(supported)
       );
+      control.dataset.action = kind;
       if (editor && dialog) control.className = 'primary';
       control.disabled = !done || !supported;
       if (!done)
@@ -535,8 +536,8 @@ export function createUiSplitStudio(o: {
       else control.title = supported ? label : '宿主未提供 UI 编辑器';
       return control;
     }
-    function act(label: string, fn: () => void, on = false) {
-      return button(
+    function act(label: string, fn: () => void, on = false, action?: string) {
+      const control = button(
         label,
         () => {
           fn();
@@ -544,6 +545,8 @@ export function createUiSplitStudio(o: {
         },
         on
       );
+      if (action) control.dataset.action = action;
+      return control;
     }
     function previewChip(label: string, key: 'texts' | 'bounds') {
       const chip = act(
@@ -948,7 +951,8 @@ export function createUiSplitStudio(o: {
           () => {
             state.tab = id;
           },
-          state.tab === id
+          state.tab === id,
+          'tab-' + id
         )
       )
     );
@@ -969,8 +973,8 @@ export function createUiSplitStudio(o: {
         if (text) state.texts = true;
       };
       modes.append(
-        act('组件 ' + elems.length, () => selectList(false), !state.listText),
-        act('文字 ' + texts.length, () => selectList(true), state.listText)
+        act('组件 ' + elems.length, () => selectList(false), !state.listText, 'components'),
+        act('文字 ' + texts.length, () => selectList(true), state.listText, 'texts')
       );
       const swatches = backgroundControls(state.bg, (bg) => {
         state.bg = bg;
@@ -1156,6 +1160,7 @@ export function createUiSplitStudio(o: {
             (state.batch === i ? ' highlight' : '') +
             (current ? ' current' : ready ? '' : ' queued')
         );
+        row.dataset.batch = String(b.index);
         row.classList.toggle('flagged', Boolean(b.inspection));
         const header = el('div', 'batch-head');
         header.append(
@@ -1191,6 +1196,7 @@ export function createUiSplitStudio(o: {
             window.setTimeout(() => toast.remove(), 3200);
           });
           redo.className = 'redo';
+          redo.dataset.action = 'redo';
           header.append(redo);
         }
         const content = el('div', 'batch-content'),
@@ -1312,6 +1318,21 @@ export function createUiSplitStudio(o: {
     paint(g, modal.shadowRoot!, true);
     modal.shadowRoot!.querySelector<HTMLButtonElement>('.close')?.focus({ preventScroll: true });
   }
+  // Match semantic controls, not their position or a label containing a changing count.
+  function focusKey(control: HTMLElement) {
+    const { action, item, element, key } = control.dataset;
+    return JSON.stringify([
+      control.closest<HTMLElement>('.batch')?.dataset.batch,
+      control.tagName,
+      action,
+      item,
+      element,
+      key,
+      action || item || element || key
+        ? undefined
+        : control.getAttribute('aria-label') || control.textContent,
+    ]);
+  }
   function decorate(w: HTMLElement, userChange = false) {
     world = w;
     const doc = o.current();
@@ -1365,11 +1386,20 @@ export function createUiSplitStudio(o: {
       const changed = paintedView !== o.view(active) || paintedStatus !== statusKey(active);
       // Preserve the native thumb during a drag, then restore keyboard focus on repaint.
       const slider = root.querySelector<HTMLInputElement>('input[type=range]');
-      const focused = slider && root.activeElement === slider;
       if (userChange || (changed && !slider?.dataset.dragging)) {
+        const focused = root.activeElement;
+        const controls = '.panel button, .panel input';
+        const key =
+          focused instanceof HTMLElement && focused.matches(controls) && focusKey(focused);
         paint(active, root, true);
-        if (focused)
-          root.querySelector<HTMLInputElement>('input[type=range]')?.focus({ preventScroll: true });
+        if (key && !root.activeElement) {
+          const replacement = Array.from(root.querySelectorAll<HTMLElement>(controls)).find(
+            (control) => focusKey(control) === key && !control.matches(':disabled')
+          );
+          (replacement || root.querySelector<HTMLElement>('.close'))?.focus({
+            preventScroll: true,
+          });
+        }
       } else if (changed) {
         const steps = root.querySelector<HTMLOListElement>('.stepper');
         if (steps) updateUiSplitStepper(steps, o.view(active));

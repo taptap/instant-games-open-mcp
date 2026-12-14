@@ -1213,6 +1213,35 @@ try {
       await split.getByRole('button', { name: '整理与返修' }).click();
       assert.ok(await steps.isHidden());
       assert.ok(await studio.locator('.primary').isEnabled());
+      const focused = (target) => target.evaluate((n) => n.getRootNode().activeElement === n);
+      const refreshFocused = async (target) => {
+        assert.ok(await focused(target));
+        await page.evaluate(async () => {
+          const p = window.__canvasTestConfig.uiSplitProgress;
+          p.batches.push({ slots: [] });
+          p.revision++;
+          await window.__canvasEditor.syncSprites();
+        });
+        assert.ok(await focused(target));
+      };
+      const tabs = studio.locator('.tabs button');
+      await tabs.first().focus();
+      await page.keyboard.press('Tab');
+      await refreshFocused(tabs.last());
+      await page.keyboard.press('Enter');
+      await studio.locator('.batch-grid').waitFor();
+      await page.keyboard.press('Shift+Tab');
+      await refreshFocused(tabs.first());
+      await page.keyboard.press('Enter');
+      const tile = studio.locator('.middle [data-item=E002]');
+      await tile.focus();
+      await refreshFocused(tile);
+      await page.keyboard.press('Enter');
+      await studio.locator('.middle .selected[data-item=E002]').waitFor();
+      await delivery.first().focus();
+      await refreshFocused(delivery.first());
+      await page.keyboard.press('Tab');
+      await refreshFocused(delivery.last());
       await page.keyboard.press('Escape');
       await composed.getByRole('button', { name: '打开 UI 编辑器' }).waitFor();
       assert.equal(await composed.locator('.actions button:disabled').count(), 0);
@@ -6289,27 +6318,31 @@ try {
         console.log(await dialog.locator('.sequence-editor-footer').textContent());
         throw error;
       });
-    await page.waitForTimeout(800);
-    // Editor re-renders (progress ticks, tab switches) keep the preview canvas and redraw thumbnails before paint.
-    const kept = await page.evaluate(async () => {
-      const dialog = document.querySelector('dialog.sequence-editor');
-      const preview = dialog.querySelector('.sequence-editor-canvas');
-      const tab = [...dialog.querySelectorAll('.sequence-editor-tabs button')].find(
-        (item) => item.textContent === '整理与输出'
-      );
-      tab.click();
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      const thumb = dialog.querySelector('.sequence-editor-tile canvas');
-      const data = thumb.getContext('2d').getImageData(0, 0, thumb.width, thumb.height).data;
-      let drawn = false;
-      for (let index = 3; index < data.length && !drawn; index += 4) drawn = data[index] > 0;
-      const back = [...dialog.querySelectorAll('.sequence-editor-tabs button')].find(
-        (item) => item.textContent === '帧编辑'
-      );
-      back.click();
-      return { same: dialog.querySelector('.sequence-editor-canvas') === preview, drawn };
-    });
-    assert.deepEqual(kept, { same: true, drawn: true });
+    // Frame decoding can replace the tile after the tab switch. Sample the live canvas each frame.
+    const preview = await dialog.locator('.sequence-editor-canvas').elementHandle();
+    const tabs = dialog.locator('.sequence-editor-tabs');
+    await tabs.getByRole('button', { name: '整理与输出', exact: true }).click();
+    await page.waitForFunction(
+      () => {
+        const thumb = document.querySelector(
+          'dialog.sequence-editor[open] .sequence-editor-tile canvas'
+        );
+        if (!thumb?.width || !thumb.height) return false;
+        const data = thumb.getContext('2d').getImageData(0, 0, thumb.width, thumb.height).data;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] > 0) return true;
+        }
+        return false;
+      },
+      undefined,
+      { timeout: 10000 }
+    );
+    await tabs.getByRole('button', { name: '帧编辑', exact: true }).click();
+    assert.ok(
+      await dialog
+        .locator('.sequence-editor-canvas')
+        .evaluate((n, previous) => n === previous, preview)
+    );
     await themes(page, (theme) => shoot('v10-' + theme + '-sequence-editor.png'));
     assert.deepEqual(errors, []);
     await page.close();
