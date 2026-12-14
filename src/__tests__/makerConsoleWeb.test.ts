@@ -41,6 +41,7 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
     URL,
     URLSearchParams,
     TextDecoder,
+    Event,
     AbortController,
     matchMedia: jest.fn(() => ({ matches: false, addEventListener: jest.fn() })),
     requestAnimationFrame: jest.fn(() => 0),
@@ -61,6 +62,7 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
       getItem: (key: string) => storage.get('local:' + key) ?? null,
     },
     document: {
+      hidden: false,
       documentElement: { dataset: { theme: 'dark' } },
       addEventListener: jest.fn(),
       createElement: (tag: string) => ({
@@ -172,13 +174,45 @@ describe('Maker console standalone UI', () => {
     const host = context.document.getElementById();
     context.document.getElementById.mockReturnValueOnce(host);
     api.renderSvgEditor();
-    expect(host.replaceChildren).toHaveBeenCalledWith(
+    expect(host.append).toHaveBeenCalledWith(
       expect.objectContaining({
         tagName: 'iframe',
         src: '/svg-editor/',
         allow: 'cross-origin-isolated',
       })
     );
+  });
+
+  it('retains unsaved SVG frames only for their original project and detaches clean frames', () => {
+    const { api, context } = harness();
+    const host = context.document.getElementById();
+    context.document.getElementById.mockReturnValue(host);
+    api.setup(
+      [
+        { key: 'a', valid: true },
+        { key: 'b', valid: true },
+      ],
+      {}
+    );
+    api.changeSelection('a');
+    api.renderSvgEditor();
+    const first = host.append.mock.calls[0][0];
+    first.contentDocument = new EventTarget();
+    first.contentDocument.addEventListener('maker-svg-editor-before-detach', (e: Event) =>
+      e.preventDefault()
+    );
+    api.changeSelection('b');
+    api.renderSvgEditor();
+    expect(first.hidden).toBe(true);
+    const second = host.append.mock.calls[1][0];
+    expect(second.src).toBe('/svg-editor/?project=b');
+    second.contentDocument = new EventTarget();
+    second.remove = jest.fn();
+    api.changeSelection('a');
+    api.renderSvgEditor();
+    expect(second.remove).toHaveBeenCalled();
+    expect(first.hidden).toBe(false);
+    expect(host.append).toHaveBeenCalledTimes(2);
   });
 
   it('keeps primary button text readable in both themes', () => {
@@ -1412,7 +1446,7 @@ describe('Maker console standalone UI', () => {
     expect(intervals.size).toBe(1);
 
     context.document.hidden = true;
-    intervals.values().next().value();
+    intervals.values().next().value!();
     await Promise.resolve();
     expect(fetch).toHaveBeenCalledWith(
       '/api/activity',

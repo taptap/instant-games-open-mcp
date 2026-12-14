@@ -6,7 +6,15 @@ import * as videoMedia from '../videoMedia.js';
 import { runSvgCliForTest as cli } from '../cliTestHelper.js';
 import { getSvgEditorPageHtml } from '../page.js';
 import { validateVideoBytes } from '../videoMedia.js';
-import { generateSvgCanvasVideo, svgVideoProviders } from '../videoRoutes.js';
+import {
+  generateSvgCanvasVideo,
+  querySvgCanvasVideo,
+  stopSvgCanvasVideoWait,
+  svgVideoProviders,
+} from '../videoRoutes.js';
+import * as proxy from '../../server/mcp.js';
+import type { MakerRemoteProxyManager } from '../../server/remoteProxyManager.js';
+import { getProjectConfigPath } from '../../storage.js';
 
 function makeMinimalMp4Bytes(): Buffer {
   // Minimal ISO Base Media File Format header: 20-byte ftyp box ('isom') + 8-byte mdat box
@@ -142,6 +150,91 @@ describe('SVG Canvas Video Workflow (Maker + External MCP / Mivo + Local)', () =
     expect(livePaid?.type === 'video' && livePaid.status).toBe('stopped');
     expect(livePaid?.type === 'video' && livePaid.generation?.taskId).toBe('vid-task-12345');
   });
+
+  test.each(['pending', 'succeeded', 'failed', 'unknown'])(
+    'deduplicates paid submissions and retains a stopped slot on a late %s reply',
+    async (status) => {
+      const projectRoot = path.join(homeDir, 'project');
+      const marker = getProjectConfigPath(projectRoot);
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, '{"project_id":"video-test"}');
+      const store = new SvgCanvasFiles({ mode: 'project', projectRoot });
+      const { id } = await store.create();
+      const reference = await store.pushImage(id, {
+        dataBase64:
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=',
+        mimeType: 'image/png',
+      });
+      const manager = {} as MakerRemoteProxyManager;
+      const input = {
+        requestId: 'video-retry',
+        confirmedPaid: true,
+        prompt: 'test',
+        referenceItemIds: [reference.item.id],
+        expectedRevision: reference.document.revision,
+      };
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const localPath = 'assets/video/test.mp4';
+      const remote = jest
+        .spyOn(proxy, 'callRemoteProxyTool')
+        .mockImplementation(async ({ name }) => {
+          if (name === 'create_video_task') await wait;
+          return {
+            content: [],
+            structuredContent: {
+              task_id: 'task-one',
+              localPath,
+              ...(name === 'query_video_task'
+                ? { status: 'succeeded' }
+                : status === 'unknown'
+                  ? { execution_state: 'unknown' }
+                  : { status }),
+            },
+          };
+        });
+      const tasks: Promise<unknown>[] = [];
+      const submit = () =>
+        generateSvgCanvasVideo(store, id, input, manager, (task) => {
+          tasks.push(task);
+          return task;
+        });
+      const [first, retry] = await Promise.all([submit(), submit()]);
+      expect(first.item.id).toBe(retry.item.id);
+      expect(remote).toHaveBeenCalledTimes(1);
+      await stopSvgCanvasVideoWait(store, id, first.item.id);
+      release();
+      await Promise.all(tasks);
+      const after = await submit();
+      expect(remote).toHaveBeenCalledTimes(1);
+      expect(after.item).toMatchObject({
+        id: first.item.id,
+        status: 'stopped',
+        videoPath: '',
+        generation: { taskId: 'task-one', stopWaiting: true, executionState: 'stopped' },
+      });
+      expect(after.canvas.items?.filter((item) => item.type === 'video')).toHaveLength(1);
+      const late = await store.pushVideo(id, {
+        itemId: first.item.id,
+        attemptId: first.item.generation?.attemptId,
+        bytes: makeMinimalMp4Bytes(),
+        allowLocked: true,
+      });
+      expect(late.item.status).toBe('stopped');
+      expect(late.document.revision).toBe(after.canvas.revision);
+      fs.mkdirSync(path.dirname(path.join(projectRoot, localPath)), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, localPath), makeMinimalMp4Bytes());
+      const recovered = await querySvgCanvasVideo(store, id, first.item.id, manager);
+      expect(recovered.item?.status).toBe('ready');
+      expect(recovered.item?.generation?.stopWaiting).toBeUndefined();
+      expect(remote.mock.calls.map(([call]) => call.name)).toEqual([
+        'create_video_task',
+        'query_video_task',
+      ]);
+    }
+  );
 
   test('CLI video receipts support file, Base64, HTTPS, failure and cancellation', async () => {
     const store = new SvgCanvasFiles({

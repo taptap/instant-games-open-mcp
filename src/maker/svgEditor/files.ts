@@ -7137,6 +7137,26 @@ export class SvgCanvasFiles {
     return { document, item };
   }
 
+  // Called under the canvas lock. A late reply may supply the missing remote handle,
+  // but must not restart polling, change the card state or deliver a file.
+  private keepStoppedVideo(
+    current: SvgCanvasDocument,
+    prior: SvgVideoItem,
+    attemptId?: string,
+    taskId?: string
+  ) {
+    if (attemptId && prior.generation?.attemptId !== attemptId) {
+      throw new SvgStoreError('视频任务 attemptId 不匹配，已拒绝覆盖。', 409, 'ATTEMPT_MISMATCH');
+    }
+    if (!prior.generation?.stopWaiting && prior.status !== 'stopped') return;
+    if (!taskId || prior.generation?.taskId) return { document: current, item: prior };
+    return this.commitVideo(current, {
+      ...prior,
+      generation: { ...prior.generation, taskId },
+      mutationRevision: current.revision + 1,
+    });
+  }
+
   async reserveVideo(
     canvasId: string,
     options: {
@@ -7161,6 +7181,15 @@ export class SvgCanvasFiles {
   ) {
     return this.withCanvasLock(canvasId, () => {
       const current = this.readDocument(canvasId, false);
+      if (options.provider === 'maker' && options.requestId) {
+        const existing = current.items?.find(
+          (item): item is SvgVideoItem =>
+            item.type === 'video' &&
+            item.generation?.provider === 'maker' &&
+            item.generation.requestId === options.requestId
+        );
+        if (existing) return { document: current, item: existing, reused: true };
+      }
       const merge = mergeTargetRevision(current, options.expectedRevision, 1);
       const now = new Date().toISOString();
       const refSnapshots: SvgVideoReferenceSnapshot[] = [];
@@ -7247,6 +7276,7 @@ export class SvgCanvasFiles {
       };
       return {
         ...this.commitVideo(current, item, undefined, refIds),
+        reused: false,
         ...merge,
       };
     });
@@ -7257,6 +7287,8 @@ export class SvgCanvasFiles {
     options: {
       itemId?: string;
       attemptId?: string;
+      taskId?: string;
+      recoverStoppedRevision?: number;
       bytes?: Buffer;
       dataBase64?: string;
       filePath?: string;
@@ -7303,13 +7335,14 @@ export class SvgCanvasFiles {
       if (prior?.locked && !options.allowLocked) {
         throw new SvgStoreError('视频卡已锁定，请先解锁后再修改。', 409, 'ITEM_LOCKED');
       }
-      if (
-        prior &&
-        options.attemptId &&
-        prior.generation?.attemptId &&
-        prior.generation.attemptId !== options.attemptId
-      ) {
-        throw new SvgStoreError('视频任务 attemptId 不匹配，已拒绝覆盖。', 409, 'ATTEMPT_MISMATCH');
+      if (prior) {
+        const stopped = this.keepStoppedVideo(current, prior, options.attemptId, options.taskId);
+        if (
+          stopped &&
+          (options.recoverStoppedRevision === undefined ||
+            options.recoverStoppedRevision !== prior.mutationRevision)
+        )
+          return stopped;
       }
       const merge = mergeTargetRevision(current, options.expectedRevision, 1);
       const videoPath = `${randomUUID()}.${validated.ext}`;
@@ -7329,6 +7362,7 @@ export class SvgCanvasFiles {
         prior?.generation || options.provider || options.prompt || options.externalSource
           ? {
               ...(prior?.generation ?? {}),
+              ...(options.taskId ? { taskId: options.taskId } : {}),
               ...(options.provider ? { provider: options.provider } : {}),
               ...(options.externalSource ? { externalSource: options.externalSource } : {}),
               ...(options.prompt ? { prompt: options.prompt.slice(0, 2000) } : {}),
@@ -7396,6 +7430,8 @@ export class SvgCanvasFiles {
       if (prior?.type !== 'video') {
         throw new SvgStoreError('目标视频卡不存在。', 404, 'NOT_FOUND');
       }
+      const stopped = this.keepStoppedVideo(current, prior, patch.attemptId, patch.taskId);
+      if (stopped) return stopped;
       const { status, allowLocked: _allowLocked, ...genPatch } = patch;
       const item: SvgVideoItem = {
         ...prior,
@@ -7433,6 +7469,8 @@ export class SvgCanvasFiles {
       if (prior.locked && !options.allowLocked) {
         throw new SvgStoreError('视频卡已锁定。', 409, 'ITEM_LOCKED');
       }
+      const stopped = this.keepStoppedVideo(current, prior, options.attemptId, options.taskId);
+      if (stopped) return stopped;
       const merge = mergeTargetRevision(current, options.expectedRevision, 1);
       const item: SvgVideoItem = {
         ...prior,

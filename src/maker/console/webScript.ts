@@ -4647,11 +4647,30 @@ function renderOther() {
 }
 let svgEditorFrame;
 let svgEditorProject = null;
+const svgDraftFrames = new Map();
 function renderSvgEditor() {
   const host = $('svg-editor-view');
   const activeKey = currentProject()?.valid ? selected : '';
   if (svgEditorFrame && svgEditorProject === activeKey) return;
-  svgEditorFrame?.contentDocument?.dispatchEvent(new Event('maker-svg-editor-detach'));
+  if (svgEditorFrame) {
+    const doc = svgEditorFrame.contentDocument;
+    if (doc && !doc.dispatchEvent(new Event('maker-svg-editor-before-detach', { cancelable: true }))) {
+      // Moving an iframe to another parent also destroys its browsing context.
+      svgEditorFrame.hidden = true;
+      svgDraftFrames.set(svgEditorProject, svgEditorFrame);
+    } else {
+      doc?.dispatchEvent(new Event('maker-svg-editor-detach'));
+      svgEditorFrame.remove();
+    }
+  }
+  const retained = svgDraftFrames.get(activeKey);
+  if (retained) {
+    svgDraftFrames.delete(activeKey);
+    retained.hidden = false;
+    svgEditorFrame = retained;
+    svgEditorProject = activeKey;
+    return;
+  }
   const frame = node('iframe', undefined, 'canvas-frame');
   frame.title = 'SVG 编辑器';
   frame.allow = 'cross-origin-isolated';
@@ -4659,7 +4678,7 @@ function renderSvgEditor() {
   frame.src = activeKey ? '/svg-editor/?project=' + encodeURIComponent(activeKey) : '/svg-editor/';
   svgEditorFrame = frame;
   svgEditorProject = activeKey;
-  host.replaceChildren(frame);
+  host.append(frame);
 }
 function navigate(next) {
   if (!currentProject()?.valid && !['projects','documents','settings','other','svg-editor'].includes(next)) return;

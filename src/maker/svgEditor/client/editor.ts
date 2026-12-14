@@ -1,6 +1,8 @@
 import {
   type EditorInfo,
   type InspectorTab,
+  assemblyDraftNodes,
+  dirtyCanvasDrafts,
   params,
   selectedNode,
   stageCoverId,
@@ -211,6 +213,17 @@ const finishDockDrag = (event: PointerEvent) => {
 };
 
 async function init() {
+  document.addEventListener('maker-svg-editor-before-detach', (event) => {
+    if (
+      state.savingCount ||
+      state.layoutDirty ||
+      state.hasDirtyLocalEdits ||
+      state.nudgeSaveTimer !== undefined ||
+      assemblyDraftNodes.size ||
+      dirtyCanvasDrafts.size
+    )
+      event.preventDefault();
+  });
   const requestedCanvasId = params.get('canvasId');
   state.unavailableCanvasLink = requestedCanvasId !== null;
   const savedDock = loadSavedToolsDockPlacement();

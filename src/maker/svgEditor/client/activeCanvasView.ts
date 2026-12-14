@@ -11,6 +11,7 @@ function isPresented() {
     !document.hidden &&
     (!consoleFrame ||
       (!consoleFrame.detached &&
+        !consoleFrame.frame.hasAttribute('hidden') &&
         !consoleFrame.host.hidden &&
         consoleFrame.frame.parentElement === consoleFrame.host))
   );
@@ -61,6 +62,7 @@ export function startActiveCanvasView() {
     consoleFrame = mounted;
     const observer = new MutationObserver(publish);
     observer.observe(host, { attributes: true, attributeFilter: ['hidden'] });
+    observer.observe(frame, { attributes: true, attributeFilter: ['hidden'] });
     document.addEventListener('maker-svg-editor-detach', () => {
       mounted.detached = true;
       observer.disconnect();

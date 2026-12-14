@@ -157,7 +157,8 @@ async function settleMakerVideoResult(
   canvasId: string,
   itemId: string,
   attemptId: string | undefined,
-  rawResult: unknown
+  rawResult: unknown,
+  recoverStoppedRevision?: number
 ): Promise<{ settled: boolean; pending: boolean; taskId?: string; nextQueryAt?: string }> {
   const payload = extractToolPayload(rawResult);
   const execState = getRemoteProxyExecutionState(rawResult);
@@ -195,6 +196,13 @@ async function settleMakerVideoResult(
   }
 
   if (status === 'succeeded' || status === 'completed') {
+    // Remember the task even if the download fails, and skip automatic delivery after stop.
+    if (taskId && recoverStoppedRevision === undefined) {
+      const saved = await store.updateVideoGeneration(canvasId, itemId, { attemptId, taskId });
+      if (saved.item.status === 'stopped' || saved.item.generation?.stopWaiting) {
+        return { settled: true, pending: false, taskId };
+      }
+    }
     const localPath = strField(payload.localPath);
     const remoteUrl = strField(payload.video_url) ?? strField(payload.url);
     if (localPath && localPath.startsWith('assets/video/')) {
@@ -203,6 +211,8 @@ async function settleMakerVideoResult(
       await store.pushVideo(canvasId, {
         itemId,
         attemptId,
+        taskId,
+        recoverStoppedRevision,
         bytes,
         allowLocked: true,
       });
@@ -213,6 +223,8 @@ async function settleMakerVideoResult(
       await store.pushVideo(canvasId, {
         itemId,
         attemptId,
+        taskId,
+        recoverStoppedRevision,
         bytes: downloaded.bytes,
         mimeType: downloaded.mimeType,
         allowLocked: true,
@@ -220,7 +232,8 @@ async function settleMakerVideoResult(
       return { settled: true, pending: false, taskId };
     }
     await store.updateVideoGeneration(canvasId, itemId, {
-      taskId,
+      attemptId,
+      ...(taskId ? { taskId } : {}),
       remoteStatus: 'succeeded',
       executionState: 'succeeded',
       deliveryState: 'failed',
@@ -234,7 +247,8 @@ async function settleMakerVideoResult(
   }
 
   const nextQueryAt = new Date(Date.now() + INITIAL_QUERY_COOLDOWN_MS).toISOString();
-  await store.updateVideoGeneration(canvasId, itemId, {
+  const updated = await store.updateVideoGeneration(canvasId, itemId, {
+    attemptId,
     ...(taskId ? { taskId } : {}),
     ...(credits !== undefined ? { credits } : {}),
     remoteStatus: 'pending',
@@ -243,6 +257,9 @@ async function settleMakerVideoResult(
     status: 'generating',
     allowLocked: true,
   });
+  if (updated.item.status === 'stopped' || updated.item.generation?.stopWaiting) {
+    return { settled: true, pending: false, taskId };
+  }
   return { settled: false, pending: true, taskId, nextQueryAt };
 }
 
@@ -307,6 +324,7 @@ function scheduleMakerVideoPoll(
         const msg = err instanceof Error ? err.message : String(err);
         await store
           .updateVideoGeneration(canvasId, itemId, {
+            attemptId,
             error: `后台查询暂未完成：${msg}（可稍后手动点击查询原任务）`,
             allowLocked: true,
           })
@@ -467,6 +485,9 @@ export async function generateSvgCanvasVideo(
     expectedRevision: input.expectedRevision,
   });
 
+  if (reserved.reused) {
+    return { statusCode: 202 as const, canvas: reserved.document, item: reserved.item };
+  }
   const itemId = reserved.item.id;
   const attemptId = reserved.item.generation?.attemptId;
   const startedAtMs = Date.now();
@@ -583,7 +604,14 @@ export async function querySvgCanvasVideo(
     manager,
     args: { task_id: gen.taskId, suppress_preview_links: true },
   });
-  await settleMakerVideoResult(store, canvasId, itemId, gen.attemptId, raw);
+  await settleMakerVideoResult(
+    store,
+    canvasId,
+    itemId,
+    gen.attemptId,
+    raw,
+    gen.stopWaiting || item.status === 'stopped' ? item.mutationRevision : undefined
+  );
   const updated = await store.get(canvasId, { refreshSvgMeta: false });
   const updatedItem = updated.items?.find(
     (e): e is SvgVideoItem => e.id === itemId && e.type === 'video'
