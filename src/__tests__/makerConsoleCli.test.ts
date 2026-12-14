@@ -574,9 +574,17 @@ describe('Maker console CLI adapters', () => {
   test.each([`${process.pid}:live`, 'invalid-owner'])(
     'preserves an aged recovery guard with live or unknown ownership: %s',
     async (content) => {
+      if (content.startsWith(`${process.pid}:`)) {
+        const waitMs = Math.ceil(3_000 - process.uptime() * 1000);
+        if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
       const recovery = path.join(directory, 'server.lock.recovery');
       fs.writeFileSync(recovery, content);
-      const stale = new Date(Date.now() - 10_000);
+      // Keep a live owner's guard older than the empty-lock grace period without predating process start.
+      const ageMs = content.startsWith(`${process.pid}:`)
+        ? Math.min(10_000, Math.floor(process.uptime() * 1000))
+        : 10_000;
+      const stale = new Date(Date.now() - ageMs);
       fs.utimesSync(recovery, stale, stale);
       await expect(claimConsoleServerLock(directory)).rejects.toThrow('recovery');
       expect(fs.readFileSync(recovery, 'utf8')).toBe(content);
