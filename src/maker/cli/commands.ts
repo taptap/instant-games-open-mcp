@@ -209,8 +209,13 @@ const BOOLEAN_OPTIONS = new Set([
   'context_stdin',
   'tail',
   'update',
+  'player',
+  'web',
   'legacy_wmi',
   'nosound',
+  'clear',
+  'nvg',
+  'visible_only',
   'h',
   'help',
 ]);
@@ -353,7 +358,7 @@ export async function runMakerCli(argv: string[]): Promise<void> {
   }
 
   if (command === 'preview') {
-    await runPreviewCli(subcommand, parsed.options);
+    await runPreviewCli(subcommand, parsed.options, parsed.positionals);
     return;
   }
 
@@ -3383,8 +3388,10 @@ function printHelp(): void {
       '  taptap-maker build --target-dir PROJECT_ABSOLUTE_PATH [--json]',
       '  taptap-maker qrcode --target-dir PROJECT_ABSOLUTE_PATH [--confirmed-screen-orientation landscape|portrait] [--json]',
       ...GIT_CLI_USAGE,
-      '  taptap-maker preview install|prepare|start|run|status|refresh|stop|logs|screenshot|validate|check',
-      '                       --target-dir PROJECT_ABSOLUTE_PATH [--json] [--duration-ms 1000..600000]',
+      '  taptap-maker preview install|prepare|start|run|player|web|status|refresh|stop|logs|screenshot|validate|check|ui',
+      '  preview ui: edits [--clear] | tree [--nvg] [--visible-only] [--filter TEXT] | apply [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset]',
+      '                       --target-dir PROJECT_ABSOLUTE_PATH [--json] [--web | --target desktop|web]',
+      '                       [--player | --auth guest|player] [--no-open] [--duration-ms 1000..600000]',
       '                       [--runtime ABSOLUTE_EXECUTABLE] [--expectation TEXT] [--update]',
       '                       [--cursor N --session-id ID --reload-id N] [--limit 1..500] [--tail]',
       '  preview validate: [--mode validate|screenshot|both] [--entry SCRIPT.lua]',

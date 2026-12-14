@@ -145,6 +145,12 @@ function testHostScript() {
     const store = {
       platform: 'web',
       capabilities: config.capabilities,
+      ...(config.modelAttempts && {
+        listModels: async () => copy(config.modelAttempts),
+        modelAction: async () => {
+          throw new Error('Unexpected model submission');
+        },
+      }),
       async list() {
         return [...docs.values()].map((doc) => ({
           id: doc.id,
@@ -666,6 +672,51 @@ const webFeatures = {
   connectors: true,
 };
 try {
+  await check('Web 3D：结果待确认时在卡片内显示防重复生成提示', async () => {
+    const id = '55555555-5555-4555-8555-555555555555';
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      features: { ...webFeatures, model3d: true },
+      modelAttempts: [
+        {
+          id: 'a',
+          nodeId: 'views',
+          canvasId: id,
+          sourceId: 'source',
+          sourceVersion: 'stale',
+          quality: 'balanced',
+          status: 'unknown',
+          phase: 'views',
+          previews: [],
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+      seedDocuments: [
+        {
+          id,
+          title: '3D 防重复提交',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 1 },
+          nodes: [
+            { id: 'source', type: 'image', x: 20, y: 20, width: 120, height: 120 },
+            { id: 'views', type: 'model-views', x: 200, y: 20, width: 480, height: 360 },
+          ],
+          edges: [{ id: 'edge', from: 'source', to: 'views', kind: 'character-views' }],
+        },
+      ],
+    });
+    try {
+      const card = page.locator('[data-id="views"] .model-content');
+      await card.getByText('已有生成请求 · 结果待确认').waitFor();
+      await card.getByText('已有请求结果待确认，暂不能重复生成。', { exact: false }).waitFor();
+      await card.locator('.model-footer').getByRole('button', { name: '刷新本地状态' }).waitFor();
+      assert.equal(await card.getByRole('button', { name: '生成多视图' }).count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
   await check('Web UI 切分：再次轮询时恢复原卡片的丢失素材', async () => {
     const assetPath = 'assets/image/ui-split/inventory/cut.png';
     const sourcePath = 'assets/image/design.png';

@@ -835,3 +835,42 @@ nativeTest(
     expect((await listValidationRuns(project)).runs).toHaveLength(2);
   }
 );
+
+nativeTest(
+  'resolves -validate-test from original project scripts when zero-copy prepare omits source/scripts',
+  async () => {
+    fs.writeFileSync(
+      path.join(project, '.project/resources.json'),
+      JSON.stringify({ images: ['hero.png'] })
+    );
+    const preparedSource = path.join(root, 'zero-copy-source');
+    fs.mkdirSync(path.join(preparedSource, '.project'), { recursive: true });
+    fs.writeFileSync(
+      path.join(preparedSource, '.project/validation-fixture.json'),
+      JSON.stringify({ passReport: true })
+    );
+    fs.mkdirSync(path.join(preparedSource, 'dist/1.0.0'), { recursive: true });
+    fs.mkdirSync(path.join(preparedSource, 'dist/assets'), { recursive: true });
+    fs.writeFileSync(
+      path.join(preparedSource, 'dist/latest.json'),
+      '{"version":"1.0.0","client":"abcd"}'
+    );
+    fs.writeFileSync(
+      path.join(preparedSource, 'dist/1.0.0/manifest-abcd.json'),
+      '{"target":"client","files":[]}'
+    );
+    expect(fs.existsSync(path.join(preparedSource, 'scripts'))).toBe(false);
+    jest.mocked(preparePreviewProject).mockResolvedValueOnce({
+      source_directory: preparedSource,
+      entry: 'main.lua',
+    });
+
+    const result = await validate({ validate_test: 'check.lua' });
+    expect(result.ok).toBe(true);
+    const invocation = JSON.parse(fs.readFileSync(String(result.invocation_path), 'utf8'));
+    expect(invocation.args).toContain(
+      '-validate-test=' + path.join(project, 'scripts', 'check.lua')
+    );
+    expect(fs.existsSync(path.join(project, 'scripts', 'check.lua'))).toBe(true);
+  }
+);

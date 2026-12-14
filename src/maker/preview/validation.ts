@@ -414,7 +414,7 @@ async function executeSkillValidation(
           '-validate-output=' + reportPath
         );
         if (!capture) args.push('-graphicsheadless');
-        if (test) args.push('-validate-test=' + path.join(source, 'scripts', test));
+        if (test) args.push('-validate-test=' + path.join(project, 'scripts', test));
         if (spike !== undefined) args.push('-validate-spike-threshold=' + spike);
       }
       if (capture) args.push('-screenshot=' + pngPath, '-screenshot-frame=' + frame);

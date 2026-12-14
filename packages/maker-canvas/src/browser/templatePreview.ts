@@ -484,6 +484,41 @@ export function openCanvasTemplatePreview(
                     canvas.setAttribute('role', 'img');
                     canvas.setAttribute('aria-label', title);
                     target.replaceChildren(canvas);
+                    if (frameSet.autoPlay && frameSet.frames.length > 1) {
+                      const started = performance.now();
+                      let lastIdx = -1;
+                      let rafId = 0;
+                      const loop = (now: number) => {
+                        rafId = 0;
+                        if (abort.signal.aborted || !canvas.isConnected) return;
+                        if (!document.hidden) {
+                          const idx =
+                            Math.floor(((now - started) * Math.max(1, frameSet.fps)) / 1000) %
+                            frameSet.frames.length;
+                          if (idx !== lastIdx) {
+                            lastIdx = idx;
+                            const cur = frameSet.frames[idx];
+                            context.clearRect(0, 0, canvas.width, canvas.height);
+                            context.drawImage(
+                              img,
+                              cur.x * sx,
+                              cur.y * sy,
+                              cur.width * sx,
+                              cur.height * sy,
+                              0,
+                              0,
+                              canvas.width,
+                              canvas.height
+                            );
+                          }
+                        }
+                        rafId = requestAnimationFrame(loop);
+                      };
+                      abort.signal.addEventListener('abort', () => cancelAnimationFrame(rafId), {
+                        once: true,
+                      });
+                      rafId = requestAnimationFrame(loop);
+                    }
                   };
                 }
                 img.src = url;

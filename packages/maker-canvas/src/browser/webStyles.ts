@@ -460,6 +460,8 @@ ${M} .card.sequence.selected .canvas-card-content, ${M} .card.animation.selected
 ${M} .card.sequence.selected::before, ${M} .card.animation.selected::before { display: none; }
 ${M} .card.sequence .canvas-card-meta, ${M} .card.animation .canvas-card-meta, ${M} .sequence-source-label, ${M} .sequence-result-empty, ${M} .sequence-result-grid figure, ${M} .animation-caption { color: var(--web-muted); }
 ${M} .sequence-result-grid canvas, ${M} .card.animation .animation-preview { border-radius: 8px; background: repeating-conic-gradient(var(--web-soft) 0% 25%, var(--web-panel) 0% 50%) 0 / 16px 16px; }
+${M} .card.animation .animation-preview-fill { border-radius: 0; }
+${M} .card.animation .animation-controls-overlay .animation-caption { color: #e2eaef; }
 ${M} .sequence-edit-button, ${M} .sequence-animation-button, ${M} .animation-controls button { box-sizing: border-box; height: 28px; min-height: 28px; padding: 0 12px; border: 1px solid var(--web-pill-line); border-radius: 999px; background: var(--web-pill-bg); color: var(--web-pill-ink); box-shadow: 0 6px 18px rgba(35,35,35,.12); font: inherit; font-size: 12px; font-weight: 600; line-height: 26px; cursor: pointer; }
 ${M} .sequence-edit-button:hover, ${M} .sequence-animation-button:hover, ${M} .animation-controls button:hover:not(:disabled) { background: var(--web-pill-hover); }
 
@@ -625,6 +627,16 @@ ${M} .background-body > aside { display: grid; grid-template-columns: minmax(0, 
 ${M} .background-body > aside > * { grid-column: 1 / -1; margin: 0; }
 ${M} .background-body > aside > p { color: var(--web-muted); font-size: 12px; line-height: 1.7; }
 ${M} .background-body > aside > p[role="status"]:empty { display: none; }
+${M} .background-body > aside > p.background-status[data-tone="warning"] { padding: 10px 12px; border: 1px solid rgba(245,158,11,.45); border-radius: 10px; background: rgba(245,158,11,.14); color: #fcd34d; line-height: 1.6; }
+${L} .background-body > aside > p.background-status[data-tone="warning"] { border-color: #f5c26b; background: #fff7e6; color: #9a5b00; }
+${M} .background-body > aside > p.background-status[data-tone="error"] { padding: 10px 12px; border: 1px solid rgba(229,72,77,.45); border-radius: 10px; background: rgba(229,72,77,.14); color: #fda4af; line-height: 1.6; }
+${L} .background-body > aside > p.background-status[data-tone="error"] { border-color: #f5b4b8; background: #fff1f2; color: #b42318; }
+${M} .background-body > aside > p.background-status[data-tone="picking"] { padding: 10px 12px; border: 1px solid var(--web-accent); border-radius: 10px; background: var(--web-accent-ring); color: var(--web-text); line-height: 1.6; }
+${L} .background-body > aside > p.background-status[data-tone="picking"] { border-color: var(--web-accent); background: rgba(0,184,169,.1); color: #006b63; }
+${M} .background-body > aside > .sequence-editor-field.is-disabled { opacity: .45; }
+${M} .background-body > aside > select:disabled, ${M} .background-body > aside > input[type="text"]:disabled { opacity: .45; cursor: not-allowed; }
+${M} .background-body input[type="range"]:disabled { cursor: not-allowed; }
+${M} .background-save-hint { color: var(--web-muted); font-size: 12px; }
 ${M} .background-body > aside > select:first-of-type { grid-column: 1; }
 ${M} .background-body > aside > input[type="text"] { grid-column: 2; }
 ${M} .background-body > aside > select, ${M} .background-body > aside > input[type="text"] { box-sizing: border-box; width: 100%; max-width: none; height: 36px; margin: 0; padding: 0 12px; border: 1px solid var(--web-composer-line); border-radius: 10px; background-color: var(--web-composer-bg); color: var(--web-composer-ink); font: inherit; font-size: 13px; outline: none; }

@@ -117,6 +117,9 @@ describe('Maker console project isolation', () => {
         '/canvas',
         '/canvas-model-preview',
         '/ui-motion',
+        '/sprite-stacking',
+        '/pixel-scene',
+        '/project-architecture',
         '/ui-editor/',
       ]) {
         const frame = await fetch(server.origin + route);

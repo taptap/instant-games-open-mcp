@@ -2,8 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { getMakerHome, loadProjectConfig } from '../storage.js';
-import { previewEntryName, readPreviewConfiguration } from './configuration.js';
+import {
+  previewEntryName,
+  readPreviewConfiguration,
+  type PreviewAuthMode,
+  type PreviewTarget,
+} from './configuration.js';
 export { writePrivateJson } from '../system/privateJson.js';
+export type { PreviewAuthMode, PreviewTarget } from './configuration.js';
 
 export const PREVIEW_PROTOCOL_VERSION = 1;
 
@@ -28,6 +34,14 @@ export type PreviewRecord = PreviewIdentity & {
   supervisor_pid: number;
   runtime_pid?: number;
   runtime_launch_pending?: boolean;
+  target?: PreviewTarget;
+  player_login?: boolean;
+  auth_mode?: PreviewAuthMode;
+  preview_url?: string;
+  web_runtime_dir?: string;
+  game_id?: string;
+  login_gateway?: string;
+  save_tag?: string;
   started_at: string;
   launch_deadline?: number;
   port: number;
@@ -55,6 +69,10 @@ export function runtimeDirectory(): string {
   return path.join(getMakerHome(), 'runtime');
 }
 
+export function webRuntimeDirectory(): string {
+  return path.join(getMakerHome(), 'web-runtime');
+}
+
 export function readPreviewRecord(project: string): PreviewRecord | undefined {
   const filename = path.join(previewDirectory(project), 'session.json');
   if (!fs.existsSync(filename)) return undefined;
@@ -72,6 +90,15 @@ export function readPreviewRecord(project: string): PreviewRecord | undefined {
       (!Number.isInteger(record.runtime_pid) || record.runtime_pid < 0)) ||
     (record.runtime_launch_pending !== undefined &&
       typeof record.runtime_launch_pending !== 'boolean') ||
+    (record.target !== undefined && !['desktop', 'web'].includes(record.target)) ||
+    (record.player_login !== undefined && typeof record.player_login !== 'boolean') ||
+    (record.auth_mode !== undefined && !['guest', 'player'].includes(record.auth_mode)) ||
+    (record.preview_url !== undefined && typeof record.preview_url !== 'string') ||
+    (record.web_runtime_dir !== undefined &&
+      (typeof record.web_runtime_dir !== 'string' || !path.isAbsolute(record.web_runtime_dir))) ||
+    (record.game_id !== undefined && typeof record.game_id !== 'string') ||
+    (record.login_gateway !== undefined && typeof record.login_gateway !== 'string') ||
+    (record.save_tag !== undefined && typeof record.save_tag !== 'string') ||
     !/^[0-9a-f-]{36}$/.test(record.session_id) ||
     !record.supervisor_id ||
     !Number.isSafeInteger(record.reload_id) ||

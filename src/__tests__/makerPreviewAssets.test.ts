@@ -128,3 +128,162 @@ test('each launch has a new access path and cannot read another project', async 
     await second.close();
   }
 });
+
+test('web player mode serves fixed production debug query and enforces allowlist & origin checks', async () => {
+  fs.writeFileSync(
+    path.join(root, 'dist/latest.json'),
+    JSON.stringify({ version: '1', client: 'abcd', engine: 'cafe' })
+  );
+  for (const name of ['version', 'project', 'engine-cafe'])
+    fs.writeFileSync(path.join(root, 'dist/1', name + '.json'), '{}');
+  server = await startPreviewAssetServer(root, undefined, {
+    hostname: '127.0.0.1',
+    port: 0,
+    playerHtml: '<title>Player</title>',
+    authMode: 'player',
+    game: 'p_test',
+  });
+  const origin = new URL(server.url).origin;
+  const page = await fetch(origin, { redirect: 'manual' });
+  const playerUrl = new URL(page.headers.get('location')!, origin);
+  expect(page.status).toBe(302);
+  expect(Object.fromEntries(playerUrl.searchParams)).toEqual({
+    game_url: server.url,
+    game: 'p_test',
+    tag: 'debug',
+    production: '',
+    server: 'e.production.spark.xd.com',
+    useSSL: '1',
+  });
+  expect(await request(playerUrl.href, { 'Sec-Fetch-Site': 'none' })).toEqual({
+    status: 200,
+    body: '<title>Player</title>',
+  });
+  expect((await request(playerUrl.href + '&skip_login=1')).status).toBe(400);
+  const headers = { Origin: origin, 'Sec-Fetch-Site': 'same-origin' };
+  expect((await request(origin + '/env.json', headers)).body).toBe('{"env":"production"}');
+  expect((await request(server.url + '1/engine-cafe.json', headers)).status).toBe(200);
+  expect((await request(server.url + 'assets/script-1234.lua', headers)).body).toBe('ROUND_ONE');
+  expect((await request(server.url + '1/manifest-server.json', headers)).status).toBe(404);
+  expect(
+    (await request(server.url + 'project.json', { Origin: 'https://unrelated.test' })).status
+  ).toBe(403);
+  expect((await request(origin, { 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403);
+  // Top-level browser navigation from the local console (127.0.0.1 -> maker-*.localhost) sends
+  // Sec-Fetch-Site: cross-site with Sec-Fetch-Mode: navigate and Sec-Fetch-Dest: document.
+  const navHeaders = {
+    'Sec-Fetch-Site': 'cross-site',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Dest': 'document',
+  };
+  expect((await request(origin, navHeaders)).status).toBe(302);
+  expect((await request(playerUrl.href, navHeaders)).status).toBe(200);
+  // Subresource / iframe requests from cross-site remain blocked even with navigation headers.
+  expect((await request(server.url + 'latest.json', navHeaders)).status).toBe(403);
+  expect(
+    (
+      await request(playerUrl.href, {
+        'Sec-Fetch-Site': 'cross-site',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Dest': 'iframe',
+      })
+    ).status
+  ).toBe(403);
+});
+
+test('web guest mode serves only game_url without login gateway parameters', async () => {
+  fs.writeFileSync(
+    path.join(root, 'dist/latest.json'),
+    JSON.stringify({ version: '1', client: 'abcd', engine: 'cafe' })
+  );
+  for (const name of ['version', 'project', 'engine-cafe'])
+    fs.writeFileSync(path.join(root, 'dist/1', name + '.json'), '{}');
+  server = await startPreviewAssetServer(root, undefined, {
+    hostname: '127.0.0.1',
+    port: 0,
+    playerHtml: '<head><script>skip</script></head>',
+    authMode: 'guest',
+  });
+  const origin = new URL(server.url).origin;
+  const page = await fetch(origin, { redirect: 'manual' });
+  const playerUrl = new URL(page.headers.get('location')!, origin);
+  expect(page.status).toBe(302);
+  expect(Object.fromEntries(playerUrl.searchParams)).toEqual({
+    game_url: server.url,
+  });
+  expect(await request(playerUrl.href, { 'Sec-Fetch-Site': 'none' })).toEqual({
+    status: 200,
+    body: '<head><script>skip</script></head>',
+  });
+  expect((await request(playerUrl.href + '&game=p_test')).status).toBe(400);
+});
+
+test('web guest multiplayer mode forwards directConnectParams with useSSL=1 for ws-gate routing', async () => {
+  fs.writeFileSync(
+    path.join(root, 'dist/latest.json'),
+    JSON.stringify({ version: '1', client: 'abcd', engine: 'cafe' })
+  );
+  for (const name of ['version', 'project', 'engine-cafe'])
+    fs.writeFileSync(path.join(root, 'dist/1', name + '.json'), '{}');
+  const directConnectParams = Buffer.from(
+    JSON.stringify({
+      userId: 10001,
+      connectInfo: { pod_ip: '127.0.0.1', server_port: 0, ws_port: 8888 },
+    })
+  ).toString('base64');
+  server = await startPreviewAssetServer(root, undefined, {
+    hostname: '127.0.0.1',
+    port: 0,
+    playerHtml: '<head><script>skip</script></head>',
+    authMode: 'guest',
+    directConnectParams,
+  });
+  const origin = new URL(server.url).origin;
+  const page = await fetch(origin, { redirect: 'manual' });
+  const playerUrl = new URL(page.headers.get('location')!, origin);
+  expect(page.status).toBe(302);
+  expect(Object.fromEntries(playerUrl.searchParams)).toEqual({
+    game_url: server.url,
+    production: '',
+    server: 'entrance-new-pd.spark.xd.com',
+    tag: 'debug',
+    useSSL: '1',
+    directConnectParams,
+  });
+  expect(await request(playerUrl.href, { 'Sec-Fetch-Site': 'none' })).toEqual({
+    status: 200,
+    body: '<head><script>skip</script></head>',
+  });
+});
+
+test('serves zero-copy assets mapped via asset-map.json directly from original project and blocks traversal', async () => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-asset-map-project-'));
+  try {
+    const projectReal = fs.realpathSync(project);
+    fs.mkdirSync(path.join(projectReal, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(projectReal, 'scripts/main.lua'), 'ZERO_COPY_LUA');
+    fs.rmSync(path.join(root, 'dist/assets/script-1234.lua'));
+    fs.writeFileSync(
+      path.join(root, 'dist/asset-map.json'),
+      JSON.stringify({ schema: 1, files: { 'script-1234.lua': 'scripts/main.lua' } })
+    );
+    server = await startPreviewAssetServer(root, undefined, undefined, projectReal);
+    expect(await request(server.url + 'assets/script-1234.lua')).toEqual({
+      status: 200,
+      body: 'ZERO_COPY_LUA',
+    });
+    await server.close();
+    server = undefined;
+
+    // Path traversal in asset-map.json must be rejected
+    fs.writeFileSync(
+      path.join(root, 'dist/asset-map.json'),
+      JSON.stringify({ schema: 1, files: { 'script-1234.lua': '../outside.lua' } })
+    );
+    await expect(startPreviewAssetServer(root, undefined, undefined, projectReal)).rejects.toThrow(
+      'Invalid local preview asset'
+    );
+  } finally {
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});

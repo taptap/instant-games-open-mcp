@@ -1,6 +1,8 @@
 import http from 'node:http';
 import path from 'node:path';
 import { getCanvasModelPreviewHtml } from '../canvas/modelPreviewPage.js';
+import { getPixelSceneHtml } from './pixelScene/page.js';
+import { getSpriteStackingHtml, serveSpriteStackingResource } from './spriteStacking/page.js';
 import { getUiMotionHtml, getUiMotionReference } from './uiMotion/page.js';
 import { serveUiMotionSample } from './uiMotion/sample.js';
 import { bundledRuntimeReference, serveMotionResource } from './uiMotion/bundled.js';
@@ -17,6 +19,11 @@ import { ConsolePlugins, type ConsolePlugin } from './plugins.js';
 import { readPreviewWindowSettings, savePreviewWindowSettings } from '../preview/windowSettings.js';
 import { previewCacheUsage, clearPreviewCache } from '../preview/cacheManagement.js';
 import { runtimeUpdateVersion, type RuntimeRelease } from '../preview/runtimeRelease.js';
+import {
+  webRuntimeUpdateVersion,
+  type WebRuntimeInstallation,
+  type WebRuntimeRelease,
+} from '../preview/webRuntime.js';
 import type { RuntimeInfo } from '../preview/protocol.js';
 import {
   listValidationRuns,
@@ -75,34 +82,6 @@ import {
   isWorkbenchPage,
 } from './workbenchState.js';
 
-interface ConsolePreferences {
-  selectedProjectKey: string | null;
-  svgCanvasBackground: CanvasBackgroundPreferences | null;
-}
-
-function readConsolePreferences(filename?: string): ConsolePreferences {
-  const defaults = { selectedProjectKey: null, svgCanvasBackground: null };
-  if (!filename) return defaults;
-  try {
-    const stat = fs.lstatSync(filename);
-    if (!stat.isFile() || stat.size > 16 * 1024) return defaults;
-    const value = JSON.parse(fs.readFileSync(filename, 'utf8')) as {
-      schema?: unknown;
-      selectedProjectKey?: unknown;
-      svgCanvasBackground?: unknown;
-    };
-    if (value.schema !== 1) return defaults;
-    const background = parseCanvasBackgroundPatch(value.svgCanvasBackground);
-    return {
-      selectedProjectKey:
-        typeof value.selectedProjectKey === 'string' ? value.selectedProjectKey : null,
-      svgCanvasBackground: background ? mergeCanvasBackgroundPreferences(null, background) : null,
-    };
-  } catch {
-    return defaults;
-  }
-}
-
 import { SVG_BOARD_RUNTIME_PATH } from '../svgEditor/boardRuntime.js';
 import { SVG_PARTICLE_RUNTIME_PATH } from '../svgEditor/particleContract.js';
 import { handleUrhoXWasmRoute } from '../urhoxWasm/routes.js';
@@ -132,6 +111,77 @@ export function consoleSessionIdentity(
   };
 }
 
+interface PreviewModePreference {
+  target: 'desktop' | 'web';
+  authMode: 'guest' | 'player';
+}
+
+interface ConsolePreferencesData {
+  svgCanvasBackground: CanvasBackgroundPreferences | null;
+  selectedProjectKey: string | null;
+  previewModes: Record<string, PreviewModePreference>;
+}
+
+function normalizePreviewModePreference(value: unknown): PreviewModePreference | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as { target?: unknown; authMode?: unknown };
+  if (
+    (record.target !== 'desktop' && record.target !== 'web') ||
+    (record.authMode !== 'guest' && record.authMode !== 'player')
+  ) {
+    return null;
+  }
+  return { target: record.target, authMode: record.authMode };
+}
+
+function readConsolePreferences(filename?: string): ConsolePreferencesData {
+  const empty: ConsolePreferencesData = {
+    selectedProjectKey: null,
+    previewModes: {},
+    svgCanvasBackground: null,
+  };
+  if (!filename) return empty;
+  try {
+    const stat = fs.lstatSync(filename);
+    if (!stat.isFile() || stat.size > 64 * 1024) return empty;
+    const value = JSON.parse(fs.readFileSync(filename, 'utf8')) as {
+      schema?: unknown;
+      selectedProjectKey?: unknown;
+      previewModes?: unknown;
+      svgCanvasBackground?: unknown;
+    };
+    if (value.schema !== 1) return empty;
+    const selectedProjectKey =
+      typeof value.selectedProjectKey === 'string' ? value.selectedProjectKey : null;
+    const previewModes: Record<string, PreviewModePreference> = {};
+    if (
+      value.previewModes &&
+      typeof value.previewModes === 'object' &&
+      !Array.isArray(value.previewModes)
+    ) {
+      for (const [key, item] of Object.entries(value.previewModes as Record<string, unknown>)) {
+        if (Object.keys(previewModes).length >= 64) break;
+        if (!key || key.length > 128) continue;
+        const normalized = normalizePreviewModePreference(item);
+        if (normalized) previewModes[key] = normalized;
+      }
+    }
+    const background = parseCanvasBackgroundPatch(value.svgCanvasBackground);
+    return {
+      selectedProjectKey,
+      previewModes,
+      svgCanvasBackground: background ? mergeCanvasBackgroundPreferences(null, background) : null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/** Loopback port for the console: random by default, pinned when a dev instance sets the env var. */
+function consolePort(): number {
+  const raw = Number(process.env.MAKER_CONSOLE_PORT);
+  return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : 0;
+}
 export async function startConsoleServer(options: {
   registry: ConsoleProjects;
   execute: ConsoleExecutor;
@@ -153,6 +203,7 @@ export async function startConsoleServer(options: {
   onDraining?: () => void;
   closePreviews?: () => Promise<void>;
   runtimeRelease?: Promise<RuntimeRelease | undefined>;
+  webRuntimeRelease?: Promise<WebRuntimeRelease | undefined>;
   plugins?: readonly ConsolePlugin[];
   remoteProxyManager?: MakerRemoteProxyManager;
   preferredPort?: number;
@@ -184,12 +235,13 @@ export async function startConsoleServer(options: {
   };
   const remoteProxyManager = options.remoteProxyManager || createMakerRemoteProxyManager();
   let preferences = readConsolePreferences(options.preferencesFile);
-  function savePreferences(next: ConsolePreferences) {
-    const { svgCanvasBackground, ...preferencesToSave } = next;
+  function savePreferences(next: ConsolePreferencesData) {
+    const { svgCanvasBackground, previewModes, selectedProjectKey } = next;
     if (options.preferencesFile) {
       writePrivateJson(options.preferencesFile, {
         schema: 1,
-        ...preferencesToSave,
+        selectedProjectKey,
+        ...(Object.keys(previewModes).length ? { previewModes } : {}),
         ...(svgCanvasBackground != null ? { svgCanvasBackground } : {}),
       });
     }
@@ -394,6 +446,10 @@ export async function startConsoleServer(options: {
         await serveMotionResource(url, response);
         return;
       }
+      if (request.method === 'GET' && url.pathname === '/sprite-stacking/resource') {
+        await serveSpriteStackingResource(response);
+        return;
+      }
       if (request.method === 'GET' && url.pathname === '/ui-motion/vector-sample') {
         response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
         serveUiMotionSample(response);
@@ -483,20 +539,26 @@ export async function startConsoleServer(options: {
           '/canvas',
           '/canvas-model-preview',
           '/ui-motion',
+          '/sprite-stacking',
+          '/pixel-scene',
           '/project-architecture',
           '/svg-editor/',
         ].includes(url.pathname)
       ) {
         const html =
-          url.pathname === '/project-architecture'
-            ? getArchitectureHtml()
-            : url.pathname === '/ui-motion'
-              ? getUiMotionHtml()
-              : url.pathname === '/canvas'
-                ? getCanvasPageHtml()
-                : url.pathname === '/svg-editor/'
-                  ? getSvgEditorPageHtml(preferences.svgCanvasBackground)
-                  : getCanvasModelPreviewHtml();
+          url.pathname === '/pixel-scene'
+            ? getPixelSceneHtml()
+            : url.pathname === '/sprite-stacking'
+              ? getSpriteStackingHtml()
+              : url.pathname === '/project-architecture'
+                ? getArchitectureHtml()
+                : url.pathname === '/ui-motion'
+                  ? getUiMotionHtml()
+                  : url.pathname === '/canvas'
+                    ? getCanvasPageHtml()
+                    : url.pathname === '/svg-editor/'
+                      ? getSvgEditorPageHtml(preferences.svgCanvasBackground)
+                      : getCanvasModelPreviewHtml();
         const source = html.match(/<script>([\s\S]*?)<\/script>/i)?.[1] ?? '';
         const hash = createHash('sha256').update(source).digest('base64');
         response.setHeader(
@@ -688,31 +750,92 @@ export async function startConsoleServer(options: {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/console-preferences') {
-        const { selectedProjectKey } = preferences;
+        const { selectedProjectKey, previewModes } = preferences;
+        const validProjects = options.registry.list().filter((item) => item.valid);
+        const validKeys = new Set(validProjects.map((item) => item.key));
         const project = selectedProjectKey
-          ? options.registry.list().find((item) => item.key === selectedProjectKey && item.valid)
+          ? validProjects.find((item) => item.key === selectedProjectKey)
           : undefined;
-        json(200, { selectedProjectKey: project?.key || null });
+        const filteredPreviewModes: Record<string, PreviewModePreference> = {};
+        for (const [key, mode] of Object.entries(previewModes)) {
+          if (validKeys.has(key)) filteredPreviewModes[key] = mode;
+        }
+        json(200, {
+          selectedProjectKey: project?.key || null,
+          ...(Object.keys(filteredPreviewModes).length > 0
+            ? { previewModes: filteredPreviewModes }
+            : {}),
+        });
         return;
       }
       if (request.method === 'PUT' && url.pathname === '/api/console-preferences') {
         const body = await bodyForMutation();
-        const value = body.selectedProjectKey;
-        if (value !== null && (typeof value !== 'string' || value.length > 128)) {
-          throw new ConsoleError('Invalid selected project preference.');
+        const hasSelected = Object.prototype.hasOwnProperty.call(body, 'selectedProjectKey');
+        const hasPreviewMode = Object.prototype.hasOwnProperty.call(body, 'previewMode');
+        if (!hasSelected && !hasPreviewMode) {
+          throw new ConsoleError('Invalid console preference.');
         }
-        if (typeof value === 'string') {
-          const project = options.registry.resolve(value);
+        let nextSelectedProjectKey = preferences.selectedProjectKey;
+        if (hasSelected) {
+          const value = body.selectedProjectKey;
+          if (value !== null && (typeof value !== 'string' || value.length > 128)) {
+            throw new ConsoleError('Invalid selected project preference.');
+          }
+          if (typeof value === 'string') {
+            const project = options.registry.resolve(value);
+            if (!project.valid)
+              throw new ConsoleError('The selected project is no longer valid.', 409);
+          }
+          nextSelectedProjectKey = typeof value === 'string' ? value : null;
+        }
+        let nextPreviewEntry: [string, PreviewModePreference] | undefined;
+        if (hasPreviewMode) {
+          const entry = body.previewMode as {
+            projectKey?: unknown;
+            target?: unknown;
+            authMode?: unknown;
+          } | null;
+          const projectKey = entry?.projectKey;
+          const normalized = normalizePreviewModePreference(entry);
+          if (
+            typeof projectKey !== 'string' ||
+            !projectKey ||
+            projectKey.length > 128 ||
+            !normalized
+          ) {
+            throw new ConsoleError('Invalid preview mode preference.');
+          }
+          const project = options.registry.resolve(projectKey);
           if (!project.valid)
             throw new ConsoleError('The selected project is no longer valid.', 409);
+          nextPreviewEntry = [projectKey, normalized];
+        }
+        const nextPreviewModes: Record<string, PreviewModePreference> = {
+          ...preferences.previewModes,
+        };
+        if (nextPreviewEntry) {
+          nextPreviewModes[nextPreviewEntry[0]] = nextPreviewEntry[1];
+          const keys = Object.keys(nextPreviewModes);
+          while (keys.length > 64) {
+            const oldest = keys.shift();
+            if (oldest && oldest !== nextPreviewEntry[0]) delete nextPreviewModes[oldest];
+          }
         }
         try {
-          savePreferences({ ...preferences, selectedProjectKey: value });
+          savePreferences({
+            ...preferences,
+            selectedProjectKey: nextSelectedProjectKey,
+            previewModes: nextPreviewModes,
+          });
         } catch {
           throw new ConsoleError('Could not save the console project preference.', 500);
         }
         touch();
-        json(200, { ok: true });
+        json(200, {
+          ok: true,
+          selectedProjectKey: nextSelectedProjectKey,
+          previewModes: nextPreviewModes,
+        });
         return;
       }
       if (url.pathname === '/api/console-preferences/svg-canvas-background') {
@@ -840,7 +963,9 @@ export async function startConsoleServer(options: {
           body.confirmedOrientation,
           body.publication,
           body.confirmedBuild,
-          body.sourceTaskId
+          body.sourceTaskId,
+          body.previewAuthMode,
+          body.previewTarget
         );
         touch();
         json(202, task);
@@ -913,13 +1038,14 @@ export async function startConsoleServer(options: {
       if (suffix?.startsWith('ui-editor/')) {
         const release =
           request.method === 'POST' && suffix === 'ui-editor/save' ? tasks.occupy(key) : undefined;
+        const isStaticRead = suffix.startsWith('ui-editor/files/') || suffix === 'ui-editor/watch';
         try {
-          // Image loads are static reads, not expensive project queries; still await them on close.
+          // Image loads and lightweight watch polls are not expensive project queries; still await them on close.
           await read(
             () => handleUiEditorRoute(request, response, options.registry, key, suffix, uiRender),
-            !suffix.startsWith('ui-editor/files/')
+            !isStaticRead
           );
-          touch();
+          if (suffix !== 'ui-editor/watch') touch();
         } finally {
           release?.();
         }
@@ -1112,6 +1238,7 @@ export async function startConsoleServer(options: {
             });
             if (suffix === 'preview/logs') return status;
             const installedRuntime = status.runtime as RuntimeInfo | undefined;
+            const installedWebRuntime = status.web_runtime as WebRuntimeInstallation | undefined;
             const result = {
               ...status,
               window_settings: readPreviewWindowSettings(directory),
@@ -1121,6 +1248,10 @@ export async function startConsoleServer(options: {
                       await options.runtimeRelease,
                       installedRuntime?.runtime_version
                     )
+                  : undefined,
+              web_runtime_update_version:
+                installedWebRuntime?.install_state === 'ready'
+                  ? webRuntimeUpdateVersion(await options.webRuntimeRelease, installedWebRuntime)
                   : undefined,
             };
             if (!checkServerChanges) return result;
@@ -1156,6 +1287,7 @@ export async function startConsoleServer(options: {
           error: sanitizeDiagnosticValue(
             error instanceof Error ? error.message : 'Unexpected console error.'
           ),
+          ...(error instanceof ConsoleError && error.code ? { code: error.code } : {}),
         });
     }
   });
@@ -1175,6 +1307,7 @@ export async function startConsoleServer(options: {
         resolve();
       });
     });
+  const pinnedPort = consolePort();
   const preferredPort =
     typeof options.preferredPort === 'number' &&
     Number.isInteger(options.preferredPort) &&
@@ -1183,9 +1316,13 @@ export async function startConsoleServer(options: {
       ? options.preferredPort
       : 0;
   try {
-    await listenLoopback(preferredPort);
+    await listenLoopback(pinnedPort || preferredPort);
   } catch (error) {
-    if (preferredPort > 0 && (error as NodeJS.ErrnoException)?.code === 'EADDRINUSE') {
+    if (
+      !pinnedPort &&
+      preferredPort > 0 &&
+      (error as NodeJS.ErrnoException)?.code === 'EADDRINUSE'
+    ) {
       await listenLoopback(0);
     } else {
       throw error;

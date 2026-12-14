@@ -7,6 +7,7 @@ import { ConsoleProjects } from './projects.js';
 import { validQrcodePublication, type MakerQrcodePublication } from '../qrcodePreflight.js';
 import { parseQrcodeInteraction, parseQrcodeRecovery } from '../qrcodeInteraction.js';
 import { consoleReportContext, consoleReportOffer } from './issueReport.js';
+import type { PreviewAuthMode, PreviewTarget } from '../preview/configuration.js';
 import {
   CONSOLE_ACTIONS,
   ConsoleError,
@@ -204,9 +205,25 @@ export class ConsoleTasks {
     confirmedOrientation?: unknown,
     publication?: unknown,
     confirmedBuild?: unknown,
-    sourceTaskId?: unknown
+    sourceTaskId?: unknown,
+    previewAuthMode?: unknown,
+    previewTarget?: unknown
   ): ConsoleTask {
     if (!CONSOLE_ACTIONS.includes(action)) throw new ConsoleError('Unsupported console action.');
+    if (
+      previewAuthMode !== undefined &&
+      (action !== 'preview.start' ||
+        typeof previewAuthMode !== 'string' ||
+        !['guest', 'player'].includes(previewAuthMode))
+    )
+      throw new ConsoleError('Invalid preview auth mode.');
+    if (
+      previewTarget !== undefined &&
+      (!['preview.start', 'preview.install', 'preview.update'].includes(action) ||
+        typeof previewTarget !== 'string' ||
+        !['desktop', 'web'].includes(previewTarget))
+    )
+      throw new ConsoleError('Invalid preview target.');
     if (
       confirmedOrientation !== undefined &&
       (action !== 'qrcode' ||
@@ -259,6 +276,12 @@ export class ConsoleTasks {
       projectid: project.projectid,
       ...(typeof sourceTaskId === 'string' ? { sourceTaskId } : {}),
       action,
+      ...(['preview.start', 'preview.install', 'preview.update'].includes(action) && previewTarget
+        ? { previewTarget: previewTarget as PreviewTarget }
+        : {}),
+      ...(action === 'preview.start' && previewAuthMode
+        ? { previewAuthMode: previewAuthMode as PreviewAuthMode }
+        : {}),
       status: 'running',
       startedAt: new Date().toISOString(),
       output: '',
@@ -282,6 +305,8 @@ export class ConsoleTasks {
           confirmedOrientation: confirmedOrientation as 'landscape' | 'portrait' | undefined,
           publication: publication as MakerQrcodePublication | undefined,
           confirmedBuild: confirmedBuild as boolean | undefined,
+          previewTarget: previewTarget as PreviewTarget | undefined,
+          previewAuthMode: previewAuthMode as PreviewAuthMode | undefined,
           onOutput: (text) => {
             task.output = (task.output + String(sanitizeDiagnosticValue(text))).slice(-65536);
           },

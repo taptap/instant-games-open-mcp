@@ -266,7 +266,14 @@ test.each(['win32', 'darwin'])(
     let cache: string | undefined;
     try {
       await instance.start('main.lua', root);
-      expect(preparePreviewProject).toHaveBeenCalledWith(root, root, expect.any(AbortSignal));
+      expect(preparePreviewProject).toHaveBeenCalledWith(
+        root,
+        root,
+        expect.any(AbortSignal),
+        undefined,
+        undefined,
+        true
+      );
       expect(preparePreviewServer).toHaveBeenCalledWith(root, root, expect.any(AbortSignal), false);
       expect(startPreviewAssetServer).toHaveBeenCalledWith(root, expect.any(AbortSignal));
       const args = jest.mocked(spawn).mock.calls.at(-1)![1] as string[];
@@ -488,5 +495,88 @@ test('unconfirmed stop preserves the original project and reports persistence fa
     }
     await jest.advanceTimersByTimeAsync(0);
     jest.useRealTimers();
+  }
+});
+
+test('player login uses the game identity and legacy production gateway without allocating a room', async () => {
+  fs.writeFileSync(
+    path.join(root, '.project/project.json'),
+    JSON.stringify({ project_id: 'p_demo' })
+  );
+  const instance = runtime();
+  try {
+    await instance.start('main.lua', root, undefined, true);
+    const args = jest.mocked(spawn).mock.calls.at(-1)![1] as string[];
+    expect(args).toEqual(
+      expect.arrayContaining([
+        '-production',
+        '-server=e.production.spark.xd.com',
+        '-game=p_demo',
+        '-tag=debug',
+      ])
+    );
+    expect(args).not.toContain('-skip_login');
+    expect(preparePreviewServer).not.toHaveBeenCalled();
+  } finally {
+    await instance.stop();
+  }
+});
+
+test('player login supports multiplayer m_* projects via normal lobby match without allocating direct room', async () => {
+  fs.writeFileSync(
+    path.join(root, '.project/project.json'),
+    JSON.stringify({ project_id: 'm_multi' })
+  );
+  fs.writeFileSync(
+    path.join(root, '.project/settings.json'),
+    JSON.stringify({ '@runtime': { multiplayer: { enabled: true } } })
+  );
+  const instance = runtime();
+  try {
+    await instance.start('main.lua', root, undefined, true);
+    const args = jest.mocked(spawn).mock.calls.at(-1)![1] as string[];
+    expect(args).toEqual(
+      expect.arrayContaining([
+        '-production',
+        '-server=e.production.spark.xd.com',
+        '-game=m_multi',
+        '-tag=debug',
+      ])
+    );
+    expect(args).not.toContain('-skip_login');
+    expect(args.some((arg) => arg.startsWith('-directConnectParams='))).toBe(false);
+    expect(preparePreviewServer).not.toHaveBeenCalled();
+  } finally {
+    await instance.stop();
+  }
+});
+
+test('player login drops non-lua engine auth logs and redacts sensitive fields in lua logs', async () => {
+  fs.writeFileSync(
+    path.join(root, '.project/project.json'),
+    JSON.stringify({ project_id: 'p_demo' })
+  );
+  const instance = runtime();
+  try {
+    await instance.start('main.lua', root, undefined, true);
+    const child = jest.mocked(spawn).mock.results.at(-1)!.value as {
+      stdout: PassThrough;
+      stderr: PassThrough;
+    };
+    child.stdout.write(
+      'INFO: [QRCode] access_token=secret_should_drop mac_key=raw_mac_key\n' +
+        '[lua] INFO: ACCEPTANCE_ACCOUNT_OK\n' +
+        '[lua] INFO: debug access_token=leak_me_1234567890 Bearer abcdefghijklmnopqrstuvwx\n'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const lines = instance.logs.read(0, 50).logs.map((item) => item.text);
+    expect(lines.some((line) => line.includes('secret_should_drop'))).toBe(false);
+    expect(lines.some((line) => line.includes('raw_mac_key'))).toBe(false);
+    expect(lines.some((line) => line.includes('ACCEPTANCE_ACCOUNT_OK'))).toBe(true);
+    expect(lines.some((line) => line.includes('leak_me_1234567890'))).toBe(false);
+    expect(lines.some((line) => line.includes('abcdefghijklmnopqrstuvwx'))).toBe(false);
+    expect(lines.some((line) => line.includes('<redacted>'))).toBe(true);
+  } finally {
+    await instance.stop();
   }
 });

@@ -66,5 +66,7 @@ export function checkDemoResources(root, { requireCdn = false } = {}) {
       )
     )
   );
+  const coupePath = path.join(root, 'src/maker/console/spriteStacking/coupe.json');
+  if (fs.existsSync(coupePath)) walk(JSON.parse(fs.readFileSync(coupePath, 'utf8')));
   return { resources: Object.keys(resources).length };
 }

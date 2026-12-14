@@ -1,6 +1,7 @@
 import type { MakerQrcodePublication } from '../qrcodePreflight.js';
 import type { MakerQrcodeInteraction, MakerQrcodeRecovery } from '../qrcodeInteraction.js';
 import type { MakerIssueCategory, MakerMcpReportContext } from '../cli/mcpIssueReport.js';
+import type { PreviewAuthMode, PreviewTarget } from '../preview/configuration.js';
 
 export interface ConsoleProject {
   key: string;
@@ -41,6 +42,8 @@ export interface ConsoleTask {
   interaction?: MakerQrcodeInteraction;
   recovery?: MakerQrcodeRecovery;
   action: ConsoleAction;
+  previewTarget?: PreviewTarget;
+  previewAuthMode?: PreviewAuthMode;
   status: 'running' | 'succeeded' | 'failed' | 'unknown';
   startedAt: string;
   finishedAt?: string;
@@ -59,12 +62,15 @@ export type ConsoleExecutor = (options: {
   confirmedOrientation?: 'landscape' | 'portrait';
   publication?: MakerQrcodePublication;
   confirmedBuild?: boolean;
+  previewTarget?: PreviewTarget;
+  previewAuthMode?: PreviewAuthMode;
 }) => Promise<{ ok: boolean; unknown?: boolean; error?: string; [key: string]: unknown }>;
 
 export class ConsoleError extends Error {
   constructor(
     message: string,
-    readonly status = 400
+    readonly status = 400,
+    readonly code?: string
   ) {
     super(message);
   }

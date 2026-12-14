@@ -7,9 +7,8 @@
 公共资源由 manifest 加载链路下载和缓存，首次可能下载公共整包。
 
 仅有 .meta、默认全量资源组、空预加载列表或常规 build 输出字段不会触发复制。
-需要副本时，固定使用项目内 .maker-preview/source；所有预览入口和验证重试共用这一份。
-每次准备先清除副本的 scripts/assets/.project/dist，再从原项目覆盖复制，保留公共索引缓存。
-不复制项目根目录、用户 dist、Git 或缓存自身；旧文件删除、测试入口恢复均随覆盖同步完成。
+需要准备产物时，固定使用项目内 `.maker-preview/source`；所有预览入口和验证重试共用这一份。
+准备阶段采用零拷贝机制：不复制原项目 `scripts/` 和 `assets/`，仅同步轻量的 `.project/` 与 `i18n/`，自动补齐的 `.meta` 重定向到 `.maker-preview/source/.build/meta-overlay/`，并在 `dist/asset-map.json` 记录资产映射；未改动项目文件时基于指纹直接复用已有产物，不修改原项目目录、用户 dist、Git 或缓存自身。
 准备失败不启动 Runtime，不使用上次产物；刷新先等待旧 Runtime 退出，显式 prepare 拒绝活动预览。
 Builder 复用已有 Python 子进程回收机制；启动前写入 .cleanup-unverified，确认回收后移除。
 中断后标记仍在时，下一轮和清理按钮均保留副本；须确认构建进程已退出后才能移除该标记。
@@ -37,6 +36,29 @@ Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止
 这是本机 Runtime 的通用兜底，不会把任一项目的字体复制进共享 Runtime。各项目自己的字体仍放在
 项目 `assets/Fonts`，直读项目从原目录加载，需要构建的项目通过受管理预览副本加载。
 显式 `--runtime` 指向的外部 Runtime 不会被自动修改。
+
+## 桌面玩家登录模式
+
+`production` 项目（`.project/project.json` 含有效 `p_*` 或 `m_*` 引擎项目 ID）可在默认桌面免登录之外，显式启用桌面玩家登录预览：
+
+- 控制台：首次默认桌面免登录；点击「本地预览」右侧下拉箭头可在紧凑弹层中选择「运行位置（本地桌面 / Web 浏览器）」与「玩家身份（免登录 / 玩家登录）」，按项目持久记忆选择并作用于主按钮，运行中也可切换模式或停止。
+- CLI / AI 入口：
+  - `taptap-maker preview start --player --target-dir <PROJECT> --json`（或 `--auth player`）：由控制台托管启动，支持 `status` / `refresh` / `logs` / `stop` 与模式切换。
+  - `taptap-maker preview run --player --target-dir <PROJECT> --json [--duration-ms 1000..600000]`：前台 Agent 托管，结束自动退出。
+  - `taptap-maker preview player --target-dir <PROJECT> --json`：前台便捷入口，未传 `--duration-ms` 时等待窗口关闭或 Ctrl+C。
+- 边界与说明：使用国内生产入口旧别名 `e.production.spark.xd.com` 与 `-tag=debug` 存档，沿用 Runtime 自身玩家登录缓存或 TapTap 扫码（不使用开发者 PAT 冒充玩家）；仅保留脱敏后的 `[lua]` 日志。多人项目在玩家登录模式下走线上大厅正常匹配（不传直连测试房参数）；本地有未提交的服务器代码修改时，控制台会提示需推送并远端构建后才会生效。
+
+## Web Runtime 预览（显式指定）
+
+单机与多人项目均可通过显式指定启用浏览器 Web Runtime 预览（默认仍为桌面免登录，不把 Web 设为默认）：
+
+- 控制台：在「本地预览」右侧展开弹层，将「运行位置」选为「Web 浏览器」并选择「免登录」或「玩家登录」；首次使用时自动引导安装本机共享 Web Runtime（约 46 MB，保存在 `~/.taptap-maker/web-runtime/`，与桌面 Runtime 同级管理、保留最近 2 版、自动检查版本与外壳更新），总览页「本地 Runtime」卡片可一键切换查看并安装/更新桌面或 Web Runtime。
+- CLI / AI 入口：
+  - `taptap-maker preview install --web [--update] --target-dir <PROJECT> --json`：安装或更新本机共享 Web Runtime（多/单线程 WASM + 播放器外壳，Safari 所需的 `UrhoXRuntime.data` 按需单飞懒缓存）。
+  - `taptap-maker preview start --web [--player] --target-dir <PROJECT> --json`（或 `--target web --auth guest|player`）：由控制台托管启动并返回 `preview_url`，支持 `status` / `refresh` / `stop` 与桌面/Web 互切。
+  - `taptap-maker preview run --web [--player] --target-dir <PROJECT> --json`：前台 Agent 托管 Web 资产服务，退出自动回收。
+  - `taptap-maker preview web [--player] [--no-open] --target-dir <PROJECT> [--json]`：前台便捷入口。
+- 隔离与边界：每个项目绑定独立稳定的 `http://maker-<sha256[:24]>.localhost:<port>/` 源（隔离浏览器 `localStorage` 会话），仅放行本轮 prepare 客户端 manifest 白名单文件与本地共享 Web Runtime 资产；默认通道的 `engine-<hash>.json` 在响应内存中自动重定向到本机 `/web-runtime/engine/`，不改写原工程与引擎文件。免登录模式单机预置 `-skip_login`，多人项目自动申请线上测试房并透传 `directConnectParams`；玩家模式走生产旧别名 `e.production.spark.xd.com` + `debug` 云档（多人项目走线上大厅正常匹配）。改动本地客户端 Lua 后须执行 `preview refresh` 重新 prepare 再刷新标签页；服务器代码修改需推送并远端构建后生效。
 
 ## 使用
 
@@ -342,6 +364,21 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
 - supervisor 意外退出后，只有会话证据身份匹配且记录的 supervisor、Runtime PID 均确认不存在，
   才将状态判定为已失败且可重新启动。status 保持只读，显式 start 在项目操作锁内替换旧会话；
   stop/check 不要求预先执行 status。任一进程仍存活、权限不足或证据缺失时不自动重启。
+
+## 实时 UI 精调与热更新（免重启预览）
+
+本地交互式预览（桌面准备模式与 Web Runtime）会自动在 `.maker-preview/source/.build/live-dev/` 注入临时预览垫片，**不改动原项目源码或 Git 状态**；无头 `preview validate` 保持纯净不注入。
+
+- **双端零侵入 `F9` 检视**：在原入口执行前自动设置 `UI_INSPECTOR_ENABLED = true` 并挂载内置 `urhox-libs/UI/Core/UIInspector`（默认 `F9` 呼出），支持桌面端与 Web 端原位暂停、点选、拖拽与八向缩放。
+- **Web 端外置三栏 UI 精调工作台**：Web 预览右上角提供悬浮入口「UI 精调」（`Alt+U`），开启后展开左栏实时 UI 层级树（搜索、仅可见、藏纯容器）、中栏 60fps Canvas 透明 SVG 交互层（智能排除全屏遮罩、1.2s 同位点击穿透循环、八向手柄缩放、10px 网格吸附、方向键微调）与右栏属性面板（支持 `SetStyle` + Pin Hook 防帧刷新覆写、单控件/全部还原、保存至 `.maker-preview/live-ui-edits.json` 及一键复制 AI 写回指令）。进入外置编辑态自动互斥禁用 `F9`，退出恢复。
+- **Web 端代码与 `.ui.json` 自动热加载**：本地 asset server 监听项目 `scripts/**/*.lua` 与 `**/*.ui.json`（仅同源 loopback 访问，拒绝越界/符号链接/忽略目录），经由 Emscripten MEMFS `/tmp/maker-live-*.json` 直接投递至运行中的 Lua 虚拟机：
+  - 已 `require` 的 Lua 模块：语法校验通过后原地更新模块表并智能迁移运行时状态 upvalue（同时保留新改常量与样式表），如模块导出 `OnHotReload`/`Rebuild`/`RefreshUI`/`Refresh` 则自动触发界面重绘；语法错误在顶部红条提示行号，不崩溃当前游戏。
+  - `.ui.json` 布局文件：按显式 `id` 实时热同步已挂载控件样式。
+  - 入口脚本（如 `scripts/main.lua`）或未加载模块、新增贴图/音频/C++ 资源、服务端 `server` 代码需通过顶部「刷新重开」或推送远端构建生效。
+- **轻量 AI 协同 CLI（`preview ui`）**：
+  - `taptap-maker preview ui edits [--clear] --target-dir <PROJECT> [--json]`：读取（或清空）用户在浏览器中保存的 `.maker-preview/live-ui-edits.json` 及格式化写回提示。
+  - `taptap-maker preview ui tree [--nvg] [--visible-only] [--filter TEXT] --target-dir <PROJECT> [--json]`：读取运行中 Web 预览的实时 UI/NanoVG 层级树与越界诊断（不含源码修改）。
+  - `taptap-maker preview ui apply [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset] --target-dir <PROJECT> [--json]`：向运行中 Web 预览即时下发坐标/视口/编辑态预览指令。
 
 ## 维护约束
 

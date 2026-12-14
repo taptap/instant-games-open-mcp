@@ -618,4 +618,71 @@ describe('Maker console canvas', () => {
       await restarted.close();
     }
   });
+
+  test('persists per-project preview mode and SVG background across console restarts', async () => {
+    const root = makeProject(directory, 'preview-pref-project');
+    const key = registry.add(root).key;
+    const preferencesFile = path.join(directory, 'console', 'preferences-preview.json');
+    const start = () =>
+      startConsoleServer({
+        registry,
+        execute: async () => ({ ok: true }),
+        html: '',
+        version: 'test',
+        preferencesFile,
+      });
+    const server = await start();
+    try {
+      const saved = await fetch(server.origin + '/api/console-preferences', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          previewMode: { projectKey: key, target: 'web', authMode: 'player' },
+        }),
+      });
+      expect(saved.status).toBe(200);
+      const background = await fetch(
+        server.origin + '/api/console-preferences/svg-canvas-background',
+        {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json', origin: server.origin },
+          body: JSON.stringify({ preset: 'blueprint', colors: { blueprint: '#5884e0' } }),
+        }
+      );
+      expect(background.status).toBe(200);
+      // Changing the selected project must preserve both previously saved settings.
+      const savedSelected = await fetch(server.origin + '/api/console-preferences', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({ selectedProjectKey: key }),
+      });
+      expect(savedSelected.status).toBe(200);
+      const invalid = await fetch(server.origin + '/api/console-preferences', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          previewMode: { projectKey: key, target: 'invalid', authMode: 'player' },
+        }),
+      });
+      expect(invalid.status).toBe(400);
+    } finally {
+      await server.close();
+    }
+    const restarted = await start();
+    try {
+      const preference = await fetch(restarted.origin + '/api/console-preferences');
+      expect(await preference.json()).toEqual({
+        selectedProjectKey: key,
+        previewModes: { [key]: { target: 'web', authMode: 'player' } },
+      });
+      const background = await fetch(
+        restarted.origin + '/api/console-preferences/svg-canvas-background'
+      );
+      expect(await background.json()).toMatchObject({
+        background: { preset: 'blueprint', colors: { blueprint: '#5884e0' } },
+      });
+    } finally {
+      await restarted.close();
+    }
+  });
 });

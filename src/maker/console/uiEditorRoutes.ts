@@ -1,7 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { readUiEditorAsset, uiEditorMime } from '../uiEditor/assets.js';
-import { readUiFile, saveUiFile, uiEditorManifest } from '../uiEditor/projectFiles.js';
+import {
+  readUiFile,
+  saveUiFile,
+  uiEditorManifest,
+  uiEditorWatchSignature,
+} from '../uiEditor/projectFiles.js';
 import type { ConsoleProjects } from './projects.js';
 import { ConsoleError } from './types.js';
 import type { UiRenderBridge } from '../uiEditor/renderBridge.js';
@@ -94,11 +99,16 @@ export async function handleUiEditorRoute(
     }
   } else if (request.method === 'GET' && suffix === 'ui-editor/manifest') {
     result = await uiEditorManifest(project);
+    response.setHeader('Cache-Control', 'no-store');
+  } else if (request.method === 'GET' && suffix === 'ui-editor/watch') {
+    result = await uiEditorWatchSignature(project);
+    response.setHeader('Cache-Control', 'no-store');
   } else if (request.method === 'GET' && suffix.startsWith('ui-editor/files/')) {
     const relative = decodeURIComponent(suffix.slice('ui-editor/files/'.length));
     const bytes = await readUiFile(project.path, relative);
     response.writeHead(200, {
       'Content-Type': uiEditorMime[path.extname(relative).toLowerCase()] || 'application/json',
+      'Cache-Control': 'no-store',
     });
     response.end(bytes);
     return true;

@@ -58,6 +58,9 @@ test('lists portable presets without importing assets or creating a canvas', asy
     '角色三视图与表情',
     '角色换装',
     '角色技能设计',
+    '精灵堆叠 · 俯视 45° 伪 3D',
+    '精灵堆叠 · 横版 2.5D（车轮分离）',
+    '横版 2.5D · 6 层景深、分层雾与光影',
   ]);
   expect(templates.every((template) => template.builtin && !('assets' in template))).toBe(true);
   expect(await files.list()).toEqual([]);
@@ -67,13 +70,15 @@ test('lists portable presets without importing assets or creating a canvas', asy
 test('new official templates follow UI slicing and can be reused in a fresh project', async () => {
   const catalog = (await files.listTemplatePage()).presets;
   const additions = catalog.filter((item) => item.isNew);
-  expect(additions).toHaveLength(11);
+  expect(additions).toHaveLength(14);
   expect(catalog[0].id).toBe(presetByNumber(15).id);
   expect(catalog.slice(1, additions.length + 1)).toEqual(additions);
   for (const item of additions) {
     const canvas = await files.create(item.name);
     const template = await files.prepareTemplate(item.id, canvas.id);
-    expect(templateCoverNode(template)?.assetPath).toMatch(/^maker-demo\//);
+    expect(
+      templateCoverNode(template)?.assetPath || templateCoverNode(template, 1)?.assetPath
+    ).toMatch(/^maker-demo\//);
     const instance = model.instantiate(template, { x: 0, y: 0 });
     await files.save(
       canvas.id,
@@ -720,3 +725,22 @@ test('idle portrait imports a transparent full-size reference and preserves the 
   expect(portrait.generation?.taskId).toBeUndefined();
   expect(video.generation?.taskId).toBeUndefined();
 });
+
+test.each([28, 29, 30])(
+  '2.5D workflow template %d instantiates ready-to-view with zero pending cards and autoPlay animations',
+  async (number) => {
+    const preset = presetByNumber(number);
+    const canvas = await files.create(`模板-${number}`);
+    const prepared = await files.prepareTemplate(preset.id, canvas.id);
+    const instance = model.instantiate(prepared, { x: 0, y: 0 });
+    expect(instance.nodes.filter((node) => node.templatePending)).toHaveLength(0);
+    const animNodes = instance.nodes.filter((node) => node.type === 'animation');
+    expect(animNodes.length).toBeGreaterThanOrEqual(1);
+    expect(animNodes.every((node) => node.frameSetInfo?.autoPlay === true)).toBe(true);
+    for (const node of instance.nodes) {
+      if (!node.sourceSnapshot) continue;
+      const source = instance.nodes.find((item) => item.id === node.sourceSnapshot!.nodeId);
+      expect(isCanvasNodeStale(node, source)).toBe(false);
+    }
+  }
+);

@@ -344,6 +344,9 @@ test('reuses one copy, removes deleted files and old builds, and resets temporar
     preparePreviewProject(project, path.join(root, 'round1'), undefined, 'test.lua')
   ).rejects.toThrow('fixture builder reached');
   const source = path.join(project, '.maker-preview/source');
+  expect(fs.existsSync(path.join(source, 'scripts'))).toBe(false);
+  expect(fs.existsSync(path.join(source, 'assets'))).toBe(false);
+  fs.mkdirSync(path.join(source, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(source, 'dist/assets'), { recursive: true });
   fs.writeFileSync(path.join(source, 'dist/assets/old'), 'old');
   fs.mkdirSync(path.join(source, '.build/manifest_cache'), { recursive: true });
@@ -354,9 +357,9 @@ test('reuses one copy, removes deleted files and old builds, and resets temporar
   await expect(preparePreviewProject(project, path.join(root, 'round2'))).rejects.toThrow(
     'fixture builder reached'
   );
-  expect(fs.readFileSync(path.join(source, 'scripts/main.lua'), 'utf8')).toBe('second');
-  expect(fs.existsSync(path.join(source, 'scripts/deleted.lua'))).toBe(false);
-  expect(fs.existsSync(path.join(source, 'scripts/generated.meta'))).toBe(false);
+  // Zero-copy: legacy source/scripts copy is reclaimed rather than duplicated.
+  expect(fs.existsSync(path.join(source, 'scripts'))).toBe(false);
+  expect(fs.existsSync(path.join(source, 'assets'))).toBe(false);
   expect(fs.existsSync(path.join(source, 'dist'))).toBe(false);
   expect(fs.existsSync(path.join(source, '.maker-preview'))).toBe(false);
   expect(fs.readFileSync(path.join(source, '.build/manifest_cache/engine.json'), 'utf8')).toBe(
@@ -532,3 +535,68 @@ test.each(['valid', 'missing-asset', 'nonzero-exit', 'stderr-error'])(
     expect(fs.existsSync(path.join(project, 'dist'))).toBe(false);
   }
 );
+
+test('reuses prepared output when project inputs are unchanged and maps assets zero-copy on edit', async () => {
+  const project = path.join(root, 'fast-reuse');
+  fs.mkdirSync(path.join(project, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(project, '.project'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'scripts/main.lua'), 'v1');
+  fs.writeFileSync(
+    path.join(project, '.project/project.json'),
+    JSON.stringify({ entry: 'main.lua' })
+  );
+  fs.writeFileSync(path.join(project, '.project/settings.json'), JSON.stringify({}));
+  jest
+    .mocked(checkMakerPythonEnvironmentAsync)
+    .mockResolvedValue({ ready: true, python: '/python' } as any);
+  jest.mocked(runPreviewInstaller).mockImplementation(async (_python, args) => {
+    const sourceRoot = args[args.indexOf('--source-root') + 1]!;
+    const source = args[args.indexOf('--project') + 1]!;
+    expect(fs.existsSync(path.join(source, 'scripts'))).toBe(false);
+    expect(sourceRoot).toBe(project);
+    fs.mkdirSync(path.join(source, 'dist/1.0.0'), { recursive: true });
+    fs.writeFileSync(
+      path.join(source, 'dist/latest.json'),
+      JSON.stringify({ version: '1.0.0', client: 'aaa111' })
+    );
+    const size = fs.statSync(path.join(sourceRoot, 'scripts/main.lua')).size;
+    fs.writeFileSync(
+      path.join(source, 'dist/1.0.0/manifest-aaa111.json'),
+      JSON.stringify({
+        target: 'client',
+        entry: 'main.lua',
+        sources: {},
+        files: [{ uuid: 'main', hash: 'h1', ext: '.lua', size }],
+      })
+    );
+    // Zero-copy: write asset-map.json instead of copying scripts/main.lua into dist/assets/
+    fs.writeFileSync(
+      path.join(source, 'dist/asset-map.json'),
+      JSON.stringify({ schema: 1, files: { 'main-h1.lua': 'scripts/main.lua' } })
+    );
+    return { stdout: '[INFO] 构建完成!\n', stderr: '' };
+  });
+
+  // Round 1: initial zero-copy build invokes builder once
+  const first = await preparePreviewProject(project, path.join(root, 'out-1'));
+  expect(first).toMatchObject({ ok: true, entry: 'main.lua', project_files: 1 });
+  expect(runPreviewInstaller).toHaveBeenCalledTimes(1);
+  expect(fs.existsSync(path.join(project, '.maker-preview/source/scripts'))).toBe(false);
+  expect(fs.existsSync(path.join(project, '.maker-preview/source/dist/assets/main-h1.lua'))).toBe(
+    false
+  );
+
+  // Round 2: unchanged project reuses cached dist without invoking builder again
+  const second = await preparePreviewProject(project, path.join(root, 'out-2'));
+  expect(second).toMatchObject({ ok: true, entry: 'main.lua', reused_cache: true });
+  expect(runPreviewInstaller).toHaveBeenCalledTimes(1);
+
+  // Round 3: editing a Lua file invalidates fingerprint and rebuilds zero-copy
+  fs.writeFileSync(path.join(project, 'scripts/main.lua'), 'v22');
+  const nextTime = new Date(Date.now() + 2000);
+  fs.utimesSync(path.join(project, 'scripts/main.lua'), nextTime, nextTime);
+  const third = await preparePreviewProject(project, path.join(root, 'out-3'));
+  expect(third).toMatchObject({ ok: true, entry: 'main.lua', project_files: 1 });
+  expect(third.reused_cache).toBeUndefined();
+  expect(runPreviewInstaller).toHaveBeenCalledTimes(2);
+});

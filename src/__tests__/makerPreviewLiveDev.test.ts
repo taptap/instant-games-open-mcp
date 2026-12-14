@@ -1,0 +1,752 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import {
+  LIVE_DEV_BRIDGE_FILE,
+  LIVE_DEV_BRIDGE_MODULE,
+  LIVE_DEV_ENTRY_FILE,
+  MAKER_LIVE_DEV_BRIDGE_LUA,
+  renderLiveDevEntryShim,
+} from '../maker/preview/liveDevBridge.js';
+import {
+  clearSavedLiveUiEdits,
+  createLiveDevHub,
+  formatLiveUiEditsPrompt,
+  readSavedLiveUiEdits,
+  type LiveUiPendingEdit,
+} from '../maker/preview/liveDevWatcher.js';
+import { handlePreviewUiCommand } from '../maker/preview/liveUiCli.js';
+import { LIVE_UI_OVERLAY_CSS, LIVE_UI_OVERLAY_JS } from '../maker/preview/liveUiOverlay.js';
+import { startPreviewAssetServer } from '../maker/preview/assets.js';
+import { injectWebLiveUiOverlay } from '../maker/preview/web.js';
+
+function requestHttp(
+  urlStr: string,
+  options: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+  } = {}
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: Number(parsed.port),
+        path: parsed.pathname + parsed.search,
+        method: options.method ?? 'GET',
+        headers: {
+          Host: parsed.host,
+          ...(options.headers ?? {}),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          })
+        );
+      }
+    );
+    req.on('error', reject);
+    if (options.body !== undefined) req.write(options.body);
+    req.end();
+  });
+}
+
+function createMinimalWebDistProject(root: string): { source: string } {
+  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'scripts', 'main.lua'), 'function Start() end\n');
+  const source = path.join(root, '.maker-preview', 'source');
+  const dist = path.join(source, 'dist');
+  const verDir = path.join(dist, '1.0.0');
+  fs.mkdirSync(verDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dist, 'latest.json'),
+    JSON.stringify({ version: '1.0.0', client: 'aaa111', engine: 'bbb222' })
+  );
+  fs.writeFileSync(
+    path.join(verDir, 'manifest-aaa111.json'),
+    JSON.stringify({ target: 'client', files: [] })
+  );
+  fs.writeFileSync(path.join(verDir, 'engine-bbb222.json'), JSON.stringify({ files: [] }));
+  fs.writeFileSync(path.join(verDir, 'version.json'), JSON.stringify({ version: '1.0.0' }));
+  fs.writeFileSync(path.join(verDir, 'project.json'), JSON.stringify({ entry: 'main.lua' }));
+  return { source };
+}
+
+describe('Maker preview live UI & hot reload', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('renderLiveDevEntryShim preserves original entry and wraps Start once', () => {
+    const shim = renderLiveDevEntryShim('client\\main.lua');
+    expect(shim).toContain('UI_INSPECTOR_ENABLED = true');
+    expect(shim).toContain(`require, "${LIVE_DEV_BRIDGE_MODULE}"`);
+    expect(shim).toContain('cache:GetFile("scripts/client/main.lua")');
+    expect(shim).toContain('require("client/main")');
+    expect(shim).toContain('rawget(_G, "Start")');
+    expect(LIVE_DEV_BRIDGE_FILE).toBe('__maker_live_dev_bridge.lua');
+    expect(LIVE_DEV_ENTRY_FILE).toBe('__maker_live_dev_entry.lua');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('hotReloadLua');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('hotReloadUiJson');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('ui.external_mode');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('oldMod.__index = oldMod');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('installNvgHooks');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('isTransparentShell');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('ui.temp_hide');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('ui.restore_temp_hidden');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('nvg.patch');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('nvg.temp_hide');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('nvg.temp_hide_batch');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('hookUiJsonLoader');
+  });
+
+  test('injectWebLiveUiOverlay injects CSS and JS once before closing tags', () => {
+    const html =
+      '<html><head><title>T</title></head><body><canvas id="canvas"></canvas></body></html>';
+    const injected = injectWebLiveUiOverlay(html, { screenOrientation: 'portrait' });
+    expect(injected).toContain('<link rel="stylesheet" href="/web-runtime/live-ui/overlay.css">');
+    expect(injected).toContain('var o="portrait";window.__MAKER_PREVIEW_META__={orientation:o}');
+    expect(injected).toContain('var w=1080,h=1920');
+    expect(injected).toContain('<script src="/web-runtime/live-ui/overlay.js"></script>\n</body>');
+    expect(injectWebLiveUiOverlay(injected)).toBe(injected);
+    expect(LIVE_UI_OVERLAY_CSS).toContain('#mlui-workbench');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('html.mlui-framed');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('#floatingActionButtonContainer');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('.mlui-tree-vis');
+    expect(LIVE_UI_OVERLAY_JS).toContain('__MAKER_LIVE_UI__');
+    expect(LIVE_UI_OVERLAY_JS).toContain('iphone_duo_inner');
+    expect(LIVE_UI_OVERLAY_JS).toContain('2K QHD (16:9)');
+    expect(LIVE_UI_OVERLAY_JS).toContain('mlui-ctx-menu');
+    expect(LIVE_UI_OVERLAY_JS).toContain('mlui-guide-modal');
+    expect(LIVE_UI_OVERLAY_JS).toContain('maker_live_ui_guide_dismissed_v1');
+    expect(LIVE_UI_OVERLAY_JS).toContain('mlui-breadcrumb');
+    expect(LIVE_UI_OVERLAY_JS).toContain('drawRedlineMeasure');
+    expect(LIVE_UI_OVERLAY_JS).toContain('buildNvgLayerTree');
+    expect(LIVE_UI_OVERLAY_JS).toContain('toggleLock');
+    expect(LIVE_UI_OVERLAY_JS).toContain('toggleTempHide');
+    expect(() => new Function(LIVE_UI_OVERLAY_JS)).not.toThrow();
+  });
+
+  test('formatLiveUiEditsPrompt formats source location, parent size, and before/after diff', () => {
+    const edits: LiveUiPendingEdit[] = [
+      {
+        nodeId: 'id:btn_start:1',
+        path: 'root/Panel#1/id:btn_start',
+        type: 'Button',
+        name: 'btn_start',
+        source: { file: 'scripts/ui/StartView.lua', line: 88 },
+        parentSize: { w: 720, h: 1280 },
+        before: { left: 100, top: 200, width: 220 },
+        after: { left: 140, top: 210, width: 260 },
+      },
+    ];
+    const prompt = formatLiveUiEditsPrompt(edits);
+    expect(prompt).toContain('scripts/ui/StartView.lua:88');
+    expect(prompt).toContain('720 × 1280');
+    expect(prompt).toContain('`left`: 100 → 140');
+    expect(prompt).toContain('`width`: 220 → 260');
+  });
+
+  test('LiveDevHub tracks manual/watched events, persists edits, and rejects invalid payloads', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-hub-'));
+    dirs.push(root);
+    fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+    const hub = createLiveDevHub(root);
+    try {
+      expect(hub.eventsSince(0)).toEqual({ seq: 0, events: [] });
+      const ev = hub.pushManualEvent('lua', 'scripts/ui/Hud.lua', 'return { x = 1 }');
+      expect(ev.seq).toBe(1);
+      expect(hub.eventsSince(0).events).toHaveLength(1);
+      expect(hub.eventsSince(1).events).toHaveLength(0);
+
+      const saved = hub.saveEdits([
+        {
+          nodeId: 'n1',
+          type: 'Label',
+          name: 'Score',
+          source: { file: 'scripts/ui/Hud.lua', line: 12 },
+          before: { top: 10 },
+          after: { top: 24 },
+        },
+      ]);
+      expect(saved.ok).toBe(true);
+      expect(saved.count).toBe(1);
+      expect(fs.existsSync(saved.file)).toBe(true);
+      const readBack = hub.readEdits();
+      expect(readBack?.edits[0].after).toEqual({ top: 24 });
+      expect(() => hub.saveEdits('not-an-array')).toThrow('Invalid UI edits payload.');
+    } finally {
+      hub.close();
+    }
+  });
+
+  test('LiveDevHub fs.watch emits debounced events for .lua and .ui.json changes', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-watch-'));
+    dirs.push(root);
+    fs.mkdirSync(path.join(root, 'scripts', 'ui'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'assets', 'ui'), { recursive: true });
+    const hub = createLiveDevHub(root);
+    try {
+      // Allow OS recursive watcher (e.g. macOS FSEvents) to attach before modifying files.
+      await new Promise((r) => setTimeout(r, 120));
+      fs.writeFileSync(path.join(root, 'scripts', 'ui', 'Hud.lua'), 'return { v = 2 }\n');
+      fs.writeFileSync(path.join(root, 'assets', 'ui', 'start.ui.json'), '{"id":"root"}\n');
+      const deadline = Date.now() + 2500;
+      let events = hub.eventsSince(0).events;
+      while (events.length < 2 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 80));
+        events = hub.eventsSince(0).events;
+      }
+      const paths = events.map((e) => e.relPath);
+      expect(paths).toContain('scripts/ui/Hud.lua');
+      expect(paths).toContain('assets/ui/start.ui.json');
+    } finally {
+      hub.close();
+    }
+  });
+
+  test('asset server exposes live-ui overlay and same-origin /ui-live endpoints with CSRF protection', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-assets-'));
+    dirs.push(root);
+    const { source } = createMinimalWebDistProject(root);
+    const server = await startPreviewAssetServer(
+      source,
+      undefined,
+      {
+        hostname: '127.0.0.1',
+        port: 0,
+        playerHtml: '<html><head></head><body></body></html>',
+        authMode: 'guest',
+        projectRoot: root,
+        enableLiveDev: true,
+      },
+      root
+    );
+    try {
+      const origin = new URL(server.url).origin;
+
+      const cssRes = await requestHttp(`${origin}/web-runtime/live-ui/overlay.css`);
+      expect(cssRes.status).toBe(200);
+      expect(cssRes.headers['content-type']).toContain('text/css');
+      expect(cssRes.body).toContain('#mlui-pill');
+
+      const jsRes = await requestHttp(`${origin}/web-runtime/live-ui/overlay.js`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers['content-type']).toContain('application/javascript');
+      expect(jsRes.body).toContain('__MAKER_LIVE_UI__');
+
+      const evRes = await requestHttp(`${origin}/ui-live/events?since=0`);
+      expect(evRes.status).toBe(200);
+      expect(JSON.parse(evRes.body)).toEqual({ seq: 0, events: [] });
+
+      // Cross-origin POST must be blocked with 403
+      const csrfRes = await requestHttp(`${origin}/ui-live/edits`, {
+        method: 'POST',
+        headers: {
+          Origin: 'http://evil.example',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ edits: [] }),
+      });
+      expect(csrfRes.status).toBe(403);
+
+      // POST to any other route remains 405
+      const badMethod = await requestHttp(`${origin}/env.json`, { method: 'POST' });
+      expect(badMethod.status).toBe(405);
+
+      // Same-origin POST saves edits cleanly
+      const saveRes = await requestHttp(`${origin}/ui-live/edits`, {
+        method: 'POST',
+        headers: {
+          Origin: origin,
+          'Sec-Fetch-Site': 'same-origin',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          edits: [
+            {
+              nodeId: 'id:btn:1',
+              type: 'Button',
+              name: 'Start',
+              before: { left: 10 },
+              after: { left: 42 },
+            },
+          ],
+        }),
+      });
+      expect(saveRes.status).toBe(200);
+      const savedJson = JSON.parse(saveRes.body);
+      expect(savedJson.ok).toBe(true);
+      expect(savedJson.count).toBe(1);
+
+      const getEdits = await requestHttp(`${origin}/ui-live/edits`);
+      expect(getEdits.status).toBe(200);
+      expect(JSON.parse(getEdits.body).edits[0].after).toEqual({ left: 42 });
+
+      // Snapshot relay & command queue endpoints
+      const snapEmpty = await requestHttp(`${origin}/ui-live/snapshot`);
+      expect(snapEmpty.status).toBe(200);
+      expect(JSON.parse(snapEmpty.body)).toMatchObject({ ok: true, available: false });
+
+      const snapPost = await requestHttp(`${origin}/ui-live/snapshot`, {
+        method: 'POST',
+        headers: {
+          Origin: origin,
+          'Sec-Fetch-Site': 'same-origin',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          revision: 7,
+          viewport: { width: 720, height: 1280 },
+          root: { id: 'root:1', type: 'Panel', name: 'root', visible: true, children: [] },
+          nvgNodes: [],
+        }),
+      });
+      expect(snapPost.status).toBe(200);
+      const snapGet = await requestHttp(`${origin}/ui-live/snapshot`);
+      expect(JSON.parse(snapGet.body)).toMatchObject({ ok: true, available: true, revision: 7 });
+
+      // GET /ui-live/cmd must be rejected with 405
+      const cmdGet = await requestHttp(`${origin}/ui-live/cmd`);
+      expect(cmdGet.status).toBe(405);
+
+      // Cross-origin POST to /ui-live/cmd must be blocked with 403
+      const cmdCsrf = await requestHttp(`${origin}/ui-live/cmd`, {
+        method: 'POST',
+        headers: { Origin: 'http://evil.example', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'viewport.set', preset: 'iphone_16' }),
+      });
+      expect(cmdCsrf.status).toBe(403);
+
+      // Loopback CLI POST to /ui-live/cmd (no Origin header) succeeds and is drained via cmdSince
+      const cmdPost = await requestHttp(`${origin}/ui-live/cmd`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'viewport.set', preset: 'iphone_16' }),
+      });
+      expect(cmdPost.status).toBe(200);
+      expect(JSON.parse(cmdPost.body)).toMatchObject({ ok: true, cmdSeq: 1 });
+
+      const evWithCmd = await requestHttp(`${origin}/ui-live/events?since=0&cmdSince=0`);
+      expect(evWithCmd.status).toBe(200);
+      expect(JSON.parse(evWithCmd.body)).toMatchObject({
+        seq: 0,
+        cmdSeq: 1,
+        commands: [expect.objectContaining({ seq: 1, type: 'viewport.set', preset: 'iphone_16' })],
+      });
+
+      // DELETE /ui-live/edits clears saved edits
+      const delRes = await requestHttp(`${origin}/ui-live/edits`, { method: 'DELETE' });
+      expect(delRes.status).toBe(200);
+      expect(JSON.parse(delRes.body)).toMatchObject({ ok: true, cleared: true });
+      expect(readSavedLiveUiEdits(root)).toBeNull();
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('handlePreviewUiCommand reads and clears saved edits without requiring active preview', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-cli-'));
+    dirs.push(root);
+    const hub = createLiveDevHub(root);
+    try {
+      hub.saveEdits([
+        {
+          nodeId: 'id:back_btn:1',
+          type: 'Button',
+          name: 'back_btn',
+          source: { file: 'scripts/ui/GameView.lua', line: 310 },
+          before: { top: 1120 },
+          after: { top: 1140 },
+        },
+      ]);
+    } finally {
+      hub.close();
+    }
+    const readRes = await handlePreviewUiCommand(root, 'edits', {});
+    expect(readRes.ok).toBe(true);
+    expect(readRes.count).toBe(1);
+    expect(String(readRes.prompt)).toContain('scripts/ui/GameView.lua:310');
+
+    const clearRes = await handlePreviewUiCommand(root, 'edits', { clear: true });
+    expect(clearRes).toMatchObject({ ok: true, cleared: true });
+    expect(clearSavedLiveUiEdits(root)).toMatchObject({ ok: true, cleared: false });
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain('state.nvgSampleRequested');
+    expect(MAKER_LIVE_DEV_BRIDGE_LUA).toContain(
+      'if state.externalMode or state.nvgSampleRequested or next(state.nvgOverrides) ~= nil or next(state.nvgHidden) ~= nil then'
+    );
+    await expect(handlePreviewUiCommand(root, 'unknown', {})).rejects.toThrow(
+      'Use preview ui edits|tree|apply.'
+    );
+  });
+
+  test('Lua bridge executes real hot-reload upvalue rebinding, source-scoped ui.json multi-instance reload, and clean ui.revert removeKeys', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const fengari = require('fengari') as {
+      lua: Record<string, (...args: unknown[]) => unknown>;
+      lauxlib: Record<string, (...args: unknown[]) => unknown>;
+      lualib: { luaL_openlibs: (L: unknown) => void };
+      to_luastring: (s: string) => Uint8Array;
+      to_jsstring: (s: Uint8Array) => string;
+    };
+    const { lua, lauxlib, lualib, to_luastring, to_jsstring } = fengari;
+    const L = lauxlib.luaL_newstate();
+    lualib.luaL_openlibs(L);
+
+    const runLua = (code: string, name = '=test'): string => {
+      const loadStatus = lauxlib.luaL_loadbuffer(L, to_luastring(code), null, to_luastring(name));
+      if (loadStatus !== lua.LUA_OK) {
+        const err = to_jsstring(lua.lua_tolstring(L, -1) as Uint8Array);
+        lua.lua_pop(L, 1);
+        throw new Error(`Lua load error (${name}): ${err}`);
+      }
+      const callStatus = lua.lua_pcall(L, 0, 1, 0);
+      if (callStatus !== lua.LUA_OK) {
+        const err = to_jsstring(lua.lua_tolstring(L, -1) as Uint8Array);
+        lua.lua_pop(L, 1);
+        throw new Error(`Lua runtime error (${name}): ${err}`);
+      }
+      const out = lua.lua_isstring(L, -1)
+        ? to_jsstring(lua.lua_tolstring(L, -1) as Uint8Array)
+        : '';
+      lua.lua_pop(L, 1);
+      return out;
+    };
+
+    // Bridge JS JSON <-> Lua table for cjson.encode / cjson.decode inside the VM
+    const pushJsValue = (val: unknown): void => {
+      if (val === null || val === undefined) {
+        lua.lua_pushnil(L);
+      } else if (typeof val === 'boolean') {
+        lua.lua_pushboolean(L, val);
+      } else if (typeof val === 'number') {
+        lua.lua_pushnumber(L, val);
+      } else if (typeof val === 'string') {
+        lua.lua_pushstring(L, to_luastring(val));
+      } else if (Array.isArray(val)) {
+        lua.lua_createtable(L, val.length, 0);
+        for (let i = 0; i < val.length; i++) {
+          pushJsValue(val[i]);
+          lua.lua_rawseti(L, -2, i + 1);
+        }
+      } else if (typeof val === 'object') {
+        lua.lua_createtable(L, 0, 0);
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          lua.lua_pushstring(L, to_luastring(k));
+          pushJsValue(v);
+          lua.lua_rawset(L, -3);
+        }
+      } else {
+        lua.lua_pushnil(L);
+      }
+    };
+
+    const readLuaValue = (idx: number, depth = 0): unknown => {
+      if (depth > 20) return null;
+      const absIdx = (lua.lua_absindex as (L: unknown, idx: number) => number)(L, idx);
+      const t = lua.lua_type(L, absIdx);
+      if (t === lua.LUA_TNIL || t === lua.LUA_TNONE) return null;
+      if (t === lua.LUA_TBOOLEAN) return Boolean(lua.lua_toboolean(L, absIdx));
+      if (t === lua.LUA_TNUMBER) return lua.lua_tonumber(L, absIdx);
+      if (t === lua.LUA_TSTRING) return to_jsstring(lua.lua_tolstring(L, absIdx) as Uint8Array);
+      if (t === lua.LUA_TTABLE) {
+        const len = lua.lua_rawlen(L, absIdx) as number;
+        const obj: Record<string, unknown> = {};
+        let count = 0;
+        let allInt = true;
+        lua.lua_pushnil(L);
+        while (lua.lua_next(L, absIdx)) {
+          const kt = lua.lua_type(L, -2);
+          const k =
+            kt === lua.LUA_TNUMBER
+              ? String(lua.lua_tonumber(L, -2))
+              : kt === lua.LUA_TSTRING
+                ? to_jsstring(lua.lua_tolstring(L, -2) as Uint8Array)
+                : null;
+          const v = readLuaValue(-1, depth + 1);
+          lua.lua_pop(L, 1);
+          if (k !== null) {
+            count++;
+            if (kt !== lua.LUA_TNUMBER) allInt = false;
+            obj[k] = v;
+          }
+        }
+        if (allInt && count > 0 && count === len) {
+          const arr: unknown[] = [];
+          for (let i = 1; i <= len; i++) arr.push(obj[String(i)]);
+          return arr;
+        }
+        return obj;
+      }
+      return null;
+    };
+
+    lua.lua_createtable(L, 0, 2);
+    lua.lua_pushstring(L, to_luastring('decode'));
+    lua.lua_pushjsfunction(L, () => {
+      const raw = to_jsstring(lua.lua_tolstring(L, 1) as Uint8Array);
+      pushJsValue(JSON.parse(raw));
+      return 1;
+    });
+    lua.lua_rawset(L, -3);
+    lua.lua_pushstring(L, to_luastring('encode'));
+    lua.lua_pushjsfunction(L, () => {
+      const val = readLuaValue(1);
+      lua.lua_pushstring(L, to_luastring(JSON.stringify(val)));
+      return 1;
+    });
+    lua.lua_rawset(L, -3);
+    lua.lua_setglobal(L, to_luastring('cjson'));
+
+    // Register bridge module in package.preload
+    const loadBridge = lauxlib.luaL_loadbuffer(
+      L,
+      to_luastring(MAKER_LIVE_DEV_BRIDGE_LUA),
+      null,
+      to_luastring('@__maker_live_dev_bridge.lua')
+    );
+    expect(loadBridge).toBe(lua.LUA_OK);
+    lua.lua_getglobal(L, to_luastring('package'));
+    lua.lua_getfield(L, -1, to_luastring('preload'));
+    lua.lua_pushvalue(L, -3);
+    lua.lua_setfield(L, -2, to_luastring(LIVE_DEV_BRIDGE_MODULE));
+    lua.lua_pop(L, 3);
+
+    const summaryJson = runLua(`
+      local memfs = {}
+      function GetPlatform() return "Web" end
+      FILE_READ = 1
+      FILE_WRITE = 2
+      function File(p, mode)
+        return {
+          IsOpen = function() return mode == FILE_WRITE or memfs[p] ~= nil end,
+          ReadString = function() return memfs[p] or "" end,
+          WriteString = function(_, s) memfs[p] = s end,
+          Flush = function() end,
+          Close = function() end,
+        }
+      end
+
+      -- Yoga stubs to assert clean property clearing on ui.revert
+      local yogaCalls = {}
+      YGEdgeLeft, YGEdgeTop, YGEdgeRight, YGEdgeBottom = 1, 2, 3, 4
+      YGUndefined = -9999
+      YGPositionTypeRelative = 0
+      function YGNodeStyleSetPosition(node, edge, val)
+        yogaCalls[#yogaCalls + 1] = { fn = "pos", node = node, edge = edge, val = val }
+      end
+      function YGNodeStyleSetPositionType(node, ptype)
+        yogaCalls[#yogaCalls + 1] = { fn = "posType", node = node, ptype = ptype }
+      end
+
+      local function makeWidget(id, extraProps, children)
+        local props = { id = id }
+        for k, v in pairs(extraProps or {}) do props[k] = v end
+        local w = {
+          _className = "Panel",
+          props = props,
+          children = children or {},
+          node = "yg_" .. tostring(id),
+          styleLog = {},
+          layoutDirtyCount = 0,
+          GetLayout = function() return { x = props.left or 10, y = props.top or 20, w = props.width or 100, h = props.height or 40 } end,
+          SetStyle = function(self, s)
+            self.styleLog[#self.styleLog + 1] = s
+            for k, v in pairs(s) do self.props[k] = v end
+          end,
+          SetText = function(self, t) self.props.text = t end,
+          MarkLayoutDirty = function(self) self.layoutDirtyCount = self.layoutDirtyCount + 1 end,
+        }
+        for _, ch in ipairs(w.children) do ch.parent = w end
+        return w
+      end
+
+      local rootWidget = makeWidget("root", {}, {})
+      local UI = {
+        GetRoot = function() return rootWidget end,
+        LoadJSON = function(resPath)
+          local title = makeWidget("title", { text = "init:" .. resPath, left = 0 })
+          local wrap = makeWidget("wrap_" .. resPath, {}, { title })
+          rootWidget.children[#rootWidget.children + 1] = wrap
+          wrap.parent = rootWidget
+          return wrap
+        end,
+      }
+      package.preload["urhox-libs/UI"] = function() return UI end
+
+      -- Player class module for multi-reload upvalue rebinding test
+      package.preload["game.Player"] = function()
+        local Player = {}
+        Player.__index = Player
+        function Player.new(name)
+          return setmetatable({ name = name }, Player)
+        end
+        function Player:greet()
+          return "v1:" .. self.name
+        end
+        return Player
+      end
+
+      local Bridge = require("${LIVE_DEV_BRIDGE_MODULE}")
+      Bridge.PreInit()
+
+      local uiMod = require("urhox-libs/UI")
+      local card1 = uiMod.LoadJSON("ui/card.ui.json")
+      local card2 = uiMod.LoadJSON("ui/card.ui.json")
+      local other = uiMod.LoadJSON("ui/other.ui.json")
+      local luaWidget = makeWidget("title", { text = "pure_lua", left = 5 })
+      rootWidget.children[#rootWidget.children + 1] = luaWidget
+      local flexBtn = makeWidget("flex_btn", { width = 120 })
+      rootWidget.children[#rootWidget.children + 1] = flexBtn
+      flexBtn.parent = rootWidget
+
+      local Player = require("game.Player")
+      local p1 = Player.new("alpha")
+
+      Bridge.Start()
+      local tree1 = cjson.decode(memfs["maker-live-tree.json"])
+      local flexNodeId = nil
+      local function findByName(n, target)
+        if not n then return nil end
+        if n.name == target then return n.id end
+        for _, c in ipairs(n.children or {}) do
+          local f = findByName(c, target)
+          if f then return f end
+        end
+        return nil
+      end
+      flexNodeId = findByName(tree1.root, "flex_btn")
+
+      local cmdId = 0
+      local function sendCmd(cmd)
+        cmdId = cmdId + 1
+        cmd.id = cmdId
+        memfs["maker-live-cmd.json"] = cjson.encode({ commands = { cmd } })
+        Bridge.Update(0.2)
+      end
+
+      -- 1) Hot reload Player to v2, instantiate p2 AFTER reload #1, then reload to v3
+      sendCmd({
+        type = "lua.hotreload",
+        relPath = "scripts/game/Player.lua",
+        content = [[
+          local Player = {}
+          Player.__index = Player
+          function Player.new(name)
+            return setmetatable({ name = name }, Player)
+          end
+          function Player:greet()
+            return "v2:" .. self.name
+          end
+          return Player
+        ]]
+      })
+      local p2 = Player.new("beta")
+      local p2MtIsOldMod = (getmetatable(p2) == Player)
+      local p2AfterV2 = p2:greet()
+
+      sendCmd({
+        type = "lua.hotreload",
+        relPath = "scripts/game/Player.lua",
+        content = [[
+          local Player = {}
+          Player.__index = Player
+          function Player.new(name)
+            return setmetatable({ name = name }, Player)
+          end
+          function Player:greet()
+            return "v3:" .. self.name
+          end
+          return Player
+        ]]
+      })
+
+      -- 2) Hot reload assets/ui/card.ui.json -> must update BOTH card instances, NOT other.ui.json or luaWidget
+      sendCmd({
+        type = "ui_json.hotreload",
+        relPath = "assets/ui/card.ui.json",
+        content = cjson.encode({
+          id = "wrap",
+          children = {
+            { id = "title", props = { text = "updated_card", left = 42 } }
+          }
+        })
+      })
+
+      -- 3) Patch flexBtn adding position="absolute", left=88, top=99, width=160; then revert with removeKeys
+      sendCmd({
+        type = "ui.patch",
+        nodeId = flexNodeId,
+        props = { position = "absolute", left = 88, top = 99, width = 160 }
+      })
+      local patchedPos = flexBtn.props.position
+      sendCmd({
+        type = "ui.revert",
+        nodeId = flexNodeId,
+        props = { width = 120 },
+        removeKeys = { "position", "left", "top" }
+      })
+
+      return cjson.encode({
+        p1Greet = p1:greet(),
+        p2AfterV2 = p2AfterV2,
+        p2Greet = p2:greet(),
+        p2MtIsOldMod = p2MtIsOldMod,
+        card1Title = card1.children[1].props.text,
+        card1Left = card1.children[1].props.left,
+        card2Title = card2.children[1].props.text,
+        card2Left = card2.children[1].props.left,
+        otherTitle = other.children[1].props.text,
+        otherLeft = other.children[1].props.left,
+        luaTitle = luaWidget.props.text,
+        luaLeft = luaWidget.props.left,
+        patchedPos = patchedPos,
+        revertedWidth = flexBtn.props.width,
+        revertedHasPos = flexBtn.props.position ~= nil,
+        revertedHasLeft = flexBtn.props.left ~= nil,
+        revertedHasTop = flexBtn.props.top ~= nil,
+        lastRevertStylePos = flexBtn.styleLog[#flexBtn.styleLog].position,
+        dirtyCount = flexBtn.layoutDirtyCount,
+        yogaCallCount = #yogaCalls,
+      })
+    `);
+
+    const summary = JSON.parse(summaryJson);
+    expect(summary).toMatchObject({
+      p1Greet: 'v3:alpha',
+      p2AfterV2: 'v2:beta',
+      p2Greet: 'v3:beta',
+      p2MtIsOldMod: true,
+      card1Title: 'updated_card',
+      card1Left: 42,
+      card2Title: 'updated_card',
+      card2Left: 42,
+      otherTitle: 'init:ui/other.ui.json',
+      otherLeft: 0,
+      luaTitle: 'pure_lua',
+      luaLeft: 5,
+      patchedPos: 'absolute',
+      revertedWidth: 120,
+      revertedHasPos: false,
+      revertedHasLeft: false,
+      revertedHasTop: false,
+      lastRevertStylePos: 'relative',
+    });
+    expect(summary.dirtyCount).toBeGreaterThanOrEqual(1);
+    expect(summary.yogaCallCount).toBeGreaterThanOrEqual(3);
+    expect(LIVE_UI_OVERLAY_JS).toContain('removeKeys');
+    expect(LIVE_UI_OVERLAY_JS).toContain('revertProps');
+  });
+});

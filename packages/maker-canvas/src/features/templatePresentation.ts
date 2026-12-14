@@ -13,7 +13,7 @@ export function templatePresentation(id: string) {
     ? '道具与种植'
     : [7, 10, 15].includes(number)
       ? 'UI 设计'
-      : number === 4
+      : [4, 28, 29].includes(number)
         ? '3D 模型'
         : '角色与动画';
   const previews: Record<
@@ -56,6 +56,15 @@ export function templatePresentation(id: string) {
       { type: 'animation', index: 18, label: '书桌 · 侧滑回摆' },
       { type: 'animation', index: 1, label: '书柜 · 左右摇摆' },
     ],
+    28: [
+      { assetPath: 'assets/image/preset-td-cover-layers.png', label: 'Z 轴透明切片分解' },
+      { type: 'animation', index: 0, label: '360° 伪 3D 效果' },
+    ],
+    29: [
+      { assetPath: 'assets/image/preset-sd-cover-layers.png', label: '车身切片 + 独立车轮' },
+      { type: 'animation', index: 0, label: '横版 2.5D 变道效果' },
+    ],
+    30: [{ type: 'animation', index: 0, label: '6 层视差 · 浓雾光影' }],
   };
   return { category, previews: previews[number], modelPreview: number === 4 };
 }

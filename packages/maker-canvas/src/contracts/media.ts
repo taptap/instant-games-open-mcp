@@ -53,6 +53,8 @@ export interface FrameSetInfo {
   missingPages?: string[];
   /** Atlas page count. */
   pages?: number;
+  /** Start looping automatically in canvas/preview cards without requiring a Play button click. */
+  autoPlay?: boolean;
 }
 
 export interface CanvasImageInfo {

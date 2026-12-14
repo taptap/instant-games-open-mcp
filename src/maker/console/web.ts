@@ -93,7 +93,9 @@ export function getConsoleHtml(): string {
         <aside class="other-tabs" role="tablist" aria-label="其他工具页签" aria-orientation="horizontal">
           <button id="other-architecture-tab" role="tab" aria-controls="other-architecture" data-other-tab="architecture">项目检查</button>
           <button id="other-motion-tab" role="tab" aria-controls="other-motion" data-other-tab="motion">UI 动效</button>
+          <button id="other-stack-tab" role="tab" aria-controls="other-stack" data-other-tab="stack">精灵堆叠</button>
         </aside>
+        <div id="other-stack" role="tabpanel" aria-labelledby="other-stack-tab" hidden></div>
         <div id="other-motion" role="tabpanel" aria-labelledby="other-motion-tab"></div>
         <div id="other-architecture" role="tabpanel" aria-labelledby="other-architecture-tab" hidden></div>
       </section>
@@ -113,6 +115,7 @@ export function getConsoleHtml(): string {
 <div id="fortune-panel" hidden>
   <iframe id="fortune-frame" title="gDEV日签 · 独立游戏开发者老黄历" sandbox="allow-scripts allow-same-origin" credentialless loading="eager" referrerpolicy="no-referrer"></iframe>
 </div>
+<div id="preview-mode-menu" class="preview-mode-menu" role="dialog" aria-label="本地预览方式设置" hidden></div>
 <dialog id="confirm" class="console-modal" aria-labelledby="confirm-title" aria-describedby="confirm-message">
   <form method="dialog" class="console-modal-form">
     <header class="dialog-title-row console-modal-head">

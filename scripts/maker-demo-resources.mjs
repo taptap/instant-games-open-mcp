@@ -191,6 +191,8 @@ function currentTemplateResources() {
       )
     )
   );
+  const coupePath = path.join(root, 'src/maker/console/spriteStacking/coupe.json');
+  if (fs.existsSync(coupePath)) templates.push(JSON.parse(fs.readFileSync(coupePath, 'utf8')));
   const ids = referencedDemoResourceIds(manifest.resources, templates);
   return Object.values(manifest.resources).filter((entry) => ids.has(entry.sha256));
 }
