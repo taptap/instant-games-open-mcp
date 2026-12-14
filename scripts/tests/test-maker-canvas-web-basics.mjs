@@ -864,6 +864,36 @@ try {
             return n.isConnected && root.activeElement === n;
           })
         );
+        if (role === 'split') {
+          await studio.locator('.preview-column [data-element=E001]').click();
+          const sliderBox = await slider.boundingBox();
+          const label = studio.locator('.middle [data-item=E001] .caption');
+          const rename = (name) =>
+            page.evaluate(async (nextName) => {
+              const progress = window.__canvasTestConfig.uiSplitProgress;
+              progress.bbox.elements[0].name = nextName;
+              progress.revision++;
+              await window.__canvasEditor.syncSprites();
+            }, name);
+          await page.mouse.move(sliderBox.x + 8, sliderBox.y + sliderBox.height / 2);
+          await page.mouse.down();
+          await page.mouse.move(
+            sliderBox.x + sliderBox.width / 2,
+            sliderBox.y + sliderBox.height / 2
+          );
+          const opacity = await slider.inputValue();
+          assert.notEqual(opacity, '0');
+          await rename('拖动中');
+          await rename('最新切片');
+          assert.match(await label.textContent(), /宝石/);
+          await page.mouse.up();
+          assert.match(await label.textContent(), /最新切片/);
+          assert.equal(await slider.inputValue(), opacity);
+          assert.ok(await slider.evaluate((n) => n.getRootNode().activeElement === n));
+          await rename('宝石');
+          assert.match(await label.textContent(), /宝石/);
+          assert.ok(await slider.evaluate((n) => n.getRootNode().activeElement === n));
+        }
         await page.keyboard.press('Escape');
         await studio.waitFor({ state: 'detached' });
       }

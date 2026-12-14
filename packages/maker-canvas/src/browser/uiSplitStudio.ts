@@ -731,6 +731,19 @@ export function createUiSplitStudio(o: {
       }
       toggle.setAttribute('aria-pressed', String(state.opacity > 0));
       range.oninput = () => setOpacity(Number(range.value) / 100);
+      const finishDrag = () => {
+        if (!range.dataset.dragging) return;
+        delete range.dataset.dragging;
+        if (world && range.isConnected) decorate(world);
+      };
+      range.onpointerdown = () => {
+        range.dataset.dragging = 'true';
+      };
+      range.onpointerup =
+        range.onpointercancel =
+        range.onlostpointercapture =
+        range.onchange =
+          finishDrag;
       row.append(toggle, range, value);
     }
     const prior = root.querySelector('.scroll')?.scrollTop || 0;
@@ -1350,17 +1363,14 @@ export function createUiSplitStudio(o: {
     if (modal && active) {
       const root = modal.shadowRoot!;
       const changed = paintedView !== o.view(active) || paintedStatus !== statusKey(active);
-      // A revision may arrive in the middle of a pointer drag. Keep its native
-      // control alive and paint the latest revision on blur or navigation.
-      if (
-        userChange ||
-        (changed &&
-          (!root.activeElement ||
-            root.activeElement.classList.contains('close') ||
-            root.querySelector('.lightbox[open]')))
-      )
+      // Preserve the native thumb during a drag, then restore keyboard focus on repaint.
+      const slider = root.querySelector<HTMLInputElement>('input[type=range]');
+      const focused = slider && root.activeElement === slider;
+      if (userChange || (changed && !slider?.dataset.dragging)) {
         paint(active, root, true);
-      else if (changed) {
+        if (focused)
+          root.querySelector<HTMLInputElement>('input[type=range]')?.focus({ preventScroll: true });
+      } else if (changed) {
         const steps = root.querySelector<HTMLOListElement>('.stepper');
         if (steps) updateUiSplitStepper(steps, o.view(active));
       }

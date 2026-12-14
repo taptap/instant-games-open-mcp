@@ -101,6 +101,62 @@ test('independent replicas derive the same member and edge IDs across separate p
     expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 });
 
+test.each(['split', 'composed'])('deleting %s survives polling, reload and tidy', async (role) => {
+  const { controller, group, doc, options } = replica('delete');
+  await controller.sync();
+  const card = doc.nodes.find((n: any) => n.uiSplitRole === role);
+  controller.dismiss([card.id]);
+  controller.dismiss([card.id]);
+  doc.nodes = doc.nodes.filter((n: any) => n !== card);
+  doc.edges = doc.edges.filter((e: any) => e.from !== card.id && e.to !== card.id);
+  const remaining = JSON.parse(JSON.stringify(doc.edges));
+  await controller.sync(undefined, true);
+  const reopened = createCanvasUiSplitController(options);
+  await reopened.sync(group.id);
+  expect(group.uiSplit.dismissed).toEqual(['role:' + role]);
+  expect(doc.nodes.filter((n: any) => n.uiSplitRole)).toHaveLength(1);
+  expect(doc.nodes).not.toContainEqual(card);
+  expect(doc.edges).toEqual(remaining);
+});
+
+test('a split dismissed before review does not suppress the later composed card or bypass the split', async () => {
+  const { controller, progress, doc } = replica('late');
+  progress.phase = 'separate';
+  await controller.sync();
+  const split = doc.nodes.find((n: any) => n.uiSplitRole === 'split');
+  controller.dismiss([split.id]);
+  doc.nodes = doc.nodes.filter((n: any) => n !== split);
+  doc.edges = [];
+  progress.phase = 'review';
+  await controller.refresh();
+  expect(doc.nodes.map((n: any) => n.uiSplitRole).filter(Boolean)).toEqual(['composed']);
+  expect(doc.edges).toEqual([]);
+});
+
+test.each([0, 1])('deleted edge %i stays removed until explicit tidy', async (index) => {
+  const { controller, doc, group, options } = replica('unlink');
+  await controller.sync();
+  const [edge] = doc.edges.splice(index, 1);
+  await controller.sync(undefined, true);
+  expect(doc.edges).toHaveLength(1);
+  const reopened = createCanvasUiSplitController(options);
+  await reopened.refresh();
+  expect(doc.edges).not.toContainEqual(edge);
+  await reopened.sync(group.id);
+  expect(doc.edges).toHaveLength(2);
+  expect(doc.edges).toContainEqual(edge);
+});
+
+test('role dismissal does not change legacy mirror keys or unrelated notes', () => {
+  const { controller, group, doc } = fixture();
+  doc.nodes.push(
+    { id: 'mirror', sectionId: group.id, mirror: { source: 'ui-split', key: 'prelayout-0' } },
+    { id: 'note', sectionId: group.id, type: 'note' }
+  );
+  controller.dismiss(['mirror', 'note']);
+  expect(group.uiSplit.dismissed).toEqual(['prelayout-0']);
+});
+
 test('ID collisions preserve unrelated items; legacy duplicates do not gain extra edges', async () => {
   const first = replica('A');
   await first.controller.sync();
@@ -117,6 +173,8 @@ test('ID collisions preserve unrelated items; legacy duplicates do not gain extr
   f.doc.edges.push(unrelated);
   f.doc.nodes.push({ ...split, id: 'old-duplicate' }, { ...composed, id: 'another-duplicate' });
   await f.controller.refresh();
+  expect(f.doc.edges).toHaveLength(2);
+  await f.controller.sync(f.group.id);
   expect(f.doc.edges).toHaveLength(3);
   expect(f.doc.edges).toContainEqual(unrelated);
   expect(f.doc.edges).toContainEqual({ ...originalEdge, id: 'B-2' });

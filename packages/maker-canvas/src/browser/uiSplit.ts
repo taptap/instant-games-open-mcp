@@ -117,6 +117,8 @@ export function createCanvasUiSplitController(options: {
     for (const role of ['split', 'composed']) {
       if (!doc.nodes.some((n: any) => n.id === group.id)) break;
       let card = members.find((n) => n.uiSplitRole === role);
+      if (!card && group.uiSplit.dismissed?.includes('role:' + role)) continue;
+      let created = false;
       const position = { x: previous.x + previous.width + 32, y: previous.y };
       if (!card) {
         const targetId = mirrorId(doc.nodes, 'node', group.id, role);
@@ -145,9 +147,12 @@ export function createCanvasUiSplitController(options: {
           };
           doc.nodes.push(card);
           members.push(card);
+          created = true;
         }
       } else if (tidy) Object.assign(card, cardSize(source, role), position);
-      ensureSourceEdge(doc, previous.id, card.id, group.id);
+      // A missing wire on an existing card is a user edit. Never bridge a dismissed split.
+      if ((created || tidy) && (role === 'split' || previous.uiSplitRole === 'split'))
+        ensureSourceEdge(doc, previous.id, card.id, group.id);
       previous = card;
     }
     growSpriteSection(doc, group.id);
@@ -542,7 +547,7 @@ export function createCanvasUiSplitController(options: {
             );
         }
         const livePeers = taskCards(doc, group);
-        if (run.layout !== 'group') {
+        if (tidyId && run.layout !== 'group') {
           const split =
             members.find((n: any) => n.uiSplitRole === 'split') ||
             livePeers.find((n) => n.uiSplit.role === 'split');
@@ -845,10 +850,15 @@ export function createCanvasUiSplitController(options: {
     const doc = options.current();
     if (!doc) return;
     for (const node of doc.nodes) {
-      if (!nodeIds.includes(node.id) || node.mirror?.source !== 'ui-split') continue;
+      if (!nodeIds.includes(node.id)) continue;
+      const key = node.uiSplitRole
+        ? 'role:' + node.uiSplitRole
+        : node.mirror?.source === 'ui-split'
+          ? node.mirror.key
+          : undefined;
+      if (!key) continue;
       const group = doc.nodes.find((item: any) => item.id === node.sectionId && item.uiSplit);
-      if (group && !group.uiSplit.dismissed.includes(node.mirror.key))
-        group.uiSplit.dismissed.push(node.mirror.key);
+      if (group && !group.uiSplit.dismissed.includes(key)) group.uiSplit.dismissed.push(key);
     }
   }
   return {
