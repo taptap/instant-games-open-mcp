@@ -56,7 +56,7 @@ function isProjectRelativePath(value, suffix) {
 }
 
 function checkExtractionManifest(root, assets, files, diagnostics) {
-  const relative = "docs/ui-extraction.json";
+  const relative = "docs/.ui-extraction/manifest.json";
   const report = (code, pointer, message) => {
     diagnostics.push({ code, severity: "error", file: relative, pointer, message });
   };

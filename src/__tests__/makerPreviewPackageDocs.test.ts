@@ -146,7 +146,7 @@ test('npm package includes both local workflow guides in an isolated package', (
       ])
     );
     const checkManifest = () => runCheck('--check-manifest');
-    const manifest = path.join(game, 'docs/ui-extraction.json');
+    const manifest = path.join(game, 'docs/.ui-extraction/manifest.json');
     fs.writeFileSync(ui, JSON.stringify({ type: 'Panel' }));
     expect(runCheck('--file', 'assets/ui/page.ui.json').status).toBe(0);
     const missingManifest = checkManifest();
@@ -154,7 +154,7 @@ test('npm package includes both local workflow guides in an isolated package', (
     expect(JSON.parse(missingManifest.stdout).diagnostics).toContainEqual(
       expect.objectContaining({
         code: 'UI_EXTRACTION_MANIFEST_MISSING',
-        file: 'docs/ui-extraction.json',
+        file: 'docs/.ui-extraction/manifest.json',
       })
     );
     expect(runCheck('--check-manifest', '--file', 'assets/ui/page.ui.json').status).toBe(2);
