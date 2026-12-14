@@ -75,11 +75,13 @@ export async function prepareImageAtlas(
         createBackgroundRemoval().process(pixels!.data, bitmap.width, bitmap.height, {
           color: backgroundColor,
           automatic: false,
-          mode: backgroundMode,
-          tolerance: 48,
+          mode: 'smart-matte',
+          removeHoles: backgroundMode !== 'connected',
+          tolerance: 30,
           softness: 16,
-          despill: 0.5,
-          edgeDespill: Boolean(nativePlan?.nativeLayout),
+          despill: 0.85,
+          choke: 0.5,
+          edgeDespill: true,
         });
         context.putImageData(pixels!, 0, 0);
       }

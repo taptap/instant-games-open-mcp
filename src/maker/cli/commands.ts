@@ -41,6 +41,7 @@ import { openWorkbench, runConsoleCli } from '../console/cli.js';
 import { runCanvasCli } from '../canvas/cli.js';
 import { runProjectCheckCli } from '../projectCheck/cli.js';
 import { runUiCli } from '../uiEditor/cli.js';
+import { runSvgCli } from '../svgEditor/cli.js';
 import { runBuildCli } from './build.js';
 import { runQrcodeCli } from './qrcode.js';
 import { runImageCli } from './image.js';
@@ -152,6 +153,7 @@ const TWO_PART_COMMANDS = new Set([
   'project-check',
   'image',
   'ui',
+  'svg',
   'canvas',
   'console',
   'preview',
@@ -168,10 +170,25 @@ const TWO_PART_COMMANDS = new Set([
 ]);
 const BOOLEAN_OPTIONS = new Set([
   'component_preview',
+  'standalone',
+  'bind_stage',
+  'clear_spec',
+  'create_canvas',
+  'placeholder',
+  'empty',
+  'complete_placeholder',
+  'cancel_placeholder',
+  'raw_items',
+  'unlock',
+  'clear_pivot',
+  'force',
+  'transparent',
   'dry_run',
+  'overwrite',
   'saved',
   'allow_paid',
   'new_version',
+  'no_meta',
   'no_open',
   'auto',
   'force_open',
@@ -358,6 +375,11 @@ export async function runMakerCli(argv: string[]): Promise<void> {
 
   if (command === 'ui') {
     await runUiCli(subcommand, parsed.options, parsed.positionals);
+    return;
+  }
+
+  if (command === 'svg') {
+    await runSvgCli(subcommand, parsed.options, parsed.positionals);
     return;
   }
 

@@ -619,7 +619,7 @@ describe('Maker console canvas', () => {
     }
   });
 
-  test('persists per-project preview mode preferences across console restarts', async () => {
+  test('persists per-project preview mode and SVG background across console restarts', async () => {
     const root = makeProject(directory, 'preview-pref-project');
     const key = registry.add(root).key;
     const preferencesFile = path.join(directory, 'console', 'preferences-preview.json');
@@ -641,7 +641,16 @@ describe('Maker console canvas', () => {
         }),
       });
       expect(saved.status).toBe(200);
-      // Saving selectedProjectKey afterwards must preserve saved previewModes
+      const background = await fetch(
+        server.origin + '/api/console-preferences/svg-canvas-background',
+        {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json', origin: server.origin },
+          body: JSON.stringify({ preset: 'blueprint', colors: { blueprint: '#5884e0' } }),
+        }
+      );
+      expect(background.status).toBe(200);
+      // Changing the selected project must preserve both previously saved settings.
       const savedSelected = await fetch(server.origin + '/api/console-preferences', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', origin: server.origin },
@@ -665,6 +674,12 @@ describe('Maker console canvas', () => {
       expect(await preference.json()).toEqual({
         selectedProjectKey: key,
         previewModes: { [key]: { target: 'web', authMode: 'player' } },
+      });
+      const background = await fetch(
+        restarted.origin + '/api/console-preferences/svg-canvas-background'
+      );
+      expect(await background.json()).toMatchObject({
+        background: { preset: 'blueprint', colors: { blueprint: '#5884e0' } },
       });
     } finally {
       await restarted.close();

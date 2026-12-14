@@ -21,6 +21,13 @@ export const CANVAS_SEQUENCE_SETTING_FIELDS = [
   'cutoutMode',
   'backgroundColor',
   'tolerance',
+  'cutoutDespill',
+  'cutoutChoke',
+  'cutoutAlphaBlack',
+  'cutoutAlphaWhite',
+  'cutoutAlphaGamma',
+  'cutoutColorBrightness',
+  'cutoutColorSaturation',
 ];
 
 export const CANVAS_COMMAND_ACTIONS = [
@@ -283,6 +290,8 @@ export function prepareCanvasNodeUpdatesWithValidation(
           if (!CANVAS_SEQUENCE_SETTING_FIELDS.includes(name))
             throw new Error('首版不支持的抽帧参数：' + name);
         const settings = { ...node.sequenceSettings, ...value };
+        const optNumIn = (v: unknown, min: number, max: number) =>
+          v === undefined || (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max);
         if (
           ![
             settings.start,
@@ -313,11 +322,25 @@ export function prepareCanvasNodeUpdatesWithValidation(
           typeof settings.pixel !== 'boolean' ||
           !['contain', 'cover', 'stretch'].includes(settings.fit) ||
           (settings.cutoutMode !== undefined &&
-            !['connected', 'chroma'].includes(settings.cutoutMode)) ||
+            ![
+              'smart-matte',
+              'black-unpremultiply',
+              'white-unpremultiply',
+              'pixel-crisp',
+              'connected',
+              'chroma',
+            ].includes(settings.cutoutMode)) ||
           typeof settings.backgroundColor !== 'string' ||
           !/^#[0-9a-f]{6}$/i.test(settings.backgroundColor) ||
           settings.tolerance < 0 ||
-          settings.tolerance > 255
+          settings.tolerance > 255 ||
+          !optNumIn(settings.cutoutDespill, 0, 1) ||
+          !optNumIn(settings.cutoutChoke, 0, 3) ||
+          !optNumIn(settings.cutoutAlphaBlack, 0, 0.95) ||
+          !optNumIn(settings.cutoutAlphaWhite, 0.05, 1) ||
+          !optNumIn(settings.cutoutAlphaGamma, 0.25, 4) ||
+          !optNumIn(settings.cutoutColorBrightness, -0.5, 0.5) ||
+          !optNumIn(settings.cutoutColorSaturation, -1, 1)
         )
           throw new Error('抽帧参数超出支持范围。');
         next.sequenceSettings = settings;

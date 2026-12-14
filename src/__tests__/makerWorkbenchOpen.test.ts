@@ -305,6 +305,22 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
         uiFile: 'assets/ui/hud.ui.json',
       });
 
+      const svgReuseIntent = await post('/api/workbench/open-intent', {
+        projectKey: project.key,
+        page: 'svg-editor',
+      });
+      expect(svgReuseIntent.status).toBe(200);
+      expect(await svgReuseIntent.json()).toMatchObject({
+        action: 'reused_tab',
+        navigationQueued: true,
+      });
+      const svgState = await fetch(server.origin + '/api/state', {
+        headers: { 'X-Maker-Tab-Id': 'tab-live-1' },
+      });
+      expect(await svgState.json()).toMatchObject({
+        pendingCommand: { type: 'navigate', page: 'svg-editor' },
+      });
+
       // Leave removes tab immediately
       await post('/api/activity/leave', { tabId: 'tab-live-1' });
       const afterLeave = await (
@@ -341,8 +357,9 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
     expect(html).toContain('自动开启 制造工作台');
     expect(html).toContain("initialQuery.get('page') === 'canvas'");
     expect(html).toContain("initialQuery.get('page') === 'projects'");
+    expect(html).toContain("initialQuery.get('page') === 'svg-editor'");
     expect(html).toContain(
-      "['canvas', 'build', 'git', 'ui-editor', 'documents', 'settings', 'other'].includes(page)"
+      "['canvas', 'build', 'git', 'ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page)"
     );
     expect(html).toContain('openUiPath');
     expect(html).toContain('editor.refreshFiles');
@@ -483,7 +500,8 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
     const textHelp = formatMakerCliHelp();
     expect(textHelp).toContain('Daily High-Frequency Workflows (CLI-First');
     expect(textHelp).toContain('TapTap 制造工作台，保留 console 子命令兼容');
-    expect(textHelp).toContain('--page overview|canvas|ui-editor|build');
+    expect(textHelp).toContain('--page overview|canvas|ui-editor|svg-editor|build');
+    expect(textHelp).toContain('taptap-maker svg capabilities --json');
     expect(textHelp).toContain('taptap-maker ui capabilities');
     expect(textHelp).toContain('taptap-maker project-check capabilities');
     expect(textHelp).toContain('[--open-workbench] [--no-open]');

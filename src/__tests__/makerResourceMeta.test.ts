@@ -20,11 +20,27 @@ let originalHome: string | undefined;
 const python =
   process.env.TAPTAP_MAKER_PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
 
-beforeEach(() => {
-  temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-meta-test-')));
-  root = path.join(temporary, 'game 空格');
-  fs.mkdirSync(root);
+beforeEach(async () => {
   originalHome = process.env.TAPTAP_MAKER_HOME;
+  // The real lock shares the OS port range with parallel workers and other applications.
+  // Pick another disposable project if its lock port is already occupied.
+  const busy = new Error('Test project lock port is occupied');
+  for (let attempt = 0; ; attempt++) {
+    temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-meta-test-')));
+    root = path.join(temporary, 'game 空格');
+    fs.mkdirSync(root);
+    try {
+      const release = await claimRecoveryMutex(
+        path.join(root, '.maker', 'resource-meta.lock'),
+        () => busy
+      );
+      await release();
+      break;
+    } catch (error) {
+      if (error !== busy || attempt === 7) throw error;
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  }
   process.env.TAPTAP_MAKER_HOME = path.join(temporary, 'maker-home');
   jest.mocked(checkMakerPythonEnvironmentAsync).mockResolvedValue({ ready: true, python } as any);
   write(
@@ -207,10 +223,21 @@ test('rejects directory, sidecar and companion symlinks before writing outside p
   expect(fs.existsSync(path.join(outside, 'a.png.meta'))).toBe(false);
   fs.unlinkSync(path.join(root, 'assets/link'));
   write('assets/a.png');
-  fs.symlinkSync(path.join(outside, 'a.png'), path.join(root, 'assets/a.png.meta'));
+  const linkOutside = (relative: string) => {
+    const destination = path.join(root, relative);
+    try {
+      fs.symlinkSync(path.join(outside, 'a.png'), destination, 'file');
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM')
+        throw error;
+      // A junction still exercises path rejection when Windows denies file symlink creation.
+      fs.symlinkSync(outside, destination, 'junction');
+    }
+  };
+  linkOutside('assets/a.png.meta');
   expect((await generate(['assets/a.png'])).success).toBe(false);
   fs.unlinkSync(path.join(root, 'assets/a.png.meta'));
-  fs.symlinkSync(path.join(outside, 'a.png'), path.join(root, 'assets/a.xml'));
+  linkOutside('assets/a.xml');
   expect((await generate(['assets/a.png'])).success).toBe(false);
   expect(fs.readFileSync(path.join(outside, 'a.png'), 'utf8')).toBe('asset');
 });

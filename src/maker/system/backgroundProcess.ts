@@ -11,12 +11,15 @@ const WINDOWS_ENV_KEYS = new Set([
   'LOCALAPPDATA',
   'PATH',
   'PATHEXT',
+  'PROGRAMFILES',
+  'PROGRAMFILES(X86)',
   'SCE_MCP_URL',
   'SYSTEMROOT',
   'TAPTAP_MCP_CLIENT_IDE',
   'TAPTAP_MCP_ENV',
   'TAPTAP_MAKER_API_BASE',
   'TAPTAP_MAKER_CLIENT_ID',
+  'TAPTAP_MAKER_CONSOLE_PORT',
   'TAPTAP_MAKER_CRASH_LOG_MAX_BYTES',
   'TAPTAP_MAKER_CRASH_LOG_MAX_ENTRY_BYTES',
   'TAPTAP_MAKER_DISTRIBUTION',
@@ -27,6 +30,7 @@ const WINDOWS_ENV_KEYS = new Set([
   'TAPTAP_MAKER_PAT_URL',
   'TAPTAP_MAKER_PYTHON_BIN',
   'TAPTAP_MAKER_REMOTE_MCP_SERVER_URL',
+  'TAPTAP_MAKER_SVG_BROWSER',
   'TAPTAP_MAKER_TAP_TOKEN_URL',
   'TAPTAP_MAKER_VERSION_POLICY_URL',
   'TAPTAP_MAKER_WEB_URL',
@@ -76,7 +80,10 @@ export function buildWindowsBackgroundLaunchScripts(options: BackgroundProcessLa
   encodedCommand: string;
 } {
   const environment = Object.entries(selectWindowsBackgroundEnvironment(options.env)).map(
-    ([key, value]) => `$env:${key} = ${powershellLiteral(value as string)}`
+    ([key, value]) => {
+      const variable = /^\w+$/.test(key) ? `$env:${key}` : `\${env:${key}}`;
+      return `${variable} = ${powershellLiteral(value as string)}`;
+    }
   );
   const command = [options.command, ...options.args].map(powershellLiteral).join(' ');
   const processScript = [

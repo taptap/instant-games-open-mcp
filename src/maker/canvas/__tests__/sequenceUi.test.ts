@@ -655,4 +655,48 @@ describe('sequence workflow recovery', () => {
     await controller.action(sequence.id, 'remove-frame', 0);
     expect(lastRun?.frames).toHaveLength(1);
   });
+
+  test('cutout stage updateSetting persists all 7 tuning sliders and passes them to processor.cutout', async () => {
+    const { controller, node, options } = editorFixture();
+    const cutoutSpy = jest
+      .fn()
+      .mockImplementation(async (frames: SequenceFrame[]) => frames.slice());
+    options.processor.cutout = cutoutSpy;
+    await controller.action(node.id, 'extract');
+    controller.updateSetting(node.id, 'cutoutDespill', 0.9);
+    controller.updateSetting(node.id, 'cutoutChoke', 0.8);
+    controller.updateSetting(node.id, 'cutoutAlphaBlack', 0.05);
+    controller.updateSetting(node.id, 'cutoutAlphaWhite', 0.95);
+    controller.updateSetting(node.id, 'cutoutAlphaGamma', 1.2);
+    controller.updateSetting(node.id, 'cutoutColorBrightness', 0.1);
+    controller.updateSetting(node.id, 'cutoutColorSaturation', 0.25);
+    expect(controller.view(node.id).node?.sequenceSettings).toMatchObject({
+      cutoutDespill: 0.9,
+      cutoutChoke: 0.8,
+      cutoutAlphaBlack: 0.05,
+      cutoutAlphaWhite: 0.95,
+      cutoutAlphaGamma: 1.2,
+      cutoutColorBrightness: 0.1,
+      cutoutColorSaturation: 0.25,
+    });
+    await controller.action(node.id, 'cutout');
+    expect(cutoutSpy).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      expect.any(String),
+      expect.any(Number),
+      expect.any(AbortSignal),
+      expect.any(Function),
+      expect.any(String),
+      undefined,
+      {
+        despill: 0.9,
+        choke: 0.8,
+        alphaBlack: 0.05,
+        alphaWhite: 0.95,
+        alphaGamma: 1.2,
+        colorBrightness: 0.1,
+        colorSaturation: 0.25,
+      }
+    );
+  });
 });

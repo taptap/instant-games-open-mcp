@@ -1,5 +1,5 @@
 import type { CanvasNode } from '../contracts.js';
-import type { createBackgroundRemoval } from './backgroundRemoval.js';
+import type { BackgroundMode, createBackgroundRemoval } from './backgroundRemoval.js';
 import type { openBackgroundEditor } from './backgroundUi.js';
 import type { openFrameEditor } from './frameEditor.js';
 
@@ -16,6 +16,8 @@ export interface ImageEditingOptions {
   backgroundRemoval: ReturnType<typeof createBackgroundRemoval>;
   openBackgroundEditor: typeof openBackgroundEditor;
   openFrameEditor: typeof openFrameEditor;
+  initialCutoutMode?: BackgroundMode;
+  gptCutout?: (node: Readonly<CanvasNode>) => void | Promise<void>;
 }
 
 export function createImageEditing(options: ImageEditingOptions) {
@@ -98,6 +100,18 @@ export function createImageEditing(options: ImageEditingOptions) {
           await options.openBackgroundEditor({
             ...editorOptions,
             removal: options.backgroundRemoval,
+            ...(options.initialCutoutMode ? { initialMode: options.initialCutoutMode } : {}),
+            ...(options.gptCutout
+              ? {
+                  gptCutout: {
+                    run: async () => {
+                      draft = undefined;
+                      close();
+                      await options.gptCutout!(node);
+                    },
+                  },
+                }
+              : {}),
           });
         else await options.openFrameEditor(editorOptions);
       } catch (error) {

@@ -36,7 +36,7 @@ export function getLegacyMakerProjectRegistryPath(): string {
   return path.join(getMakerHome(), 'console', 'projects.json');
 }
 
-function keyFor(root: string): string {
+export function makerProjectKey(root: string): string {
   return createHash('sha256').update(root).digest('hex');
 }
 
@@ -76,7 +76,7 @@ function readRegistry(filename: string): RegistryData {
       typeof entry.path !== 'string' ||
       !path.isAbsolute(entry.path) ||
       path.normalize(entry.path) !== entry.path ||
-      entry.key !== keyFor(entry.path) ||
+      entry.key !== makerProjectKey(entry.path) ||
       typeof entry.binding !== 'string' ||
       !entry.binding.trim() ||
       keys.has(entry.key)
@@ -193,7 +193,7 @@ export class MakerProjectRegistry {
     return this.transaction((data) => {
       const root = fs.realpathSync.native(directory);
       const id = binding(root);
-      const key = keyFor(root);
+      const key = makerProjectKey(root);
       const aliases = data.projects.filter(
         (entry) =>
           entry.path !== root && sameProjectPathSpelling(entry.path, root) && entry.binding === id
