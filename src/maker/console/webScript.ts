@@ -4556,6 +4556,11 @@ function renderUiEditor() {
       const query = new URLSearchParams({project:selected, ui:requested});
       uiEditorFrame.src = '/ui-editor/?' + query.toString();
     }
+  } else {
+    const editor = uiEditorState();
+    if (editor && typeof editor.syncFromDisk === 'function') {
+      void editor.syncFromDisk({ reason: 'auto' });
+    }
   }
 }
 function protectUiEditorUnload(event) {

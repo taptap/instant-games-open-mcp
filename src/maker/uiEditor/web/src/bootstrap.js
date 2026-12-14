@@ -15,7 +15,8 @@ try {
 } catch (error) {
   console.error(error);
   document.getElementById("sessionStatus").textContent = "编辑器加载失败，请刷新重试；仍失败请检查站点文件是否发布完整。";
-  ["openProjectBtn", "saveBtn", "checkUiBtn"].forEach(function (id) {
-    document.getElementById(id).disabled = true;
+  ["canvasRefreshBtn", "treeRefreshBtn", "saveBtn", "checkUiBtn"].forEach(function (id) {
+    var button = document.getElementById(id);
+    if (button) button.disabled = true;
   });
 }
