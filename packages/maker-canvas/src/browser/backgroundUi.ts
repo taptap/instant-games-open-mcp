@@ -53,8 +53,10 @@ export async function openBackgroundEditor(options: {
   status.className = 'background-status';
   status.setAttribute('role', 'status');
   const hint = document.createElement('p');
-  hint.textContent =
-    '按素材类型自动选择本地零积分方案：纯色幕布（抗阴影/自动清内孔）、发光特效反混合（保半透明）、像素硬边。效果不满意可切换 GPT 智能精抠。';
+  const hasGptCutout = Boolean(options.gptCutout);
+  hint.textContent = hasGptCutout
+    ? '按素材类型自动选择本地零积分方案：纯色幕布（抗阴影/自动清内孔）、发光特效反混合（保半透明）、像素硬边。效果不满意可切换 GPT 智能精抠。'
+    : '按素材类型自动选择本地零积分方案：纯色幕布（抗阴影/自动清内孔）、发光特效反混合（保半透明）、像素硬边。';
   const actions = document.createElement('footer');
   actions.className = 'sequence-editor-footer';
   const saveHint = document.createElement('span');
@@ -405,14 +407,18 @@ export async function openBackgroundEditor(options: {
             viewMode = 'original';
             viewGroup.sync('original');
             setStatus(
-              '未自动识别到纯色背景：可点击下方「GPT 智能精抠（消耗少量积分）」，或在左侧原图手动取色 / 切换反混合模式。',
+              hasGptCutout
+                ? '未自动识别到纯色背景：可点击下方「GPT 智能精抠（消耗少量积分）」，或在左侧原图手动取色 / 切换反混合模式。'
+                : '未自动识别到纯色背景：请在左侧原图手动取色、输入 #RRGGBB 或切换反混合模式。',
               'picking'
             );
             await drawOriginal(ticket).catch(() => undefined);
           } else {
             autoDetectFailure = 'complex';
             setStatus(
-              '未可靠识别到大面积纯色背景：背景过于复杂；可切换「发光特效反混合」、手动取色，或改用「GPT 智能精抠（消耗少量积分）」。',
+              hasGptCutout
+                ? '未可靠识别到大面积纯色背景：背景过于复杂；可切换「发光特效反混合」、手动取色，或改用「GPT 智能精抠（消耗少量积分）」。'
+                : '未可靠识别到大面积纯色背景：背景过于复杂；可切换「发光特效反混合」或点击「从原图取色」。',
               'warning'
             );
             await drawOriginal(ticket).catch(() => undefined);
