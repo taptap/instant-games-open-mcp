@@ -1,11 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { compareMakerVersionStrings } from '../versionCheck.js';
 import { previewDirectory, webRuntimeDirectory, writePrivateJson } from './protocol.js';
 import { trimPreviewCache } from './cache.js';
+import {
+  DEFAULT_MAX_DOWNLOAD_DURATION_MS,
+  DEFAULT_STALL_TIMEOUT_MS,
+  formatBytesMb,
+  streamDownloadToFile,
+  type StreamDownloadProgress,
+} from './streamDownload.js';
 
 export const WEB_RUNTIME_ENGINE_CDN = 'https://tapcode-sce.spark.xd.com/src/engine';
 export const WEB_RUNTIME_SHELL_CDN = 'https://tapcode-sce.spark.xd.com/src/web';
@@ -430,67 +435,80 @@ function activeWebRuntimeDirectories(project: string): string[] {
 export async function downloadToFile(
   url: string,
   destination: string,
-  options: { expectedSize?: number; timeoutMs: number; signal?: AbortSignal }
+  options: {
+    expectedSize?: number;
+    timeoutMs?: number;
+    stallTimeoutMs?: number;
+    maxDurationMs?: number;
+    resumable?: boolean;
+    partPath?: string;
+    onProgress?: (progress: StreamDownloadProgress) => void;
+    signal?: AbortSignal;
+  } = {}
 ): Promise<{ bytes: number; etag?: string; sha256: string }> {
-  return withRequestTimeout(url, options, async (requestSignal) => {
-    const response = await fetch(url, {
-      method: 'GET',
+  const stallTimeoutMs = options.stallTimeoutMs ?? options.timeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
+  const maxDurationMs =
+    options.maxDurationMs ?? Math.max(stallTimeoutMs, DEFAULT_MAX_DOWNLOAD_DURATION_MS);
+  try {
+    const result = await streamDownloadToFile(url, destination, {
+      expectedSize: options.expectedSize,
+      stallTimeoutMs,
+      maxDurationMs,
+      resumable: options.resumable,
+      partPath: options.partPath,
       redirect: 'error',
-      signal: requestSignal,
+      onProgress: options.onProgress,
+      signal: options.signal,
     });
-    if (!response.ok || !response.body) {
-      throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
+    return {
+      bytes: result.bytes,
+      ...(result.etag !== undefined ? { etag: result.etag } : {}),
+      sha256: result.sha256,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.startsWith('Download stalled ') ||
+        error.message.startsWith('Download exceeded maximum duration '))
+    ) {
+      throw new Error(`Web Runtime request timed out: ${url} (${error.message})`);
     }
-    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
-    const tmp = destination + '.' + randomUUID() + '.tmp';
-    const hash = createHash('sha256');
-    let bytes = 0;
-    try {
-      const writer = fs.createWriteStream(tmp, { mode: 0o600 });
-      const source = Readable.fromWeb(response.body as any);
-      source.on('data', (chunk: Buffer) => {
-        bytes += chunk.length;
-        hash.update(chunk);
-      });
-      await pipeline(source, writer, { signal: requestSignal });
-      if (requestSignal.aborted) throw new Error('CANCELLED');
-      if (options.expectedSize !== undefined && bytes !== options.expectedSize) {
-        throw new Error(
-          `Size mismatch for ${path.basename(destination)}: expected ${options.expectedSize}, got ${bytes}`
-        );
-      }
-      if (bytes === 0 && options.expectedSize === undefined) {
-        throw new Error(`Downloaded empty file from ${url}`);
-      }
-      fs.renameSync(tmp, destination);
-      return {
-        bytes,
-        etag: normalizeEtag(response.headers.get('etag')),
-        sha256: hash.digest('hex'),
-      };
-    } catch (error) {
-      fs.rmSync(tmp, { force: true });
-      throw error;
-    }
-  });
+    throw error;
+  }
 }
 
 function formatMb(bytes: number): string {
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  return formatBytesMb(bytes);
+}
+
+function webRuntimeDownloadsDirectory(): string {
+  return path.join(webRuntimeDirectory(), 'downloads');
 }
 
 export async function installWebRuntime(
   project: string,
   signal?: AbortSignal,
   update = false,
-  onProgress?: (line: string) => void
+  onProgress?: (line: string) => void,
+  onStructuredProgress?: (progress: {
+    phase: string;
+    message: string;
+    progress?: number;
+    total?: number;
+  }) => void
 ): Promise<WebRuntimeInstallation> {
   const previous = webRuntimeInstallation();
   if (previous.install_state === 'ready' && !update) {
     return previous;
   }
-  const emit = (message: string): void => {
+  const emit = (message: string, phase = 'download', progress?: number, total?: number): void => {
     onProgress?.(message + '\n');
+    onStructuredProgress?.({
+      phase,
+      message,
+      ...(progress !== undefined ? { progress } : {}),
+      ...(total !== undefined ? { total } : {}),
+    });
   };
   emit('正在检查最新 Web Runtime 版本…');
   const stableResponse = await fetchTextWithTimeout(WEB_RUNTIME_ENGINE_CDN + '/stable.json', {
@@ -583,8 +601,19 @@ export async function installWebRuntime(
       emit(`[${i + 1}/${coreFiles.length}] 下载 ${file.fs_path} (${formatMb(file.size)})…`);
       await downloadToFile(WEB_RUNTIME_ENGINE_CDN + '/assets/' + assetName, destination, {
         expectedSize: file.size,
-        timeoutMs: 180000,
+        stallTimeoutMs: DEFAULT_STALL_TIMEOUT_MS,
+        maxDurationMs: DEFAULT_MAX_DOWNLOAD_DURATION_MS,
+        resumable: file.size >= 1024 * 1024,
+        partPath: path.join(webRuntimeDownloadsDirectory(), assetName + '.part'),
         signal,
+        onProgress: (info) => {
+          onStructuredProgress?.({
+            phase: 'download',
+            message: `[${i + 1}/${coreFiles.length}] 下载 ${file.fs_path}：${formatMb(info.downloadedBytes)} / ${formatMb(file.size)}`,
+            progress: info.downloadedBytes,
+            total: file.size,
+          });
+        },
       });
     }
 
@@ -744,7 +773,10 @@ export async function ensureWebRuntimeDataAsset(
     inflight = (async () => {
       await downloadToFile(WEB_RUNTIME_ENGINE_CDN + '/assets/' + assetName, destination, {
         expectedSize: file.size,
-        timeoutMs: 300000,
+        stallTimeoutMs: DEFAULT_STALL_TIMEOUT_MS,
+        maxDurationMs: DEFAULT_MAX_DOWNLOAD_DURATION_MS,
+        resumable: true,
+        partPath: path.join(webRuntimeDownloadsDirectory(), assetName + '.part'),
       });
       // Best-effort mark data_cached in installation.json if this directory is still current.
       try {

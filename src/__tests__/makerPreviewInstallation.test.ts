@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { runPreviewInstaller } from '../maker/preview/installerProcess.js';
+import archiver from 'archiver';
 import {
   installPreviewRuntime,
   previewInstallation,
@@ -13,14 +13,55 @@ import {
 import { probeRuntime } from '../maker/preview/runtime.js';
 import { ensurePreviewRuntimeResources } from '../maker/preview/runtimeResources.js';
 import { previewDirectory, runtimeDirectory, writePrivateJson } from '../maker/preview/protocol.js';
-import { checkMakerPythonEnvironmentAsync } from '../maker/system/python.js';
 
-jest.mock('../maker/preview/installerProcess.js', () => ({ runPreviewInstaller: jest.fn() }));
 jest.mock('../maker/preview/runtime.js', () => ({ probeRuntime: jest.fn() }));
 jest.mock('../maker/preview/runtimeResources.js', () => ({
   ensurePreviewRuntimeResources: jest.fn(),
 }));
-jest.mock('../maker/system/python.js', () => ({ checkMakerPythonEnvironmentAsync: jest.fn() }));
+
+async function createZipBuffer(entries: Record<string, string>): Promise<Buffer> {
+  const archive = archiver('zip', { zlib: { level: 9 } });
+  const chunks: Buffer[] = [];
+  const done = new Promise<Buffer>((resolve, reject) => {
+    archive.on('data', (chunk: Buffer) => chunks.push(chunk));
+    archive.on('end', () => resolve(Buffer.concat(chunks)));
+    archive.on('error', reject);
+  });
+  for (const [name, content] of Object.entries(entries)) {
+    archive.append(content, { name });
+  }
+  await archive.finalize();
+  return done;
+}
+
+function makeArchiveResponse(zip: Buffer, init?: RequestInit): Response {
+  const headers = new Headers(init?.headers);
+  const range = headers.get('range');
+  if (range) {
+    const match = /^bytes=(\d+)-$/i.exec(range);
+    if (match) {
+      const start = Number(match[1]);
+      if (start >= zip.length) {
+        return new Response(null, {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${zip.length}` },
+        });
+      }
+      const slice = zip.subarray(start);
+      return new Response(new Uint8Array(slice), {
+        status: 206,
+        headers: {
+          'Content-Length': String(slice.length),
+          'Content-Range': `bytes ${start}-${zip.length - 1}/${zip.length}`,
+        },
+      });
+    }
+  }
+  return new Response(new Uint8Array(zip), {
+    status: 200,
+    headers: { 'Content-Length': String(zip.length) },
+  });
+}
 
 const info = {
   protocol_version: 1,
@@ -32,7 +73,26 @@ const info = {
 let root: string;
 let home: string | undefined;
 let platform: PropertyDescriptor;
-let fetchRelease: jest.SpiedFunction<typeof fetch>;
+let fetchSpy: jest.SpiedFunction<typeof fetch>;
+let macZip: Buffer;
+let winZip: Buffer;
+let macSha256: string;
+let winSha256: string;
+
+beforeAll(async () => {
+  macZip = await createZipBuffer({
+    UrhoXRuntime: '#!/bin/sh\necho binary\n',
+    'Autoload/Data.pak': 'pak-data',
+    'build.json': JSON.stringify({ product: 'UrhoXRuntime', version: info.runtime_version }),
+  });
+  winZip = await createZipBuffer({
+    'UrhoXRuntime.exe': 'MZ-binary',
+    'Autoload/Data.pak': 'pak-data',
+    'build.json': JSON.stringify({ product: 'UrhoXRuntime', version: info.runtime_version }),
+  });
+  macSha256 = createHash('sha256').update(macZip).digest('hex');
+  winSha256 = createHash('sha256').update(winZip).digest('hex');
+});
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -41,38 +101,45 @@ beforeEach(() => {
   process.env.TAPTAP_MAKER_HOME = path.join(root, 'home');
   platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   Object.defineProperty(process, 'platform', { value: 'darwin' });
-  jest
-    .mocked(checkMakerPythonEnvironmentAsync)
-    .mockResolvedValue({ ready: true, python: '/python', status: 'ready' } as Awaited<
-      ReturnType<typeof checkMakerPythonEnvironmentAsync>
-    >);
   jest.mocked(probeRuntime).mockResolvedValue(info);
-  const release = {
-    version: info.runtime_version,
-    sha256: createHash('sha256').update('archive').digest('hex'),
-  };
-  fetchRelease = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
-    ok: true,
-    json: async () => ({
-      version: info.runtime_version,
-      macos_runtime: release,
-      windows_runtime: release,
-    }),
-  } as Response);
   jest.mocked(ensurePreviewRuntimeResources).mockReturnValue({
     fallbackFont: 'existing',
     warnings: [],
   });
-  jest.mocked(runPreviewInstaller).mockImplementation(async (_python, parameters) => {
-    const destination = parameters[parameters.indexOf('--dest') + 1];
-    fs.writeFileSync(path.join(destination, 'UrhoXRuntime'), 'binary');
-    fs.writeFileSync(path.join(destination, 'UrhoXRuntime.zip'), 'archive');
-    return { stdout: 'installed', stderr: '' };
+  fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/macos/latest.json')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          version: info.runtime_version,
+          macos_runtime: { version: info.runtime_version, sha256: macSha256 },
+        }),
+      } as Response;
+    }
+    if (url.endsWith('/windows/latest.json')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          version: info.runtime_version,
+          windows_runtime: { version: info.runtime_version, sha256: winSha256 },
+        }),
+      } as Response;
+    }
+    if (url.endsWith('/macos/1.40.1/UrhoXRuntime.zip')) {
+      return makeArchiveResponse(macZip, init);
+    }
+    if (url.endsWith('/windows/1.40.1/UrhoXRuntime.zip')) {
+      return makeArchiveResponse(winZip, init);
+    }
+    return new Response('not found', { status: 404 });
   });
 });
 
 afterEach(() => {
-  fetchRelease.mockRestore();
+  fetchSpy.mockRestore();
   Object.defineProperty(process, 'platform', platform);
   if (home === undefined) delete process.env.TAPTAP_MAKER_HOME;
   else process.env.TAPTAP_MAKER_HOME = home;
@@ -92,27 +159,39 @@ function previousInstallation(): string {
   return executable;
 }
 
-test('installer is explicitly given a new managed destination and records validated version/hash', async () => {
-  const result = await installPreviewRuntime(root);
+test('installer downloads via Node stream, extracts archive, records validated version/hash, and emits progress', async () => {
+  const outputs: string[] = [];
+  const phases = new Set<string>();
+  const result = await installPreviewRuntime(root, undefined, false, {
+    onOutput: (text) => outputs.push(text),
+    onProgress: (p) => phases.add(p.phase),
+  });
   expect(result).toMatchObject({
     install_state: 'ready',
     runtime: info,
-    archive_sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    archive_sha256: macSha256,
   });
-  const args = jest.mocked(runPreviewInstaller).mock.calls[0][1];
-  expect(args).toContain('--dest');
-  expect(args).toContain('darwin');
-  expect(fetchRelease).toHaveBeenCalledWith(
+  expect(fetchSpy).toHaveBeenCalledWith(
     'https://urhox-demo-platform.spark.xd.com/runtime/macos/latest.json',
     expect.anything()
   );
-  expect(args[args.indexOf('--url') + 1]).toBe(
-    'https://urhox-demo-platform.spark.xd.com/runtime/macos/1.40.1/UrhoXRuntime.zip'
+  expect(fetchSpy).toHaveBeenCalledWith(
+    'https://urhox-demo-platform.spark.xd.com/runtime/macos/1.40.1/UrhoXRuntime.zip',
+    expect.anything()
   );
-  expect(path.dirname(result.executable!)).toBe(args[args.indexOf('--dest') + 1]);
   expect(path.dirname(result.executable!).startsWith(runtimeDirectory() + path.sep)).toBe(true);
+  expect(fs.existsSync(path.join(path.dirname(result.executable!), 'Autoload', 'Data.pak'))).toBe(
+    true
+  );
   expect(previewInstallation(root).executable).toBe(result.executable);
   expect(ensurePreviewRuntimeResources).toHaveBeenCalledWith(result.executable);
+  expect(phases.has('download')).toBe(true);
+  expect(phases.has('extract')).toBe(true);
+  expect(phases.has('done')).toBe(true);
+  expect(outputs.join('')).toContain('1.40.1');
+  // Successful install prunes temporary download cache archive.
+  const downloadsDir = path.join(runtimeDirectory(), 'downloads');
+  expect(fs.readdirSync(downloadsDir)).toEqual([]);
 });
 
 test('one managed Runtime installation is shared by every project', async () => {
@@ -150,27 +229,64 @@ test('a valid legacy project installation is registered globally without downloa
   expect(
     JSON.parse(fs.readFileSync(path.join(runtimeDirectory(), 'installation.json'), 'utf8'))
   ).toMatchObject({ executable });
-  expect(runPreviewInstaller).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
 });
 
-test('a compatible installation is reused without executing the installer', async () => {
+test('a compatible installation is reused without downloading', async () => {
   const previous = previousInstallation();
   expect((await installPreviewRuntime(root)).executable).toBe(previous);
-  expect(runPreviewInstaller).not.toHaveBeenCalled();
   expect(ensurePreviewRuntimeResources).toHaveBeenCalledWith(previous);
-  expect(fetchRelease).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
 });
 
-test('a checksum mismatch never replaces the registered Runtime', async () => {
+test('a checksum mismatch removes corrupted archive and never replaces the registered Runtime', async () => {
   const previous = previousInstallation();
-  jest.mocked(runPreviewInstaller).mockImplementationOnce(async (_python, parameters) => {
-    const destination = parameters[parameters.indexOf('--dest') + 1];
-    fs.writeFileSync(path.join(destination, 'UrhoXRuntime'), 'binary');
-    fs.writeFileSync(path.join(destination, 'UrhoXRuntime.zip'), 'mismatched archive');
-    return { stdout: '', stderr: '' };
+  const badZip = await createZipBuffer({ UrhoXRuntime: 'corrupted' });
+  fetchSpy.mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith('/macos/latest.json')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          version: info.runtime_version,
+          macos_runtime: { version: info.runtime_version, sha256: macSha256 },
+        }),
+      } as Response;
+    }
+    return new Response(new Uint8Array(badZip), {
+      status: 200,
+      headers: { 'Content-Length': String(badZip.length) },
+    });
   });
   await expect(installPreviewRuntime(root, undefined, true)).rejects.toThrow('checksum mismatch');
   expect(previewInstallation(root).executable).toBe(previous);
+  const downloadsDir = path.join(runtimeDirectory(), 'downloads');
+  expect(fs.readdirSync(downloadsDir)).toEqual([]);
+});
+
+test('resumes desktop Runtime download from preserved partial file using HTTP Range', async () => {
+  const downloadsDir = path.join(runtimeDirectory(), 'downloads');
+  fs.mkdirSync(downloadsDir, { recursive: true });
+  const splitAt = Math.floor(macZip.length / 2);
+  const partFile = path.join(
+    downloadsDir,
+    `UrhoXRuntime-darwin-${info.runtime_version}-${macSha256.slice(0, 12)}.zip.part`
+  );
+  fs.writeFileSync(partFile, macZip.subarray(0, splitAt));
+
+  const seenRanges: string[] = [];
+  const origImpl = fetchSpy.getMockImplementation()!;
+  fetchSpy.mockImplementation(async (input, init) => {
+    const range = new Headers(init?.headers).get('range');
+    if (range) seenRanges.push(range);
+    return origImpl(input, init);
+  });
+
+  const installed = await installPreviewRuntime(root, undefined, true);
+  expect(installed.install_state).toBe('ready');
+  expect(installed.archive_sha256).toBe(macSha256);
+  expect(seenRanges).toEqual([`bytes=${splitAt}-`]);
 });
 
 test('executable verification failure preserves the old installation and removes only new staging', async () => {
@@ -184,23 +300,29 @@ test('executable verification failure preserves the old installation and removes
   );
   expect(fs.readFileSync(previous, 'utf8')).toBe('old usable binary');
   expect(previewInstallation(root).executable).toBe(previous);
-  expect(fs.readdirSync(runtimeDirectory()).sort()).toEqual([
-    'installation.json',
+  expect(fs.readdirSync(runtimeDirectory()).filter((name) => name.startsWith('runtime-'))).toEqual([
     'runtime-previous',
   ]);
 });
 
-test('download failure preserves the old pointer and missing Python gives a dependency guide', async () => {
+test('download failure preserves the old pointer and keeps partial file for resume', async () => {
   const previous = previousInstallation();
-  jest.mocked(runPreviewInstaller).mockRejectedValue(new Error('download failed'));
-  await expect(installPreviewRuntime(root, undefined, true)).rejects.toThrow('download failed');
+  fetchSpy.mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith('/macos/latest.json')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          version: info.runtime_version,
+          macos_runtime: { version: info.runtime_version, sha256: macSha256 },
+        }),
+      } as Response;
+    }
+    throw new Error('network reset');
+  });
+  await expect(installPreviewRuntime(root, undefined, true)).rejects.toThrow('network reset');
   expect(previewInstallation(root).executable).toBe(previous);
-  jest
-    .mocked(checkMakerPythonEnvironmentAsync)
-    .mockResolvedValue({ ready: false } as Awaited<
-      ReturnType<typeof checkMakerPythonEnvironmentAsync>
-    >);
-  await expect(installPreviewRuntime(root, undefined, true)).rejects.toThrow('Python and curl');
 });
 
 test('project installation locks serialize operations and are released on failure', async () => {
@@ -326,21 +448,15 @@ test('preview release preserves a replacement lock', async () => {
   expect(fs.readFileSync(filename, 'utf8')).toBe('replacement');
 });
 
-test('Windows installation selects the exe artifact and Windows CDN target', async () => {
+test('Windows installation selects the exe artifact, creates cmd wrapper, and uses Windows CDN target', async () => {
   Object.defineProperty(process, 'platform', { value: 'win32' });
   jest.mocked(probeRuntime).mockResolvedValue({ ...info, platform: 'win32', arch: process.arch });
-  jest.mocked(runPreviewInstaller).mockImplementation(async (_python, parameters) => {
-    const destination = parameters[parameters.indexOf('--dest') + 1];
-    fs.writeFileSync(path.join(destination, 'UrhoXRuntime.exe'), 'binary');
-    fs.writeFileSync(path.join(destination, 'UrhoXRuntime.zip'), 'archive');
-    return { stdout: '', stderr: '' };
-  });
   const result = await installPreviewRuntime(root);
   expect(result.executable?.endsWith('UrhoXRuntime.exe')).toBe(true);
-  const args = jest.mocked(runPreviewInstaller).mock.calls[0][1];
-  expect(args).toContain('win32');
-  expect(args[args.indexOf('--url') + 1]).toBe(
-    'https://urhox-demo-platform.spark.xd.com/runtime/windows/1.40.1/UrhoXRuntime.zip'
+  expect(fs.existsSync(path.join(path.dirname(result.executable!), 'UrhoXRuntime.cmd'))).toBe(true);
+  expect(fetchSpy).toHaveBeenCalledWith(
+    'https://urhox-demo-platform.spark.xd.com/runtime/windows/1.40.1/UrhoXRuntime.zip',
+    expect.anything()
   );
 });
 
@@ -358,30 +474,16 @@ test('successful updates retain current and previous managed installations only'
   expect(fs.existsSync(paths[0])).toBe(false);
 });
 
-test('unverified installer cleanup preserves staging and the previous pointer', async () => {
+test('legacy unverified cleanup marker still blocks new installations until manually cleared', async () => {
   const previous = previousInstallation();
-  jest
-    .mocked(runPreviewInstaller)
-    .mockRejectedValue(
-      Object.assign(new Error('cancelled without confirmed cleanup'), { cleanupVerified: false })
-    );
-  await expect(installPreviewRuntime(root, undefined, true)).rejects.toThrow(
-    'staging was retained'
-  );
-  expect(previewInstallation(root).executable).toBe(previous);
-  const entries = fs
-    .readdirSync(runtimeDirectory())
-    .filter(
-      (name) =>
-        name.startsWith('runtime-') &&
-        fs.existsSync(path.join(runtimeDirectory(), name, '.cleanup-unverified'))
-    );
-  expect(entries).toHaveLength(1);
-  jest.mocked(runPreviewInstaller).mockClear();
+  const marked = path.join(runtimeDirectory(), 'runtime-legacy-unverified');
+  fs.mkdirSync(marked, { recursive: true });
+  fs.writeFileSync(path.join(marked, '.cleanup-unverified'), 'unverified\n');
   await expect(installPreviewRuntime(root, undefined, true)).rejects.toThrow(
     'previous installer cleanup'
   );
-  expect(runPreviewInstaller).not.toHaveBeenCalled();
+  expect(previewInstallation(root).executable).toBe(previous);
+  expect(fetchSpy).not.toHaveBeenCalled();
 });
 
 test('updates preserve a Runtime still referenced by another project session', async () => {

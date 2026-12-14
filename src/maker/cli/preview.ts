@@ -16,6 +16,7 @@ import {
   previewInstallation,
   withRuntimeInstallLock,
   withPreviewLock,
+  type PreviewInstallProgress,
 } from '../preview/installation.js';
 import {
   installWebRuntime,
@@ -172,7 +173,8 @@ export async function executePreviewOperation(
   signal?: AbortSignal,
   owner?: PreviewOwner,
   onOutput?: (text: string) => void,
-  positionals: string[] = []
+  positionals: string[] = [],
+  onProgress?: (progress: PreviewInstallProgress) => void
 ): Promise<Record<string, unknown>> {
   const controller = new AbortController();
   const abort = (): void => controller.abort();
@@ -222,7 +224,8 @@ export async function executePreviewOperation(
               project,
               controller.signal,
               options.update === true,
-              onOutput
+              onOutput,
+              onProgress
             );
             return {
               ok: true,
@@ -245,7 +248,10 @@ export async function executePreviewOperation(
               protocol_version: 1,
               project_realpath: project,
               target: 'desktop',
-              ...(await installPreviewRuntime(project, controller.signal, options.update === true)),
+              ...(await installPreviewRuntime(project, controller.signal, options.update === true, {
+                onOutput,
+                onProgress,
+              })),
             };
           })
         );
