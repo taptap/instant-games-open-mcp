@@ -72,6 +72,8 @@ const RESOURCE_RELATIVE = new RegExp(
 );
 const VIDEO_RELATIVE =
   /^(?:\.maker\/canvases\/[0-9a-f-]{36}\/videos\/video-[0-9a-f-]{36}|maker-demo\/[a-f0-9]{64})\.(?:mp4|mov|webm)$/i;
+const AUDIO_RELATIVE =
+  /^\.maker\/canvases\/[0-9a-f-]{36}\/audio\/audio-[0-9a-f-]{36}\.(?:mp3|wav|ogg|m4a)$/i;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 
 const UI015_ID = '7e1cb6ad-732f-4dc3-a951-000000000015';
@@ -1502,6 +1504,10 @@ export class MakerCanvasFiles {
               'image-variant',
               'resource-bundle',
               'workflow-step',
+              'audio-sync',
+              'voice-ref',
+              'audio-source',
+              'audio-stem',
             ].includes(edge.kind)
           ? edge.to + ':' + edge.from
           : edge.to;
@@ -1594,7 +1600,9 @@ export class MakerCanvasFiles {
       node.type !== 'model-views' &&
       node.type !== 'model' &&
       node.type !== 'section' &&
-      node.type !== 'mark'
+      node.type !== 'mark' &&
+      node.type !== 'audio' &&
+      node.type !== 'voice'
     ) {
       fail('节点类型无效。', 400, 'INVALID_DOCUMENT');
     }
@@ -1703,11 +1711,20 @@ export class MakerCanvasFiles {
       fail('图片素材必须引用画布工作目录或官方模板缓存。', 400, 'UNSAFE_PATH');
     }
     if (
+      ['audio', 'voice'].includes(String(node.type)) &&
+      assetPath &&
+      !AUDIO_RELATIVE.test(assetPath)
+    ) {
+      fail('音频素材必须引用本画布导入的音频。', 400, 'UNSAFE_PATH');
+    }
+    if (
       node.type !== 'image' &&
       node.type !== 'video-source' &&
       node.type !== 'sequence' &&
       node.type !== 'animation' &&
       node.type !== 'model-views' &&
+      node.type !== 'audio' &&
+      node.type !== 'voice' &&
       assetPath
     ) {
       fail('当前节点类型不能保存素材路径。', 400, 'INVALID_DOCUMENT');
@@ -2107,6 +2124,12 @@ export class MakerCanvasFiles {
       ...(assetVersion ? { assetVersion } : {}),
       ...(referenceInput ? { referenceInput } : {}),
       ...(videoInfo ? { videoInfo } : {}),
+      ...(node.audioInfo && typeof node.audioInfo === 'object' && !Array.isArray(node.audioInfo)
+        ? { audioInfo: structuredClone(node.audioInfo) as CanvasNode['audioInfo'] }
+        : {}),
+      ...(node.voiceInfo && typeof node.voiceInfo === 'object' && !Array.isArray(node.voiceInfo)
+        ? { voiceInfo: structuredClone(node.voiceInfo) as CanvasNode['voiceInfo'] }
+        : {}),
       ...(node.videoFrameBackground === 'black' ? { videoFrameBackground: 'black' as const } : {}),
       ...(node.videoInputMode === 'first_last_frame'
         ? { videoInputMode: 'first_last_frame' as const }
@@ -2344,7 +2367,11 @@ export class MakerCanvasFiles {
       edge.kind !== 'frame-last' &&
       edge.kind !== 'image-assets' &&
       edge.kind !== 'resource-bundle' &&
-      edge.kind !== 'workflow-step'
+      edge.kind !== 'workflow-step' &&
+      edge.kind !== 'audio-sync' &&
+      edge.kind !== 'voice-ref' &&
+      edge.kind !== 'audio-source' &&
+      edge.kind !== 'audio-stem'
     ) {
       fail('画布连线类型无效。', 400, 'INVALID_EDGE');
     }
