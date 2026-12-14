@@ -4355,7 +4355,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  }',
       '  function inferCutoutMode(node) {',
       '    const text = [node && node.title, node && node.generation && node.generation.prompt].filter(Boolean).join(" ");',
-      '    if (/像素|精灵堆叠|切片|pixel/i.test(text)) return "pixel-crisp";',
+      '    if (/像素|精灵堆叠|正交四视图|体素|切片|pixel|voxel/i.test(text)) return "pixel-crisp";',
       '    if (/火焰|刀光|雷电|特效|光效|黑底施放|黑底视频|vfx/i.test(text)) return "black-unpremultiply";',
       '    if (/水墨|白底烟雾/i.test(text)) return "white-unpremultiply";',
       '    return "smart-matte";',

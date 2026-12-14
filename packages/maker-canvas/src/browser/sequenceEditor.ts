@@ -132,6 +132,7 @@ export function createSequenceEditor(options: {
   let selected = new Set<number>();
   let anchor = 0;
   let speed = 1;
+  let stageBackdrop: 'checker' | 'black' | 'white' | 'green' = 'checker';
   let onion = false;
   let onionOpacity = 0.25;
   let localError = '';
@@ -310,6 +311,7 @@ export function createSequenceEditor(options: {
     previewArea.className = 'sequence-editor-preview';
     const stageArea = document.createElement('div');
     stageArea.className = 'sequence-editor-stage checkerboard';
+    stageArea.dataset.backdrop = stageBackdrop;
     const canvas = previewCanvas || (previewCanvas = document.createElement('canvas'));
     canvas.hidden = false;
     canvas.className = 'sequence-editor-canvas';
@@ -587,6 +589,27 @@ export function createSequenceEditor(options: {
       if (onion) void drawPreview(selectedFrame);
     });
     controls.append('预览速度（不改输出）', speedSelect, onionLabel, opacity);
+    const backdropGroup = document.createElement('span');
+    backdropGroup.className = 'sequence-backdrop-group';
+    backdropGroup.setAttribute('role', 'group');
+    backdropGroup.setAttribute('aria-label', '查边底色');
+    for (const [val, txt] of [
+      ['checker', '棋盘'],
+      ['black', '黑底'],
+      ['white', '白底'],
+      ['green', '绿底'],
+    ] as const) {
+      const b = button(txt, () => {
+        stageBackdrop = val;
+        stageArea.dataset.backdrop = val;
+        backdropGroup.querySelectorAll('button').forEach((btn) => {
+          btn.setAttribute('aria-pressed', String(btn === b));
+        });
+      });
+      b.setAttribute('aria-pressed', String(stageBackdrop === val));
+      backdropGroup.append(b);
+    }
+    controls.append(backdropGroup);
     if (frames.length && !busy && tab === 'edit') {
       controls.append(
         button('编辑当前帧', () => {
@@ -863,10 +886,70 @@ export function createSequenceEditor(options: {
         options.controller.updateSetting(activeId!, 'cutoutMode', modeSelect.value)
       );
       modeLabel.append(modeSelect);
+
+      function sliderField(
+        labelText: string,
+        key: keyof SequenceSettings,
+        min: number,
+        max: number,
+        step: number,
+        fallback: number,
+        parent: HTMLElement = panel
+      ) {
+        const wrapper = document.createElement('label');
+        wrapper.className = 'sequence-editor-field';
+        const caption = document.createElement('span');
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.min = String(min);
+        input.max = String(max);
+        input.step = String(step);
+        const cur = typeof settings[key] === 'number' ? Number(settings[key]) : fallback;
+        input.value = String(cur);
+        input.disabled = busy || saved;
+        input.setAttribute('aria-label', labelText);
+        const sync = () => {
+          caption.textContent = labelText + ' · ' + input.value;
+        };
+        input.addEventListener('input', () => {
+          sync();
+        });
+        input.addEventListener('change', () => {
+          options.controller.updateSetting(activeId!, key, Number(input.value));
+        });
+        sync();
+        wrapper.append(caption, input);
+        parent.append(wrapper);
+      }
+
       const hint = document.createElement('p');
       hint.textContent =
-        '技能特效请选「黑底反混合」保半透明光晕；角色动作/变身推荐「纯色幕布」自动清理腋下与腿间镂空并抑制帧间闪烁。';
-      panel.append(modeLabel, hint, button('预览并精细调整去背景', removeBackground));
+        '技能特效请选「黑底反混合」保半透明光晕；角色动作/变身推荐「纯色幕布」并用下方「去溢色 / 边缘净边」手动消绿边，上方可切白/黑底查边。';
+      panel.append(modeLabel, hint);
+      sliderField('颜色容差', 'tolerance', 0, 150, 1, 28);
+      sliderField(
+        '去溢色强度（绿/洋红边）',
+        'cutoutDespill',
+        0,
+        1,
+        0.05,
+        modeSelect.value === 'black-unpremultiply' || modeSelect.value === 'white-unpremultiply'
+          ? 1
+          : 0.82
+      );
+      sliderField('边缘净边收缩（px）', 'cutoutChoke', 0, 2.5, 0.1, 0.5);
+
+      const advanced = document.createElement('details');
+      advanced.className = 'background-advanced';
+      const advSummary = document.createElement('summary');
+      advSummary.textContent = '精细调节（Alpha 曲线 / 亮度与饱和度恢复）';
+      advanced.append(advSummary);
+      sliderField('Alpha 黑场阈值', 'cutoutAlphaBlack', 0, 0.85, 0.01, 0, advanced);
+      sliderField('Alpha 白场阈值', 'cutoutAlphaWhite', 0.1, 1, 0.01, 1, advanced);
+      sliderField('Alpha 曲线 Gamma', 'cutoutAlphaGamma', 0.3, 3, 0.05, 1, advanced);
+      sliderField('亮度恢复', 'cutoutColorBrightness', -0.4, 0.4, 0.02, 0, advanced);
+      sliderField('饱和度恢复', 'cutoutColorSaturation', -0.6, 0.8, 0.05, 0, advanced);
+      panel.append(advanced, button('预览并精细调整去背景', removeBackground));
     } else if (tab === 'edit') {
       panelTitle.textContent = '编辑画面';
       const hint = document.createElement('p');

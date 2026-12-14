@@ -860,7 +860,16 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
       | 'pixel-crisp'
       | 'connected'
       | 'chroma' = 'connected',
-    portrait?: Blob
+    portrait?: Blob,
+    tuning?: {
+      despill?: number;
+      choke?: number;
+      alphaBlack?: number;
+      alphaWhite?: number;
+      alphaGamma?: number;
+      colorBrightness?: number;
+      colorSaturation?: number;
+    }
   ): Promise<SequenceFrame[]> {
     if (options.backgroundRemoval) {
       // Unpremultiply modes (VFX glow / fire / smoke) operate mathematically on black/white backdrop
@@ -877,9 +886,16 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
                 mode,
                 tolerance,
                 softness: 12,
-                despill: 0.9,
-                alphaBlack: 0.03,
-                alphaWhite: 0.96,
+                despill: tuning?.despill ?? 1,
+                alphaBlack: tuning?.alphaBlack ?? 0.03,
+                alphaWhite: tuning?.alphaWhite ?? 0.96,
+                ...(tuning?.alphaGamma !== undefined ? { alphaGamma: tuning.alphaGamma } : {}),
+                ...(tuning?.colorBrightness !== undefined
+                  ? { colorBrightness: tuning.colorBrightness }
+                  : {}),
+                ...(tuning?.colorSaturation !== undefined
+                  ? { colorSaturation: tuning.colorSaturation }
+                  : {}),
               },
               signal
             );
@@ -963,9 +979,19 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
               color: resolvedMode === 'smart-matte' ? stable : color,
               tolerance,
               softness: resolvedMode === 'pixel-crisp' ? 0 : 20,
-              despill: resolvedMode === 'smart-matte' ? 0.75 : 0.5,
+              despill: tuning?.despill ?? (resolvedMode === 'smart-matte' ? 0.82 : 0.75),
               mode: resolvedMode,
               removeHoles: resolvedMode === 'smart-matte' || resolvedMode === 'pixel-crisp',
+              ...(tuning?.choke !== undefined ? { choke: tuning.choke } : {}),
+              ...(tuning?.alphaBlack !== undefined ? { alphaBlack: tuning.alphaBlack } : {}),
+              ...(tuning?.alphaWhite !== undefined ? { alphaWhite: tuning.alphaWhite } : {}),
+              ...(tuning?.alphaGamma !== undefined ? { alphaGamma: tuning.alphaGamma } : {}),
+              ...(tuning?.colorBrightness !== undefined
+                ? { colorBrightness: tuning.colorBrightness }
+                : {}),
+              ...(tuning?.colorSaturation !== undefined
+                ? { colorSaturation: tuning.colorSaturation }
+                : {}),
             },
             signal,
             matte

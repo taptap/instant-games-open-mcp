@@ -77,9 +77,10 @@ export async function prepareImageAtlas(
           automatic: false,
           mode: 'smart-matte',
           removeHoles: backgroundMode !== 'connected',
-          tolerance: 32,
+          tolerance: 30,
           softness: 16,
-          despill: 0.75,
+          despill: 0.85,
+          choke: 0.5,
           edgeDespill: true,
         });
         context.putImageData(pixels!, 0, 0);

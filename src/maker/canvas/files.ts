@@ -2235,6 +2235,29 @@ export class MakerCanvasFiles {
           }),
       backgroundColor: settings.backgroundColor,
       tolerance: numberIn(settings.tolerance, 0, 255, '抠图容差'),
+      ...(settings.cutoutDespill === undefined
+        ? {}
+        : { cutoutDespill: numberIn(settings.cutoutDespill, 0, 1, '去溢色强度') }),
+      ...(settings.cutoutChoke === undefined
+        ? {}
+        : { cutoutChoke: numberIn(settings.cutoutChoke, 0, 3, '边缘净边收缩') }),
+      ...(settings.cutoutAlphaBlack === undefined
+        ? {}
+        : { cutoutAlphaBlack: numberIn(settings.cutoutAlphaBlack, 0, 0.95, 'Alpha黑场') }),
+      ...(settings.cutoutAlphaWhite === undefined
+        ? {}
+        : { cutoutAlphaWhite: numberIn(settings.cutoutAlphaWhite, 0.05, 1, 'Alpha白场') }),
+      ...(settings.cutoutAlphaGamma === undefined
+        ? {}
+        : { cutoutAlphaGamma: numberIn(settings.cutoutAlphaGamma, 0.25, 4, 'Alpha曲线') }),
+      ...(settings.cutoutColorBrightness === undefined
+        ? {}
+        : {
+            cutoutColorBrightness: numberIn(settings.cutoutColorBrightness, -0.5, 0.5, '亮度恢复'),
+          }),
+      ...(settings.cutoutColorSaturation === undefined
+        ? {}
+        : { cutoutColorSaturation: numberIn(settings.cutoutColorSaturation, -1, 1, '饱和度恢复') }),
       duplicateThreshold: numberIn(settings.duplicateThreshold, 0.8, 0.999, '重复帧阈值'),
       width: numberIn(settings.width, 1, 2048, '输出宽度'),
       height: numberIn(settings.height, 1, 2048, '输出高度'),

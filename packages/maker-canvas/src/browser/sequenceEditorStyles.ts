@@ -146,10 +146,16 @@ export const SEQUENCE_EDITOR_STYLES = String.raw`
 .atlas-compare-stage canvas { max-width: 100%; max-height: 100%; object-fit: contain; }
 .sequence-editor-preview { padding: 18px; }
 .sequence-preview-controls { flex-wrap: wrap; }
-.sequence-editor-panel { max-height: 160px; flex: 0 1 auto; border: 0; padding: 14px; border-radius: 8px; }
+.sequence-editor-panel { max-height: 290px; overflow-y: auto; flex: 0 1 auto; border: 0; padding: 14px; border-radius: 8px; }
 .sequence-editor-panel h3 { margin-bottom: 12px; }
 .sequence-editor-field { margin-bottom: 12px; }
 .sequence-editor-stage { min-height: 160px; }
+.sequence-editor-stage[data-backdrop="black"] { background: #000000; }
+.sequence-editor-stage[data-backdrop="white"] { background: #ffffff; }
+.sequence-editor-stage[data-backdrop="green"] { background: #00b140; }
+.sequence-backdrop-group { display: inline-flex; gap: 4px; align-items: center; }
+.sequence-backdrop-group button { padding: 4px 8px; font-size: 11.5px; border-radius: 5px; }
+.sequence-backdrop-group button[aria-pressed="true"] { background: var(--seq-accent); color: #0c1418; border-color: var(--seq-accent); font-weight: 600; }
 .sequence-boundary-warning { color: #f1bb84; border: 1px solid #775332; background: #34271e; padding: 10px; margin: 0; border-radius: 8px; font-size: 12px; line-height: 1.5; }
 .sequence-editor-tabs button { padding: 7px 16px; font-size: 13px; }
 .sequence-editor-header { padding: 14px 24px 10px; }

@@ -564,6 +564,25 @@ export function createSequenceUiControllerWithMedia(options: SequenceUiOptions) 
           portrait?.assetPath && source && !isCanvasNodeStale(source, portrait)
             ? await options.readAtlas(portrait.assetPath, signal)
             : undefined;
+        const tuning = {
+          ...(settings.cutoutDespill !== undefined ? { despill: settings.cutoutDespill } : {}),
+          ...(settings.cutoutChoke !== undefined ? { choke: settings.cutoutChoke } : {}),
+          ...(settings.cutoutAlphaBlack !== undefined
+            ? { alphaBlack: settings.cutoutAlphaBlack }
+            : {}),
+          ...(settings.cutoutAlphaWhite !== undefined
+            ? { alphaWhite: settings.cutoutAlphaWhite }
+            : {}),
+          ...(settings.cutoutAlphaGamma !== undefined
+            ? { alphaGamma: settings.cutoutAlphaGamma }
+            : {}),
+          ...(settings.cutoutColorBrightness !== undefined
+            ? { colorBrightness: settings.cutoutColorBrightness }
+            : {}),
+          ...(settings.cutoutColorSaturation !== undefined
+            ? { colorSaturation: settings.cutoutColorSaturation }
+            : {}),
+        };
         activeRun.frames = await options.processor.cutout(
           baseline,
           node.sequenceSettings!.backgroundColor,
@@ -575,7 +594,8 @@ export function createSequenceUiControllerWithMedia(options: SequenceUiOptions) 
             if (current === total || current % 3 === 0) refresh(nodeId);
           },
           node.sequenceSettings!.cutoutMode || 'connected',
-          ...(reference ? [reference] : [])
+          reference,
+          tuning
         );
         activeRun.backgroundFrames = baseline.slice();
         if (activeRun.frames.length < baseline.length)

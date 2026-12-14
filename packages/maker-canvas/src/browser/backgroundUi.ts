@@ -60,6 +60,7 @@ export async function openBackgroundEditor(options: {
   const settings: BackgroundOptions = {
     ...CANVAS_BACKGROUND_DEFAULTS,
     ...(options.initialMode ? { mode: options.initialMode } : {}),
+    choke: 0.5,
     alphaBlack: 0,
     alphaWhite: 1,
     alphaGamma: 1,
@@ -579,6 +580,7 @@ export async function openBackgroundEditor(options: {
       | 'tolerance'
       | 'softness'
       | 'despill'
+      | 'choke'
       | 'alphaBlack'
       | 'alphaWhite'
       | 'alphaGamma'
@@ -615,7 +617,8 @@ export async function openBackgroundEditor(options: {
   }
   range('颜色容差', 'tolerance', 0, 150, 1);
   range('边缘过渡', 'softness', 0, 80, 1);
-  range('去溢色强度', 'despill', 0, 1, 0.05);
+  range('去溢色强度（绿/洋红边）', 'despill', 0, 1, 0.05);
+  range('边缘净边收缩（px）', 'choke', 0, 2.5, 0.1);
 
   const advanced = document.createElement('details');
   advanced.className = 'background-advanced';

@@ -16,6 +16,8 @@ export interface BackgroundOptions {
   edgeDespill?: boolean;
   /** In smart-matte / pixel-crisp mode, also clear enclosed background holes (armpits, legs, loops). Default true. */
   removeHoles?: boolean;
+  /** Optional edge choke / shrink in pixels [0..3] to trim 1px contaminated outer halo (default 0.5 on vivid chroma screens). */
+  choke?: number;
   /** Optional alpha curve black point [0..0.95], default 0. */
   alphaBlack?: number;
   /** Optional alpha curve white point [0.05..1], default 1. */
@@ -395,27 +397,115 @@ export function createBackgroundRemoval() {
       let aNorm = aByte / 255;
       // Stage 1: Vlahos fringe alpha matting strictly on immediate 1-2px screen-contaminated fringe
       // (never erodes 3-4px into thin wires, small sprites, or warm gold/cyan details)
-      if (!preserveAlpha && ring >= 1 && ring <= 2 && spill >= 0.22 && highMin > lowMax * 1.35) {
-        const ringW = ring === 1 ? 1.0 : 0.65;
-        const matteAlpha = Math.max(0, Math.min(1, 1 - (spill - 0.1) * keyGain));
+      if (!preserveAlpha && ring >= 1 && ring <= 2 && spill >= 0.2 && highMin > lowMax * 1.32) {
+        const ringW = ring === 1 ? 1.0 : 0.72;
+        const matteAlpha = Math.max(0, Math.min(1, 1 - (spill - 0.08) * keyGain));
         const nextAlpha = Math.min(aNorm, aNorm * (1 - ringW) + aNorm * matteAlpha * ringW);
-        if (nextAlpha <= 0.04) {
+        if (nextAlpha <= 0.05) {
           data[offset] = data[offset + 1] = data[offset + 2] = data[offset + 3] = 0;
           continue;
         }
         aNorm = nextAlpha;
         data[offset + 3] = Math.round(aNorm * 255);
+      } else if (preserveAlpha && ring === 1 && spill >= 0.22 && highMin > lowMax * 1.32) {
+        // In pixel-crisp mode, drop heavily screen-contaminated 1px outer jagged pixels cleanly
+        // while protecting dark 1px pixel-art outlines
+        const luma = 0.299 * data[offset] + 0.587 * data[offset + 1] + 0.114 * data[offset + 2];
+        if (luma >= 45 || spill >= 0.35) {
+          data[offset] = data[offset + 1] = data[offset + 2] = data[offset + 3] = 0;
+          continue;
+        }
       }
 
-      // Stage 2: Keylight spill suppression — subtract only the shared screen excess `diff`
-      // from high channel(s) so 1-channel (green/blue) AND 2-channel (magenta/cyan) screens
-      // neutralize cleanly without dulling red/blue edges on magenta screens!
+      // Stage 2: Industry-standard Keylight Spill Suppression:
+      // - 1-channel screens (green/blue): triggered only when screen channel strictly exceeds both other channels,
+      //   then clamps toward avgLow = (other1 + other2)/2 so cyan-green fringes (e.g. R40,G110,B95) disappear!
+      // - 2-channel screens (magenta/cyan): subtracts shared screen excess `diff` so red/blue details stay rich!
       const ringDespill =
-        aNorm < 0.98 || ring <= 3 ? 1.0 : ring <= 5 ? 0.85 : ring === 6 ? 0.65 : 0.45;
+        aNorm < 0.98 || ring <= 3 ? 1.0 : ring <= 5 ? 0.88 : ring === 6 ? 0.68 : 0.48;
       const blend = Math.min(1, strength * 1.35 * ringDespill);
-      const remove = diff * blend;
-      for (const channel of high) {
-        data[offset + channel] = Math.max(0, Math.round(data[offset + channel] - remove));
+      if (high.length === 1 && low.length === 2) {
+        const hiCh = high[0];
+        const l0 = data[offset + low[0]];
+        const l1 = data[offset + low[1]];
+        const avgLow = (l0 + l1) * 0.5;
+        const target = ring <= 2 || aNorm < 0.9 ? avgLow : avgLow * 0.7 + lowMax * 0.3;
+        const origHi = data[offset + hiCh];
+        if (origHi > target) {
+          data[offset + hiCh] = Math.max(0, Math.round(origHi + (target - origHi) * blend));
+        }
+        // Neutralize slight cyan-blue bounce tint on semi-transparent green-screen fur/edges
+        if (hiCh === 1 && (ring <= 2 || aNorm < 0.88) && data[offset + 2] > data[offset] + 10) {
+          const cyanExcess = data[offset + 2] - data[offset];
+          data[offset + 2] = Math.max(
+            data[offset],
+            Math.round(data[offset + 2] - cyanExcess * 0.45 * blend)
+          );
+        }
+      } else {
+        const remove = diff * blend;
+        for (const channel of high) {
+          data[offset + channel] = Math.max(0, Math.round(data[offset + channel] - remove));
+        }
+      }
+    }
+  }
+
+  /**
+   * Spill-aware edge choke (shrink): trims 0..3px of outer contaminated/semi-transparent halo
+   * while preserving clean opaque thin foreground geometry (like 2px golden chandelier wires).
+   */
+  function applyEdgeChoke(
+    data: Uint8ClampedArray,
+    width: number,
+    height: number,
+    color: readonly [number, number, number],
+    chokePx: number
+  ) {
+    const amount = Math.max(0, Math.min(3, chokePx));
+    if (amount <= 0.01) return;
+    const total = width * height;
+    const high = [0, 1, 2].filter((channel) => color[channel] >= 128);
+    const low = [0, 1, 2].filter((channel) => color[channel] < 128);
+    const keySpan =
+      high.length && low.length
+        ? Math.min(...high.map((channel) => color[channel])) -
+          Math.max(...low.map((channel) => color[channel]))
+        : 0;
+    const steps = Math.ceil(amount);
+    const alphaSnap = new Uint8Array(total);
+    for (let s = 0; s < steps; s++) {
+      const stepW = s === steps - 1 ? amount - Math.floor(amount) || 1 : 1;
+      for (let p = 0; p < total; p++) alphaSnap[p] = data[p * 4 + 3];
+      for (let y = 0; y < height; y++) {
+        const row = y * width;
+        for (let x = 0; x < width; x++) {
+          const p = row + x;
+          const a = alphaSnap[p];
+          if (!a) continue;
+          let minN = a;
+          if (x > 0 && alphaSnap[p - 1] < minN) minN = alphaSnap[p - 1];
+          if (x + 1 < width && alphaSnap[p + 1] < minN) minN = alphaSnap[p + 1];
+          if (y > 0 && alphaSnap[p - width] < minN) minN = alphaSnap[p - width];
+          if (y + 1 < height && alphaSnap[p + width] < minN) minN = alphaSnap[p + width];
+          if (minN >= a) continue;
+          const o = p * 4;
+          // At gentle choke (<=0.85px), only choke semi-transparent or chroma-tainted edges
+          // so clean opaque thin foreground wires never break; stronger user-requested choke erodes uniformly.
+          let eligible = amount > 0.85 || a < 248;
+          if (!eligible && keySpan >= 80) {
+            const hiMin = Math.min(...high.map((c) => data[o + c]));
+            const loMax = Math.max(...low.map((c) => data[o + c]));
+            if (hiMin - loMax > 10) eligible = true;
+          }
+          if (!eligible) continue;
+          const nextA = Math.round(a * (1 - stepW) + minN * stepW);
+          if (nextA < 14) {
+            data[o] = data[o + 1] = data[o + 2] = data[o + 3] = 0;
+          } else {
+            data[o + 3] = nextA;
+          }
+        }
       }
     }
   }
@@ -619,8 +709,13 @@ export function createBackgroundRemoval() {
           const o = pixel * 4;
           const hiMin = Math.min(...highCh.map((channel) => data[o + channel]));
           const loMax = Math.max(...lowCh.map((channel) => data[o + channel]));
-          const spill = (hiMin - loMax) / keySpan;
-          return spill >= 0.26 && hiMin > loMax * 1.35 && distAt(pixel) <= Math.max(holeSoftLimit * 2.1, 108);
+          const excess = hiMin - loMax;
+          const spill = excess / keySpan;
+          if (spill >= 0.24 && hiMin > loMax * 1.32 && distAt(pixel) <= Math.max(holeSoftLimit * 2.2, 118)) {
+            return true;
+          }
+          // Catch darkened olive-green / deep-magenta 1-2px crevices inside chains, rings, and limb gaps
+          return excess >= 24 && hiMin > loMax * 1.44 && hiMin >= 52;
         };
         const compQueue = new Int32Array(total);
         for (let seed = 0; seed < total; seed++) {
@@ -756,6 +851,8 @@ export function createBackgroundRemoval() {
           tolerance,
           false
         );
+        const effChoke = settings.choke ?? (isChromaKey ? 0.55 : 0);
+        if (effChoke > 0.01) applyEdgeChoke(data, width, height, color, effChoke);
       }
       applyPostTuning(data, settings);
       return color;

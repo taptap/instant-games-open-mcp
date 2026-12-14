@@ -21,6 +21,13 @@ export const CANVAS_SEQUENCE_SETTING_FIELDS = [
   'cutoutMode',
   'backgroundColor',
   'tolerance',
+  'cutoutDespill',
+  'cutoutChoke',
+  'cutoutAlphaBlack',
+  'cutoutAlphaWhite',
+  'cutoutAlphaGamma',
+  'cutoutColorBrightness',
+  'cutoutColorSaturation',
 ];
 
 export const CANVAS_COMMAND_ACTIONS = [

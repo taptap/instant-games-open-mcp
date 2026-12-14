@@ -13,6 +13,20 @@ export interface SequenceSettings {
     | 'chroma';
   backgroundColor: string;
   tolerance: number;
+  /** Optional chroma spill suppression strength [0..1]. */
+  cutoutDespill?: number;
+  /** Optional edge choke/shrink in pixels [0..3] to trim outer green/magenta rim. */
+  cutoutChoke?: number;
+  /** Optional alpha curve black point [0..0.95] (Meowa-style VFX unpremultiply tuning). */
+  cutoutAlphaBlack?: number;
+  /** Optional alpha curve white point [0.05..1]. */
+  cutoutAlphaWhite?: number;
+  /** Optional alpha curve gamma [0.25..4]. */
+  cutoutAlphaGamma?: number;
+  /** Optional color brightness recovery [-0.5..0.5]. */
+  cutoutColorBrightness?: number;
+  /** Optional color saturation recovery [-1..1]. */
+  cutoutColorSaturation?: number;
   duplicateThreshold: number;
   width: number;
   height: number;
