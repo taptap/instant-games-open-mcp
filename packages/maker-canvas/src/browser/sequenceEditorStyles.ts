@@ -146,8 +146,9 @@ export const SEQUENCE_EDITOR_STYLES = String.raw`
 .atlas-compare-stage canvas { max-width: 100%; max-height: 100%; object-fit: contain; }
 .sequence-editor-preview { padding: 18px; }
 .sequence-preview-controls { flex-wrap: wrap; }
-.sequence-editor-panel { max-height: 290px; overflow-y: auto; flex: 0 1 auto; border: 0; padding: 14px; border-radius: 8px; }
-.sequence-editor-panel h3 { margin-bottom: 12px; }
+.sequence-editor-panel { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; border: 0; padding: 14px 14px 20px; border-radius: 8px; }
+.sequence-editor-panel h3 { margin-bottom: 10px; }
+.sequence-editor-panel .sequence-editor-field { margin-bottom: 8px; gap: 4px; }
 .sequence-editor-field { margin-bottom: 12px; }
 .sequence-editor-stage { min-height: 160px; }
 .sequence-editor-stage[data-backdrop="black"] { background: #000000; }
