@@ -825,7 +825,11 @@ export async function startMakerMcpServer(): Promise<void> {
             text:
               uri === MAKER_ADS_INTEGRATION_GUIDE_URI
                 ? formatMakerAdsIntegrationGuide()
-                : await formatStatus({ listClientRoots, remoteProxyManager }),
+                : await formatStatus({
+                    listClientRoots,
+                    remoteProxyManager,
+                    sessionId: mcpSessionId,
+                  }),
           },
         ],
       };
@@ -911,6 +915,7 @@ export async function startMakerMcpServer(): Promise<void> {
                   detail: args.detail,
                   listClientRoots,
                   remoteProxyManager,
+                  sessionId: mcpSessionId,
                 })) +
                 '\n\nClient model reporting\n\n' +
                 JSON.stringify(
@@ -1335,6 +1340,7 @@ export async function formatStatus(
     detail?: boolean;
     listClientRoots?: MakerClientRootsProvider;
     remoteProxyManager?: MakerRemoteProxyManager;
+    sessionId?: string;
   } = {}
 ): Promise<string> {
   const detail = options.detail === true;
@@ -1402,12 +1408,13 @@ export async function formatStatus(
     ].join('\n');
   } else if (identify.projectId) {
     const quotedProjectDir = quoteCliArg(resolvedProjectDir);
+    const sessionFlag = options.sessionId ? ` --session-id ${quoteCliArg(options.sessionId)}` : '';
     projectSection = [
       '目标目录已绑定 Maker 项目。',
       '本地高频操作与画布操作优先使用上方同版本 `cli_argv`（免 shell 转义）或 `cli_entry`（支持 `--json`），提交构建/远端素材/广告/反馈/二维码/`.meta` 继续走 MCP：',
       `- 打开制造工作台: ${cliEntry} console open --target-dir ${quotedProjectDir} --json`,
       `- 查询画布模板: ${cliEntry} canvas templates --target-dir ${quotedProjectDir} --q "关键词"`,
-      `- 打开/唤醒画布: ${cliEntry} console open --target-dir ${quotedProjectDir} --page canvas --wait-canvas --auto --json`,
+      `- 打开/唤醒画布: ${cliEntry} console open --target-dir ${quotedProjectDir} --page canvas --wait-canvas --auto${sessionFlag} --json`,
       `- 本地窗口预览: ${cliEntry} preview start --target-dir ${quotedProjectDir} --json`,
       `- 打开 UI 编辑器: ${cliEntry} console open --target-dir ${quotedProjectDir} --page ui-editor --json`,
       `- 查看 UI 能力: ${cliEntry} ui capabilities`,

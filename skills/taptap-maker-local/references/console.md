@@ -28,10 +28,11 @@ The service tracks live browser tabs per project and deduplicates opens automati
   `ui-editor` with a target UI file is requested; `ui open` also shares this workbench shell and
   deduplication path). Pass `force_open=true` / `--force-open` only if the user explicitly asks
   for a new tab.
-- Proactive/onboarding opens must pass `auto=true` / `--auto` so the user setting
-  "自动开启 制造工作台" (Settings page, default on) and per-session deduplication are respected.
-  If the user disables that toggle, `auto=true` stays silent and only explicit user requests
-  (`auto=false`) open the browser.
+- Proactive/onboarding opens must pass `auto=true` / `--auto` — and when using CLI `--auto`, also
+  pass a stable `--session-id <SESSION_ID>` (e.g. from `maker://status` or the current conversation) —
+  so the user setting "自动开启 制造工作台" (Settings page, default on) and per-session deduplication
+  are respected. If the user disables that toggle, `auto=true` stays silent and only explicit user
+  requests (`auto=false`) open the browser.
 - Headless / CI / SSH / `TAPTAP_MAKER_NO_BROWSER=1` environments start the service and return the
   loopback URL without launching a browser.
 - If another Maker version owns the running service (HTTP 409 `version_conflict`), never kill it

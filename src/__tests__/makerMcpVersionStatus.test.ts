@@ -567,7 +567,9 @@ describe('maker MCP version status integration', () => {
       expect(boundDetail.content[0].text).toContain('- project_id: proj-1');
       expect(boundDetail.content[0].text).toContain('- cli_argv: [');
       expect(boundDetail.content[0].text).toContain('- cli_entry: ');
-      expect(boundDetail.content[0].text).toContain('--page canvas --wait-canvas --auto --json');
+      expect(boundDetail.content[0].text).toMatch(
+        /--page canvas --wait-canvas --auto --session-id mcp-[0-9a-f-]+ --json/
+      );
     } finally {
       jest.mocked(identify.identifyMakerProject).mockImplementation(originalIdentify!);
       jest.mocked(devKit.inspectAiDevKit).mockImplementation(originalInspectDevKit || jest.fn());
