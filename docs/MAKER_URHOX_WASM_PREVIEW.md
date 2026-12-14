@@ -2,6 +2,8 @@
 
 Maker 控制台提供独立的 H5 播放器 `/urhox-wasm/player`。播放器加载官方 UrhoX Web WASM，控制台通过 `/api/urhox-wasm/cdn/` 同源反代并缓存引擎、加载器和静态依赖。控制台为每次会话在内存中生成虚拟构建包，包括 `latest.json`、`project.json`、版本清单和资源内容。SVG 验收台可以把同一个播放器嵌入模态视口。相关入口见 [Maker 控制台](MAKER_CONSOLE.md#svg-编辑器) 和 [SVG 编辑器](MAKER_SVG_EDITOR.md)。
 
+SVG 验收台跟随官方 stable 通道。已安装共享 [Web Runtime](MAKER_LOCAL_PREVIEW.md#web-runtime-预览显式指定) 时，验收台直接复用安装清单中名称、内容哈希和大小匹配的引擎资源。缺少匹配资源时继续使用 CDN 缓存，包括尚未下载的 `UrhoXRuntime.data`。打开验收台无需安装 Web Runtime。
+
 ## 创建会话
 
 向 `POST /api/urhox-wasm/sessions` 发送同源 `application/json` 请求。响应包含 `sessionId`、`gameUrl`、`playerUrl`、`embedPlayerUrl`、`effects`、`entry`，在 `project-entry` 模式下额外返回 `bridgeModule`（默认 `"maker/wasm-bridge"`）及可选的 `mountedBoards` 回执数组。直接打开 `playerUrl` 可单独预览。`minimalChrome: true` 会给 `embedPlayerUrl` 加上 `chrome=0`，隐藏播放器顶部工具栏。

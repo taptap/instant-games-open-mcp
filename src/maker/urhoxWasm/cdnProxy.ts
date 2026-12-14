@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { findInstalledWebRuntimeEngineAsset } from '../preview/webRuntime.js';
 import { getMakerHome } from '../storage.js';
 
 export const OFFICIAL_WASM_CDN_ORIGIN = 'https://tapcode-sce.spark.xd.com';
@@ -225,6 +226,17 @@ export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
 }> {
   const safe = sanitizeCdnRelPath(relPath);
   if (!safe) throw new Error('Invalid WASM CDN path.');
+
+  const engineAsset = /^engine\/assets\/([^/]+)$/.exec(safe);
+  if (engineAsset) {
+    const installed = findInstalledWebRuntimeEngineAsset(engineAsset[1]);
+    if (installed) {
+      const bytes = await readCache(installed.filename, Infinity);
+      if (bytes?.length === installed.size) {
+        return { bytes, contentType: contentTypeForPath(safe), cacheHit: true };
+      }
+    }
+  }
 
   const configuredRoot = path.resolve(getWasmCdnCacheRoot());
   const home = path.dirname(path.dirname(configuredRoot));

@@ -369,6 +369,38 @@ export function webRuntimeInstallation(): WebRuntimeInstallation {
   }
 }
 
+/** Resolve a cached asset by its immutable CDN name without changing the installed release. */
+export function findInstalledWebRuntimeEngineAsset(
+  assetName: string
+): { filename: string; size: number } | undefined {
+  const installed = webRuntimeInstallation();
+  const { directory, version, client_hash: clientHash } = installed;
+  if (!directory || !version || !clientHash) return;
+
+  try {
+    const manifestPath = path.join(
+      directory,
+      'engine',
+      version,
+      'manifest-' + clientHash + '.json'
+    );
+    if (fs.realpathSync(manifestPath) !== manifestPath) return;
+    const manifest = parseEngineManifest(
+      JSON.parse(fs.readFileSync(manifestPath, 'utf8')),
+      version
+    );
+    const file = manifest.files.find((entry) => engineAssetFileName(entry) === assetName);
+    if (!file) return;
+    const filename = path.join(directory, 'engine', 'assets', assetName);
+    const stat = fs.lstatSync(filename);
+    if (!stat.isFile() || fs.realpathSync(filename) !== filename || stat.size !== file.size) return;
+    return { filename, size: file.size };
+  } catch {
+    // The installation may have been updated or removed during lookup.
+    return;
+  }
+}
+
 async function withWebRuntimeFileLock<T>(action: () => Promise<T>): Promise<T> {
   const directory = webRuntimeDirectory();
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });

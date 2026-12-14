@@ -22,6 +22,7 @@ import { previewStatus } from '../maker/preview/session.js';
 import { executePreviewOperation } from '../maker/cli/preview.js';
 import { PreviewOwner } from '../maker/preview/owner.js';
 import { webRuntimeDirectory } from '../maker/preview/protocol.js';
+import { fetchCachedWasmCdnBytes, getWasmCdnCacheRoot } from '../maker/urhoxWasm/cdnProxy.js';
 
 function createTempProject(prefix: string): { home: string; project: string; cleanup: () => void } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -337,6 +338,51 @@ describe('Maker Web Runtime management', () => {
         .readdirSync(webRuntimeDirectory(), { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && entry.name.startsWith('runtime-'));
       expect(dirs.length).toBe(2);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('reuses exact installed engine assets in SVG WASM preview and keeps CDN fallback', async () => {
+    const env = createTempProject('maker-web-rt-svg-wasm-');
+    process.env.TAPTAP_MAKER_HOME = env.home;
+    try {
+      const version = '1.42.5';
+      const clientHash = 'dce100a9';
+      global.fetch = makeMockFetch({ version, clientHash });
+      const installed = await installWebRuntime(env.project);
+      expect(installed.data_cached).toBe(false);
+      const receipt = path.join(webRuntimeDirectory(), 'installation.json');
+      const receiptBefore = fs.readFileSync(receipt);
+
+      const upstream = makeMockFetch({ version: '1.42.6', clientHash: 'ffff1111' });
+      global.fetch = upstream;
+      const matching = 'engine/assets/U2-h2dce1.wasm';
+      expect(await fetchCachedWasmCdnBytes(matching)).toMatchObject({
+        bytes: Buffer.from('WASM-1.42.5-dce100a9'),
+        contentType: 'application/wasm',
+        cacheHit: true,
+      });
+      expect(upstream).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(getWasmCdnCacheRoot(), matching))).toBe(false);
+
+      const stable = await fetchCachedWasmCdnBytes('engine/stable.json');
+      expect(JSON.parse(stable.bytes.toString('utf8'))).toMatchObject({
+        version: '1.42.6',
+        client: 'ffff1111',
+      });
+      expect(await fetchCachedWasmCdnBytes('engine/assets/U2-h2ffff.wasm')).toMatchObject({
+        bytes: Buffer.from('WASM-1.42.6-ffff1111'),
+        cacheHit: false,
+      });
+      expect(await fetchCachedWasmCdnBytes('engine/assets/U6-h6.data')).toMatchObject({
+        bytes: Buffer.from('LAZY-DATA-PAYLOAD-1234567890'),
+        cacheHit: false,
+      });
+      expect(fs.readFileSync(receipt)).toEqual(receiptBefore);
+      expect(fs.existsSync(path.join(installed.directory!, 'engine', 'assets', 'U6-h6.data'))).toBe(
+        false
+      );
     } finally {
       env.cleanup();
     }
