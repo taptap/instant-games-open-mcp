@@ -34,8 +34,12 @@ function writeJsonFile(filePath: string, data: unknown): void {
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
 }
 
+export function getDefaultMakerHome(): string {
+  return path.join(os.homedir(), MAKER_DIR);
+}
+
 export function getMakerHome(): string {
-  return process.env[MAKER_HOME_ENV] || path.join(os.homedir(), MAKER_DIR);
+  return process.env[MAKER_HOME_ENV] || getDefaultMakerHome();
 }
 
 export function getJwtPath(): string {

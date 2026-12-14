@@ -198,6 +198,12 @@ export const consoleIcons = {
     ['rect', { width: '9', height: '7', x: '3', y: '14', rx: '1' }],
     ['rect', { width: '5', height: '7', x: '16', y: '14', rx: '1' }],
   ],
+  penTool: [
+    ['path', { d: 'M5 18C5 8 9 6 19 6M5 6h14' }],
+    ['rect', { x: '3', y: '16', width: '4', height: '4', rx: '0.6' }],
+    ['rect', { x: '3', y: '4', width: '4', height: '4', rx: '0.6' }],
+    ['rect', { x: '17', y: '4', width: '4', height: '4', rx: '0.6' }],
+  ],
   compass: [
     [
       'path',

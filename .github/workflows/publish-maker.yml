@@ -119,6 +119,41 @@ jobs:
       - name: Typecheck Maker Canvas
         run: npm run maker:canvas:check
 
+      - name: Configure sandboxed Chrome for SVG render tests
+        run: |
+          chrome=/usr/bin/google-chrome
+          smoke_dir=$(mktemp -d "$RUNNER_TEMP/maker-svg-chrome.XXXXXX")
+          smoke() {
+            timeout 20s "$1" --headless=new --disable-dev-shm-usage \
+              --user-data-dir="$smoke_dir/$2" --dump-dom about:blank >/dev/null 2>"$smoke_dir/stderr"
+          }
+          if ! smoke "$chrome" default; then
+            cat "$smoke_dir/stderr" >&2
+            # Ubuntu can deny user namespaces to executables without an AppArmor profile.
+            # Grant them to this test browser process so Chrome can keep its own sandbox.
+            if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" != 1 ] ||
+              ! grep -Eqi 'no usable sandbox|failed to move to new namespace' "$smoke_dir/stderr"; then
+              exit 1
+            fi
+            sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          profile maker-svg-jest-chrome flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            chrome="$RUNNER_TEMP/maker-svg-jest-chrome"
+            cat >"$chrome" <<'LAUNCHER'
+          #!/bin/sh
+          exec aa-exec -p maker-svg-jest-chrome -- /usr/bin/google-chrome "$@"
+          LAUNCHER
+            chmod +x "$chrome"
+            if ! smoke "$chrome" profiled; then
+              cat "$smoke_dir/stderr" >&2
+              exit 1
+            fi
+          fi
+          echo "TAPTAP_MAKER_SVG_BROWSER=$chrome" >> "$GITHUB_ENV"
+
       - name: Test
         run: npm test
 
