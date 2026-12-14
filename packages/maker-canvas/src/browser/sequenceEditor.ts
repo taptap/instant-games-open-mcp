@@ -924,9 +924,10 @@ export function createSequenceEditor(options: {
 
       const hint = document.createElement('p');
       hint.textContent =
-        '技能特效请选「黑底反混合」保半透明光晕；角色动作/变身推荐「纯色幕布」并用下方「去溢色 / 边缘净边」手动消绿边，上方可切白/黑底查边。';
-      panel.append(modeLabel, hint);
-      sliderField('颜色容差', 'tolerance', 0, 150, 1, 28);
+        '特效选「黑底反混合」；角色/变身选「纯色幕布」并调节去溢色与净边收缩，上方可切白/黑底查边。';
+      const sliderGrid = document.createElement('div');
+      sliderGrid.className = 'sequence-cutout-sliders';
+      sliderField('颜色容差', 'tolerance', 0, 150, 1, 28, sliderGrid);
       sliderField(
         '去溢色强度（绿/洋红边）',
         'cutoutDespill',
@@ -935,21 +936,30 @@ export function createSequenceEditor(options: {
         0.05,
         modeSelect.value === 'black-unpremultiply' || modeSelect.value === 'white-unpremultiply'
           ? 1
-          : 0.82
+          : 0.82,
+        sliderGrid
       );
-      sliderField('边缘净边收缩（px）', 'cutoutChoke', 0, 2.5, 0.1, 0.5);
+      sliderField('边缘净边收缩（px）', 'cutoutChoke', 0, 2.5, 0.1, 0.5, sliderGrid);
+      panel.append(modeLabel, hint, sliderGrid);
 
       const advanced = document.createElement('details');
       advanced.className = 'background-advanced';
       const advSummary = document.createElement('summary');
       advSummary.textContent = '精细调节（Alpha 曲线 / 亮度与饱和度恢复）';
       advanced.append(advSummary);
-      sliderField('Alpha 黑场阈值', 'cutoutAlphaBlack', 0, 0.85, 0.01, 0, advanced);
-      sliderField('Alpha 白场阈值', 'cutoutAlphaWhite', 0.1, 1, 0.01, 1, advanced);
-      sliderField('Alpha 曲线 Gamma', 'cutoutAlphaGamma', 0.3, 3, 0.05, 1, advanced);
-      sliderField('亮度恢复', 'cutoutColorBrightness', -0.4, 0.4, 0.02, 0, advanced);
-      sliderField('饱和度恢复', 'cutoutColorSaturation', -0.6, 0.8, 0.05, 0, advanced);
-      panel.append(advanced, button('预览并精细调整去背景', removeBackground));
+      const advGrid = document.createElement('div');
+      advGrid.className = 'sequence-cutout-sliders';
+      sliderField('Alpha 黑场阈值', 'cutoutAlphaBlack', 0, 0.85, 0.01, 0, advGrid);
+      sliderField('Alpha 白场阈值', 'cutoutAlphaWhite', 0.1, 1, 0.01, 1, advGrid);
+      sliderField('Alpha 曲线 Gamma', 'cutoutAlphaGamma', 0.3, 3, 0.05, 1, advGrid);
+      sliderField('亮度恢复', 'cutoutColorBrightness', -0.4, 0.4, 0.02, 0, advGrid);
+      sliderField('饱和度恢复', 'cutoutColorSaturation', -0.6, 0.8, 0.05, 0, advGrid);
+      advanced.append(advGrid);
+      const topRow = document.createElement('div');
+      topRow.className = 'sequence-cutout-head';
+      topRow.append(panelTitle, button('预览并精细调整去背景', removeBackground));
+      panel.prepend(topRow);
+      panel.append(advanced);
     } else if (tab === 'edit') {
       panelTitle.textContent = '编辑画面';
       const hint = document.createElement('p');
