@@ -3,6 +3,7 @@ import { consoleStyles } from './webStyles.js';
 import { consoleIconLicense } from './webIcons.js';
 import { MAKER_QR_CATEGORIES } from '../qrcodePreflight.js';
 import { MAKER_BRAND_SVG } from './brandIcon.js';
+import { getConsoleSeasonalOverlayHtml } from './seasonal/index.js';
 import { MAKER_WORKBENCH_FULL_NAME, MAKER_WORKBENCH_NAME } from './workbenchState.js';
 
 const categoryLabels: Record<(typeof MAKER_QR_CATEGORIES)[number], string> = {
@@ -183,5 +184,6 @@ export function getConsoleHtml(): string {
 <noscript>此${MAKER_WORKBENCH_NAME}需要启用 JavaScript。</noscript>
 <!-- ${consoleIconLicense} -->
 <script>${consoleScript}</script>
+${getConsoleSeasonalOverlayHtml()}
 </body></html>`;
 }
