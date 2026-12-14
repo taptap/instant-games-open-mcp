@@ -7289,6 +7289,8 @@ export class SvgCanvasFiles {
       attemptId?: string;
       taskId?: string;
       recoverStoppedRevision?: number;
+      /** Set by interactive uploads and CLI push, never by automatic job delivery. */
+      manualUpload?: boolean;
       bytes?: Buffer;
       dataBase64?: string;
       filePath?: string;
@@ -7335,16 +7337,20 @@ export class SvgCanvasFiles {
       if (prior?.locked && !options.allowLocked) {
         throw new SvgStoreError('视频卡已锁定，请先解锁后再修改。', 409, 'ITEM_LOCKED');
       }
+      const merge = mergeTargetRevision(
+        current,
+        options.expectedRevision,
+        prior ? prior.mutationRevision : 1
+      );
       if (prior) {
         const stopped = this.keepStoppedVideo(current, prior, options.attemptId, options.taskId);
-        if (
-          stopped &&
-          (options.recoverStoppedRevision === undefined ||
-            options.recoverStoppedRevision !== prior.mutationRevision)
-        )
-          return stopped;
+        if (stopped && !options.manualUpload) {
+          if (options.recoverStoppedRevision === undefined) return stopped;
+          if (options.recoverStoppedRevision !== prior.mutationRevision) {
+            throw new SvgStoreError('视频卡已变化，请重新查询。', 409, 'REVISION_CONFLICT');
+          }
+        }
       }
-      const merge = mergeTargetRevision(current, options.expectedRevision, 1);
       const videoPath = `${randomUUID()}.${validated.ext}`;
       const now = new Date().toISOString();
       const natW = Math.max(160, Math.round(options.naturalWidth ?? prior?.naturalWidth ?? 640));
@@ -7374,6 +7380,13 @@ export class SvgCanvasFiles {
             }
           : undefined;
       if (nextGen) {
+        if (prior && options.manualUpload && prior.generation?.attemptId) {
+          // Invalidate replies still in flight, including failures and progress updates.
+          nextGen.attemptId = randomUUID();
+          if (prior.generation.provider === 'maker' && prior.generation.requestId) {
+            nextGen.provider = 'maker';
+          }
+        }
         delete nextGen.error;
         delete nextGen.stopWaiting;
       }

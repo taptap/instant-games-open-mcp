@@ -2547,11 +2547,16 @@ export async function runSvgCli(
         });
         printResult(result, reserveActions(result.document, result.item));
       } else {
+        const uploadRevision =
+          expectedRevision ??
+          (payload.itemId ? (await store.get(id, { refreshSvgMeta: false })).revision : undefined);
         const downloaded = sourceUrl ? await downloadRemoteVideo(sourceUrl) : undefined;
         printResult(
           await store.pushVideo(id, {
             ...video,
             ...payload,
+            manualUpload: true,
+            expectedRevision: uploadRevision,
             bytes: downloaded?.bytes,
             mimeType: downloaded?.mimeType ?? payload.mimeType,
           })

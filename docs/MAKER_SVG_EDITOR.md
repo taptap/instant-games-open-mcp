@@ -117,6 +117,8 @@ CLI 拦截直接提交新稿并返回 `PLACEHOLDER_REQUIRED`。用回执 `nextAc
 
 提交 Maker 视频任务时，同一画布上的同一次提交应使用稳定的 `requestId`。响应丢失后沿用该标识可复用已有视频卡，避免再次提交付费任务。停止等待仅停止本地交付，迟到的任务标识仍会记录在卡片上。需要取回结果时，手动查询原任务。
 
+已停止的视频卡仍可通过 `svg video push --item-id ID` 或 `POST /canvases/:id/videos/upload` 主动替换。若目标卡在指定版本后已变化，刷新后再提交。后台交付和 `/videos/:itemId/complete` 不会恢复已停止的卡片。
+
 用 `taptap-maker svg image reserve SCOPE --canvas-id ID --json` 创建外部图片卡槽。支持 `--agent-id`、`--prompt`、`--operation`、`--source-item-id`、`--aspect-ratio`、`--mask-bbox` 与 `--link-from`。按 `nextAction` 执行 `svg image push`，提交 `--file PATH` 或 `--data-base64 DATA --mime-type TYPE`。PNG、JPEG、WebP、GIF 单张不超过 12 MiB。导入已有图片可直接执行 `svg image push`。
 
 视频卡支持 Maker Seedance、外部工具（如 Mivo）和本地 MP4、WebM、MOV（≤120 MiB）。外部视频用 `svg video reserve` 占位，按 `nextAction` 调用 `svg video push`，提交 `--file PATH`、`--source-url HTTPS_URL` 或 `--data-base64 DATA --mime-type TYPE`。可用 `--mode`、`--duration-sec` 和 `--reference-item-ids` 描述生成需求。HTTP `GET /canvases/:id/video-providers` 发现视频能力，`POST /canvases/:id/videos/generate` 提交 Maker 付费任务前必须明确确认扣费。

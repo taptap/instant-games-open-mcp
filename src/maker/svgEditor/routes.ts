@@ -1583,6 +1583,12 @@ async function dispatchSvgEditorRoute(
       const ct = String(request.headers['content-type'] || '').toLowerCase();
       const query = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams;
       if (ct.startsWith('video/') || ct === 'application/octet-stream') {
+        const itemId = query.get('itemId') || undefined;
+        const expectedRevision = query.has('expectedRevision')
+          ? Number(query.get('expectedRevision'))
+          : itemId
+            ? (await store.get(canvasId, { refreshSvgMeta: false })).revision
+            : undefined;
         const chunks: Buffer[] = [];
         let total = 0;
         for await (const chunk of request) {
@@ -1594,27 +1600,28 @@ async function dispatchSvgEditorRoute(
           chunks.push(buf);
         }
         const bytes = Buffer.concat(chunks);
-        const itemId = query.get('itemId') || undefined;
         const name = query.get('name') || undefined;
         const rawX = query.get('x') !== null ? Number(query.get('x')) : undefined;
         const rawY = query.get('y') !== null ? Number(query.get('y')) : undefined;
-        const expectedRevision = query.get('expectedRevision')
-          ? Number(query.get('expectedRevision'))
-          : undefined;
         const { document, item } = await store.pushVideo(canvasId, {
           itemId,
+          manualUpload: true,
           bytes,
           mimeType: ct.startsWith('video/') ? ct.split(';')[0].trim() : undefined,
           name,
           x: typeof rawX === 'number' && Number.isFinite(rawX) ? Math.round(rawX) : undefined,
           y: typeof rawY === 'number' && Number.isFinite(rawY) ? Math.round(rawY) : undefined,
           provider: 'local',
-          expectedRevision: Number.isFinite(expectedRevision) ? expectedRevision : undefined,
+          expectedRevision,
         });
         writeJson(response, 201, { canvas: document, item });
         return true;
       }
       const body = await readJsonBody(request, MAX_VIDEO_BYTES);
+      const itemId = typeof body.itemId === 'string' ? body.itemId : undefined;
+      const expectedRevision =
+        (body.expectedRevision as number | undefined) ??
+        (itemId ? (await store.get(canvasId, { refreshSvgMeta: false })).revision : undefined);
       let bytes: Buffer | undefined;
       let mimeType = typeof body.mimeType === 'string' ? body.mimeType : undefined;
       if (typeof body.sourceUrl === 'string' && body.sourceUrl.trim()) {
@@ -1623,7 +1630,8 @@ async function dispatchSvgEditorRoute(
         mimeType = dl.mimeType;
       }
       const { document, item } = await store.pushVideo(canvasId, {
-        itemId: typeof body.itemId === 'string' ? body.itemId : undefined,
+        itemId,
+        manualUpload: true,
         attemptId: typeof body.attemptId === 'string' ? body.attemptId : undefined,
         bytes,
         dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : undefined,
@@ -1634,7 +1642,7 @@ async function dispatchSvgEditorRoute(
         y: typeof body.y === 'number' ? body.y : undefined,
         provider: (body.provider as 'maker' | 'mcp' | 'local' | undefined) ?? 'local',
         externalSource: typeof body.externalSource === 'string' ? body.externalSource : undefined,
-        expectedRevision: body.expectedRevision as number | undefined,
+        expectedRevision,
       });
       writeJson(response, 201, { canvas: document, item });
       return true;
@@ -1697,6 +1705,9 @@ async function dispatchSvgEditorRoute(
         externalSource: typeof body.externalSource === 'string' ? body.externalSource : undefined,
         expectedRevision: body.expectedRevision as number | undefined,
       });
+      if (item.status === 'stopped' || item.generation?.stopWaiting) {
+        throw new SvgStoreError('已停止等待，如需替换请主动上传视频。', 409, 'VIDEO_STOPPED');
+      }
       writeJson(response, 200, { canvas: document, item });
       return true;
     }

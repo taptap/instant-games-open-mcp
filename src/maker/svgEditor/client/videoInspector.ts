@@ -31,7 +31,10 @@ export async function uploadLocalVideoFile(
   const originCanvasId = state.doc.id;
   const qs = new URLSearchParams();
   qs.set('name', file.name.replace(/\.[^.]+$/, '').slice(0, 64) || '视频素材');
-  if (options?.itemId) qs.set('itemId', options.itemId);
+  if (options?.itemId) {
+    qs.set('itemId', options.itemId);
+    qs.set('expectedRevision', String(state.doc.revision));
+  }
   if (typeof options?.x === 'number' && Number.isFinite(options.x))
     qs.set('x', String(Math.round(options.x)));
   if (typeof options?.y === 'number' && Number.isFinite(options.y))

@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { handleStandaloneSvgEditorRoute } from '../routes.js';
 import os from 'node:os';
 import path from 'node:path';
 import { SvgCanvasFiles } from '../files.js';
@@ -233,6 +236,87 @@ describe('SVG Canvas Video Workflow (Maker + External MCP / Mivo + Local)', () =
         'create_video_task',
         'query_video_task',
       ]);
+    }
+  );
+
+  test.each(['cli', 'binary', 'json'])(
+    'manual %s upload replaces a stopped video and fences old replies',
+    async (kind) => {
+      const store = new SvgCanvasFiles({
+        mode: 'standalone',
+        baseDir: path.join(homeDir, 'svg-canvases'),
+      });
+      const { id } = await store.create();
+      const slot = await store.reserveVideo(id, { provider: 'maker', requestId: 'original' });
+      const itemId = slot.item.id;
+      const attemptId = slot.item.generation!.attemptId!;
+      const stopped = await store.cancelVideo(id, itemId);
+      const bytes = makeMinimalMp4Bytes();
+      const dataBase64 = bytes.toString('base64');
+      const upload = async (expectedRevision?: number) => {
+        if (kind === 'cli')
+          return cli([
+            'svg',
+            'video',
+            'push',
+            '--standalone',
+            '--canvas-id',
+            id,
+            '--item-id',
+            itemId,
+            '--data-base64',
+            dataBase64,
+            '--mime-type',
+            'video/mp4',
+            '--json',
+            ...(expectedRevision ? ['--expected-revision', String(expectedRevision)] : []),
+          ]);
+        const pathname = '/api/svg-editor/canvases/' + id + '/videos/upload';
+        const binary = kind === 'binary';
+        const request = Readable.from([
+          binary
+            ? bytes
+            : Buffer.from(
+                JSON.stringify({ itemId, expectedRevision, dataBase64, mimeType: 'video/mp4' })
+              ),
+        ]) as IncomingMessage;
+        request.headers = { 'content-type': binary ? 'video/mp4' : 'application/json' };
+        request.url =
+          pathname +
+          '?itemId=' +
+          itemId +
+          (expectedRevision ? '&expectedRevision=' + expectedRevision : '');
+        const response = { writeHead: jest.fn(), end: jest.fn() };
+        expect(
+          await handleStandaloneSvgEditorRoute({
+            request,
+            response: response as unknown as ServerResponse,
+            method: 'POST',
+            pathname,
+          })
+        ).toBe(true);
+        expect(response.writeHead.mock.calls[0][0]).toBe(expectedRevision ? 409 : 201);
+        return JSON.parse(response.end.mock.calls[0][0]);
+      };
+      expect(await upload(slot.document.revision)).toMatchObject({ code: 'REVISION_CONFLICT' });
+      expect((await store.get(id)).revision).toBe(stopped.document.revision);
+      const result = await upload();
+      expect(result.item).toMatchObject({
+        id: itemId,
+        status: 'ready',
+        videoPath: expect.stringMatching(/.mp4$/),
+      });
+      expect(result.item.generation.stopWaiting).toBeUndefined();
+      expect((await store.readCanvasVideo(id, result.item.videoPath)).content).toEqual(bytes);
+      await expect(
+        store.pushVideo(id, { itemId, attemptId, bytes: makeMinimalWebmBytes(), allowLocked: true })
+      ).rejects.toMatchObject({ code: 'ATTEMPT_MISMATCH' });
+      await expect(store.failVideo(id, itemId, 'late', { attemptId })).rejects.toMatchObject({
+        code: 'ATTEMPT_MISMATCH',
+      });
+      const retry = await store.reserveVideo(id, { provider: 'maker', requestId: 'original' });
+      expect(retry.reused).toBe(true);
+      expect(retry.item.videoPath).toBe(result.item.videoPath);
     }
   );
 
