@@ -2,6 +2,8 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 from PIL import Image, ImageDraw
 
 SCRIPT = Path(__file__).parents[1] / "scripts/ui_split.py"
@@ -18,6 +20,38 @@ def call(root, command, *args):
     return json.loads(result.stdout)
 
 
+@pytest.mark.parametrize(
+    "width,height,expected",
+    [
+        (512, 512, "1:1"),
+        (2720, 1530, "16:9"),
+        (1080, 1920, "9:16"),
+        (1024, 768, "4:3"),
+        (1752, 2336, "3:4"),
+        (900, 600, "3:2"),
+        (600, 900, "2:3"),
+        (1680, 720, "21:9"),
+        (1365, 768, "16:9"),
+        (720, 1000, "3:4"),
+    ],
+)
+def test_remove_text_matches_nearest_ratio_and_keeps_size(tmp_path, width, height, expected):
+    (tmp_path / "assets").mkdir()
+    Image.new("RGB", (width, height), "red").save(tmp_path / "assets/design.png")
+    call(tmp_path, "init", "--source", "assets/design.png")
+    action = call(tmp_path, "next")["action"]
+    assert action["tool"] == "edit_image"
+    assert action["target_size"] == f"{width}x{height}"
+    assert action["aspect_ratio"] == expected
+
+
+def assert_square_sheet(action):
+    assert action["tool"] == "edit_image"
+    assert action["target_size"] == "1024x1024"
+    assert action["aspect_ratio"] == "1:1"
+    assert action["transparent"] is True
+
+
 def test_resume_never_reissues_pending_paid_action(tmp_path):
     (tmp_path / "assets").mkdir()
     Image.new("RGB", (100, 100), "red").save(tmp_path / "assets/design.png")
@@ -31,9 +65,10 @@ def test_resume_never_reissues_pending_paid_action(tmp_path):
 
 def test_two_pass_crop_and_review(tmp_path):
     (tmp_path / "assets").mkdir()
-    Image.new("RGB", (100, 100), "red").save(tmp_path / "assets/design.png")
+    Image.new("RGB", (160, 90), "red").save(tmp_path / "assets/design.png")
     call(tmp_path, "init", "--source", "assets/design.png")
     action = call(tmp_path, "next")["action"]
+    assert action["aspect_ratio"] == "16:9"
     call(tmp_path, "record", "--action-id", action["id"], "--file", "assets/design.png")
     for phase, output in [
         (
@@ -53,12 +88,14 @@ def test_two_pass_crop_and_review(tmp_path):
         ("text", {"texts": []}),
     ]:
         action = call(tmp_path, "next")["action"]
+        assert action["tool"] == "recognize_ui"
+        assert "aspect_ratio" not in action
         response = {
             "model": "gpt-6.1-sol",
             "reasoning_effort": "low",
             "status": "succeeded",
             "request_id": "original",
-            "output": {"pass": phase, "image": {"width": 100, "height": 100}, **output},
+            "output": {"pass": phase, "image": {"width": 160, "height": 90}, **output},
         }
         (tmp_path / "response.json").write_text(json.dumps(response))
         call(
@@ -70,7 +107,9 @@ def test_two_pass_crop_and_review(tmp_path):
             "response.json",
         )
     action = call(tmp_path, "next")["action"]
-    assert action["transparent"] is True
+    assert_square_sheet(action)
+    with Image.open(tmp_path / action["image"]) as reference:
+        assert reference.size == (1024, 1024)
     sheet = Image.new("RGBA", (1024, 1024))
     draw = ImageDraw.Draw(sheet)
     progress = json.loads((tmp_path / "docs/.ui-split/inventory.json").read_text())
@@ -103,7 +142,7 @@ def test_two_pass_crop_and_review(tmp_path):
     redo = call(tmp_path, "next", "--redo-batch", "0", "--confirm-new-generation")[
         "action"
     ]
-    assert redo["tool"] == "edit_image"
+    assert_square_sheet(redo)
     assert redo["id"] != action["id"]
     call(tmp_path, "record", "--action-id", redo["id"], "--file", "assets/sheet.png")
     assert call(tmp_path, "next")["action"]["kind"] == "review"
@@ -248,11 +287,12 @@ def test_rejected_initial_batch_can_retry_without_skipping_later_batches(tmp_pat
     assert run(tmp_path, "next", "--name", "inventory", "--redo-batch", "1", "--confirm-new-generation").returncode != 0
 
     retry = call(tmp_path, "next", *redo)["action"]
+    assert_square_sheet(retry)
     assert retry["id"] != action["id"]
     paint(batch, fills).save(tmp_path / "assets/good.png")
     result = call(tmp_path, "record", "--action-id", retry["id"], "--file", "assets/good.png")
     assert result["phase"] == "separate"
-    assert call(tmp_path, "next")["action"]["tool"] == "edit_image"
+    assert_square_sheet(call(tmp_path, "next")["action"])
 
 
 def test_assemble_uses_shared_assembler_and_refuses_existing_output(tmp_path):
@@ -467,7 +507,6 @@ def test_assemble_refuses_changed_original(tmp_path):
 def test_generated_png_is_not_bound_by_input_limits(tmp_path):
     import importlib.util
     import os
-    import pytest
 
     spec = importlib.util.spec_from_file_location("ui_split_under_test", SCRIPT)
     module = importlib.util.module_from_spec(spec)

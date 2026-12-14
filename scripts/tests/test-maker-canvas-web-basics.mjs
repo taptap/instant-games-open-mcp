@@ -1077,13 +1077,13 @@ try {
       const grid = split.locator('.compact');
       await grid.waitFor();
       assert.equal(await grid.locator('.tile').count(), 38);
-      assert.equal(
-        await grid
-          .locator('.thumb')
-          .first()
-          .evaluate((n) => n.offsetHeight),
-        84
-      );
+      const layout = await grid.evaluate((n) => ({
+        columns: getComputedStyle(n).gridTemplateColumns.split(' ').length,
+        heights: [...n.querySelectorAll('.thumb')].map((thumb) => thumb.offsetHeight),
+      }));
+      assert.equal(layout.columns, 3);
+      assert.equal(layout.heights.length, 38);
+      assert.ok(layout.heights.every((height) => height >= 84 && height <= 96));
       assert.ok(await grid.evaluate((n) => n.scrollHeight > n.clientHeight));
       assert.deepEqual(await split.locator('.actions button').allTextContents(), ['整理与返修']);
       assert.deepEqual(await composed.locator('.actions button').allTextContents(), [
