@@ -234,11 +234,18 @@ function createWorkbenchSettingsCard(epoch) {
 async function renderSettingsPage() {
   const currentProjectKey = selected || '';
   const existingShell = $('settings-shell');
-  if (existingShell && existingShell.dataset?.projectKey === currentProjectKey) return;
+  if (
+    existingShell &&
+    existingShell.dataset?.projectKey === currentProjectKey &&
+    existingShell.dataset?.epoch === String(viewEpoch)
+  ) {
+    return;
+  }
   const epoch = viewEpoch;
   const shell = node('div',undefined,'settings-shell');
   shell.id = 'settings-shell';
   shell.dataset.projectKey = currentProjectKey;
+  shell.dataset.epoch = String(epoch);
 
   const tabBar = node('div',undefined,'settings-tabs');
   tabBar.setAttribute('role','tablist');

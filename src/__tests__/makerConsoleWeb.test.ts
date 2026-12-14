@@ -108,7 +108,9 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
       showQrcode: typeof showQrcode === 'function' ? showQrcode : undefined,
       handleQrcodeCompletion: typeof handleQrcodeCompletion === 'function' ? handleQrcodeCompletion : undefined,
       offerIssueReport, showPendingIssueReport,
-      poll, pollState, renderVisionSettings, parseCommitFiles, renderUnifiedDiff,
+      showBuildFailureDialog, showPendingBuildFailureDialog, onConsoleDialogClosed,
+      poll, pollState, renderSettingsPage, renderVisionSettings, parseCommitFiles, renderUnifiedDiff,
+      bumpViewEpoch: () => { viewEpoch++; },
       sendActivity, startActivityLease, dispose, shutdownConsole, rememberTask, buildPresentation, buildFailureMessage,
       canvasFrames, renderSvgEditor, setUiEditorFrame: frame => { uiEditorFrame = frame; },
       buildFailureDetails, luaLspPresentation, luaCheckBlocksBuild, runtimePresentation,
@@ -3080,5 +3082,182 @@ describe('Maker console standalone UI', () => {
     expect(draftMissing.needsInstall).toBe(true);
     expect(draftMissing.action).toBe('preview.install');
     expect(draftMissing.buttonLabel).toBe('安装并启动 Web 预览');
+  });
+
+  it('rebuilds settings page instead of hanging when re-entered mid-load', async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    const { api, context, fetch } = harness();
+    fetch.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        })
+    );
+    const byId = new Map<string, any>();
+    const makeEl = (tag: string): any => {
+      const el: any = {
+        tagName: tag.toUpperCase(),
+        children: [] as any[],
+        dataset: {} as Record<string, string>,
+        style: {},
+        className: '',
+        hidden: false,
+        disabled: false,
+        textContent: '',
+        attributes: {} as Record<string, string>,
+        setAttribute(k: string, v: string) {
+          this.attributes[k] = v;
+        },
+        append(...items: any[]) {
+          for (const item of items) {
+            if (!item) continue;
+            this.children.push(item);
+            if (item.id) byId.set(item.id, item);
+          }
+        },
+        replaceChildren(...items: any[]) {
+          this.children = [];
+          this.append(...items);
+        },
+        querySelectorAll: () => [],
+        contains: () => false,
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      };
+      let _id = '';
+      Object.defineProperty(el, 'id', {
+        get: () => _id,
+        set: (v: string) => {
+          _id = v;
+          if (v) byId.set(v, el);
+        },
+      });
+      return el;
+    };
+    const view = makeEl('div');
+    view.id = 'view';
+    context.document.createElement = jest.fn((tag: string) => makeEl(tag)) as never;
+    context.document.getElementById = jest.fn((id: string) => byId.get(id) ?? null) as never;
+
+    api.setPage('settings');
+    await api.renderSettingsPage();
+    expect(resolvers).toHaveLength(1);
+
+    // Re-click Settings while the first fetch is still pending (increments viewEpoch)
+    api.bumpViewEpoch();
+    await api.renderSettingsPage();
+    expect(resolvers).toHaveLength(2);
+
+    const payload = {
+      schema: 2,
+      scope: 'global',
+      buildPreviewPreference: 'local_preview',
+      canvasCreationPreference: 'canvas',
+      uiWorkflowPreference: 'workbench_ui',
+      autoOpenWorkbench: true,
+      global: {
+        buildPreviewPreference: 'local_preview',
+        canvasCreationPreference: 'canvas',
+        uiWorkflowPreference: 'workbench_ui',
+        autoOpenWorkbench: true,
+      },
+      effective: {
+        buildPreviewPreference: 'local_preview',
+        canvasCreationPreference: 'canvas',
+        uiWorkflowPreference: 'workbench_ui',
+        autoOpenWorkbench: true,
+      },
+      project: {},
+      overriddenKeys: [],
+    };
+    const okRes = () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => payload,
+      text: async () => JSON.stringify(payload),
+    });
+
+    // Resolve stale first request, then active second request
+    resolvers[0](okRes());
+    await Promise.resolve();
+    resolvers[1](okRes());
+    await new Promise((r) => setTimeout(r, 0));
+
+    const autoToggle = byId.get('workbench-auto-open');
+    expect(autoToggle).toBeDefined();
+    expect(autoToggle.disabled).toBe(false);
+    expect(autoToggle.checked).toBe(true);
+  });
+
+  it('defers build failure dialog while another modal is open and displays it after close', async () => {
+    const { api, context } = harness();
+    const elements = new Map<string, any>();
+    context.document.getElementById = jest.fn((id: string) => {
+      if (!elements.has(id)) {
+        const listeners: Record<string, Array<() => void>> = {};
+        const el: any = {
+          id,
+          open: false,
+          hidden: false,
+          checked: false,
+          returnValue: 'cancel',
+          textContent: '',
+          className: '',
+          children: [],
+          showModal: jest.fn(() => {
+            el.open = true;
+          }),
+          close: jest.fn(() => {
+            el.open = false;
+            const list = (listeners.close || []).splice(0);
+            list.forEach((fn) => fn());
+          }),
+          addEventListener: jest.fn((type: string, fn: () => void) => {
+            (listeners[type] = listeners[type] || []).push(fn);
+          }),
+          replaceChildren: jest.fn((...items: any[]) => {
+            el.children = items;
+          }),
+        };
+        elements.set(id, el);
+      }
+      return elements.get(id);
+    }) as never;
+
+    api.setup(
+      [{ key: 'alpha', name: 'Alpha', path: '/alpha', projectid: 'p_alpha', valid: true }],
+      { render: jest.fn(), refresh: jest.fn(), confirm: jest.fn() }
+    );
+    api.changeSelection('alpha');
+
+    // Open an existing modal first
+    const existing = api.openConsoleDialog({ title: '确认操作', message: '正在显示' });
+    expect(elements.get('confirm').open).toBe(true);
+    const callsWhileOpen = elements.get('confirm').showModal.mock.calls.length;
+
+    // Build fails while the other dialog is open -> must defer, not drop
+    api.showBuildFailureDialog({
+      id: 'task-build-fail-1',
+      projectKey: 'alpha',
+      action: 'build',
+      status: 'failed',
+      error: 'Lua syntax error on line 42',
+    });
+    expect(elements.get('confirm').showModal).toHaveBeenCalledTimes(callsWhileOpen);
+
+    // Close the existing modal -> deferred build failure dialog opens automatically
+    elements.get('confirm').returnValue = 'cancel';
+    elements.get('confirm').close();
+    await existing;
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(elements.get('confirm').showModal).toHaveBeenCalledTimes(callsWhileOpen + 1);
+    expect(elements.get('confirm-title').textContent).toBe('构建失败');
+
+    // Closing the build failure dialog does NOT reopen the same task a second time
+    elements.get('confirm').close();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(elements.get('confirm').showModal).toHaveBeenCalledTimes(callsWhileOpen + 1);
   });
 });

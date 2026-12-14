@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { getMakerHome } from '../storage.js';
 import { writePrivateJson } from '../system/privateJson.js';
 import { ConsoleError } from './types.js';
@@ -364,6 +364,106 @@ export function readWorkbenchSettings(
   return resolveWorkbenchSettingsDocument(readWorkbenchSettingsDocument(targetFile), projectKey);
 }
 
+const WORKBENCH_SETTINGS_LOCK_TIMEOUT_MS = 3_000;
+const WORKBENCH_SETTINGS_LOCK_STALE_MS = 5_000;
+const WORKBENCH_SETTINGS_LOCK_RETRY_MS = 15;
+const SYNC_SLEEP_ARRAY =
+  typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+function sleepSync(ms: number): void {
+  if (SYNC_SLEEP_ARRAY && typeof Atomics?.wait === 'function') {
+    Atomics.wait(SYNC_SLEEP_ARRAY, 0, 0, ms);
+    return;
+  }
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    // Fallback busy-wait only when SharedArrayBuffer is unavailable.
+  }
+}
+
+function isLockOwnerDead(lockPath: string): boolean {
+  try {
+    const content = fs.readFileSync(lockPath, 'utf8').trim();
+    const pid = Number.parseInt(content.split(':')[0] || '', 10);
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
+    }
+  } catch {
+    return false;
+  }
+}
+
+function withWorkbenchSettingsLock<T>(filename: string, fn: () => T): T {
+  const dir = path.dirname(filename);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    throw new ConsoleError('无法创建制造工作台设置目录。', 500);
+  }
+  const lockPath = `${filename}.lock`;
+  const token = `${process.pid}:${randomUUID()}`;
+  const deadline = Date.now() + WORKBENCH_SETTINGS_LOCK_TIMEOUT_MS;
+  let acquired = false;
+
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, token, 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      acquired = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'EEXIST') {
+        throw new ConsoleError('无法获取制造工作台设置锁。', 500);
+      }
+      let stale = false;
+      try {
+        const stat = fs.lstatSync(lockPath);
+        if (
+          Date.now() - stat.mtimeMs > WORKBENCH_SETTINGS_LOCK_STALE_MS ||
+          isLockOwnerDead(lockPath)
+        ) {
+          stale = true;
+        }
+      } catch {
+        // Lock disappeared between openSync and lstatSync; retry immediately.
+        continue;
+      }
+      if (stale) {
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          // Ignore race if another waiter already cleaned the stale lock.
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new ConsoleError('制造工作台设置正在被其他进程保存，请稍后重试。', 409);
+      }
+      sleepSync(WORKBENCH_SETTINGS_LOCK_RETRY_MS);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      if (fs.readFileSync(lockPath, 'utf8').trim() === token) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch {
+      // Ignore cleanup errors if the lock file was already removed.
+    }
+  }
+}
+
 export function saveWorkbenchSettings(
   input: unknown,
   filename = defaultWorkbenchSettingsPath()
@@ -416,43 +516,46 @@ export function saveWorkbenchSettings(
     throw new ConsoleError('至少需要提供一个有效的偏好设置字段或 resetKeys。', 400);
   }
 
-  const current = readWorkbenchSettingsDocument(filename);
-  const next: WorkbenchSettingsDocument = {
-    schema: 2,
-    global: { ...current.global },
-    projects: { ...current.projects },
-  };
-
-  if (scope === 'global') {
-    for (const key of resetKeys) {
-      (next.global as unknown as Record<string, unknown>)[key] = DEFAULT_WORKFLOW_PREFERENCES[key];
-    }
-    Object.assign(next.global, patch);
-  } else if (projectKey) {
-    const nextProject: ProjectWorkflowPreferenceOverrides = {
-      ...(next.projects[projectKey] ?? {}),
+  return withWorkbenchSettingsLock(filename, () => {
+    const current = readWorkbenchSettingsDocument(filename);
+    const next: WorkbenchSettingsDocument = {
+      schema: 2,
+      global: { ...current.global },
+      projects: { ...current.projects },
     };
-    for (const key of resetKeys) {
-      delete nextProject[key];
-    }
-    Object.assign(nextProject, patch);
-    if (Object.keys(nextProject).length === 0) {
-      delete next.projects[projectKey];
-    } else {
-      const keys = Object.keys(next.projects);
-      if (!(projectKey in next.projects) && keys.length >= MAX_PROJECT_PREFERENCE_OVERRIDES) {
-        delete next.projects[keys[0]];
-      }
-      next.projects[projectKey] = nextProject;
-    }
-  }
 
-  try {
-    writePrivateJson(filename, next);
-  } catch {
-    throw new ConsoleError('无法保存制造工作台设置。', 500);
-  }
-  return resolveWorkbenchSettingsDocument(next, projectKey);
+    if (scope === 'global') {
+      for (const key of resetKeys) {
+        (next.global as unknown as Record<string, unknown>)[key] =
+          DEFAULT_WORKFLOW_PREFERENCES[key];
+      }
+      Object.assign(next.global, patch);
+    } else if (projectKey) {
+      const nextProject: ProjectWorkflowPreferenceOverrides = {
+        ...(next.projects[projectKey] ?? {}),
+      };
+      for (const key of resetKeys) {
+        delete nextProject[key];
+      }
+      Object.assign(nextProject, patch);
+      if (Object.keys(nextProject).length === 0) {
+        delete next.projects[projectKey];
+      } else {
+        const keys = Object.keys(next.projects);
+        if (!(projectKey in next.projects) && keys.length >= MAX_PROJECT_PREFERENCE_OVERRIDES) {
+          delete next.projects[keys[0]];
+        }
+        next.projects[projectKey] = nextProject;
+      }
+    }
+
+    try {
+      writePrivateJson(filename, next);
+    } catch {
+      throw new ConsoleError('无法保存制造工作台设置。', 500);
+    }
+    return resolveWorkbenchSettingsDocument(next, projectKey);
+  });
 }
 
 function readPersistedOpenGuard(filename: string | undefined, now: number): PersistedOpenGuard {

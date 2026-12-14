@@ -735,4 +735,69 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
     expect(html).toContain('素材创作（生图 / 视频 / 3D）');
     expect(html).not.toContain('素材创作（生图 / 视频 / 3D / 音频）');
   });
+
+  test('saveWorkbenchSettings serializes concurrent writes across processes and reclaims dead locks', async () => {
+    const dir = createTempDir('maker-settings-lock-');
+    const settingsFile = path.join(dir, 'workbench-settings.json');
+    const lockFile = `${settingsFile}.lock`;
+
+    // 1. Dead-PID lock file is safely reclaimed.
+    fs.writeFileSync(lockFile, '99999999:dead-owner', 'utf8');
+    const afterDead = saveWorkbenchSettings(
+      { scope: 'global', patch: { buildPreviewPreference: 'local_preview' } },
+      settingsFile
+    );
+    expect(afterDead.global.buildPreviewPreference).toBe('local_preview');
+    expect(fs.existsSync(lockFile)).toBe(false);
+
+    // 2. Active lock held briefly by another process blocks until released so updates merge cleanly.
+    const { spawn } = await import('node:child_process');
+    const holder = spawn(
+      process.execPath,
+      [
+        '-e',
+        `
+        const fs = require('node:fs');
+        const settingsFile = process.argv[1];
+        const lockFile = settingsFile + '.lock';
+        const token = process.pid + ':holder';
+        const fd = fs.openSync(lockFile, 'wx', 0o600);
+        fs.writeFileSync(fd, token);
+        fs.closeSync(fd);
+        process.stdout.write('LOCKED\\n');
+        setTimeout(() => {
+          const cur = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+          cur.global.canvasCreationPreference = 'direct_chat';
+          fs.writeFileSync(settingsFile, JSON.stringify(cur, null, 2));
+          fs.unlinkSync(lockFile);
+        }, 120);
+        `,
+        settingsFile,
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout.once('data', () => resolve());
+      holder.once('error', reject);
+      holder.once('exit', (code) => {
+        if (code !== 0) reject(new Error(`holder exited early: ${code}`));
+      });
+    });
+
+    const saved = saveWorkbenchSettings(
+      { scope: 'global', patch: { uiWorkflowPreference: 'code_direct' } },
+      settingsFile
+    );
+    await new Promise<void>((resolve) => holder.once('close', () => resolve()));
+
+    expect(saved.global.canvasCreationPreference).toBe('direct_chat');
+    expect(saved.global.uiWorkflowPreference).toBe('code_direct');
+    expect(saved.global.buildPreviewPreference).toBe('local_preview');
+    expect(fs.existsSync(lockFile)).toBe(false);
+  });
+
+  test('MCP startup auto-open skips background launch when host manages workbench opening', () => {
+    const mcpSource = fs.readFileSync(path.resolve(__dirname, '../maker/server/mcp.ts'), 'utf8');
+    expect(mcpSource).toMatch(/const maybeAutoOpenWorkbench = [\s\S]*?isWorkbenchHostManaged\(\)/u);
+  });
 });

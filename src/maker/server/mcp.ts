@@ -1021,14 +1021,15 @@ export async function startMakerMcpServer(): Promise<void> {
     if (autoOpenedWorkbenchKeys.has(dedupeKey)) return;
     autoOpenedWorkbenchKeys.add(dedupeKey);
     void import('../console/cli.js')
-      .then(({ openWorkbench }) =>
-        openWorkbench({
+      .then(({ isWorkbenchHostManaged, openWorkbench }) => {
+        if (isWorkbenchHostManaged()) return;
+        return openWorkbench({
           targetDir: projectDir,
           ...(page ? { page } : {}),
           auto: true,
           sessionId: mcpSessionId,
-        })
-      )
+        });
+      })
       .catch(() => {
         // Never block or crash the MCP server if proactive workbench launch fails.
       });

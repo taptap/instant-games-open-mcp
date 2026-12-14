@@ -1016,6 +1016,7 @@ function showPendingIssueReport() {
 }
 const windowDrafts = new Map();
 const handledBuildErrorTasks = new Set();
+const pendingBuildErrorTasks = new Map();
 function trimBuildErrorLog(rawText, maxChars = 12000) {
   const normalized = String(rawText || '').trim();
   if (normalized.length <= maxChars) return normalized;
@@ -1068,7 +1069,17 @@ async function copyBuildErrorForAi(task, targetButton) {
 function showBuildFailureDialog(task) {
   if (!task || offline || disposed) return;
   if (task.id && handledBuildErrorTasks.has(task.id)) return;
+  if (consoleDialogOpen() || !$('confirm')) {
+    if (task.id) {
+      pendingBuildErrorTasks.set(task.id, task);
+      while (pendingBuildErrorTasks.size > 20) {
+        pendingBuildErrorTasks.delete(pendingBuildErrorTasks.keys().next().value);
+      }
+    }
+    return;
+  }
   if (task.id) {
+    pendingBuildErrorTasks.delete(task.id);
     handledBuildErrorTasks.add(task.id);
     while (handledBuildErrorTasks.size > 100) {
       handledBuildErrorTasks.delete(handledBuildErrorTasks.values().next().value);
@@ -1090,6 +1101,16 @@ function showBuildFailureDialog(task) {
     content: body,
     confirmText: '关闭',
   });
+}
+function showPendingBuildFailureDialog() {
+  if (offline || disposed || consoleDialogOpen()) return;
+  const task = Array.from(pendingBuildErrorTasks.values()).find(item => item.projectKey === selected);
+  if (!task) return;
+  showBuildFailureDialog(task);
+}
+function onConsoleDialogClosed() {
+  showPendingBuildFailureDialog();
+  showPendingIssueReport();
 }
 function rememberTask(task) {
   const previous = acceptedTasks.get(task.id);
@@ -4892,6 +4913,7 @@ async function pollState() {
       settled.push(task);
     }
   });
+  showPendingBuildFailureDialog();
   showPendingIssueReport();
   $('version').textContent = 'Maker ' + text(state.version) + ' · ' + text(state.distribution,'独立发行') + ' · ' + text(state.platform);
   renderVersionPicker();
@@ -5130,6 +5152,9 @@ document.addEventListener('DOMContentLoaded',async () => {
   });
   $('projects-button').addEventListener('click',() => navigate('projects'));
   $('settings-button').addEventListener('click',() => navigate('settings'));
+  ['qrcode-confirm','selection-dialog','qrcode-result','git-pull-conflict'].forEach(id => {
+    $(id)?.addEventListener?.('close',() => setTimeout(onConsoleDialogClosed, 0));
+  });
   $('console-shutdown').addEventListener('click',() => void shutdownConsole());
   $('close-canvas').addEventListener('click',closeCurrentCanvas);
   $('project-picker').addEventListener('change',event => chooseProject(event.target.value));
