@@ -1489,6 +1489,8 @@ export async function formatStatus(
     `- tap_auth: ${tapAuth ? 'found' : 'missing'} (${getTapAuthPath()})`,
     `- pat: ${pat ? 'found' : 'missing'} (${getPatPath()})`,
     `- target_dir: ${targetDir}`,
+    `- cli_argv: ${JSON.stringify(cliArgv)}`,
+    `- cli_entry: ${cliEntry}`,
     `- project_context_source: ${projectContext.source}`,
     `- project_source: ${identify.source}`,
     `- project_id: ${identify.projectId || '(none)'}`,

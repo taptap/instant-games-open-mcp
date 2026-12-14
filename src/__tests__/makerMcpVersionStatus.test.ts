@@ -493,6 +493,90 @@ describe('maker MCP version status integration', () => {
     expect(result.content[0].text).not.toContain('Update the installed Codex plugin');
   });
 
+  test('includes cli_argv and cli_entry in detail=true status for both unbound and bound projects', async () => {
+    const identify = await import('../maker/server/identify');
+    const devKit = await import('../maker/cli/devKit');
+    const { startMakerMcpServer } = await import('../maker/server/mcp');
+    const { CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
+    const originalIdentify = jest.mocked(identify.identifyMakerProject).getMockImplementation();
+    const originalInspectDevKit = jest.mocked(devKit.inspectAiDevKit).getMockImplementation();
+    const originalInspectSkill = jest
+      .mocked(devKit.inspectAiDevKitSkillInstallStatus)
+      .getMockImplementation();
+
+    try {
+      jest.mocked(devKit.inspectAiDevKit).mockReturnValue({
+        ready: true,
+        targetDir: '/tmp/maker-project',
+        requiredEntries: ['CLAUDE.md'],
+        presentEntries: ['CLAUDE.md'],
+        missingEntries: [],
+      } as ReturnType<typeof devKit.inspectAiDevKit>);
+      jest.mocked(devKit.inspectAiDevKitSkillInstallStatus).mockReturnValue({
+        status: 'ready',
+        summary: 'ready',
+      } as ReturnType<typeof devKit.inspectAiDevKitSkillInstallStatus>);
+
+      await startMakerMcpServer();
+      const handler = mockServers[0].handlers.get(CallToolRequestSchema);
+
+      jest.mocked(identify.identifyMakerProject).mockReturnValue({
+        projectRoot: undefined,
+        projectId: undefined,
+        configPath: undefined,
+        config: undefined,
+        source: 'config_not_found',
+      } as ReturnType<typeof identify.identifyMakerProject>);
+      const unboundDetail = await handler(
+        {
+          params: {
+            name: 'maker_status_lite',
+            arguments: {
+              target_dir: '/tmp/unbound-project',
+              skip_remote_sync: true,
+              detail: true,
+            },
+          },
+        },
+        {}
+      );
+      expect(unboundDetail.content[0].text).toContain('- project_id: (none)');
+      expect(unboundDetail.content[0].text).toContain('- cli_argv: [');
+      expect(unboundDetail.content[0].text).toContain('- cli_entry: ');
+
+      jest.mocked(identify.identifyMakerProject).mockReturnValue({
+        projectRoot: '/tmp/maker-project',
+        projectId: 'proj-1',
+        configPath: '/tmp/maker-project/.taptap-maker.json',
+        config: { project_id: 'proj-1' },
+        source: 'cwd',
+      } as ReturnType<typeof identify.identifyMakerProject>);
+      const boundDetail = await handler(
+        {
+          params: {
+            name: 'maker_status_lite',
+            arguments: {
+              target_dir: '/tmp/maker-project',
+              skip_remote_sync: true,
+              detail: true,
+            },
+          },
+        },
+        {}
+      );
+      expect(boundDetail.content[0].text).toContain('- project_id: proj-1');
+      expect(boundDetail.content[0].text).toContain('- cli_argv: [');
+      expect(boundDetail.content[0].text).toContain('- cli_entry: ');
+      expect(boundDetail.content[0].text).toContain('--page canvas --wait-canvas --auto --json');
+    } finally {
+      jest.mocked(identify.identifyMakerProject).mockImplementation(originalIdentify!);
+      jest.mocked(devKit.inspectAiDevKit).mockImplementation(originalInspectDevKit || jest.fn());
+      jest
+        .mocked(devKit.inspectAiDevKitSkillInstallStatus)
+        .mockImplementation(originalInspectSkill || jest.fn());
+    }
+  });
+
   test('marks a blocked Maker submission as a tool error', async () => {
     const projects = await import('../maker/git');
     const storage = await import('../maker/storage');
