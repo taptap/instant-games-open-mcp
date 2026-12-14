@@ -4,14 +4,14 @@
 function formatMakerCapabilityRoutingIndex(options: { includeFeedback: boolean }): string {
   return [
     'TapTap Maker routing index:',
-    '- Status: maker://status (fallback maker_status_lite) -> target_dir & same-version cli_argv / cli_entry.',
+    '- Status: maker://status (fallback maker_status_lite) -> target_dir, cli_argv/cli_entry & workflow_preferences.',
     '- CLI-first for local & canvas workflows: `<cli_entry> ... --target-dir <project> --json` (`--help` for all; no stale PATH/npx).',
-    '- 打开制造工作台/打开make mcp控制台: active distribution CLI `console open --target-dir <project> [--page overview|canvas|ui-editor] --json`; no web search; fallback `maker_open_workbench` if sandboxed/built-in browser (`no_open=true`).',
-    '- Canvas (UI拆分/图片/视频/动画/角色/道具/3D): CLI `canvas capabilities`, `canvas templates --target-dir PATH --q "keyword"`, `--input-file`; wake `console open --page canvas --wait-canvas --auto` (or `maker_open_workbench`); canvas.md & canvas-video.md.',
-    '- Local preview: CLI-first `preview --target-dir` (no commit/remote build; --player, --web, preview ui).',
+    '- 打开制造工作台/打开make mcp控制台: active distribution CLI `console open --target-dir <project> [--page overview|canvas|ui-editor] --json`; no web search; fallback `maker_open_workbench` (`no_open=true`).',
+    '- Canvas (UI拆分/图片/视频/动画/角色/道具/3D): CLI `canvas capabilities`, `canvas templates`, `--input-file`; wake `console open --page canvas --wait-canvas --auto` (or `maker_open_workbench`); canvas.md & canvas-video.md.',
+    '- Local preview: CLI-first `preview --target-dir` / `maker_local_preview` (no commit/remote build; --player, --web, preview ui).',
     '  Requested preview iteration only: status, refresh live edits. Never revive stopped sessions.',
     '  run-lua-validate: preview validate via taptap-maker-local (--network for server).',
-    '- More CLI: `ui`, `project-check`, `doctor`, `image`, `git`, `init`, `login`, `upgrade`.',
+    '- More CLI: `ui`, `settings`, `project-check`, `doctor`, `image`, `git`, `init`, `login`, `upgrade`.',
     '- Build/submit/push (MCP-only; do NOT substitute CLI `build`/`qrcode`): maker_build_current_directory.',
     '- Ads: read maker://ads-integration-guide before any ad-related work.',
     options.includeFeedback

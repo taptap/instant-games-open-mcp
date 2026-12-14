@@ -103,7 +103,14 @@ function openConsoleDialog(options = {}) {
       if (dontAskWrap) dontAskWrap.hidden = true;
       if (dontAskInput) dontAskInput.checked = false;
       resolve({ confirmed, dontAskAgain: checked });
-      if (confirmed && typeof onAccept === 'function') return onAccept({ dontAskAgain: checked });
+      const accepted =
+        confirmed && typeof onAccept === 'function' ? onAccept({ dontAskAgain: checked }) : undefined;
+      if (typeof onConsoleDialogClosed === 'function') {
+        setTimeout(() => {
+          onConsoleDialogClosed();
+        }, 0);
+      }
+      return accepted;
     };
     if (typeof dialog.addEventListener === 'function') {
       dialog.addEventListener('close', onClose, { once: true });

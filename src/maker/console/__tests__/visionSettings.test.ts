@@ -34,6 +34,16 @@ const input = {
   apiKey: 'fixture-private-key',
 };
 
+test('updates other models without exposing or dropping saved audio settings', () => {
+  const file = path.join(home, 'ui-vision.json');
+  const audio = { name: 'Studio', baseUrl: 'https://audio.invalid', apiKey: 'fixture-audio-key' };
+  fs.writeFileSync(file, JSON.stringify({ ...readModelSettings(), audio }));
+  const display = updateModelSettings({ action: 'select', kind: 'generation', source: 'local' });
+  expect(display).not.toHaveProperty('audio');
+  expect(JSON.stringify(display)).not.toContain(audio.apiKey);
+  expect(JSON.parse(fs.readFileSync(file, 'utf8')).audio).toEqual(audio);
+});
+
 test.each(['local', 'chatgpt-web'] as const)(
   'retired %s settings resolve to server without rewriting profiles',
   (source) => {

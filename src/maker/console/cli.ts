@@ -30,6 +30,7 @@ import {
   type OpenIntentAction,
   type OpenIntentResult,
   type WorkbenchPage,
+  type WorkbenchSettings,
 } from './workbenchState.js';
 
 declare const __MAKER_VERSION__: string | undefined;
@@ -712,6 +713,10 @@ export function isWorkbenchAutoOpenEnvDisabled(env: NodeJS.ProcessEnv = process.
   return value === '0' || value === 'false' || value === 'no' || value === 'off';
 }
 
+export function isWorkbenchHostManaged(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.TAPTAP_MAKER_WORKBENCH_OPEN_MODE || '').trim().toLowerCase() === 'host';
+}
+
 export interface OpenWorkbenchOptions {
   targetDir?: string;
   page?: WorkbenchPage;
@@ -754,6 +759,7 @@ export interface OpenWorkbenchResult {
 export interface WorkbenchStatusSummary {
   serviceRunning: boolean;
   autoOpenWorkbench: boolean;
+  preferences?: WorkbenchSettings;
   url?: string;
   tabsCount?: number;
   projectTabActive?: boolean;
@@ -764,21 +770,29 @@ export interface WorkbenchStatusSummary {
 }
 
 export async function inspectWorkbenchStatus(targetDir?: string): Promise<WorkbenchStatusSummary> {
-  let settings = { autoOpenWorkbench: true };
+  let settings: WorkbenchSettings = readWorkbenchSettings(
+    undefined,
+    targetDir ? { projectDir: targetDir } : undefined
+  );
   let session: Session | undefined;
   try {
-    settings = readWorkbenchSettings(path.join(home(), 'workbench-settings.json'));
+    settings = readWorkbenchSettings(
+      path.join(home(), 'workbench-settings.json'),
+      targetDir ? { projectDir: targetDir } : undefined
+    );
     session = readSession(true);
   } catch {
     return {
       serviceRunning: false,
       autoOpenWorkbench: settings.autoOpenWorkbench,
+      preferences: settings,
     };
   }
   if (!session) {
     return {
       serviceRunning: false,
       autoOpenWorkbench: settings.autoOpenWorkbench,
+      preferences: settings,
     };
   }
   try {
@@ -789,11 +803,14 @@ export async function inspectWorkbenchStatus(targetDir?: string): Promise<Workbe
         const registry = new ConsoleProjects(getMakerProjectRegistryPath(), {
           legacyFilename: getLegacyMakerProjectRegistryPath(),
         });
-        const real = fs.realpathSync(targetDir);
+        const real = fs.realpathSync.native(targetDir);
         const matched = registry.list().find((item) => item.valid && item.path === real);
         if (matched) {
           projectKey = matched.key;
           projectid = matched.projectid || undefined;
+          settings = readWorkbenchSettings(path.join(home(), 'workbench-settings.json'), {
+            projectKey,
+          });
         }
       } catch {
         // Read-only probe must ignore invalid/unregistered targetDir.
@@ -807,6 +824,7 @@ export async function inspectWorkbenchStatus(targetDir?: string): Promise<Workbe
       return {
         serviceRunning: false,
         autoOpenWorkbench: settings.autoOpenWorkbench,
+        preferences: settings,
       };
     }
     const query = new URLSearchParams();
@@ -824,6 +842,7 @@ export async function inspectWorkbenchStatus(targetDir?: string): Promise<Workbe
         typeof state.autoOpenWorkbench === 'boolean'
           ? state.autoOpenWorkbench
           : settings.autoOpenWorkbench,
+      preferences: settings,
       url,
       tabsCount: typeof state.tabsCount === 'number' ? state.tabsCount : 0,
       projectTabActive: state.projectTabActive === true,
@@ -836,6 +855,7 @@ export async function inspectWorkbenchStatus(targetDir?: string): Promise<Workbe
     return {
       serviceRunning: false,
       autoOpenWorkbench: settings.autoOpenWorkbench,
+      preferences: settings,
     };
   }
 }
@@ -951,8 +971,13 @@ export async function openWorkbench(
   }
 
   const env = options.env ?? process.env;
-  const localSettings = readWorkbenchSettings(path.join(home(), 'workbench-settings.json'));
+  const localSettings = readWorkbenchSettings(
+    path.join(home(), 'workbench-settings.json'),
+    target ? { projectDir: target } : undefined
+  );
   const autoOpenEnabled = localSettings.autoOpenWorkbench && !isWorkbenchAutoOpenEnvDisabled(env);
+  const effectiveNoOpen =
+    options.noOpen !== undefined ? options.noOpen === true : isWorkbenchHostManaged(env);
 
   // Fast-path: when auto-opening is disabled by user setting or env, do not spin up a new service.
   if (options.auto === true && !options.forceOpen && !autoOpenEnabled) {
@@ -1014,7 +1039,7 @@ export async function openWorkbench(
   });
 
   const headlessReason = detectHeadlessBrowserReason({
-    noOpen: options.noOpen,
+    noOpen: effectiveNoOpen,
     env,
     platform: options.platform,
   });
@@ -1030,7 +1055,7 @@ export async function openWorkbench(
       sessionId: options.sessionId,
       auto: options.auto === true,
       forceOpen: options.forceOpen === true,
-      noOpen: options.noOpen === true,
+      noOpen: effectiveNoOpen,
       headlessReason,
     })) as OpenIntentResult;
   } catch (error) {
@@ -1038,9 +1063,13 @@ export async function openWorkbench(
     if (error instanceof ConsoleError && error.status === 404) {
       await request(session, '/api/activity', {});
       intent = {
-        shouldOpen: !options.noOpen && !headlessReason,
-        shouldOpenUrl: options.noOpen === true && !headlessReason,
-        action: headlessReason ? 'headless_url_only' : options.noOpen ? 'url_only' : 'open_browser',
+        shouldOpen: !effectiveNoOpen && !headlessReason,
+        shouldOpenUrl: effectiveNoOpen && !headlessReason,
+        action: headlessReason
+          ? 'headless_url_only'
+          : effectiveNoOpen
+            ? 'url_only'
+            : 'open_browser',
         serviceRunning: true,
         projectTabActive: false,
         hasVisibleTab: false,
@@ -1152,7 +1181,7 @@ export async function openWorkbench(
   };
 }
 
-export async function openUiEditorConsole(projectPath: string, file: string, noOpen = false) {
+export async function openUiEditorConsole(projectPath: string, file: string, noOpen?: boolean) {
   const { previewProject } = await import('../preview/protocol.js');
   const { inspectUiDocument } = await import('../uiEditor/documents.js');
   const root = previewProject(projectPath);
@@ -1279,7 +1308,7 @@ export async function runConsoleCli(
       sessionId,
       auto: options.auto === true,
       forceOpen: options.force_open === true,
-      noOpen: options.no_open === true,
+      ...(options.no_open !== undefined ? { noOpen: options.no_open === true } : {}),
       waitCanvas: options.wait_canvas === true,
       legacyWmi: options.legacy_wmi === true,
     });
