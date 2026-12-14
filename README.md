@@ -26,7 +26,15 @@ Agent 插件（Codex / WorkBuddy / DSH）的源码所在地。旧版 TapTap 小�
 # 首次配置（Claude Code / Codex / Cursor / Trae / OpenCode / WorkBuddy 通用）
 npx -y @taptap/maker init
 
-# 日常命令
+# 日常高频命令（本地与画布操作优先 CLI；支持 --json）
+taptap-maker console open --target-dir "<游戏项目绝对路径>" --json          # 打开制造工作台
+taptap-maker console open --target-dir "<游戏项目绝对路径>" --page canvas   # 直达创作画布
+taptap-maker canvas templates --target-dir "<游戏项目绝对路径>" --q "UI"    # 检索画布模板
+taptap-maker preview start --target-dir "<游戏项目绝对路径>" --json         # 启动本地窗口预览
+taptap-maker console open --target-dir "<游戏项目绝对路径>" --page ui-editor # 直达内置 UI 编辑器
+taptap-maker --help                                                         # 查看完整分组 CLI 清单
+
+# 账号与维护
 taptap-maker login      # 重新登录
 taptap-maker doctor     # 环境自检
 taptap-maker upgrade    # 升级到最新版

@@ -547,13 +547,15 @@ describe('maker MCP version status integration', () => {
     expect(instructions).toContain('TapTap Maker routing index:');
     expect(instructions).toContain('maker://status');
     expect(instructions).toContain('maker_status_lite');
+    expect(instructions).toContain('cli_argv');
+    expect(instructions).toContain('cli_entry');
+    expect(instructions).toContain('CLI-first for local & canvas workflows');
     expect(instructions).toContain('maker_build_current_directory');
-    expect(instructions).toContain('Local preview: taptap-maker preview --target-dir');
+    expect(instructions).toContain('do NOT substitute CLI `build`/`qrcode`');
+    expect(instructions).toContain('Local preview: CLI-first `preview');
     expect(instructions).toContain('Never revive stopped sessions');
     expect(instructions).toContain('打开make mcp控制台');
-    expect(instructions).toContain(
-      'active distribution CLI `console open --target-dir <project> --json`'
-    );
+    expect(instructions).toContain('active distribution CLI `console open --target-dir <project>');
     expect(instructions).toContain('no web search');
     expect(instructions).toContain('taptap-maker-local');
     expect(instructions).toContain('run-lua-validate');

@@ -6,11 +6,13 @@ for video modes and ordered image references, read [Canvas Video](canvas-video.m
 
 ## Opening & Deduplication
 
-Prefer calling the MCP tool `maker_open_workbench` (or fallback to the active Maker CLI/bundle
-`console open --target-dir <PROJECT> --json`; never use an unversioned npm package).
-When the AI client provides a built-in browser, pass `no_open=true` to start/reuse the loopback
-service and open the returned URL inside the built-in browser; otherwise omit `no_open` so the
-tool opens the system browser.
+Prefer the active distribution's same-version CLI `console open --target-dir <PROJECT> [--page overview|canvas|ui-editor|build|git] --json`
+(use the `cli_argv` / `cli_entry` returned by `maker://status`, never an unversioned npm package or stale PATH binary).
+Fallback to the MCP tool `maker_open_workbench` when shell execution is unavailable/sandboxed or when
+integrating directly with an AI client built-in browser.
+When the AI client provides a built-in browser, pass `--no-open` / `no_open=true` to start/reuse the loopback
+service and open the returned URL inside the built-in browser only when `should_open_url` is true;
+otherwise omit `no_open` so the command opens the system browser.
 
 Opening the workbench works even before Maker login. It only starts/reuses a loopback service,
 registers the explicit project directory and opens or reuses its page. It does not authorize

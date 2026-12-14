@@ -267,7 +267,7 @@ describe('Maker AI dev kit install', () => {
     expect(claudeGuide).toBe('local agent docs\n');
     expect(claudeGuide).not.toContain('TapTap Maker Project Asset Tool Policy');
     expect(agentsGuide).toMatch(
-      /^<!-- >>> TapTap Maker managed AGENTS policy version=4 hash=sha256:[0-9a-f]+ >>> -->/
+      /^<!-- >>> TapTap Maker managed AGENTS policy version=5 hash=sha256:[0-9a-f]+ >>> -->/
     );
     expect(agentsGuide).toContain('# TapTap Maker Project Asset Tool Policy');
     expect(agentsGuide).toContain(MAKER_PROJECT_POLICY_ROUTING_INDEX);
@@ -585,7 +585,7 @@ describe('Maker AI dev kit install', () => {
     const agentsGuide = fs.readFileSync(path.join(targetDir, 'AGENTS.md'), 'utf8');
     const claudeGuide = fs.readFileSync(path.join(targetDir, 'CLAUDE.md'), 'utf8');
     expect(agentsGuide).toMatch(
-      /^<!-- >>> TapTap Maker managed AGENTS policy version=4 hash=sha256:[0-9a-f]+ >>> -->/
+      /^<!-- >>> TapTap Maker managed AGENTS policy version=5 hash=sha256:[0-9a-f]+ >>> -->/
     );
     expect(agentsGuide).toContain('# TapTap Maker Project Asset Tool Policy');
     expect(agentsGuide).toContain(MAKER_PROJECT_POLICY_ROUTING_INDEX);

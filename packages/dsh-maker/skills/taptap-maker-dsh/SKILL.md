@@ -5,7 +5,7 @@ description: TapTap Maker 本地开发工作流（DeepSeek Harness 专用）。�
 
 # TapTap Maker 工作流（DSH）
 
-TapTap Maker 是 TapTap 小游戏的本地开发与构建闭环。本 skill 是工作流层：决定步骤顺序、何时询问用户、用平实语言解释本地状态；CLI 负责一次性初始化；MCP 工具负责高频开发循环。
+TapTap Maker 是 TapTap 小游戏的本地开发与构建闭环。本 skill 是工作流层：决定步骤顺序、何时询问用户、用平实语言解释本地状态；本地高频与画布操作优先使用插件内置同版本 CLI（`node "$DSH_TAPTAP_MAKER_BIN"`），远端提交构建、素材生成、广告与玩家反馈使用 MCP 工具。
 
 ## DSH 特有约束（必须遵守）
 
@@ -17,8 +17,8 @@ TapTap Maker 是 TapTap 小游戏的本地开发与构建闭环。本 skill 是�
 ## 职责分工
 
 - **Skill**：用户意图、步骤顺序、是否询问用户、友好解释、失败恢复。
-- **CLI（taptap-maker）**：保存 PAT、拉取 app 列表、clone、准备 dev kit、安装/验证 MCP 配置、收集并脱敏上报问题、更新工程 `AGENTS.md` 策略块、运行本地日志 watcher。
-- **MCP 工具**：查看 Maker 状态，以及在用户明确要求时执行 commit/push/build 闭环。
+- **CLI（首推，同版本 `node "$DSH_TAPTAP_MAKER_BIN"`）**：制造工作台（`console`）、创作画布（`canvas`）、本地窗口预览（`preview`）、UI 编辑器（`ui`）、项目体检（`project-check`/`doctor`）、图像压缩（`image`）、Git 同步（`git`），以及初始化/登录/PAT/MCP 诊断与升级（`init`/`login`/`agents update`/`mcp verify`/`mcp report`）。完整清单可执行 `--help`。
+- **MCP 工具（远端与状态握手）**：`maker_status_lite`（含 `cli_entry`）、提交构建闭环 `maker_build_current_directory`，以及远端素材生成、广告配置、测试二维码、玩家反馈与 `.meta` UUID 生成。
 
 不要在 shell 里重造 Maker API 或 Git 鉴权，已有 CLI/MCP 工具时直接调用它们。
 
@@ -26,7 +26,7 @@ TapTap Maker 是 TapTap 小游戏的本地开发与构建闭环。本 skill 是�
 
 `taptap-maker` CLI 由本插件随包依赖的 `@taptap/maker` 提供，但 profile 的 `node_modules/.bin`
 不在会话 shell 的 PATH 上。插件通过 DSH shell-env 暴露了它的绝对路径
-`DSH_TAPTAP_MAKER_BIN`，一次性 CLI 操作（init / agents update / mcp verify / mcp report）一律用：
+`DSH_TAPTAP_MAKER_BIN`（`maker_status_lite` 也会返回同源 `cli_entry`），所有本地高频与画布 CLI 操作一律用：
 
 ```bash
 node "$DSH_TAPTAP_MAKER_BIN" <subcommand>
@@ -36,26 +36,28 @@ node "$DSH_TAPTAP_MAKER_BIN" <subcommand>
 `npx -y --package @taptap/maker@<版本> taptap-maker <cmd>`（版本取本插件 `package.json` 里
 `@taptap/maker` 的依赖版本）。
 
-高频远端开发循环（状态 / 构建 / 提交 / 推送 / 远端预览 / 素材）一律用 MCP 工具；
-本地控制台和本地窗口预览使用插件提供的 CLI。
+本地工作台、画布、本地窗口预览、UI 编辑器与自检优先使用插件提供的 CLI；
+远端提交/构建、创意素材、广告、玩家反馈与 `.meta` 使用 MCP 工具。
 
 ## 意图 → 工作流
 
-| 用户意图                             | 工作流                                                                                                                           |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| 初始化 / 配置 / 继续 Maker 本地开发  | 运行 `node "$DSH_TAPTAP_MAKER_BIN" init --skip-mcp-install`（插件已提供 MCP，不重复安装）                                        |
-| clone / 下载 Maker 项目              | 走“初始化流程”（`init --skip-mcp-install`），不要直接索要 app_id                                                                 |
-| 状态 / 是否就绪                      | 调 `maker_status_lite`，显式传 `target_dir=<PROJECT>`，再按 `AGENTS.md` 的同步提示处理                                           |
-| 升级 Maker 插件                      | 走 DSH 插件渠道：`dsh plugin --profile <profile> update @taptap/dsh-maker`，不跑独立 MCP 安装                                    |
-| 升级旧项目策略 / 工程 AGENTS 块      | 跑 `node "$DSH_TAPTAP_MAKER_BIN" agents update --target-dir <PROJECT>`                                                           |
-| 打开本地控制台                       | 跑 `node "$DSH_TAPTAP_MAKER_BIN" console open --target-dir <PROJECT> --json`，不触发远端构建                                     |
-| 本地预览 / 刷新 / 停止               | 分别调用 `preview status`、`preview start`、`preview refresh` 或 `preview stop`，每次都带 `--target-dir <PROJECT>`，不提交或推送 |
-| 远端提交 / 推送 / 构建               | 先展示本地 Git 状态和变更摘要，得到对应用户意图后再调用 `maker_build_current_directory`                                          |
-| 拉取 / 更新                          | 先看本地改动；工作区有未提交内容时，先说明选项再拉取                                                                             |
-| 冲突 / 合并失败                      | 解释冲突原因、列出冲突文件、查看冲突 hunk、给出方案并询问后再改                                                                  |
-| 预览 / 跑一下 / 看效果               | 先澄清用户要本地还是远端；本地走 CLI，不提交或推送；远端只有明确确认后才调用 `maker_build_current_directory`                     |
-| 验证代码 / 跑测试 / lint             | 不触发 Maker 远端构建，除非用户明确要求远端构建、远端运行或远端预览                                                              |
-| MCP 不可用 / proxy 超时 / 服务端错误 | 先证据诊断；疑似 MCP/proxy/客户端/服务缺陷时，询问用户一次后脱敏上报                                                             |
+| 用户意图                             | 工作流                                                                                                                                                                                 |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 初始化 / 配置 / 继续 Maker 本地开发  | 运行 `node "$DSH_TAPTAP_MAKER_BIN" init --skip-mcp-install`（插件已提供 MCP，不重复安装）                                                                                              |
+| clone / 下载 Maker 项目              | 走“初始化流程”（`init --skip-mcp-install`），不要直接索要 app_id                                                                                                                       |
+| 状态 / 是否就绪                      | 调 `maker_status_lite`，显式传 `target_dir=<PROJECT>`，获取 `cli_entry` 并按 `AGENTS.md` 的同步提示处理                                                                                |
+| 升级 Maker 插件                      | 走 DSH 插件渠道：`dsh plugin --profile <profile> update @taptap/dsh-maker`，不跑独立 MCP 安装                                                                                          |
+| 升级旧项目策略 / 工程 AGENTS 块      | 跑 `node "$DSH_TAPTAP_MAKER_BIN" agents update --target-dir <PROJECT>`                                                                                                                 |
+| 打开制造工作台 / 本地控制台          | 跑 `node "$DSH_TAPTAP_MAKER_BIN" console open --target-dir <PROJECT> --json`（可加 `--page overview` / `canvas` / `ui-editor`），不触发远端构建；沙盒受限时回退 `maker_open_workbench` |
+| 创作画布 / 模板 / UI拆分 / 动画 / 3D | 跑 `node "$DSH_TAPTAP_MAKER_BIN" canvas <subcmd> --target-dir <PROJECT>`（如 `templates` / `capabilities` / `pages` / `inspect`），复杂入参用 `--input-file`                           |
+| UI 编辑器 / `.ui.json` 检查与编辑    | 跑 `node "$DSH_TAPTAP_MAKER_BIN" ui <subcmd> --target-dir <PROJECT>`（如 `open` / `list` / `inspect` / `check` / `preview` / `layout` / `create` / `patch`）                           |
+| 本地预览 / 刷新 / 停止               | 分别调用 `preview status`、`preview start`、`preview refresh` 或 `preview stop`，每次都带 `--target-dir <PROJECT>`，不提交或推送                                                       |
+| 远端提交 / 推送 / 构建               | 先展示本地 Git 状态和变更摘要，得到对应用户意图后再调用 `maker_build_current_directory`                                                                                                |
+| 拉取 / 更新                          | 先看本地改动；工作区有未提交内容时，先说明选项再拉取                                                                                                                                   |
+| 冲突 / 合并失败                      | 解释冲突原因、列出冲突文件、查看冲突 hunk、给出方案并询问后再改                                                                                                                        |
+| 预览 / 跑一下 / 看效果               | 先澄清用户要本地还是远端；本地走 CLI，不提交或推送；远端只有明确确认后才调用 `maker_build_current_directory`                                                                           |
+| 验证代码 / 跑测试 / lint             | 不触发 Maker 远端构建，除非用户明确要求远端构建、远端运行或远端预览                                                                                                                    |
+| MCP 不可用 / proxy 超时 / 服务端错误 | 先证据诊断；疑似 MCP/proxy/客户端/服务缺陷时，询问用户一次后脱敏上报                                                                                                                   |
 
 ## 新建项目
 

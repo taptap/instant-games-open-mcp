@@ -91,14 +91,20 @@ MCP runtime、workspace Roots 和当前项目上下文。
 macOS 使用 Runtime `game_url`，Windows 使用本地 manifest；平台限制和排障见
 `docs/MAKER_LOCAL_PREVIEW.md`。
 
-### 本地制造工作台（原本地 Web 控制台）
+### 本地制造工作台（原本地 Web 控制台）与画布 CLI
 
-优先调用 `maker_open_workbench` 工具，或使用本页 launcher 执行 `console open --target-dir <当前游戏绝对路径> --json`；
-若客户端具备内置浏览器，建议传 `no_open=true` 后在内置浏览器打开返回的本地地址。
+本地高频操作（制造工作台、创作画布、本地窗口预览、UI 编辑器、项目自检）优先使用本页 launcher
+调用插件内同版本 CLI（避免外部 npm/npx 或旧 PATH 二进制）：
+
+- 打开工作台：`console open --target-dir <当前游戏绝对路径> [--page overview|canvas|ui-editor] --json`
+- 创作画布：`canvas templates|capabilities|pages|inspect|... --target-dir <当前游戏绝对路径>`
+- 停止/查询工作台：`console status --json`、`console stop --json`
+
+当终端受限或希望直接在 WorkBuddy 内置浏览器打开时，传 `--no-open --json` 或调用等价的
+`maker_open_workbench(no_open=true)`，仅在 `should_open_url=true` 时打开返回的本地地址。
 未知项目时省略目录展示列表，不默认选择。同项目已打开标签页时自动复用不重复弹页；
-打开页面不授权构建、安装或预览。
-`console status --json` 查询，`console stop --json` 停止；授权规则遵循共享 Skill 的
-Local Workbench，生命周期与恢复见 `docs/MAKER_CONSOLE.md`。
+打开页面不授权构建、安装或预览。授权规则遵循共享 Skill 的 Local Workbench，生命周期与恢复见
+`docs/MAKER_CONSOLE.md`。
 
 ### 多人联机项目
 
