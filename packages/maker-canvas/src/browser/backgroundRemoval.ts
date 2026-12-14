@@ -1108,11 +1108,14 @@ export function createBackgroundRemoval() {
     const paletteCount = new Uint32Array(32768);
     const bin = (r: number, g: number, b: number) => ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
 
-    // Build interior opaque core mask (pixels >= 3px away from any transparent pixel in reference portrait)
+    // Build interior opaque core mask and record reference peak luminance so dark hair/costumes
+    // touching the outer black backdrop stay protected while moved bright limbs clear cleanly.
     const opaqueRef = new Uint8Array(total);
+    const refPeak = new Uint8Array(total);
     for (let p = 0; p < total; p++) {
       const i = p * 4;
       const origA = data[i + 3];
+      refPeak[p] = Math.max(data[i], data[i + 1], data[i + 2]);
       if (origA >= 235) opaqueRef[p] = 1;
       const alpha = origA / 255;
       for (let channel = 0; channel < 3; channel++) data[i + channel] *= alpha;
@@ -1149,8 +1152,10 @@ export function createBackgroundRemoval() {
       const fTotal = fw * fh;
       const pixels = frame.data;
 
-      // Flood-fill current-frame outer black backdrop from transparent-reference border pixels
-      // so moving limbs/garments exposing black background inside frame-0 coreMask never leave black ghosts.
+      // Flood-fill current-frame outer black backdrop from transparent-reference border pixels.
+      // Expansion enters transparent-reference regions and bright-in-reference regions that dropped
+      // to black (e.g. a moved limb), while stopping at opaque dark hair/costume in the reference.
+      const darkRefLimit = Math.max(24, tolerance + 16);
       const frameBgMask = new Uint8Array(fTotal);
       const bfsQueue = new Int32Array(fTotal);
       let qHead = 0;
@@ -1166,6 +1171,18 @@ export function createBackgroundRemoval() {
         frameBgMask[fp] = 1;
         bfsQueue[qTail++] = fp;
       };
+      const tryVisitBg = (nx: number, ny: number) => {
+        const np = ny * fw + nx;
+        if (frameBgMask[np]) return;
+        const ni = np * 4;
+        if (Math.max(pixels[ni], pixels[ni + 1], pixels[ni + 2]) > tolerance) return;
+        const rx = Math.min(width - 1, Math.round((nx * width) / fw));
+        const ry = Math.min(height - 1, Math.round((ny * height) / fh));
+        const rp = ry * width + rx;
+        if (opaqueRef[rp] && refPeak[rp] <= darkRefLimit) return;
+        frameBgMask[np] = 1;
+        bfsQueue[qTail++] = np;
+      };
       for (let fx = 0; fx < fw; fx++) {
         trySeedBg(fx, 0);
         trySeedBg(fx, fh - 1);
@@ -1178,50 +1195,10 @@ export function createBackgroundRemoval() {
         const cur = bfsQueue[qHead++];
         const cx = cur % fw;
         const cy = (cur - cx) / fw;
-        if (cx > 0) {
-          const np = cur - 1;
-          const ni = np * 4;
-          if (
-            !frameBgMask[np] &&
-            Math.max(pixels[ni], pixels[ni + 1], pixels[ni + 2]) <= tolerance
-          ) {
-            frameBgMask[np] = 1;
-            bfsQueue[qTail++] = np;
-          }
-        }
-        if (cx + 1 < fw) {
-          const np = cur + 1;
-          const ni = np * 4;
-          if (
-            !frameBgMask[np] &&
-            Math.max(pixels[ni], pixels[ni + 1], pixels[ni + 2]) <= tolerance
-          ) {
-            frameBgMask[np] = 1;
-            bfsQueue[qTail++] = np;
-          }
-        }
-        if (cy > 0) {
-          const np = cur - fw;
-          const ni = np * 4;
-          if (
-            !frameBgMask[np] &&
-            Math.max(pixels[ni], pixels[ni + 1], pixels[ni + 2]) <= tolerance
-          ) {
-            frameBgMask[np] = 1;
-            bfsQueue[qTail++] = np;
-          }
-        }
-        if (cy + 1 < fh) {
-          const np = cur + fw;
-          const ni = np * 4;
-          if (
-            !frameBgMask[np] &&
-            Math.max(pixels[ni], pixels[ni + 1], pixels[ni + 2]) <= tolerance
-          ) {
-            frameBgMask[np] = 1;
-            bfsQueue[qTail++] = np;
-          }
-        }
+        if (cx > 0) tryVisitBg(cx - 1, cy);
+        if (cx + 1 < fw) tryVisitBg(cx + 1, cy);
+        if (cy > 0) tryVisitBg(cx, cy - 1);
+        if (cy + 1 < fh) tryVisitBg(cx, cy + 1);
       }
 
       const cache = new Map<number, number>();
@@ -1237,9 +1214,13 @@ export function createBackgroundRemoval() {
           const peak = Math.max(red, green, blue);
           const refCol = Math.min(width - 1, Math.round((col * width) / fw));
           if (peak <= tolerance) {
-            // Protect dark hair / black pupils / dark costumes enclosed by current frame foreground,
-            // while clearing any exposed black backdrop connected to the outer border.
-            if (coreMask[refRow * width + refCol] && !frameBgMask[fp]) {
+            // Protect dark hair / dark costume matching reference dark subject, plus enclosed dark
+            // interior core pixels (e.g. pupils), while clearing exposed outer black backdrop.
+            const rp = refRow * width + refCol;
+            if (
+              !frameBgMask[fp] &&
+              (coreMask[rp] || (opaqueRef[rp] && refPeak[rp] <= darkRefLimit))
+            ) {
               pixels[i + 3] = 255;
             } else {
               pixels[i + 3] = 0;

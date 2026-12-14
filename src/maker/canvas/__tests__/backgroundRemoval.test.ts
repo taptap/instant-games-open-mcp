@@ -343,6 +343,35 @@ describe('black video with a transparent first frame', () => {
     expect(frame[(8 * w + 9) * 4 + 3]).toBe(255);
   });
 
+  test('preserves black hair/coat touching outer black backdrop when present in reference portrait', () => {
+    const w = 16;
+    const h = 16;
+    const ref = new Uint8ClampedArray(w * h * 4);
+    // Opaque black hair at top [4..11, 2..5] directly bordering outer transparent black backdrop,
+    // and bright face below [4..11, 6..12]
+    for (let y = 2; y <= 5; y++) {
+      for (let x = 4; x <= 11; x++) ref.set([4, 4, 5, 255], (y * w + x) * 4);
+    }
+    for (let y = 6; y <= 12; y++) {
+      for (let x = 4; x <= 11; x++) ref.set([200, 170, 150, 255], (y * w + x) * 4);
+    }
+    const matte = removal.createPortraitMatte({ width: w, height: h, data: ref });
+    const frame = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) frame.set([0, 0, 0, 255], i * 4);
+    for (let y = 2; y <= 5; y++) {
+      for (let x = 4; x <= 11; x++) frame.set([4, 4, 5, 255], (y * w + x) * 4);
+    }
+    for (let y = 6; y <= 12; y++) {
+      for (let x = 4; x <= 11; x++) frame.set([200, 170, 150, 255], (y * w + x) * 4);
+    }
+    matte({ width: w, height: h, data: frame }, 8);
+    // Outer black backdrop is transparent
+    expect(frame[(0 * w + 0) * 4 + 3]).toBe(0);
+    // Black hair bordering outer black backdrop stays opaque (not flooded away)
+    expect(frame[(3 * w + 7) * 4 + 3]).toBe(255);
+    expect(frame[(2 * w + 7) * 4 + 3]).toBe(255);
+  });
+
   test('stabilizeSequenceAlpha preserves moving thin details and never turns cleared pixels opaque black', () => {
     const w = 6;
     const h = 6;
