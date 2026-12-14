@@ -132,6 +132,7 @@ export function createSequenceEditor(options: {
   let selected = new Set<number>();
   let anchor = 0;
   let speed = 1;
+  let stageBackdrop: 'checker' | 'black' | 'white' | 'green' = 'checker';
   let onion = false;
   let onionOpacity = 0.25;
   let localError = '';
@@ -310,6 +311,7 @@ export function createSequenceEditor(options: {
     previewArea.className = 'sequence-editor-preview';
     const stageArea = document.createElement('div');
     stageArea.className = 'sequence-editor-stage checkerboard';
+    stageArea.dataset.backdrop = stageBackdrop;
     const canvas = previewCanvas || (previewCanvas = document.createElement('canvas'));
     canvas.hidden = false;
     canvas.className = 'sequence-editor-canvas';
@@ -491,11 +493,48 @@ export function createSequenceEditor(options: {
     function removeBackground() {
       void withEditable((editable, id) => {
         const baseline = options.controller.backgroundInput(id) || editable;
+        const seqMode = settings.cutoutMode;
+        const initialMode =
+          seqMode === 'black-unpremultiply' ||
+          seqMode === 'white-unpremultiply' ||
+          seqMode === 'pixel-crisp' ||
+          seqMode === 'smart-matte' ||
+          seqMode === 'connected'
+            ? seqMode
+            : settings.pixel
+              ? 'pixel-crisp'
+              : 'smart-matte';
+        const isUnpremult =
+          initialMode === 'black-unpremultiply' || initialMode === 'white-unpremultiply';
+        const initialSettings = {
+          tolerance: settings.tolerance,
+          despill:
+            settings.cutoutDespill ??
+            (isUnpremult ? 1 : initialMode === 'smart-matte' ? 0.82 : undefined),
+          ...(settings.cutoutChoke !== undefined ? { choke: settings.cutoutChoke } : {}),
+          ...(settings.cutoutAlphaBlack !== undefined
+            ? { alphaBlack: settings.cutoutAlphaBlack }
+            : {}),
+          ...(settings.cutoutAlphaWhite !== undefined
+            ? { alphaWhite: settings.cutoutAlphaWhite }
+            : {}),
+          ...(settings.cutoutAlphaGamma !== undefined
+            ? { alphaGamma: settings.cutoutAlphaGamma }
+            : {}),
+          ...(settings.cutoutColorBrightness !== undefined
+            ? { colorBrightness: settings.cutoutColorBrightness }
+            : {}),
+          ...(settings.cutoutColorSaturation !== undefined
+            ? { colorSaturation: settings.cutoutColorSaturation }
+            : {}),
+        };
         return options.openBackgroundEditor({
           frames: baseline,
           currentFrames: editable,
           index: selectedFrame,
           removal: options.backgroundRemoval,
+          initialMode,
+          initialSettings,
           apply: (result) => options.controller.replaceBackgroundFrames(id, result, baseline),
         });
       });
@@ -575,6 +614,27 @@ export function createSequenceEditor(options: {
       if (onion) void drawPreview(selectedFrame);
     });
     controls.append('预览速度（不改输出）', speedSelect, onionLabel, opacity);
+    const backdropGroup = document.createElement('span');
+    backdropGroup.className = 'sequence-backdrop-group';
+    backdropGroup.setAttribute('role', 'group');
+    backdropGroup.setAttribute('aria-label', '查边底色');
+    for (const [val, txt] of [
+      ['checker', '棋盘'],
+      ['black', '黑底'],
+      ['white', '白底'],
+      ['green', '绿底'],
+    ] as const) {
+      const b = button(txt, () => {
+        stageBackdrop = val;
+        stageArea.dataset.backdrop = val;
+        backdropGroup.querySelectorAll('button').forEach((btn) => {
+          btn.setAttribute('aria-pressed', String(btn === b));
+        });
+      });
+      b.setAttribute('aria-pressed', String(stageBackdrop === val));
+      backdropGroup.append(b);
+    }
+    controls.append(backdropGroup);
     if (frames.length && !busy && tab === 'edit') {
       controls.append(
         button('编辑当前帧', () => {
@@ -827,10 +887,104 @@ export function createSequenceEditor(options: {
         panel.append(hint);
       }
     } else if (stage === 'cutout') {
+      const modeLabel = document.createElement('label');
+      modeLabel.className = 'sequence-editor-field';
+      modeLabel.append('序列抠图方案');
+      const modeSelect = document.createElement('select');
+      modeSelect.setAttribute('aria-label', '序列抠图方案');
+      modeSelect.disabled = busy || saved;
+      for (const [val, txt] of [
+        ['smart-matte', '纯色幕布（推荐 · 抗阴影/清内孔/防闪烁）'],
+        ['black-unpremultiply', '发光特效 · 黑底反混合（火焰/刀光/技能）'],
+        ['white-unpremultiply', '水墨烟雾 · 白底反混合'],
+        ['pixel-crisp', '像素硬边（零羽化 · 保描边）'],
+        ['connected', '仅边缘连通（保留内部同色）'],
+        ['chroma', '兼容色键 / 动态立绘首帧引导'],
+      ]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = txt;
+        modeSelect.append(opt);
+      }
+      modeSelect.value = settings.cutoutMode || 'smart-matte';
+      modeSelect.addEventListener('change', () =>
+        options.controller.updateSetting(activeId!, 'cutoutMode', modeSelect.value)
+      );
+      modeLabel.append(modeSelect);
+
+      const sliderField = (
+        labelText: string,
+        key: keyof SequenceSettings,
+        min: number,
+        max: number,
+        step: number,
+        fallback: number,
+        parent: HTMLElement = panel
+      ) => {
+        const wrapper = document.createElement('label');
+        wrapper.className = 'sequence-editor-field';
+        const caption = document.createElement('span');
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.min = String(min);
+        input.max = String(max);
+        input.step = String(step);
+        const cur = typeof settings[key] === 'number' ? Number(settings[key]) : fallback;
+        input.value = String(cur);
+        input.disabled = busy || saved;
+        input.setAttribute('aria-label', labelText);
+        const sync = () => {
+          caption.textContent = labelText + ' · ' + input.value;
+        };
+        input.addEventListener('input', () => {
+          sync();
+        });
+        input.addEventListener('change', () => {
+          options.controller.updateSetting(activeId!, key, Number(input.value));
+        });
+        sync();
+        wrapper.append(caption, input);
+        parent.append(wrapper);
+      };
+
       const hint = document.createElement('p');
       hint.textContent =
-        '默认自动识别每帧的大面积纯色背景；可打开参数预览调整容差与边缘处理。识别不可靠时保留原帧，不猜测颜色。';
-      panel.append(hint, button('预览并调整去背景', removeBackground));
+        '特效选「黑底反混合」；角色/变身选「纯色幕布」并调节去溢色与净边收缩，上方可切白/黑底查边。';
+      const sliderGrid = document.createElement('div');
+      sliderGrid.className = 'sequence-cutout-sliders';
+      sliderField('颜色容差', 'tolerance', 0, 150, 1, 28, sliderGrid);
+      sliderField(
+        '去溢色强度（绿/洋红边）',
+        'cutoutDespill',
+        0,
+        1,
+        0.05,
+        modeSelect.value === 'black-unpremultiply' || modeSelect.value === 'white-unpremultiply'
+          ? 1
+          : 0.82,
+        sliderGrid
+      );
+      sliderField('边缘净边收缩（px）', 'cutoutChoke', 0, 2.5, 0.1, 0.5, sliderGrid);
+      panel.append(modeLabel, hint, sliderGrid);
+
+      const advanced = document.createElement('details');
+      advanced.className = 'background-advanced';
+      const advSummary = document.createElement('summary');
+      advSummary.textContent = '精细调节（Alpha 曲线 / 亮度与饱和度恢复）';
+      advanced.append(advSummary);
+      const advGrid = document.createElement('div');
+      advGrid.className = 'sequence-cutout-sliders';
+      sliderField('Alpha 黑场阈值', 'cutoutAlphaBlack', 0, 0.85, 0.01, 0, advGrid);
+      sliderField('Alpha 白场阈值', 'cutoutAlphaWhite', 0.1, 1, 0.01, 1, advGrid);
+      sliderField('Alpha 曲线 Gamma', 'cutoutAlphaGamma', 0.3, 3, 0.05, 1, advGrid);
+      sliderField('亮度恢复', 'cutoutColorBrightness', -0.4, 0.4, 0.02, 0, advGrid);
+      sliderField('饱和度恢复', 'cutoutColorSaturation', -0.6, 0.8, 0.05, 0, advGrid);
+      advanced.append(advGrid);
+      const topRow = document.createElement('div');
+      topRow.className = 'sequence-cutout-head';
+      topRow.append(panelTitle, button('预览并精细调整去背景', removeBackground));
+      panel.prepend(topRow);
+      panel.append(advanced);
     } else if (tab === 'edit') {
       panelTitle.textContent = '编辑画面';
       const hint = document.createElement('p');
