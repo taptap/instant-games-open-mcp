@@ -197,7 +197,7 @@ export const appTools: ToolRegistration[] = [
     definition: {
       name: 'create_app',
       description:
-        'Create a new app/game on TapTap platform. **The newly created app will be automatically selected** - no need to call select_app afterwards. Use this when user wants to create a new app.',
+        'Create a new game or non-game application on TapTap platform. **The newly created app will be automatically selected** - no need to call select_app afterwards. Pass `appType: "app"` only when the user explicitly requests creating a non-game application (defaults to `"game"`; `genre` is still required).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -212,12 +212,21 @@ export const appTools: ToolRegistration[] = [
           },
           genre: {
             type: 'string',
-            description: 'Game genre (e.g. rpg, casual, action, strategy, simulation, etc.)',
+            description: 'Category / genre (e.g. rpg, casual, action, strategy, simulation, etc.)',
+          },
+          appType: {
+            type: 'string',
+            enum: ['game', 'app'],
+            description:
+              'Optional application form: "game" (default, game) or "app" (non-game application). Omit for games; cannot be changed via developer tools after creation.',
           },
         },
       },
     },
-    handler: async (args: { developerId?: number; appName?: string; genre?: string }, context) => {
+    handler: async (
+      args: { developerId?: number; appName?: string; genre?: string; appType?: 'game' | 'app' },
+      context
+    ) => {
       return appHandlers.createApp(args, context);
     },
     requiresAuth: true,

@@ -12,6 +12,8 @@ import {
 } from '../../core/utils/cache.js';
 import type { ResolvedContext } from '../../core/types/context.js';
 
+export type AppType = 'game' | 'app';
+
 /**
  * Craft/App item in developer list
  */
@@ -23,6 +25,7 @@ export interface CraftItem {
   is_published?: boolean;
   is_level?: boolean;
   app_kind?: 'level' | 'non_level';
+  app_type?: AppType;
 }
 
 /**
@@ -51,6 +54,7 @@ export interface NonLevelItem {
   app_title: string;
   category?: string;
   is_published?: boolean;
+  app_type?: AppType;
 }
 
 /**
@@ -206,6 +210,7 @@ export interface CreateAppResponse {
   app_id: number;
   app_title: string;
   display_app_title: string;
+  app_type?: AppType;
 }
 
 /**
@@ -215,7 +220,8 @@ export async function createAppForDeveloper(
   developer_id: number,
   title?: string,
   genre?: string,
-  ctx?: ResolvedContext
+  ctx?: ResolvedContext,
+  appType?: AppType
 ): Promise<CreateAppResponse> {
   const client = new HttpClient(ctx);
   return await client.post<CreateAppResponse>('/level/v1/create', {
@@ -223,6 +229,7 @@ export async function createAppForDeveloper(
       developer_id,
       title,
       category: genre,
+      ...(appType ? { app_type: appType } : {}),
     },
   });
 }
@@ -561,7 +568,8 @@ export async function selectApp(
   developerId: number,
   appId: number,
   projectPath?: string,
-  ctx?: ResolvedContext
+  ctx?: ResolvedContext,
+  appType?: AppType
 ): Promise<AppCacheInfo> {
   try {
     const cacheKey = resolveAppCacheKey(projectPath, ctx);
@@ -590,6 +598,7 @@ export async function selectApp(
         app_id: appDetail.appId,
         app_title: appDetail.appTitle,
         miniapp_id: appDetail.miniappId,
+        app_type: appType ?? (isSameApp ? existingCache?.app_type : undefined),
         level: appDetail.level,
         upload_level: appDetail.uploadLevel,
         ad_config_request_id: isSameApp ? existingCache.ad_config_request_id : undefined,
