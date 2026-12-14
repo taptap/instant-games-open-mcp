@@ -564,7 +564,7 @@ export async function ensureAppInfo(
  * @param projectPath - Optional project path for cache storage
  * @returns Selected app information
  */
-async function fetchNonLevelAppType(
+export async function fetchNonLevelAppType(
   developerId: number,
   appId: number,
   ctx?: ResolvedContext
@@ -610,18 +610,6 @@ export async function selectApp(
     }
 
     const resolvedDeveloperId = appDetail.developerId || developerId;
-    const existingForLookup = readAppCache(cacheKey);
-    const canReuseCachedType =
-      existingForLookup?.app_id === appDetail.appId &&
-      (existingForLookup.developer_id === appDetail.developerId ||
-        existingForLookup.developer_id === developerId) &&
-      existingForLookup.app_type !== undefined;
-    const discoveredAppType =
-      appType ??
-      (canReuseCachedType
-        ? existingForLookup?.app_type
-        : await fetchNonLevelAppType(resolvedDeveloperId, appDetail.appId, ctx));
-
     let appInfo: AppCacheInfo | undefined;
     mutateAppCache(cacheKey, (existingCache) => {
       const isSameApp =
@@ -634,7 +622,7 @@ export async function selectApp(
         app_id: appDetail.appId,
         app_title: appDetail.appTitle,
         miniapp_id: appDetail.miniappId,
-        app_type: appType ?? (isSameApp ? existingCache?.app_type : undefined) ?? discoveredAppType,
+        app_type: appType ?? (isSameApp ? existingCache?.app_type : undefined),
         level: appDetail.level,
         upload_level: appDetail.uploadLevel,
         ad_config_request_id: isSameApp ? existingCache.ad_config_request_id : undefined,

@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals';
 import type { ResolvedContext } from '../core/types/context.js';
 import * as appApi from '../features/app/api.js';
-import { createApp } from '../features/app/handlers.js';
+import { createApp, selectApp as selectAppHandler } from '../features/app/handlers.js';
 
 describe('create_app appType support', () => {
   const fakeCtx = {
@@ -154,8 +154,8 @@ describe('create_app appType support', () => {
       updated_at: Date.now(),
     }));
 
-    const selected = await appApi.selectApp(88, 3001, isolationKey, switchCtx);
-    expect(selected.app_type).toBe('app');
+    const output = await selectAppHandler({ developer_id: 88, app_id: 3001 }, switchCtx);
+    expect(output).toContain('已选择应用');
     expect(cacheMod.readAppCache(isolationKey)?.app_type).toBe('app');
     expect(getSpy).toHaveBeenCalledWith('/level/v1/non-level-list');
     cacheMod.clearAppCache(isolationKey);

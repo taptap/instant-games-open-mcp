@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import {
   getAllDevelopersAndApps,
   selectApp as selectAppApi,
+  fetchNonLevelAppType,
   createDeveloper,
   createAppForDeveloper,
   editAppInfo as editAppInfoApi,
@@ -239,7 +240,14 @@ export async function selectApp(
   ctx: ResolvedContext
 ): Promise<string> {
   try {
-    const result = await selectAppApi(args.developer_id, args.app_id, ctx.projectPath, ctx);
+    const recoveredAppType = await fetchNonLevelAppType(args.developer_id, args.app_id, ctx);
+    const result = await selectAppApi(
+      args.developer_id,
+      args.app_id,
+      ctx.projectPath,
+      ctx,
+      recoveredAppType
+    );
 
     let message =
       `✅ 已选择应用!\n\n` +
@@ -270,7 +278,14 @@ export async function selectAppRaw(
   args: { developer_id: number; app_id: number },
   ctx: ResolvedContext
 ): Promise<string> {
-  const result = await selectAppApi(args.developer_id, args.app_id, ctx.projectPath, ctx);
+  const recoveredAppType = await fetchNonLevelAppType(args.developer_id, args.app_id, ctx);
+  const result = await selectAppApi(
+    args.developer_id,
+    args.app_id,
+    ctx.projectPath,
+    ctx,
+    recoveredAppType
+  );
   return formatRawJson(result);
 }
 
