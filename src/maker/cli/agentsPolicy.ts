@@ -8,7 +8,7 @@ import path from 'node:path';
 import { MAKER_PROJECT_POLICY_ROUTING_INDEX } from '../capabilityRouting.js';
 
 export const MAKER_AGENTS_FILE = 'AGENTS.md';
-const POLICY_VERSION = '4';
+const POLICY_VERSION = '5';
 const LEGACY_POLICY_BEGIN = '<!-- >>> TapTap Maker asset tool policy >>> -->';
 const LEGACY_POLICY_END = '<!-- <<< TapTap Maker asset tool policy <<< -->';
 const POLICY_END = '<!-- <<< TapTap Maker managed AGENTS policy <<< -->';

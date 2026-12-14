@@ -6,14 +6,15 @@
 
 export const MAKER_STATUS_LITE_PUBLIC_DESCRIPTION = [
   'Compatibility tool for clients that cannot read the maker://status resource; prefer the resource when it is available.',
-  'Use it when starting or resuming Maker work, or when the current project context and readiness are uncertain.',
+  'Use it when starting or resuming Maker work, or when the current project context, runnable same-version cli_entry, and readiness are uncertain.',
   'Pass target_dir when the project cannot be resolved from MCP Roots or the server working directory; if multiple Maker projects remain ambiguous, ask the user instead of guessing.',
-  'By default this is a fast local, read-only summary. Set detail=true only for explicit diagnostics; it enables remote Git, dev-kit, proxy, and maintenance checks. skip_remote_sync skips remote Git and dev-kit freshness checks in detail mode.',
+  'By default this is a fast local, read-only summary that returns target_dir, same-version cli_entry, and quick CLI commands for local/canvas workflows. Set detail=true only for explicit diagnostics; it enables remote Git, dev-kit, proxy, and maintenance checks. skip_remote_sync skips remote Git and dev-kit freshness checks in detail mode.',
   'Follow the returned next_action and next_step.',
 ].join(' ');
 
 export const MAKER_OPEN_WORKBENCH_PUBLIC_DESCRIPTION = [
   'Open or reuse the local TapTap Maker Workbench ("制造工作台", formerly Maker MCP console) for the current Maker project or a specific workbench page (such as the free canvas, UI editor, build/preview, Git, documents, or settings).',
+  'When a shell is available without sandbox restrictions, the equivalent same-version CLI `console open --target-dir <PROJECT> [--page ...] --json` shares the exact same service and tab deduplication logic; use this MCP tool as the seamless fallback when shell execution is unavailable/sandboxed or when integrating directly with an AI client built-in browser via no_open=true.',
   'Works even before Maker login (opens the local workbench project list/docs when unbound).',
   'Starts or reuses the shared loopback workbench service on 127.0.0.1 and never opens duplicate browser tabs when an active tab for the same project already exists unless force_open=true.',
   'Prefer the AI client built-in browser when available: pass no_open=true to start/reuse the local service and evaluate tab deduplication, then open the returned loopback URL in the client built-in browser only when should_open_url is true (do not reopen when action is reused_tab, cooldown_reused, auto_suppressed, or auto_open_disabled); omit no_open (default false) to launch the system default browser.',

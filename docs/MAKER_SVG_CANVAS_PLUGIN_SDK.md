@@ -37,14 +37,14 @@ taptap-maker svg plugin push --standalone --canvas-id ID --dir ./review --plugin
 
 `maker:init` 和 `maker:canvas-updated` 均带 `hostCapabilities`。完整能力标识由 `taptap-maker svg capabilities --json` 中的 `iframe.hostCapabilities` 公布，包括 `board-spec-v1`、`board-review-state`、`incremental-node-updates`、`board-runtime-v1`、`controlled-board-writeback` 和 `dynamic-stage-binding`。
 
-| 消息 | 数据与行为 |
-| --- | --- |
-| `maker:init` / `maker:canvas-updated` | `artboards[]` 还包含 `assetKind`、`tags`、`mutationRevision`、`contentHash`、`hasTimeline`、`animationIds` 和 `reviewState`。 |
-| `maker:node-updated` | `{ nodeId, mutationRevision, contentHash, changed, artboard }`。变化类型为 `svg`、`spec`、`review`、`meta`。完整更新仍提供最新绑定集合。 |
+| 消息                                       | 数据与行为                                                                                                                                                                                                                         |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maker:init` / `maker:canvas-updated`      | `artboards[]` 还包含 `assetKind`、`tags`、`mutationRevision`、`contentHash`、`hasTimeline`、`animationIds` 和 `reviewState`。                                                                                                      |
+| `maker:node-updated`                       | `{ nodeId, mutationRevision, contentHash, changed, artboard }`。变化类型为 `svg`、`spec`、`review`、`meta`。完整更新仍提供最新绑定集合。                                                                                           |
 | `maker:request-svg` / `maker:svg-response` | 请求含 `{ requestId, nodeId, format? }`。成功结果包含 `{ ok: true, svg, spec, mutationRevision, contentHash, reviewState }` 及请求标识。默认读取 SVG 原文。指定 `format: "runtime"` 可获取与原生编辑器同样净化和限定作用域的 SVG。 |
-| `maker:commit-board-anchors` | `{ requestId, nodeId, expectedMutationRevision, expectedContentHash?, anchors: [{ layerId, name?, point }], note? }`。未指定名称或名称为 `pivot` 时更新 `data-pivot`，其余合法名称更新 `data-anchor-<name>`。坐标属于目标图层。 |
-| `maker:patch-board-meta` | `{ requestId, nodeId, expectedMutationRevision, expectedContentHash?, patch: { tags?, assetKind?, controlDefaults? }, note? }`。控件须已声明，值须符合原控件范围或选项。 |
-| `maker:writeback-result` | `{ requestId, nodeId, ok, cancelled?, mutationRevision?, error? }`。当前大窗经宿主确认后回写画板锚点或元数据。 |
+| `maker:commit-board-anchors`               | `{ requestId, nodeId, expectedMutationRevision, expectedContentHash?, anchors: [{ layerId, name?, point }], note? }`。未指定名称或名称为 `pivot` 时更新 `data-pivot`，其余合法名称更新 `data-anchor-<name>`。坐标属于目标图层。    |
+| `maker:patch-board-meta`                   | `{ requestId, nodeId, expectedMutationRevision, expectedContentHash?, patch: { tags?, assetKind?, controlDefaults? }, note? }`。控件须已声明，值须符合原控件范围或选项。                                                           |
+| `maker:writeback-result`                   | `{ requestId, nodeId, ok, cancelled?, mutationRevision?, error? }`。当前大窗经宿主确认后回写画板锚点或元数据。                                                                                                                     |
 
 两种回写都须携带计算改动时使用的成功 SVG 读取结果中的 `mutationRevision`；可一并发送 `contentHash`。宿主只接受当前大窗曾读取且仍有效的版本。确认期间版本、插件身份、绑定或大窗状态变化时，回写返回错误，插件应重新读取后重新计算。
 

@@ -825,7 +825,11 @@ export async function startMakerMcpServer(): Promise<void> {
             text:
               uri === MAKER_ADS_INTEGRATION_GUIDE_URI
                 ? formatMakerAdsIntegrationGuide()
-                : await formatStatus({ listClientRoots, remoteProxyManager }),
+                : await formatStatus({
+                    listClientRoots,
+                    remoteProxyManager,
+                    sessionId: mcpSessionId,
+                  }),
           },
         ],
       };
@@ -911,6 +915,7 @@ export async function startMakerMcpServer(): Promise<void> {
                   detail: args.detail,
                   listClientRoots,
                   remoteProxyManager,
+                  sessionId: mcpSessionId,
                 })) +
                 '\n\nClient model reporting\n\n' +
                 JSON.stringify(
@@ -1335,6 +1340,7 @@ export async function formatStatus(
     detail?: boolean;
     listClientRoots?: MakerClientRootsProvider;
     remoteProxyManager?: MakerRemoteProxyManager;
+    sessionId?: string;
   } = {}
 ): Promise<string> {
   const detail = options.detail === true;
@@ -1388,6 +1394,9 @@ export async function formatStatus(
   const projectHealthText = projectHealth ? formatMakerProjectHealthStatus(projectHealth) : '';
   const { inspectWorkbenchStatus } = await import('../console/cli.js');
   const workbenchStatus = await inspectWorkbenchStatus(identify.projectRoot || undefined);
+  const cliArgv = resolveRunnableMakerCliArgv();
+  const cliEntry = formatMakerCliCommand(cliArgv);
+  const resolvedProjectDir = identify.projectRoot || targetDir;
   const workbenchSummaryLine = workbenchStatus.serviceRunning
     ? `- workbench: running (project_tab_active=${workbenchStatus.projectTabActive === true}, canvas_ready=${workbenchStatus.canvasPageReady === true}, auto_open=${workbenchStatus.autoOpenWorkbench ? 'on' : 'off'}${workbenchStatus.versionConflict ? ', version_conflict=true' : ''}${workbenchStatus.url ? `, url=${workbenchStatus.url}` : ''})`
     : `- workbench: closed (auto_open=${workbenchStatus.autoOpenWorkbench ? 'on' : 'off'})`;
@@ -1398,10 +1407,18 @@ export async function formatStatus(
       'Open a single Maker workspace or pass target_dir explicitly before status-dependent actions.',
     ].join('\n');
   } else if (identify.projectId) {
+    const quotedProjectDir = quoteCliArg(resolvedProjectDir);
+    const sessionFlag = options.sessionId ? ` --session-id ${quoteCliArg(options.sessionId)}` : '';
     projectSection = [
       '目标目录已绑定 Maker 项目。',
-      '请继续在当前绑定项目上执行状态、提交、构建等操作；用户明确要求切换或重新拉取项目时，再进入项目选择流程。',
-      '本地 Maker 工作流请参考 taptap-maker-local workflow guide document；CLI 负责初始化/PAT/app/clone，MCP 只保留状态和同步构建。',
+      '本地高频操作与画布操作优先使用上方同版本 `cli_argv`（免 shell 转义）或 `cli_entry`（支持 `--json`），提交构建/远端素材/广告/反馈/二维码/`.meta` 继续走 MCP：',
+      `- 打开制造工作台: ${cliEntry} console open --target-dir ${quotedProjectDir} --json`,
+      `- 查询画布模板: ${cliEntry} canvas templates --target-dir ${quotedProjectDir} --q "关键词"`,
+      `- 打开/唤醒画布: ${cliEntry} console open --target-dir ${quotedProjectDir} --page canvas --wait-canvas --auto${sessionFlag} --json`,
+      `- 本地窗口预览: ${cliEntry} preview start --target-dir ${quotedProjectDir} --json`,
+      `- 打开 UI 编辑器: ${cliEntry} console open --target-dir ${quotedProjectDir} --page ui-editor --json`,
+      `- 查看 UI 能力: ${cliEntry} ui capabilities`,
+      `- 完整 CLI 列表: ${cliEntry} --help ；详细工作流见 taptap-maker-local。`,
     ].join('\n');
   } else if (isLikelyAiDialogueDirectory(targetDir)) {
     projectSection = formatAiDialogueDirectoryHint(targetDir);
@@ -1416,6 +1433,8 @@ export async function formatStatus(
     '',
     `- project: ${identify.projectId ? 'bound' : 'unbound'}`,
     `- target_dir: ${targetDir}`,
+    `- cli_argv: ${JSON.stringify(cliArgv)}`,
+    `- cli_entry: ${cliEntry}`,
     `- tap_auth: ${tapAuth ? 'found' : 'missing'}`,
     `- pat: ${pat ? 'found' : 'missing'}`,
     `- git: ${gitDirectoryStatus.isUsableMakerGitRepo ? 'ready' : gitDirectoryStatus.issue || 'unavailable'}`,
@@ -1477,6 +1496,8 @@ export async function formatStatus(
     `- tap_auth: ${tapAuth ? 'found' : 'missing'} (${getTapAuthPath()})`,
     `- pat: ${pat ? 'found' : 'missing'} (${getPatPath()})`,
     `- target_dir: ${targetDir}`,
+    `- cli_argv: ${JSON.stringify(cliArgv)}`,
+    `- cli_entry: ${cliEntry}`,
     `- project_context_source: ${projectContext.source}`,
     `- project_source: ${identify.source}`,
     `- project_id: ${identify.projectId || '(none)'}`,
@@ -2605,6 +2626,98 @@ export function resolveEmbeddedProxyCommand(options?: { makerEntry?: string }): 
     command: process.execPath,
     args: [path.resolve(makerEntry), '__maker-proxy'],
   };
+}
+
+export interface RunnableMakerCliOptions {
+  makerEntry?: string;
+  execPath?: string;
+  argv1?: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  existsSync?: (target: string) => boolean;
+}
+
+/**
+ * Resolve the exact argv prefix bound to the active Maker distribution/version
+ * (including TSX source mode) so AI agents never fall back to a stale PATH binary.
+ */
+export function resolveRunnableMakerCliArgv(options?: RunnableMakerCliOptions): string[] {
+  const env = options?.env ?? process.env;
+  const checkExists = options?.existsSync ?? fs.existsSync;
+  const currentEntry = options?.argv1 ?? process.argv[1];
+  const execPath = options?.execPath || process.execPath || 'node';
+  const dshBin = (env.DSH_TAPTAP_MAKER_BIN || '').trim();
+  const explicitOrCurrent = options?.makerEntry ?? currentEntry;
+
+  if (
+    explicitOrCurrent &&
+    isTsxMakerSourceEntry(explicitOrCurrent) &&
+    checkExists(explicitOrCurrent)
+  ) {
+    const resolvedSource = path.resolve(explicitOrCurrent);
+    const repoRoot = path.resolve(path.dirname(resolvedSource), '../..');
+    // Always invoke tsx via node + dist/cli.mjs so Windows spawn(shell=false) never relies on .cmd.
+    const tsxCliMjs = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    if (checkExists(tsxCliMjs)) {
+      return [execPath, tsxCliMjs, resolvedSource];
+    }
+  }
+
+  const candidate =
+    options?.makerEntry ||
+    (dshBin && checkExists(dshBin) ? dshBin : undefined) ||
+    (isUsableEmbeddedMakerEntry(currentEntry) ? currentEntry : undefined) ||
+    resolveBundledMakerEntry();
+  if (!candidate) {
+    return ['taptap-maker'];
+  }
+  const resolvedEntry = path.resolve(candidate);
+  return [execPath, resolvedEntry];
+}
+
+/**
+ * Resolve a shell-quoted CLI command prefix for the host's default shell
+ * (PowerShell `& '...'` on win32, POSIX single-quoting elsewhere).
+ */
+export function resolveRunnableMakerCliEntry(options?: RunnableMakerCliOptions): string {
+  const platform = options?.platform ?? process.platform;
+  return formatMakerCliCommand(resolveRunnableMakerCliArgv(options), platform);
+}
+
+export function formatMakerCliCommand(
+  argv: string[],
+  platform: NodeJS.Platform = process.platform
+): string {
+  if (argv.length === 0) {
+    return 'taptap-maker';
+  }
+  if (platform === 'win32') {
+    const [head, ...rest] = argv;
+    const quotedHead = quoteCliArg(head, 'win32');
+    const prefix = quotedHead.startsWith("'") ? `& ${quotedHead}` : quotedHead;
+    return [prefix, ...rest.map((arg) => quoteCliArg(arg, 'win32'))].join(' ');
+  }
+  return argv.map((arg) => quoteCliArg(arg, platform)).join(' ');
+}
+
+export function quoteCliArg(value: string, platform: NodeJS.Platform = process.platform): string {
+  const clean = value.replace(/[\r\n\0]+/gu, '');
+  if (platform === 'win32') {
+    if (/^[A-Za-z0-9_.:\\/-]+$/u.test(clean)) {
+      return clean;
+    }
+    // PowerShell single-quoted strings are completely literal (no $, `, or % expansion).
+    return `'${clean.replace(/'/gu, "''")}'`;
+  }
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(clean)) {
+    return clean;
+  }
+  return `'${clean.replace(/'/gu, "'\\''")}'`;
+}
+
+function isTsxMakerSourceEntry(entry: string): boolean {
+  const normalized = entry.replace(/\\/gu, '/');
+  return /(?:^|\/)src\/maker\/index\.ts$/u.test(normalized);
 }
 
 function resolveBundledMakerEntry(): string | undefined {

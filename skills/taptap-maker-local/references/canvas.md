@@ -12,9 +12,10 @@ Maker CLI/bundle, not an unversioned package or another installation's documenta
    session coordination. `canvas pages --target-dir <PROJECT>` identifies this project's pages.
    When no canvas page is connected yet for UI splitting/assembly, batch image/prop/character design,
    video/first-last-frame animation, sprite sequences, or 3D workflows, proactively wake 制造工作台
-   via `maker_open_workbench(target_dir, page="canvas", template_category=..., wait_canvas=true, auto=true)`
-   (or `console open --target-dir <PROJECT> --page canvas --category <CATEGORY> --wait-canvas --json`),
-   preferring the AI client built-in browser (`no_open=true` + open URL) when available, and guide
+   via same-version CLI `console open --target-dir <PROJECT> --page canvas --category <CATEGORY> --wait-canvas --auto --session-id <CONVERSATION_ID> --json`
+   (reusing the stable `--session-id` from `maker://status` or the current conversation so per-session
+   auto-open deduplication is preserved; or fallback to `maker_open_workbench(target_dir, page="canvas", template_category=..., wait_canvas=true, auto=true)`
+   when shell is sandboxed/unavailable or using client built-in browser with `no_open=true`), and guide
    the user to the matching template. Headless queries (`list`, `templates`, `model-settings`,
    `ui-archives`, `archive-ui`, `ui-delivery`, `assemble-ui`, `sessions`, `models`, `inspect --saved`)
    do not require opening a browser page.

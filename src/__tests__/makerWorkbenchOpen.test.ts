@@ -488,13 +488,82 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
     }
   });
 
-  test('CLI top-level and console help document 制造工作台 and console compatibility', () => {
-    const entryHelp = fs.readFileSync(path.resolve('src/maker/index.ts'), 'utf8');
-    const commandsHelp = fs.readFileSync(path.resolve('src/maker/cli/commands.ts'), 'utf8');
-    for (const source of [entryHelp, commandsHelp]) {
-      expect(source).toContain('TapTap 制造工作台，保留 console 子命令兼容');
-      expect(source).toContain('--page overview|canvas|ui-editor|svg-editor|build');
-      expect(source).toContain('[--open-workbench] [--no-open]');
-    }
+  test('CLI help uses one grouped source and status cli_argv/cli_entry quotes POSIX, PowerShell, and TSX entries safely', async () => {
+    const { formatMakerCliHelp } = await import('../maker/cli/help');
+    const {
+      formatMakerCliCommand,
+      quoteCliArg,
+      resolveRunnableMakerCliArgv,
+      resolveRunnableMakerCliEntry,
+    } = await import('../maker/server/mcp');
+
+    const textHelp = formatMakerCliHelp();
+    expect(textHelp).toContain('Daily High-Frequency Workflows (CLI-First');
+    expect(textHelp).toContain('TapTap 制造工作台，保留 console 子命令兼容');
+    expect(textHelp).toContain('--page overview|canvas|ui-editor|svg-editor|build');
+    expect(textHelp).toContain('taptap-maker svg capabilities --json');
+    expect(textHelp).toContain('taptap-maker ui capabilities');
+    expect(textHelp).toContain('taptap-maker project-check capabilities');
+    expect(textHelp).toContain('[--open-workbench] [--no-open]');
+
+    // POSIX quoting prevents $, backtick, and subshell expansion
+    expect(quoteCliArg('/tmp/$HOME/maker.js', 'darwin')).toBe("'/tmp/$HOME/maker.js'");
+    expect(quoteCliArg("/tmp/`whoami`/$(id)/a'b", 'linux')).toBe("'/tmp/`whoami`/$(id)/a'\\''b'");
+    expect(quoteCliArg('/opt/node/bin/node', 'darwin')).toBe('/opt/node/bin/node');
+    // PowerShell single-quoting is 100% literal (no $, `, or % expansion) and prefixes `&` when executable is quoted
+    expect(quoteCliArg('C:\\Program Files\\nodejs\\node.exe', 'win32')).toBe(
+      "'C:\\Program Files\\nodejs\\node.exe'"
+    );
+    expect(quoteCliArg("C:\\dev&test\\$env\\`x\\o'b\\proj", 'win32')).toBe(
+      "'C:\\dev&test\\$env\\`x\\o''b\\proj'"
+    );
+    expect(quoteCliArg('D:\\我的游戏\\proj', 'win32')).toBe("'D:\\我的游戏\\proj'");
+    expect(
+      formatMakerCliCommand(
+        ['C:\\Program Files\\nodejs\\node.exe', 'D:\\我的游戏\\$tmp\\maker.js'],
+        'win32'
+      )
+    ).toBe("& 'C:\\Program Files\\nodejs\\node.exe' 'D:\\我的游戏\\$tmp\\maker.js'");
+
+    expect(
+      resolveRunnableMakerCliEntry({
+        makerEntry: '/tmp/maker dist/maker.js',
+        execPath: '/opt/node/bin/node',
+        platform: 'darwin',
+        env: {},
+      })
+    ).toBe("/opt/node/bin/node '/tmp/maker dist/maker.js'");
+    expect(
+      resolveRunnableMakerCliEntry({
+        makerEntry: '/tmp/other/maker.js',
+        execPath: '/Program Files/node/node.exe',
+        platform: 'win32',
+        env: { DSH_TAPTAP_MAKER_BIN: '/opt/dsh/maker.js' },
+        existsSync: (target) => target === '/opt/dsh/maker.js',
+      })
+    ).toBe("& '/Program Files/node/node.exe' /tmp/other/maker.js");
+    expect(
+      resolveRunnableMakerCliEntry({
+        execPath: '/opt/node/bin/node',
+        platform: 'linux',
+        env: { DSH_TAPTAP_MAKER_BIN: '/opt/dsh/maker.js' },
+        existsSync: (target) => target === '/opt/dsh/maker.js',
+      })
+    ).toBe('/opt/node/bin/node /opt/dsh/maker.js');
+    // TSX source dev entry resolves node + node_modules/tsx/dist/cli.mjs (never .cmd wrapper)
+    expect(
+      resolveRunnableMakerCliArgv({
+        argv1: '/repo/src/maker/index.ts',
+        execPath: '/Program Files/node/node.exe',
+        platform: 'win32',
+        env: {},
+        existsSync: (target) =>
+          target === '/repo/src/maker/index.ts' || target === '/repo/node_modules/tsx/dist/cli.mjs',
+      })
+    ).toEqual([
+      '/Program Files/node/node.exe',
+      '/repo/node_modules/tsx/dist/cli.mjs',
+      '/repo/src/maker/index.ts',
+    ]);
   });
 });
