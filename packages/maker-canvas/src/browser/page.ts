@@ -257,7 +257,7 @@ import { CANVAS_BACKGROUND_DEFAULTS, createBackgroundRemoval } from './backgroun
 import { stableBackgroundColor } from './backgroundRemoval.js';
 import { openBackgroundEditor } from './backgroundUi.js';
 import { createFrameCollection } from '../features/frameCollection.js';
-import { imageEditSources } from './generationUi.js';
+import { gptCutoutPrompt, imageEditSources } from './generationUi.js';
 import { imageAtlasRegions } from '../features/imageAtlas.js';
 import { imageAtlasManifest } from '../features/imageAtlas.js';
 import { imageAtlasInstructions } from '../features/imageAtlas.js';
@@ -2854,6 +2854,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     videoCardSize.toString(),
     formatBuiltinPrompt.toString(),
     createPromptEditor.toString(),
+    gptCutoutPrompt.toString(),
     createCanvasGenerationUiWithHost.toString(),
     canvasImageTool.toString(),
     imageEditSources.toString(),
@@ -4420,11 +4421,11 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '      if (discovered && discovered.provider && discovered.provider.source === "maker" && !gptChoice) {',
       '        throw new Error("当前 Maker MCP 未开放 GPT 图片模型，暂无法执行 GPT 智能精抠。");',
       '      }',
-      '      const cutoutPrompt = "精确移除输入图片的全部背景，输出带完整干净 Alpha 透明通道的 PNG。严格保留原图主体的全部像素细节、轮廓、姿态、配色、五官、比例与构图，不得重绘、变形、裁切或改变主体外观；发丝、半透明光效与内部镂空边缘过渡自然干净，无任何背景残色或杂边。";',
       '      canvasLogs.add("正在使用 GPT 智能精抠：" + node.title + "（消耗少量积分）", "info", current.id);',
+      '      if (!(await flush())) throw new Error("请先保存画布，再执行 GPT 智能精抠。");',
       '      live();',
       '      const attempt = await store.generateImage(current.id, {',
-      '        prompt: cutoutPrompt,',
+      '        prompt: gptCutoutPrompt(),',
       '        cutoutColor: "transparent",',
       '        operation: "variant",',
       '        provider: discovered && discovered.provider,',
@@ -4452,18 +4453,15 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '        canvasLogs.add("GPT 智能精抠完成：" + node.title, "info", current.id);',
       '        return;',
       '      }',
-      '      const latestSource = live(); const latestDoc = documentState;',
-      '      const applied = generationUi.applyCutoutAttempt(attempt, targetId);',
+      '      const latestSource = live();',
+      '      const applied = generationUi.applyCutoutAttempt(attempt, targetId, latestSource);',
       '      if (!applied) return;',
-      '      if (!targetId) Object.assign(applied, { x: latestSource.x + latestSource.width + 48, y: latestSource.y, width: latestSource.width, height: latestSource.height });',
-      '      applied.title = (latestSource.title + " · GPT精抠").slice(0, 80);',
-      '      invalidateCanvasDependents(latestDoc, applied.id);',
-      '      selected.clear(); selected.add(applied.id); selectionAction = ""; markDirty();',
+      '      selected.clear(); selected.add(applied.id); selectionAction = "";',
       '      if (!(await flush())) {',
       '        setError("GPT 智能精抠结果已生成到画布，但画布保存失败；请先解决保存冲突或点击「保存」重试，无需重新生成。");',
       '        return;',
       '      }',
-      '      canvasLogs.add("GPT 智能精抠完成：" + applied.title, "info", latestDoc.id);',
+      '      canvasLogs.add("GPT 智能精抠完成：" + applied.title, "info", current.id);',
       '    } catch (caught) {',
       '      setError("GPT 智能精抠失败：" + ((caught && caught.message) || "处理出错"));',
       '    } finally {',
@@ -4476,7 +4474,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  function canvasCutoutSource(node, targetId) {',
       '    const canvasId = documentState.id; const sourceId = node.id; const sourcePath = node.assetPath;',
       '    const find = function (current, id) { return current && current.id === canvasId ? current.nodes.find(function (entry) { return entry.id === id; }) : undefined; };',
-      '    const targetKey = function (target) { return target ? JSON.stringify([target.assetPath, target.templatePending]) : ""; };',
+      '    const targetKey = function (target) { return target ? JSON.stringify([canvasNodeVersion(target), target.templatePending]) : ""; };',
       // A reused template target filled by another writer meanwhile keeps their image.
       '    const otherTarget = targetId && targetId !== sourceId ? targetId : undefined; const targetBefore = otherTarget ? targetKey(find(documentState, otherTarget)) : "";',
       // Same-path overwrites sync a new content version; stage changes mark the card pending.
