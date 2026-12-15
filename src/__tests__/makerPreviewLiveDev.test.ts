@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { runInNewContext } from 'node:vm';
 import {
   LIVE_DEV_BRIDGE_FILE,
   LIVE_DEV_BRIDGE_MODULE,
@@ -148,6 +149,99 @@ describe('Maker preview live UI & hot reload', () => {
     expect(LIVE_UI_OVERLAY_JS).toContain('toggleLock');
     expect(LIVE_UI_OVERLAY_JS).toContain('toggleTempHide');
     expect(() => new Function(LIVE_UI_OVERLAY_JS)).not.toThrow();
+  });
+
+  test('overlay waits for live WasmFS, undoes one edit and saves the result before reloading', async () => {
+    const children = Array.from({ length: 65 }, (_, i) => ({
+      id: 'child-' + i,
+      props: { left: 0 },
+    }));
+    const tree = { revision: 12, lastCmdId: 0, root: { id: 'btn', props: { left: 10 }, children } };
+    const fs = {
+      readdir: jest.fn(() => ['maker-live-tree.json']),
+      stat: jest.fn(),
+      readFile: () => JSON.stringify(tree),
+      writeFile: jest.fn(),
+    };
+    const window = { Module: { FS: fs, calledRun: false }, location: { reload: jest.fn() } };
+    const fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ count: 1 }) });
+    const overlay = runInNewContext(
+      LIVE_UI_OVERLAY_JS.replace(
+        "if (document.readyState === 'loading')",
+        'return { ui: window.__MAKER_LIVE_UI__, pollTreeLoop, onKeyDown, reloadPreview, revertAll }; if (false)'
+      ),
+      {
+        window,
+        document: {
+          documentElement: { classList: { contains: () => false, toggle: jest.fn() } },
+          getElementById: () => null,
+        },
+        fetch,
+        structuredClone,
+        TextEncoder,
+        setTimeout: jest.fn(),
+        clearTimeout: jest.fn(),
+      }
+    );
+    overlay.pollTreeLoop();
+    expect(fs.readdir).not.toHaveBeenCalled();
+    window.Module.calledRun = true;
+    overlay.pollTreeLoop();
+    overlay.pollTreeLoop();
+    expect(overlay.ui.getNodes()).toHaveLength(0);
+    tree.revision = 1;
+    overlay.pollTreeLoop();
+    expect(overlay.ui.getNodes()).toHaveLength(1 + children.length);
+
+    overlay.ui.setEditing(true);
+    overlay.ui.applyPatch('btn', { left: 20 });
+    overlay.ui.applyPatch('btn', { width: 40 });
+    overlay.onKeyDown({
+      key: 'z',
+      metaKey: true,
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    });
+    const payload = fs.writeFile.mock.calls.at(-1)?.[1];
+    expect(JSON.parse(payload.slice(0, -1)).commands.slice(-2)).toMatchObject([
+      { type: 'ui.revert', props: { left: 10 }, removeKeys: ['width'] },
+      { type: 'ui.patch', props: { left: 20 } },
+    ]);
+    fetch.mockResolvedValueOnce({ ok: false, status: 500 });
+    await overlay.reloadPreview();
+    expect(window.location.reload).not.toHaveBeenCalled();
+    await overlay.reloadPreview();
+    expect(JSON.parse(fetch.mock.calls.at(-1)?.[1].body).edits[0].after).toEqual({ left: 20 });
+    expect(window.location.reload).toHaveBeenCalledTimes(1);
+
+    for (const child of children) overlay.ui.applyPatch(child.id, { left: 42 });
+    // Simulate the Lua frame consuming the command file after a burst of synchronous edits.
+    const consumeCommands = () => {
+      const received = [];
+      for (let frame = 0; frame < 10; frame++) {
+        const raw = fs.writeFile.mock.calls.at(-1)?.[1];
+        const unseen = JSON.parse(raw.slice(0, -1)).commands.filter(
+          (cmd: { id: number }) => cmd.id > tree.lastCmdId
+        );
+        if (!unseen.length) return received;
+        received.push(...unseen);
+        tree.lastCmdId = unseen.at(-1).id;
+        tree.revision++;
+        overlay.pollTreeLoop();
+      }
+      throw new Error('Live UI commands did not drain within 10 frames');
+    };
+    consumeCommands();
+    const editedIds = ['btn', ...children.map((child) => child.id)];
+    overlay.revertAll();
+    expect(consumeCommands().map((c) => c.nodeId)).toEqual(editedIds);
+    overlay.onKeyDown({
+      key: 'z',
+      ctrlKey: true,
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    });
+    expect(consumeCommands().map((c) => c.nodeId)).toEqual(editedIds);
   });
 
   test('formatLiveUiEditsPrompt formats source location, parent size, and before/after diff', () => {
@@ -646,6 +740,7 @@ describe('Maker preview live UI & hot reload', () => {
         cmd.id = cmdId
         memfs["maker-live-cmd.json"] = cjson.encode({ commands = { cmd } })
         Bridge.Update(0.2)
+        assert(cjson.decode(memfs["maker-live-tree.json"]).lastCmdId == cmdId)
       end
 
       -- 1) Hot reload Player to v2, instantiate p2 AFTER reload #1, then reload to v3

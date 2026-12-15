@@ -759,6 +759,7 @@ local function writeTreeSnapshot()
     end
     local payload = {
         revision = state.revision,
+        lastCmdId = state.lastCmdId,
         externalMode = state.externalMode,
         frozen = state.frozen,
         inspectorAvailable = state.inspectorInited,

@@ -376,6 +376,7 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
 
 - **双端零侵入 `F9` 检视**：在原入口执行前自动设置 `UI_INSPECTOR_ENABLED = true` 并挂载内置 `urhox-libs/UI/Core/UIInspector`（默认 `F9` 呼出），支持桌面端与 Web 端原位暂停、点选、拖拽与八向缩放。
 - **Web 端外置三栏 UI 精调工作台**：Web 预览右上角提供悬浮入口「UI 精调」（`Alt+U`），开启后展开左栏实时 UI 层级树（搜索、仅可见、藏纯容器）、中栏 60fps Canvas 透明 SVG 交互层（智能排除全屏遮罩、1.2s 同位点击穿透循环、八向手柄缩放、10px 网格吸附、方向键微调）与右栏属性面板（支持 `SetStyle` + Pin Hook 防帧刷新覆写、单控件/全部还原、保存至 `.maker-preview/live-ui-edits.json` 及一键复制 AI 写回指令）。进入外置编辑态自动互斥禁用 `F9`，退出恢复。
+- 精调时按 **Ctrl+Z**（macOS 为 **⌘Z**）逐步撤销。一次拖动或缩放算一步，输入框保留文字撤销。点击工作台右上角的刷新按钮会先保存最新精调记录，再重新加载游戏。
 - **Web 端代码与 `.ui.json` 自动热加载**：本地 asset server 监听项目 `scripts/**/*.lua` 与 `**/*.ui.json`（仅同源 loopback 访问，拒绝越界/符号链接/忽略目录），经由 Emscripten MEMFS `/tmp/maker-live-*.json` 直接投递至运行中的 Lua 虚拟机：
   - 已 `require` 的 Lua 模块：语法校验通过后原地更新模块表并智能迁移运行时状态 upvalue（同时保留新改常量与样式表），如模块导出 `OnHotReload`/`Rebuild`/`RefreshUI`/`Refresh` 则自动触发界面重绘；语法错误在顶部红条提示行号，不崩溃当前游戏。
   - `.ui.json` 布局文件：按显式 `id` 实时热同步已挂载控件样式。

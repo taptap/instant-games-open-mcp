@@ -1405,8 +1405,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     selectedId: null,
     hoveredId: null,
     pendingEdits: new Map(),
+    undoStack: [],
     nextCmdId: 1,
     lastFlushedCmdId: 0,
+    bridgeAcknowledgesCommands: false,
     commandLog: [],
     eventSeq: 0,
     serverCmdSeq: 0,
@@ -1447,7 +1449,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function getFS() {
-    return window.Module && window.Module.FS ? window.Module.FS : null;
+    // WasmFS exports its JS facade before its native functions are ready. Even readdir can abort startup.
+    return window.Module?.calledRun ? window.Module.FS : null;
   }
 
   function findTreeDirInFS(fs) {
@@ -1497,14 +1500,15 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   function flushCommandsToFS() {
     const fs = getFS();
-    if (!fs || !state.commandLog.length) return false;
-    const latestId = state.commandLog[state.commandLog.length - 1].id;
+    if (!fs || !state.bridgeReady || !state.commandLog.length) return false;
+    const commands = state.bridgeAcknowledgesCommands ? state.commandLog.slice(0, 60) : state.commandLog.slice(-60);
+    const latestId = commands[commands.length - 1].id;
     if (latestId <= state.lastFlushedCmdId) return false;
     const dir = findTreeDirInFS(fs);
     if (dir === null) return false;
     try {
       const cmdPath = dir + '/' + CMD_FILE;
-      const payload = JSON.stringify({ commands: state.commandLog.slice(-60) }) + '\\0';
+      const payload = JSON.stringify({ commands }) + '\\0';
       const bytes = new TextEncoder().encode(payload);
       if (typeof fs.open === 'function' && typeof fs.write === 'function' && typeof fs.close === 'function') {
         const stream = fs.open(cmdPath, 'w');
@@ -1527,7 +1531,9 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   function sendCommand(cmd) {
     const entry = Object.assign({ id: state.nextCmdId++ }, cmd);
     state.commandLog.push(entry);
-    if (state.commandLog.length > 80) state.commandLog.splice(0, state.commandLog.length - 80);
+    if (!state.bridgeAcknowledgesCommands && state.commandLog.length > 80) {
+      state.commandLog.splice(0, state.commandLog.length - 80);
+    }
     flushCommandsToFS();
     return entry.id;
   }
@@ -1631,7 +1637,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     item.appendChild(body);
     if (opts && opts.reloadAction) {
       const reloadBtn = el('button', { className: 'mlui-btn primary', type: 'button' }, '刷新重开');
-      reloadBtn.addEventListener('click', () => window.location.reload());
+      reloadBtn.addEventListener('click', reloadPreview);
       item.appendChild(reloadBtn);
     }
     const closeBtn = el('button', { className: 'mlui-toast-close', type: 'button', title: '关闭' }, '×');
@@ -1681,7 +1687,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   let autoSaveTimer = null;
+  let editRevision = 0;
+  let savedRevision = 0;
+  let saveQueue = Promise.resolve();
   function scheduleAutoSaveEdits() {
+    editRevision++;
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(() => {
       autoSaveTimer = null;
@@ -1694,15 +1704,22 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       clearTimeout(autoSaveTimer);
       autoSaveTimer = null;
     }
-    const edits = getEditsArray();
-    try {
+    const revision = editRevision;
+    const body = JSON.stringify({ edits: getEditsArray() });
+    const save = saveQueue.then(async () => {
       const res = await fetch('/ui-live/edits', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ edits }),
+        body,
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
+      savedRevision = revision;
+      return data;
+    });
+    saveQueue = save.catch(() => {});
+    try {
+      const data = await save;
       if (!silent) {
         showToast('ok', '已保存 ' + data.count + ' 条精调记录到 .maker-preview/live-ui-edits.json');
       }
@@ -1711,6 +1728,20 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       if (!silent) showToast('err', '保存修改记录失败：' + (err && err.message ? err.message : String(err)));
       return null;
     }
+  }
+
+  let reloading = false;
+  async function reloadPreview() {
+    if (reloading) return;
+    reloading = true;
+    while (savedRevision !== editRevision) {
+      if (!await saveEditsToServer(true)) {
+        reloading = false;
+        showToast('err', '精调记录保存失败，请再次点击刷新重试');
+        return;
+      }
+    }
+    window.location.reload();
   }
 
   function indexTree(node, parent, depth) {
@@ -2034,6 +2065,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const dy = Math.round(nextOffset.dy || 0);
     const dw = Math.round(nextOffset.dw || 0);
     const dh = Math.round(nextOffset.dh || 0);
+    rec.offset = { dx, dy, dw, dh };
     rec.after = {
       x: baseRect.x + dx,
       y: baseRect.y + dy,
@@ -2053,28 +2085,37 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     dispatchThrottledCommand(cmd);
   }
 
+  function flushPendingPatch() {
+    clearTimeout(state.pendingPatchTimer);
+    state.pendingPatchTimer = null;
+    if (state.pendingPatchPayload) {
+      state.lastPatchSentAt = performance.now();
+      sendCommand(state.pendingPatchPayload);
+      state.pendingPatchPayload = null;
+    }
+  }
+
   function dispatchThrottledCommand(cmd) {
     const now = performance.now();
-    if (now - state.lastPatchSentAt >= 36) {
-      state.lastPatchSentAt = now;
-      sendCommand(cmd);
-    } else {
-      state.pendingPatchPayload = cmd;
-      if (!state.pendingPatchTimer) {
-        state.pendingPatchTimer = setTimeout(() => {
-          state.pendingPatchTimer = null;
-          if (state.pendingPatchPayload) {
-            state.lastPatchSentAt = performance.now();
-            sendCommand(state.pendingPatchPayload);
-            state.pendingPatchPayload = null;
-          }
-        }, 36);
-      }
-    }
+    state.pendingPatchPayload = cmd;
+    if (now - state.lastPatchSentAt >= 36) flushPendingPatch();
+    else if (!state.pendingPatchTimer) state.pendingPatchTimer = setTimeout(flushPendingPatch, 36);
+  }
+
+  function rememberEdits(nodeIds) {
+    const step = Array.from(nodeIds, (id) => [id, structuredClone(state.pendingEdits.get(id))]);
+    if (!step.length) return;
+    state.undoStack.push(step);
+    if (state.undoStack.length > 100) state.undoStack.shift();
   }
 
   function applyPatchToNode(node, patch, throttle) {
     if (!node) return;
+    if (!throttle) flushPendingPatch();
+    if (!throttle || !state.drag?.undoRecorded) {
+      rememberEdits([node.id]);
+      if (throttle && state.drag) state.drag.undoRecorded = true;
+    }
     if (node.kind === 'nvg') {
       const curOff = node.offset || { dx: 0, dy: 0, dw: 0, dh: 0 };
       const baseX = (node.rect.x || 0) - (curOff.dx || 0);
@@ -2100,44 +2141,65 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     dispatchThrottledCommand(cmd);
   }
 
-  function revertNode(nodeId) {
-    const rec = state.pendingEdits.get(nodeId);
-    if (!rec) return;
+  function revertRecord(rec) {
     if (rec.kind === 'nvg') {
       sendCommand({ type: 'nvg.revert', callKey: rec.callKey });
     } else {
       sendCommand({
         type: 'ui.revert',
-        nodeId,
+        nodeId: rec.nodeId,
         props: rec.revertProps || rec.before || {},
         removeKeys: Array.isArray(rec.removeKeys) ? rec.removeKeys : [],
       });
     }
-    state.pendingEdits.delete(nodeId);
+    state.pendingEdits.delete(rec.nodeId);
+  }
+
+  function refreshEdits() {
     updatePendingBadge();
     scheduleAutoSaveEdits();
     renderTree();
     renderInspector();
   }
 
+  function undoLastEdit() {
+    onPointerUp();
+    const step = state.undoStack.pop();
+    if (!step) return;
+    for (const [nodeId, previous] of step) {
+      const current = state.pendingEdits.get(nodeId);
+      if (current) revertRecord(current);
+      if (!previous) continue;
+      state.pendingEdits.set(nodeId, previous);
+      if (previous.kind === 'nvg') {
+        sendCommand({ type: 'nvg.patch', callKey: previous.callKey, ...previous.offset });
+      } else {
+        sendCommand({ type: 'ui.patch', nodeId, props: previous.after });
+      }
+    }
+    refreshEdits();
+  }
+
+  function revertNode(nodeId) {
+    const rec = state.pendingEdits.get(nodeId);
+    if (!rec) return;
+    flushPendingPatch();
+    rememberEdits([nodeId]);
+    revertRecord(rec);
+    refreshEdits();
+  }
+
   function revertAll() {
+    flushPendingPatch();
+    rememberEdits(state.pendingEdits.keys());
     let hasNvg = false;
-    for (const [nodeId, rec] of state.pendingEdits.entries()) {
+    for (const rec of state.pendingEdits.values()) {
       if (rec.kind === 'nvg') hasNvg = true;
-      else
-        sendCommand({
-          type: 'ui.revert',
-          nodeId,
-          props: rec.revertProps || rec.before || {},
-          removeKeys: Array.isArray(rec.removeKeys) ? rec.removeKeys : [],
-        });
+      else revertRecord(rec);
     }
     if (hasNvg) sendCommand({ type: 'nvg.revert', all: true });
     state.pendingEdits.clear();
-    updatePendingBadge();
-    scheduleAutoSaveEdits();
-    renderTree();
-    renderInspector();
+    refreshEdits();
     showToast('ok', '已还原全部精调修改');
   }
 
@@ -3299,6 +3361,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const wasMoved = state.drag.moved;
     state.drag = null;
     if (wasMoved) {
+      flushPendingPatch();
       renderInspector();
       renderTree();
     }
@@ -3325,6 +3388,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       return;
     }
     if (!state.editing) return;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'z') {
+      if (isInput || guideBackdropEl?.classList.contains('open')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      undoLastEdit();
+      return;
+    }
     if (ev.key === 'Escape') {
       ev.preventDefault();
       if (guideBackdropEl && guideBackdropEl.classList.contains('open')) {
@@ -3503,12 +3573,19 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function pollTreeLoop() {
-    if (state.commandLog.length && getFS()) {
-      flushCommandsToFS();
-    }
     const snap = readTreeFromFS();
-    if (snap) {
+    if (snap && !state.bridgeReady && state.lastTreeRevision === -1) {
+      // Some Web runtimes retain the last tree on disk. Wait for this game's first live update.
+      state.lastTreeRevision = snap.revision;
+    } else if (snap && (state.bridgeReady || snap.revision !== state.lastTreeRevision)) {
       state.bridgeReady = true;
+      if (Number.isSafeInteger(snap.lastCmdId)) {
+        state.bridgeAcknowledgesCommands = true;
+        let consumed = 0;
+        while (consumed < state.commandLog.length && state.commandLog[consumed].id <= snap.lastCmdId) consumed++;
+        if (consumed) state.commandLog.splice(0, consumed);
+      }
+      flushCommandsToFS();
       handleHotReloadFeedback(snap.hotReloadEvents);
       if (snap.revision !== state.lastTreeRevision) {
         const revChanged = true;
@@ -3795,6 +3872,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       { k: '右键画布（推荐）', d: '弹出「选择图层」菜单，列出光标下重叠的所有 UI / NanoVG 图层，悬停高亮、点击精准选中不误拖。' },
       { k: '左键自动穿透透明壳', d: '全屏透明容器（如 rules_group）默认自动穿透，直接选中下方实体按钮/文字；改容器请在左侧树点击。' },
       { k: '⌘ / Ctrl + 左键', d: 'Figma 深度直选（Deep Select）：无视所有编组，直接命中光标下最具体的可见叶子控件。' },
+      { k: '⌘ / Ctrl + Z', d: '撤销上一次精调。一次拖动或缩放算一步，在输入框中按此键可撤销文字输入。' },
       { k: '⌥ / Alt + 悬停', d: '红线间距标尺：选中控件后按住 Alt 悬停其他控件，实时显示水平/垂直精确像素间距。' },
       { k: '🔒 锁定 / 👁 临时隐藏', d: '左侧树每行悬停可锁住遮挡层（画布完全跳过）或临时隐藏弹窗（退出编辑自动恢复，不改源码）。' },
       { k: 'Shift+O / 方向键', d: 'Shift+O 开关全局轮廓线透视；方向键 1px、Shift+方向键 10px 精调坐标；Alt+U 开关编辑器；Esc 退出。' },
@@ -4102,7 +4180,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       }
     });
     const reloadPageBtn = el('button', { className: 'mlui-btn', type: 'button', title: '重新加载游戏页面' }, '↻');
-    reloadPageBtn.addEventListener('click', () => window.location.reload());
+    reloadPageBtn.addEventListener('click', reloadPreview);
     const helpBtn = el('button', { id: 'mlui-help-btn', className: 'mlui-btn circle', type: 'button', title: '操作指引与快捷键' }, '?');
     helpBtn.addEventListener('click', openGuideModal);
 
