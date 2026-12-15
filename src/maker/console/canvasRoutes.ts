@@ -129,7 +129,11 @@ export async function handleCanvasProjectRoute(options: {
           return true;
         }
         const body = JSON.parse((await readBytes(request, 65536)).toString('utf8') || '{}');
-        if (method === 'POST' && id === 'primary-route' && ['v15', 'legacy'].includes(body.route))
+        if (
+          method === 'POST' &&
+          id === 'primary-route' &&
+          ['doubao', 'legacy'].includes(body.route)
+        )
           send(
             response,
             200,
@@ -932,8 +936,8 @@ export async function handleCanvasProjectRoute(options: {
             info.voiceRevision !== character.voiceRevision
           )
             throw new ConsoleError('角色音色已更新，请重新选择。', 409);
-          if (registryData.primaryRouteByEnv[context.env] !== 'v15')
-            throw new ConsoleError('当前环境未启用角色配音 1.5，请先确认切换主路由。', 409);
+          if (registryData.primaryRouteByEnv[context.env] !== 'doubao')
+            throw new ConsoleError('当前环境未启用豆包角色配音，请先确认切换主路由。', 409);
           body.voiceRefs = [{ uri: resolveVoice(character, context) }];
           await checkCharacterAudioAvailable(files.root);
           body.category = 'voice';

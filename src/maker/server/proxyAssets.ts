@@ -150,7 +150,7 @@ export function prepareRemoteProxyToolArgs(options: {
         ? options.args.inputs
         : [options.args];
     if (
-      registry.primaryRouteByEnv[env] === 'v15' ||
+      registry.primaryRouteByEnv[env] === 'doubao' ||
       inputs.some(
         (input) =>
           isRecord(input) &&

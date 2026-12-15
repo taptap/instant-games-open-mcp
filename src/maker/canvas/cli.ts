@@ -137,7 +137,7 @@ export async function runCanvasCli(
     if (action === 'audio-character-route') {
       previewProject(root);
       const change = input as { route?: string; revision?: number };
-      if (change?.route !== 'legacy' && change?.route !== 'v15')
+      if (change?.route !== 'legacy' && change?.route !== 'doubao')
         throw new Error('请显式指定 route 与 revision');
       await updateRegistry(root, change.revision, { route: change.route });
     }

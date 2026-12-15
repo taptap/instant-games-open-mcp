@@ -32,8 +32,8 @@ test('persists selected voices only, rejects stale updates and refuses ambiguous
   expect(queryCharacters(root, '主角').characters[0].name).toBe('莉娅');
   await updateRegistry(root, 1, { id: 'other', record: { ...record, name: '另一位' } });
   expect(queryCharacters(root, '主角').status).toBe('ambiguous');
-  expect(queryCharacters(root, 'hero').status).toBe('ready_v15');
-  expect(fs.readdirSync(path.join(root, '.project'))).toEqual(['audio-v15-voices.json']);
+  expect(queryCharacters(root, 'hero').status).toBe('ready_doubao');
+  expect(fs.readdirSync(path.join(root, '.project'))).toEqual(['doubao-voices.json']);
 });
 test('fails closed on any member of a legacy batch, switched routes and damaged registries', async () => {
   await updateRegistry(root, 0, { id: 'hero', record });
@@ -42,14 +42,14 @@ test('fails closed on any member of a legacy batch, switched routes and damaged 
   expect(() =>
     send('text_to_dialogue', { inputs: [{ character_name: '旁白' }, { character_name: '主角' }] })
   ).toThrow('禁止');
-  await updateRegistry(root, 1, { route: 'v15' });
+  await updateRegistry(root, 1, { route: 'doubao' });
   for (const tool of [
     'audition_voices_for_character',
     'confirm_character_voice',
     'text_to_dialogue',
   ])
     expect(() => send(tool, { character_name: '新人' })).toThrow('禁止');
-  fs.writeFileSync(path.join(root, '.project', 'audio-v15-voices.json'), '{');
+  fs.writeFileSync(path.join(root, '.project', 'doubao-voices.json'), '{');
   expect(() => send('text_to_dialogue', {})).toThrow('损坏');
 });
 test('saved character card rejects raw refs and protects an active voice before any cloud request', async () => {

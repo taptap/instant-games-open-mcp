@@ -18,10 +18,10 @@ export interface CharacterVoiceRecord {
 interface Registry {
   schemaVersion: 1;
   revision: number;
-  primaryRouteByEnv: Partial<Record<MakerEnvironment, 'v15' | 'legacy'>>;
+  primaryRouteByEnv: Partial<Record<MakerEnvironment, 'doubao' | 'legacy'>>;
   characters: Record<string, CharacterVoiceRecord>;
 }
-const filename = 'audio-v15-voices.json';
+const filename = 'doubao-voices.json';
 function safe(root: string, ...parts: string[]) {
   if (!path.isAbsolute(root) || fs.lstatSync(root).isSymbolicLink())
     throw new Error('项目路径无效');
@@ -50,7 +50,8 @@ function check(data: Registry) {
     data.revision < 0 ||
     !dict(data.primaryRouteByEnv) ||
     Object.entries(data.primaryRouteByEnv).some(
-      ([env, route]) => !['production', 'rnd'].includes(env) || !['legacy', 'v15'].includes(route)
+      ([env, route]) =>
+        !['production', 'rnd'].includes(env) || !['legacy', 'doubao'].includes(route)
     ) ||
     !dict(data.characters)
   )
@@ -148,7 +149,7 @@ export async function withRegistryLock<Result>(
 export function updateRegistry(
   root: string,
   revision: unknown,
-  change: { route: 'legacy' | 'v15' } | { id: string; record?: CharacterVoiceRecord }
+  change: { route: 'legacy' | 'doubao' } | { id: string; record?: CharacterVoiceRecord }
 ) {
   return withRegistryLock(root, async (data) => {
     if (data.revision !== revision)
@@ -265,7 +266,7 @@ export function queryCharacters(root: string, query = '', withLines = false) {
       : ambiguous
         ? 'ambiguous'
         : matches.length
-          ? 'ready_v15'
+          ? 'ready_doubao'
           : legacyNames.length
             ? 'legacy_elevenlabs_only'
             : 'not_found',
