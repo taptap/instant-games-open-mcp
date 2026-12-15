@@ -195,6 +195,22 @@ test('npm package includes both local workflow guides in an isolated package', (
       )
     );
 
+    const otherPage = 'assets/ui/pages/other.ui.json';
+    fs.mkdirSync(path.join(game, 'assets/ui/pages'), { recursive: true });
+    fs.writeFileSync(path.join(game, otherPage), JSON.stringify({ type: 'Panel' }));
+    fs.writeFileSync(
+      path.join(game, 'assets/ui/ui-export-manifest.ui.json'),
+      JSON.stringify({ type: 'Panel', pages: ['ui/pages/other.ui.json'] })
+    );
+    expect(runCheck('--file', 'assets/ui/page.ui.json').status).toBe(0);
+    expect(runCheck().status).toBe(0);
+    fs.unlinkSync(path.join(game, otherPage));
+    const missingLegacyOutput = runCheck();
+    expect(missingLegacyOutput.status).toBe(1);
+    expect(JSON.parse(missingLegacyOutput.stdout).diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'UI_MANIFEST_MISSING_FILE', pointer: '/pages' })
+    );
+
     for (const name of ['MAKER_LOCAL_PREVIEW.md', 'MAKER_CONSOLE.md']) {
       expect(fs.readFileSync(path.join(root, 'packages/maker/docs', name), 'utf8')).toBe(
         fs.readFileSync(path.join(source, 'docs', name), 'utf8')
