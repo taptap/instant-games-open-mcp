@@ -44,7 +44,7 @@ Runtime 按本机安装并由所有 Maker 项目共用，安装记录和新下�
 
 `production` 项目（`.project/project.json` 含有效 `p_*` 或 `m_*` 引擎项目 ID）可在默认桌面免登录之外，显式启用桌面玩家登录预览：
 
-- 控制台：首次默认桌面免登录；点击「本地预览」右侧下拉箭头可在紧凑弹层中选择「运行位置（本地桌面 / Web 浏览器）」与「玩家身份（免登录 / 玩家登录）」，按项目持久记忆选择并作用于主按钮，运行中也可切换模式或停止。
+- 控制台：首次默认桌面免登录；点击「本地预览」右侧下拉箭头可在紧凑弹层中选择「运行位置（本地桌面 / Web 浏览器）」与「玩家身份」。**当前控制台的「玩家登录」选项已暂时禁用**（历史记住的 `player` 偏好会自动回退为免登录），待后续云存档方案优化后再开放；CLI 入口仍保留。
 - CLI / AI 入口：
   - `taptap-maker preview start --player --target-dir <PROJECT> --json`（或 `--auth player`）：由控制台托管启动，支持 `status` / `refresh` / `logs` / `stop` 与模式切换。
   - `taptap-maker preview run --player --target-dir <PROJECT> --json [--duration-ms 1000..600000]`：前台 Agent 托管，结束自动退出。

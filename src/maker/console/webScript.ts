@@ -1590,10 +1590,12 @@ function activeRuntimeDisplayTarget(status = preview) {
   if (status?.process_alive === true) return previewTargetOf(status);
   return rememberedPreviewMode(selected).target;
 }
+// Temporarily disable player login option in the console preview menu until cloud save alignment is ready.
+const PLAYER_PREVIEW_UI_ENABLED = false;
 function normalizePreviewModePref(value) {
   return {
     target: value?.target === 'web' ? 'web' : 'desktop',
-    authMode: value?.authMode === 'player' ? 'player' : 'guest',
+    authMode: PLAYER_PREVIEW_UI_ENABLED && value?.authMode === 'player' ? 'player' : 'guest',
   };
 }
 function rememberedPreviewMode(key = selected) {
@@ -1641,10 +1643,12 @@ function currentPreviewDraft() {
 }
 function setPreviewMenuDraft(patch) {
   const base = currentPreviewDraft();
+  const requestedAuth =
+    patch.authMode === 'player' || patch.authMode === 'guest' ? patch.authMode : base.authMode;
   previewMenuDraft = {
     projectKey: selected,
     target: patch.target === 'web' || patch.target === 'desktop' ? patch.target : base.target,
-    authMode: patch.authMode === 'player' || patch.authMode === 'guest' ? patch.authMode : base.authMode,
+    authMode: PLAYER_PREVIEW_UI_ENABLED ? requestedAuth : 'guest',
   };
   if (selected && preview?.process_alive !== true) {
     savePreviewModePref(selected, previewMenuDraft);
@@ -1667,18 +1671,23 @@ function evaluatePreviewDraft(status, draft) {
   const webInstallMissing = status?.web_runtime?.install_state === 'missing';
   const desktopUnavailable = status?.supported === false || (status?.process_alive !== false && !running);
   const playerSupport = status?.player_preview;
-  const playerSupported = playerSupport ? playerSupport.supported === true : true;
+  const playerSupported = PLAYER_PREVIEW_UI_ENABLED && (playerSupport ? playerSupport.supported === true : true);
   const isMultiplayer = Boolean(
     status?.player_preview?.network_required || status?.web_preview?.network_required
   );
   const serverHint = isMultiplayer ? '（服务器代码改动需先推送并远端构建后才会生效）' : '';
-  const playerReason = playerSupport?.reason || '仅支持 production 环境下的项目（需有效 p_ 或 m_ 项目 ID）';
+  const playerReason = !PLAYER_PREVIEW_UI_ENABLED
+    ? '玩家登录模式暂未开放，请使用免登录模式。'
+    : playerSupport?.reason || '仅支持 production 环境下的项目（需有效 p_ 或 m_ 项目 ID）';
   const webGuestSupport = status?.web_preview?.guest;
   const webGuestSupported = webGuestSupport ? webGuestSupport.supported === true : true;
   const webGuestReason = webGuestSupport?.reason || '当前项目暂不支持 Web 免登录预览';
   const webPlayerSupport = status?.web_preview?.player;
-  const webPlayerSupported = webPlayerSupport ? webPlayerSupport.supported === true : playerSupported;
-  const webPlayerReason = webPlayerSupport?.reason || playerReason;
+  const webPlayerSupported =
+    PLAYER_PREVIEW_UI_ENABLED && (webPlayerSupport ? webPlayerSupport.supported === true : playerSupported);
+  const webPlayerReason = !PLAYER_PREVIEW_UI_ENABLED
+    ? playerReason
+    : webPlayerSupport?.reason || playerReason;
   let supported = true;
   let reason = '';
   if (target === 'desktop') {
@@ -1841,16 +1850,35 @@ function renderPreviewMenu() {
   radios.setAttribute('role','radiogroup');
   radios.setAttribute('aria-label','玩家身份');
   for (const option of [
-    { value: 'guest', title: '免登录', desc: '默认 · 不连玩家账号，离线快速调试' },
-    { value: 'player', title: '玩家登录', desc: '生产账号 · debug 云档 · 扫码或复用既有缓存' },
+    { value: 'guest', title: '免登录', desc: '默认 · 不连玩家账号，离线快速调试', disabled: false },
+    {
+      value: 'player',
+      title: '玩家登录',
+      desc: PLAYER_PREVIEW_UI_ENABLED
+        ? '生产账号 · debug 云档 · 扫码或复用既有缓存'
+        : '暂不可用 · 待后续优化后开放',
+      disabled: !PLAYER_PREVIEW_UI_ENABLED,
+    },
   ]) {
-    const label = node('label',undefined,'preview-mode-radio' + (draft.authMode === option.value ? ' is-selected' : ''));
+    const isDisabled = option.disabled === true;
+    const label = node(
+      'label',
+      undefined,
+      'preview-mode-radio' +
+        (draft.authMode === option.value ? ' is-selected' : '') +
+        (isDisabled ? ' is-disabled' : '')
+    );
     const input = node('input');
     input.type = 'radio';
     input.name = 'preview-auth';
     input.value = option.value;
     input.checked = draft.authMode === option.value;
-    input.addEventListener('change',() => { setPreviewMenuDraft({ authMode: option.value }); });
+    input.disabled = isDisabled;
+    if (isDisabled) label.setAttribute('aria-disabled','true');
+    input.addEventListener('change',() => {
+      if (isDisabled) return;
+      setPreviewMenuDraft({ authMode: option.value });
+    });
     const copy = node('span',undefined,'preview-mode-item-copy');
     copy.append(node('span',option.title,'preview-mode-item-title'), node('span',option.desc,'preview-mode-item-desc'));
     label.append(input, copy);
@@ -1924,7 +1952,7 @@ function headingActionButtons() {
     actionBusy('preview.install') || actionBusy('preview.update') || actionBusy('preview.stop');
   const qrcodeBusy = actionBusy('qrcode');
   const webGuestOk = preview?.web_preview?.guest?.supported === true;
-  const webPlayerOk = preview?.web_preview?.player?.supported === true;
+  const webPlayerOk = PLAYER_PREVIEW_UI_ENABLED && preview?.web_preview?.player?.supported === true;
   const remembered = rememberedPreviewMode(selected);
   const runningPreview = preview?.process_alive === true;
   const webRuntimeMissing = preview?.web_runtime?.install_state === 'missing';
