@@ -205,6 +205,8 @@ export function createUiSplitStudio(o: {
       view?: CutView;
       key: string;
       media: Map<string, string>;
+      width: number;
+      height: number;
     }
   >();
   const reveals = new Map<string, Set<string>>();
@@ -1414,14 +1416,26 @@ export function createUiSplitStudio(o: {
         host.attachShadow({ mode: 'open' });
       }
       if (host.parentElement !== card) {
+        // Keep the canvas resize grip clickable above the full-card Studio surface.
+        const grip = card.querySelector<HTMLElement>(':scope > .resize-handle');
+        if (grip) grip.style.zIndex = '3';
         card.querySelector('.ui-split-result')?.remove();
         card.append(host);
       }
-      if (reuse) continue;
+      if (reuse) {
+        if (prior.width !== node.width || prior.height !== node.height) {
+          prior.width = node.width;
+          prior.height = node.height;
+          host
+            .shadowRoot!.querySelector('.stage.checker')
+            ?.dispatchEvent(new Event('ui-split-resize'));
+        }
+        continue;
+      }
       host.dataset.role = role || 'legacy';
       const media = new Map<string, string>();
       paint(g, host.shadowRoot!, false, role, media);
-      cards.set(node, { host, owner: g, key, view, media });
+      cards.set(node, { host, owner: g, key, view, media, width: node.width, height: node.height });
     }
     if (modal && active) {
       const root = modal.shadowRoot!;

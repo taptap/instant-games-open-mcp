@@ -1252,6 +1252,29 @@ try {
       await composed.getByRole('button', { name: '打开 UI 编辑器' }).waitFor();
       assert.equal(await composed.locator('.actions button:disabled').count(), 0);
 
+      const composedCard = page.locator('.card:has(> .ui-split-result[data-role=composed])');
+      await composed.locator('.bar').click({ position: { x: 18, y: 12 } });
+      const surface = composed.locator('.imagebox');
+      const originalSurface = await surface.elementHandle();
+      const resize = async (delta) => {
+        const grip = await composedCard.locator(':scope > .resize-handle').boundingBox();
+        const x = grip.x + grip.width / 2;
+        const y = grip.y + grip.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + delta, y + delta);
+        await page.mouse.up();
+      };
+      const previewWidth = () => surface.evaluate((n) => n.clientWidth);
+      const originalWidth = await previewWidth();
+      await resize(-74);
+      assert.ok((await previewWidth()) < originalWidth, '合成预览随卡片缩小');
+      assert.ok(await originalSurface.evaluate((n) => n.isConnected));
+      await resize(74);
+      assert.equal(await previewWidth(), originalWidth, '合成预览随卡片重新放大');
+      assert.ok(await originalSurface.evaluate((n) => n.isConnected));
+      await originalSurface.dispose();
+
       // Move a result card without replacing either result tree. The final
       // pointerup still reconciles membership and the rendered document.
       const bar = await split.locator('.bar').boundingBox();
