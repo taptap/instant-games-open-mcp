@@ -21,6 +21,44 @@
 已有导出还要对照路由与源码差异：文件名未变不代表绘制入口未变，共享主题和子状态页面也属于依赖。
 逐页核对背景、装饰、固定控件、文字、动态容器和弹层；清单登记全部活跃界面，标明已导出、已有保留或明确跳过。列出导出或保留的文件路径，跳过项须注明理由和源码依据。
 
+### 1.2 整项目提取清单
+
+整项目提取先把盘点写到游戏项目根目录下的 `docs/.ui-extraction/manifest.json`，再开始导出。每次完成条目或确认跳过时更新清单。该文件随项目保留，供后续提取复用。禁止在 `assets/ui/` 下新建 `ui-export-manifest.ui.json` 或其他清单文件，避免 UI 编辑器将清单列为页面。
+
+```json
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "adventure-map",
+      "sources": ["scripts/ui/map.lua", "scripts/routes/adventure.lua"],
+      "status": "exported",
+      "outputs": ["assets/ui/adventure.ui.json"]
+    },
+    {
+      "id": "settings-confirm",
+      "sources": ["scripts/ui/settings.lua"],
+      "status": "pending",
+      "outputs": []
+    },
+    {
+      "id": "reward-toast",
+      "sources": ["scripts/ui/rewards.lua"],
+      "status": "skipped",
+      "outputs": [],
+      "reason": "源码只触发临时 Toast，无独立布局。"
+    }
+  ]
+}
+```
+
+- `id` 是稳定、唯一、无首尾空白的非空字符串。续做或移动源码和输出路径时保留同一界面的 ID。
+- `sources` 是非空的项目相对 `.lua` 文件路径列表，省略函数名。共享版式或模板只登记一个归属，把各调用入口的源码路径归并到同一条目。一份 Lua 源码可以构建多个独立界面。
+- `outputs` 使用 `assets/ui/` 下的项目相对 `.ui.json` 路径。每份产物只登记一次。源码和产物路径使用 `/`，省略 `./`，禁止 `..`。
+- `pending` 表示待处理，可先留空或记录计划产物。此次生成了产物用 `exported`，直接沿用已有产物用 `reused`，两者都须登记实际产物。若只补了部分缺失产物，同条目内同时列出新增与保留的文件，标为 `exported`。设置 `skipped` 时填写有源码依据的非空 `reason`，并留空 `outputs`。
+- 重跑先读清单，从主入口重新追踪活跃 Lua。将活跃文件与 `entries[].sources` 比对，读取清单外的活跃 Lua，也检查已有源码是否新增界面。把新发现的界面补入清单，共用布局的入口归并到原条目。已有产物确认对应后保留用户修改，只补确实缺失或新增的文件。报告历史登记找不到产物、路径已变或本次范围内已有文件未登记等差异。有来源冲突或无法确认归属时先报告，保留已有文件。
+- 整项目交付运行 `check-ui.cjs --project "<游戏根目录>" --check-manifest --format json`。检查只能验证已盘点的条目和登记产物，界面穷举仍以活动 Lua 调用为依据。局部提取、单文件检查及普通 UI 扫描无需清单。
+
 ## 2. 拆分边界
 
 以源 Lua 构建函数和控件结构为归并单位。提取前先列出「源 Lua 构建器 → 布局文件 → 可复用模板」，标明哪些状态共用同一布局。

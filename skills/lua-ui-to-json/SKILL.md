@@ -45,6 +45,8 @@ description: 将 UrhoX Lua UI 提取为 .ui.json，检查已有导出文件，�
 
 1. **调查**：确定游戏根目录、活动 UI 入口、设计尺寸、工厂函数、主题、加载器版本和初始化后的样式修改。不可仅遍历文件名猜活动页面。先读取 `.project/project.json` 的 `taptap_publish.screen_orientation`，再从 UI 根节点、布局包装或 `scripts/` 中确认设计分辨率；方向和分辨率必须写入转换记录，不能让编辑器用默认竖屏猜测。
    沿游戏主入口、路由状态机和 `scripts/` 穷举全部活跃界面。覆盖主路由页、子功能和工具页（如编辑器、详情页）、全部弹窗、异常兜底页及系统限制和防沉迷遮罩，不只扫描主玩法的正常路径。先盘点 `assets/ui/` 下已有的 `.ui.json`，建立界面、源码与文件的对应关系。未读取对应 Lua 源码不得判定跳过。
+   整项目提取在导出前写入游戏项目的 [`docs/.ui-extraction/manifest.json`](references/conversion.md#12-整项目提取清单)。顶层结构为 `{"version": 1, "entries": []}`，条目须填写 `id`、`sources`、`status` 和 `outputs`，逐项更新进度。`sources` 只填项目相对的 `.lua` 路径，省略函数名。`skipped` 须填写 `reason` 并保留 `"outputs": []`。禁止在 `assets/ui/` 下新建 `ui-export-manifest.ui.json` 或其他清单文件，避免 UI 编辑器将清单列为页面。
+   重跑先读清单，重新沿主入口追踪活跃 Lua。将活跃文件与 `entries[].sources` 比对，读取清单外的活跃 Lua，也检查已登记的 Lua 是否新增界面。把发现的新增界面补入清单，共用布局的入口归并到原条目。保留已确认对应的产物及用户修改，整条目沿用产物时标为 `reused`。只补缺失或新增布局，记录清单与实物的差异。局部提取或检查无需创建清单。
 2. **拆分与转换**：按 Lua 构建函数和控件结构归并布局和模板，具体见[拆分边界](references/conversion.md#2-拆分边界)。章节、分页、关卡、角色或皮肤等仅数据不同时，必须共用一份 `.ui.json`，不得按数据分别导出。批量任务先提取一个代表界面并按第 4、5 步验收，再扩到其余界面。保留约束和资源路径；固定菜单和配置页签不能导出成空列表，自绘页面须提取实际绘图层。
    独立子弹窗和二级弹层（如确认框、选择框、模拟支付或禁止付费提示）必须各自提取为独立 `.ui.json`。父布局仅保留挂点或留空，不得用 `visible: false` 的隐藏 Panel 内嵌弹层。禁止把 `reference` 等对照或参考快照导出为 `assets/ui/*.ui.json`。
    含动态列表或运行态数据的页面不得整页跳过。有固定背景、底板、标题栏、按钮或容器壳时，必须提取页面壳（含空动态容器）及动态内容的单项模板。纯特效、Toast 和纯运行时引导遮罩可留在 Lua。
@@ -52,9 +54,13 @@ description: 将 UrhoX Lua UI 提取为 .ui.json，检查已有导出文件，�
    已有对应页面的 `.ui.json`（包括 `assets/ui/<key>/<key>.ui.json`）时，保留现有文件，不得为避免覆写而换同义文件名重复导出。
 4. **静态检查**：运行本目录脚本，逐项修复确定性错误，审阅警告。核对页面引用、模板内容与导出清单一致；文件存在但只有占位属性，也不等于转换完成。检查只读、不执行 Lua，也不自动写文件。
 
+   整项目提取验收：
+
    ```bash
-   node <skill目录>/scripts/check-ui.cjs --project "<游戏根目录>" --format json
+   node <skill目录>/scripts/check-ui.cjs --project "<游戏根目录>" --check-manifest --format json
    ```
+
+   仅检查现有 UI 时省略 `--check-manifest`。清单检查只校验已登记的条目，仍须按活动 Lua 调用追查界面覆盖。
 
    检查单文件：
 
