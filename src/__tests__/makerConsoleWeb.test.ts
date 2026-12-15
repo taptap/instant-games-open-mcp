@@ -3116,6 +3116,128 @@ describe('Maker console standalone UI', () => {
       target: 'web',
       authMode: 'guest',
     });
+
+    // When Web preview is already running, evaluating Web draft offers direct reopen (refresh)
+    const runningWebStatus = {
+      process_alive: true,
+      install_state: 'ready',
+      target: 'web',
+      auth_mode: 'guest',
+      preview_url: 'http://maker-0123456789abcdef01234567.localhost:22344/',
+      web_preview: {
+        guest: { supported: true },
+        player: { supported: true, project_id: 'p_alpha' },
+      },
+    };
+    const reopenEval = api.evaluatePreviewDraft(runningWebStatus, {
+      target: 'web',
+      authMode: 'guest',
+    });
+    expect(reopenEval.action).toBe('preview.refresh');
+    expect(reopenEval.buttonLabel).toBe('打开 Web 预览');
+    expect(reopenEval.supported).toBe(true);
+  });
+
+  it('reopens Web preview without confirmation and falls back to start if tab already auto-stopped', async () => {
+    const project = {
+      key: 'alpha',
+      name: 'Alpha',
+      path: '/alpha',
+      projectid: 'p_alpha',
+      valid: true,
+    };
+    const response = (body: unknown) => ({
+      ok: true,
+      status: 200,
+      json: async () => body,
+    });
+    const uiHooks = () => ({
+      render: jest.fn(),
+      refresh: jest.fn(async () => {}),
+      confirm: jest.fn(async () => true),
+      notify: jest.fn(),
+      announce: jest.fn(),
+    });
+
+    // 1. Running Web preview: skipConfirm refresh succeeds without prompting user
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: true,
+          install_state: 'ready',
+          target: 'web',
+          auth_mode: 'guest',
+          preview_url: 'http://maker-0123456789abcdef01234567.localhost:22344/',
+          web_preview: { guest: { supported: true } },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'refresh-web',
+          projectKey: 'alpha',
+          action: 'preview.refresh',
+          status: 'succeeded',
+          result: {
+            ok: true,
+            preview_url: 'http://maker-0123456789abcdef01234567.localhost:22344/',
+          },
+        }) as never
+      );
+      await api.runAction('preview.refresh', {
+        previewTarget: 'web',
+        openWebTab: true,
+        skipConfirm: true,
+      });
+      expect(ui.confirm).not.toHaveBeenCalled();
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.refresh',
+      });
+    }
+
+    // 2. If Web preview already auto-stopped before console polled, refresh seamlessly falls back to start
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: false,
+          install_state: 'ready',
+          target: 'desktop',
+          auth_mode: 'guest',
+          web_runtime: { install_state: 'ready', version: '1.42.5' },
+          web_preview: { guest: { supported: true } },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'start-web-fallback',
+          projectKey: 'alpha',
+          action: 'preview.start',
+          previewTarget: 'web',
+          status: 'succeeded',
+          result: {
+            ok: true,
+            preview_url: 'http://maker-0123456789abcdef01234567.localhost:22344/',
+          },
+        }) as never
+      );
+      await api.runAction('preview.refresh', {
+        previewTarget: 'web',
+        openWebTab: true,
+        skipConfirm: true,
+      });
+      expect(ui.confirm).not.toHaveBeenCalled();
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.start',
+        previewTarget: 'web',
+      });
+    }
   });
 
   it('presents Web Runtime installation and update status symmetrically with desktop Runtime', () => {

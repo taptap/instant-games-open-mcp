@@ -1713,10 +1713,12 @@ function evaluatePreviewDraft(status, draft) {
   const needsInstall = target === 'desktop'
     ? (desktopInstallMissing && !running)
     : (webInstallMissing && !(running && activeTarget === 'web'));
-  const action = needsInstall ? 'preview.install' : 'preview.start';
+  const reopenWeb = running && isSameAsActive && target === 'web';
+  const action = needsInstall ? 'preview.install' : (reopenWeb ? 'preview.refresh' : 'preview.start');
   let buttonLabel = target === 'web' ? '启动 Web 预览' : '启动预览';
   if (running) {
-    if (isSameAsActive) buttonLabel = '当前运行中';
+    if (reopenWeb) buttonLabel = '打开 Web 预览';
+    else if (isSameAsActive) buttonLabel = '当前运行中';
     else if (needsInstall && target === 'web') buttonLabel = '安装 Web Runtime';
     else buttonLabel = '切换并重启';
   } else if (needsInstall) {
@@ -1724,6 +1726,7 @@ function evaluatePreviewDraft(status, draft) {
   }
   let hint = '';
   if (!supported) hint = reason;
+  else if (reopenWeb) hint = '将刷新本地代码并在浏览器新标签打开 Web 预览。';
   else if (isSameAsActive) hint = '当前已在此运行位置与身份下运行。';
   else if (needsInstall && target === 'web') {
     hint = running
@@ -1891,19 +1894,22 @@ function renderPreviewMenu() {
     event?.stopPropagation?.();
     const chosen = { ...currentPreviewDraft() };
     const isRunningNow = preview?.process_alive === true;
-    const webWindow = chosen.target === 'web' && !isRunningNow && !stateInfo.needsInstall
+    const isWebReopen = chosen.target === 'web' && stateInfo.action === 'preview.refresh';
+    const webWindow = chosen.target === 'web' && (isWebReopen || (!isRunningNow && !stateInfo.needsInstall))
       ? openPendingWebPreviewTab() : null;
     closePreviewMenu(true, true);
     void runProjectAction(stateInfo.action,{
       previewTarget:chosen.target,
       previewAuthMode:chosen.authMode,
-      allowModeSwitch:isRunningNow && !stateInfo.needsInstall,
+      allowModeSwitch:isRunningNow && !stateInfo.needsInstall && !isWebReopen,
       startAfterInstall:stateInfo.needsInstall && !isRunningNow,
+      openWebTab:isWebReopen,
+      skipConfirm:isWebReopen,
       webWindow,
     });
   },{
     className:'primary preview-mode-apply',
-    disabled:offline || busy() || !stateInfo.supported || stateInfo.isSameAsActive,
+    disabled:offline || busy() || !stateInfo.supported || (stateInfo.isSameAsActive && stateInfo.target !== 'web'),
   });
   applyBtn.dataset.previewApply = 'true';
 
@@ -1973,7 +1979,16 @@ function headingActionButtons() {
     closePreviewMenu(false, true);
     if (!mainAction) return;
     if (runningPreview) {
-      void runProjectAction(mainAction);
+      if (previewTargetOf(preview) === 'web' && mainAction === 'preview.refresh') {
+        void runProjectAction('preview.refresh', {
+          previewTarget: 'web',
+          openWebTab: true,
+          skipConfirm: true,
+          webWindow: openPendingWebPreviewTab(),
+        });
+      } else {
+        void runProjectAction(mainAction);
+      }
     } else {
       const extra = {};
       if (remembered.target !== 'desktop') {
@@ -1991,7 +2006,9 @@ function headingActionButtons() {
     ? '本地预览 · ' + (activePreviewTask ? taskActionLabel(activePreviewTask) : '正在处理') + '中…'
     : mainAction
       ? '本地预览 · ' + (runningPreview
-          ? actionLabels[mainAction] + '（' + previewModeBadge(preview) + '）'
+          ? (previewTargetOf(preview) === 'web' && mainAction === 'preview.refresh'
+              ? '刷新并打开 Web 预览'
+              : actionLabels[mainAction] + '（' + previewModeBadge(preview) + '）')
           : (remembered.target === 'web'
               ? (mainAction === 'preview.install' ? '安装并启动 Web 预览' : '启动 Web 预览')
               : actionLabels[mainAction]) + '（' + previewComboLabel(remembered) + '）')
@@ -3337,6 +3354,9 @@ async function runAction(action, options = {}) {
       preflight = ['preview.start','preview.refresh','preview.install','preview.update'].includes(action);
       const status = await api(projectPath(key,checkServerChanges ? '/preview?check_server_changes=1' : '/preview'));
       if (selectionMatches(key,epoch)) preview = status;
+      if (action === 'preview.refresh' && options.openWebTab === true && status.process_alive === false) {
+        action = 'preview.start';
+      }
       const requestedTarget = options.previewTarget || 'desktop';
       const requestedAuth = options.previewAuthMode;
       const effectiveAuth = requestedAuth || 'guest';
@@ -3368,7 +3388,11 @@ async function runAction(action, options = {}) {
         if (requestedTarget === 'web' && !options.webWindow) {
           options.webWindow = openPendingWebPreviewTab();
         }
-      } else if (action === 'preview.install' || action === 'preview.update' || action === 'preview.refresh') {
+      } else if (
+        action === 'preview.install' ||
+        action === 'preview.update' ||
+        (action === 'preview.refresh' && options.skipConfirm !== true)
+      ) {
         const confirmed = requestedTarget === 'web'
           ? await confirmAction(action,project.name,options.startAfterInstall === true,effectiveAuth,'web')
           : await confirmAction(action,project.name,options.startAfterInstall === true);
@@ -3456,13 +3480,18 @@ async function runAction(action, options = {}) {
         });
       }
       rememberTask(task);
-      if (action === 'preview.start' && options.previewTarget === 'web') {
+      if (
+        (action === 'preview.start' || (action === 'preview.refresh' && options.openWebTab === true)) &&
+        options.previewTarget === 'web'
+      ) {
         const preOpenedWin = options.webWindow || null;
         options.webWindow = null;
         if (task.status === 'succeeded') {
-          const url = safeLocalWebPreviewUrl(task.result?.preview_url);
+          const url = safeLocalWebPreviewUrl(task.result?.preview_url || preview?.preview_url);
           if (url && !navigateOrOpenWebPreview(url, preOpenedWin)) {
             notify('Web 预览已就绪，浏览器拦截了自动弹窗，请点击下方「打开 Web 预览」。','warning');
+          } else if (!url) {
+            closePendingWebPreviewTab(preOpenedWin);
           }
         } else if (task.status === 'running') {
           pendingWebOpenTasks.add(task.id);
@@ -3475,7 +3504,7 @@ async function runAction(action, options = {}) {
                 if (!pendingWebOpenTasks.has(task.id)) break;
                 const latest = await pollTask(task.id, key, epoch);
                 if (latest && latest.status !== 'running') {
-                  settlePendingWebOpenTask(latest);
+                  settlePendingWebOpenTask(latest, preview?.preview_url || '');
                   break;
                 }
                 if (!latest) break;

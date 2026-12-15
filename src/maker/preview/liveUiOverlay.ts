@@ -3540,16 +3540,81 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     setTimeout(pollTreeLoop, state.editing ? 160 : 280);
   }
 
+  const previewTabId =
+    'tab_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+  let leaveBeaconSent = false;
+  function notifyPreviewTabLeave() {
+    if (leaveBeaconSent) return;
+    leaveBeaconSent = true;
+    const leaveUrl = '/ui-live/leave?tabId=' + encodeURIComponent(previewTabId);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon(leaveUrl);
+        return;
+      }
+    } catch {
+      // Fallback to keepalive fetch below.
+    }
+    try {
+      fetch(leaveUrl, { method: 'POST', keepalive: true }).catch(() => {});
+    } catch {
+      // Ignore best-effort leave notification errors during tab unload.
+    }
+  }
+
   let eventsPollActive = false;
+  let consecutivePollFailures = 0;
+  let serverStoppedNotified = false;
+  let stoppedOverlayEl = null;
+  function hideStoppedOverlay() {
+    if (stoppedOverlayEl && stoppedOverlayEl.parentNode) {
+      stoppedOverlayEl.parentNode.removeChild(stoppedOverlayEl);
+    }
+    stoppedOverlayEl = null;
+  }
+  function showStoppedOverlay() {
+    if (stoppedOverlayEl || typeof document === 'undefined' || !document.body) return;
+    const mask = document.createElement('div');
+    mask.id = 'mlui-stopped-overlay';
+    mask.style.cssText =
+      'position:fixed;inset:0;z-index:2147483646;display:flex;align-items:center;justify-content:center;' +
+      'background:rgba(12,15,20,0.82);backdrop-filter:blur(4px);color:#e6edf5;' +
+      'font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+    const card = document.createElement('div');
+    card.style.cssText =
+      'max-width:360px;padding:20px 24px;border-radius:12px;background:#181d26;' +
+      'border:1px solid rgba(255,255,255,0.12);text-align:center;box-shadow:0 12px 32px rgba(0,0,0,0.45);';
+    const title = document.createElement('div');
+    title.textContent = 'Web 预览已停止';
+    title.style.cssText = 'font-size:16px;font-weight:600;margin-bottom:8px;color:#ffffff;';
+    const desc = document.createElement('div');
+    desc.textContent = '本地预览服务已关闭，可直接关闭此标签页，或在控制台重新点击「本地预览」启动。';
+    desc.style.cssText = 'font-size:13px;color:#a8b3c2;';
+    card.appendChild(title);
+    card.appendChild(desc);
+    mask.appendChild(card);
+    document.body.appendChild(mask);
+    stoppedOverlayEl = mask;
+  }
   async function pollFileEventsLoop() {
     if (eventsPollActive) return;
     eventsPollActive = true;
     try {
       const res = await fetch(
-        '/ui-live/events?since=' + state.eventSeq + '&cmdSince=' + state.serverCmdSeq,
+        '/ui-live/events?since=' +
+          state.eventSeq +
+          '&cmdSince=' +
+          state.serverCmdSeq +
+          '&tabId=' +
+          encodeURIComponent(previewTabId),
         { cache: 'no-store' }
       );
       if (res.ok) {
+        consecutivePollFailures = 0;
+        if (serverStoppedNotified) {
+          serverStoppedNotified = false;
+          hideStoppedOverlay();
+        }
         const data = await res.json();
         if (typeof data.seq === 'number' && data.seq > state.eventSeq) {
           state.eventSeq = data.seq;
@@ -3574,10 +3639,20 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         }
       }
     } catch {
-      // Transient fetch error while server restarts; retry quietly.
+      consecutivePollFailures += 1;
+      if (consecutivePollFailures >= 4 && !serverStoppedNotified) {
+        serverStoppedNotified = true;
+        try {
+          window.close();
+        } catch {
+          // Ignore browser restriction if tab was not script-closable.
+        }
+        showStoppedOverlay();
+        showToast('warn', '本地 Web 预览已停止，可直接关闭此标签页', { title: 'Web 预览已停止' });
+      }
     } finally {
       eventsPollActive = false;
-      setTimeout(pollFileEventsLoop, 350);
+      setTimeout(pollFileEventsLoop, serverStoppedNotified ? 2500 : 350);
     }
   }
 
@@ -4152,6 +4227,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     });
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('pagehide', notifyPreviewTabLeave);
 
     const canvas = getCanvas();
     if (canvas && typeof ResizeObserver === 'function') {
