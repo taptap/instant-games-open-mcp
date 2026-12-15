@@ -17,7 +17,13 @@ import {
   normalizeSandboxSpec,
   validateSandboxSpecStrict,
 } from '../sandbox.js';
-import { openOrRestoreTutorialCanvas, TUTORIAL_CANVAS_TITLE } from '../tutorialCanvas.js';
+import {
+  isBroken044TutorialCanvas,
+  openOrRestoreTutorialCanvas,
+  repairBrokenTutorialCanvasIfNeeded,
+  TUTORIAL_CANVAS_TITLE,
+} from '../tutorialCanvas.js';
+import tutorialCanvasBundle from '../tutorialCanvasBundle.json';
 
 describe('SVG review window shell', () => {
   it('normalizes UUID bindings before deduplication and preserves case-sensitive legacy keys', () => {
@@ -196,6 +202,203 @@ describe('SVG canvas plugin storage and portable bundles', () => {
     expect(empty.nodes).toHaveLength(0);
     expect(empty.items ?? []).toHaveLength(0);
     expect(await store.listPlugins(empty.id)).toEqual([]);
+  });
+
+  it('auto-repairs a 0.0.44 placeholder tutorial in place while preserving user edits and deduplicating concurrency', async () => {
+    const placeholderIds = [
+      '584054b2-9cb5-4023-83ce-929e7447a184',
+      '4669c5cb-830a-43e8-9fe4-72ac0e249373',
+      '4c888b60-6175-4f68-bd23-79d54aef78c7',
+      '50e53330-742c-4268-9d37-e06980778387',
+      '29cbd4ba-2f63-4465-9886-0623d1b86920',
+      '5873857c-f601-423b-8320-abd16a08a6bc',
+      'a51fd0fa-b024-4eb2-91ee-f804e6658652',
+      '585b7712-2174-4a5c-8436-f404b3787e4d',
+    ];
+    const placeholderSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64"/></svg>';
+    const brokenBundle = JSON.parse(JSON.stringify(tutorialCanvasBundle)) as Record<
+      string,
+      unknown
+    >;
+    const brokenDoc = brokenBundle.document as {
+      nodes: Array<Record<string, unknown>>;
+      items: Array<Record<string, unknown>>;
+    };
+    const brokenSvgs = brokenBundle.svgs as Record<string, string>;
+    brokenBundle.images = {};
+    brokenDoc.items = brokenDoc.items
+      .filter((item) => item.type !== 'image')
+      .map((item) => {
+        if (item.id === 'text_mx8lqgyg_itkjn') {
+          return { ...item, x: 100, width: 222, text: 'Image2.6 · 构图示意' };
+        }
+        if (item.id === 'text_mx8lrfum_vvzlg') {
+          return { ...item, x: 365, width: 222, text: 'Banana · 重绘示意' };
+        }
+        if (item.id === 'txt_mx8uyfhw_dxmaa') {
+          return { ...item, text: '用户自己改过的表情说明' };
+        }
+        return item;
+      });
+    for (const id of placeholderIds) {
+      brokenDoc.nodes.push({
+        id,
+        type: 'svg',
+        title: '占位示意',
+        x: 0,
+        y: 0,
+        width: 120,
+        height: 120,
+        svgPath: `placeholder/svgs/${id}.svg`,
+      });
+      brokenSvgs[id] = placeholderSvg;
+    }
+
+    const legacy = await store.importCanvasBundle(brokenBundle);
+    expect(isBroken044TutorialCanvas(legacy)).toBe(true);
+    expect(legacy.nodes).toHaveLength(14);
+    expect((legacy.items ?? []).filter((item) => item.type === 'image')).toHaveLength(0);
+
+    // User renamed the tutorial, moved camera, and added their own custom SVG artboard.
+    const { document: withCustomBoard, node: customNode } = await store.importSvgContent(
+      legacy.id,
+      {
+        content:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="10"/></svg>',
+        title: '我的自定义画板',
+        expectedRevision: legacy.revision,
+      }
+    );
+    const customized = await store.save(legacy.id, {
+      title: '我在 0.0.44 改过的教程',
+      revision: withCustomBoard.revision,
+      nodes: withCustomBoard.nodes,
+      camera: { left: 42, top: 84, scale: 0.6 },
+    });
+    expect(isBroken044TutorialCanvas(customized)).toBe(true);
+    const canvasBaseDir = path.join(workspace, 'svg-canvases');
+    const placeholderSvgFile = path.join(
+      canvasBaseDir,
+      customized.id,
+      'svgs',
+      `${placeholderIds[0]}.svg`
+    );
+    expect(fs.existsSync(placeholderSvgFile)).toBe(true);
+
+    // Concurrent repair calls apply only once and preserve canvas ID & user edits.
+    const [repairedA, repairedB] = await Promise.all([
+      repairBrokenTutorialCanvasIfNeeded(store, customized),
+      repairBrokenTutorialCanvasIfNeeded(store, customized),
+    ]);
+    expect(repairedA.id).toBe(customized.id);
+    expect(repairedB.id).toBe(customized.id);
+    expect(repairedA.revision).toBe(customized.revision + 1);
+    expect(repairedB.revision).toBe(repairedA.revision);
+    expect(isBroken044TutorialCanvas(repairedA)).toBe(false);
+    expect(repairedA.title).toBe('我在 0.0.44 改过的教程');
+    expect(repairedA.camera).toEqual({ left: 42, top: 84, scale: 0.6 });
+    expect(repairedA.nodes).toHaveLength(7); // 6 tutorial SVGs + 1 user custom SVG
+    expect(repairedA.nodes.some((node) => node.id === customNode.id)).toBe(true);
+    for (const id of placeholderIds) {
+      expect(repairedA.nodes.some((node) => node.id === id)).toBe(false);
+      expect(fs.existsSync(path.join(canvasBaseDir, customized.id, 'svgs', `${id}.svg`))).toBe(
+        false
+      );
+    }
+    const restoredImages = (repairedA.items ?? []).filter((item) => item.type === 'image');
+    expect(new Set(restoredImages.map((item) => item.imagePath)).size).toBe(7);
+    for (const item of restoredImages) {
+      const { mimeType, content } = await store.readCanvasImage(repairedA.id, item.imagePath);
+      expect(mimeType).toBe('image/webp');
+      expect(content.toString('ascii', 8, 12)).toBe('WEBP');
+    }
+    expect(repairedA.items?.find((item) => item.id === 'text_mx8lqgyg_itkjn')).toMatchObject({
+      text: 'Image2.6',
+      x: 117,
+      width: 111,
+    });
+    expect(repairedA.items?.find((item) => item.id === 'text_mx8lrfum_vvzlg')).toMatchObject({
+      text: 'Banana重绘',
+      x: 384,
+      width: 135,
+    });
+    // User-modified text item is preserved untouched.
+    expect(repairedA.items?.find((item) => item.id === 'txt_mx8uyfhw_dxmaa')).toMatchObject({
+      text: '用户自己改过的表情说明',
+    });
+    // Subsequent seed-tutorial reuses the already-repaired canvas without bumping revision again.
+    expect(await openOrRestoreTutorialCanvas(store)).toEqual({ canvas: repairedA, reused: true });
+  });
+
+  it('automatically repairs a 0.0.44 broken tutorial when loaded via HTTP GET /canvases/:id', async () => {
+    const placeholderId = '584054b2-9cb5-4023-83ce-929e7447a184';
+    const brokenBundle = JSON.parse(JSON.stringify(tutorialCanvasBundle)) as Record<
+      string,
+      unknown
+    >;
+    const brokenDoc = brokenBundle.document as {
+      nodes: Array<Record<string, unknown>>;
+      items: Array<Record<string, unknown>>;
+    };
+    const brokenSvgs = brokenBundle.svgs as Record<string, string>;
+    brokenBundle.images = {};
+    brokenDoc.items = brokenDoc.items.filter((item) => item.type !== 'image');
+    brokenDoc.nodes.push({
+      id: placeholderId,
+      type: 'svg',
+      title: 'Q 版角色 · 构图示意',
+      x: 0,
+      y: 0,
+      width: 120,
+      height: 120,
+      svgPath: `placeholder/svgs/${placeholderId}.svg`,
+    });
+    brokenSvgs[placeholderId] =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64"/></svg>';
+    const previousHome = process.env.TAPTAP_MAKER_HOME;
+    const standaloneHome = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-svg-tutorial-http-'));
+    process.env.TAPTAP_MAKER_HOME = standaloneHome;
+    const standaloneStore = new SvgCanvasFiles({
+      mode: 'standalone',
+      baseDir: path.join(standaloneHome, 'svg-canvases'),
+    });
+    const legacy = await standaloneStore.importCanvasBundle(brokenBundle);
+
+    const server = http.createServer((request, response) => {
+      void handleStandaloneSvgEditorRoute({
+        request,
+        response,
+        method: request.method || '',
+        pathname: request.url || '',
+      })
+        .then((handled) => {
+          if (!handled) response.writeHead(404).end();
+        })
+        .catch(() => {
+          response.writeHead(500).end();
+        });
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP server');
+      const res = await fetch(
+        `http://127.0.0.1:${address.port}/api/svg-editor/canvases/${encodeURIComponent(legacy.id)}`
+      );
+      expect(res.status).toBe(200);
+      const { canvas } = await res.json();
+      expect(canvas.id).toBe(legacy.id);
+      expect(canvas.revision).toBe(legacy.revision + 1);
+      expect(canvas.nodes).toHaveLength(6);
+      const images = (canvas.items ?? []).filter((item: { type: string }) => item.type === 'image');
+      expect(new Set(images.map((item: { imagePath: string }) => item.imagePath)).size).toBe(7);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (previousHome === undefined) delete process.env.TAPTAP_MAKER_HOME;
+      else process.env.TAPTAP_MAKER_HOME = previousHome;
+      fs.rmSync(standaloneHome, { recursive: true, force: true });
+    }
   });
 
   it('saves, lists, resolves nested and default files, replaces and deletes plugins', async () => {

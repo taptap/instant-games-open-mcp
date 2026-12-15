@@ -4524,6 +4524,128 @@ export class SvgCanvasFiles {
     });
   }
 
+  /**
+   * Atomically patch an existing canvas under its canvas lock while preserving
+   * its canvas ID, title, camera, and unrelated user edits.
+   */
+  async patchCanvasInPlace(
+    canvasId: string,
+    options: {
+      shouldApply: (current: SvgCanvasDocument) => boolean;
+      images?: ReadonlyMap<string, Buffer>;
+      patch: (current: SvgCanvasDocument) => {
+        nodes: SvgArtboardNode[];
+        items?: SvgCanvasItem[];
+        removedSvgNodeIds?: string[];
+      };
+    }
+  ): Promise<{ canvas: SvgCanvasDocument; applied: boolean }> {
+    const canonicalCanvasId = normalizeUuid(canvasId, '画布标识');
+    return this.withCanvasLock(canonicalCanvasId, () => {
+      const current = this.readDocument(canonicalCanvasId, false);
+      if (!options.shouldApply(current)) {
+        return { canvas: current, applied: false };
+      }
+
+      const patched = options.patch(current);
+      const requestedRemoved = new Set(
+        (patched.removedSvgNodeIds ?? []).map((id) => id.toLowerCase())
+      );
+      const survivingIds = new Set(patched.nodes.map((node) => node.id.toLowerCase()));
+      // Never remove a node that another surviving assembly still depends on.
+      const protectedIds = new Set<string>();
+      for (const node of patched.nodes) {
+        for (const part of node.assembly?.parts ?? []) {
+          if (requestedRemoved.has(part.sourceNodeId.toLowerCase())) {
+            protectedIds.add(part.sourceNodeId.toLowerCase());
+          }
+        }
+      }
+      const nextNodes =
+        protectedIds.size > 0
+          ? [
+              ...patched.nodes,
+              ...current.nodes.filter(
+                (node) =>
+                  protectedIds.has(node.id.toLowerCase()) &&
+                  !survivingIds.has(node.id.toLowerCase())
+              ),
+            ]
+          : patched.nodes;
+      const nextNodeIdSet = new Set(nextNodes.map((node) => node.id.toLowerCase()));
+      const removedNodes = current.nodes.filter(
+        (node) =>
+          requestedRemoved.has(node.id.toLowerCase()) && !nextNodeIdSet.has(node.id.toLowerCase())
+      );
+      const removedNodeIdSet = new Set(removedNodes.map((node) => node.id.toLowerCase()));
+      const removedFiles: string[] = [];
+      for (const node of removedNodes) {
+        const removedPath = path.join(this.root, node.svgPath);
+        if (storedStat(removedPath)) {
+          removedFiles.push(this.safeFile(node.svgPath));
+        }
+      }
+
+      if (options.images && options.images.size > 0) {
+        const canvasRoot = this.canvasRootAbsolute(true)!;
+        const imagesDir = this.ensureDir(path.join(canvasRoot, canonicalCanvasId, 'images'));
+        for (const [name, bytes] of options.images) {
+          if (!SAFE_IMAGE_NAME_PATTERN.test(name) || !bytes.length) {
+            bundleError('画布图片名称或内容无效。');
+          }
+          this.atomicWrite(imagesDir, name, bytes);
+        }
+      }
+
+      const rawItems = patched.items ?? current.items ?? [];
+      const nextItems = rawItems.map((item) =>
+        item.type === 'sandbox' &&
+        item.spec.boundNodeIds?.some((id) => removedNodeIdSet.has(id.toLowerCase()))
+          ? {
+              ...item,
+              spec: {
+                ...item.spec,
+                boundNodeIds: item.spec.boundNodeIds.filter(
+                  (id) => !removedNodeIdSet.has(id.toLowerCase())
+                ),
+              },
+            }
+          : item
+      );
+      const nextGroups = current.groups ?? [];
+      const filteredEdges = current.edges?.filter(
+        (edge) =>
+          !removedNodeIdSet.has(edge.fromId.toLowerCase()) &&
+          !removedNodeIdSet.has(edge.toId.toLowerCase())
+      );
+      const edges =
+        filteredEdges !== undefined
+          ? normalizeEdges(filteredEdges, nextNodes, nextItems, nextGroups)
+          : undefined;
+      const zOrder = normalizeZOrder(current.zOrder, nextNodes, nextItems);
+
+      const updated = this.normalizeDocument(
+        {
+          ...current,
+          revision: current.revision + 1,
+          updatedAt: new Date().toISOString(),
+          nodes: nextNodes,
+          ...(nextItems.length > 0 ? { items: nextItems } : { items: undefined }),
+          ...(edges !== undefined ? { edges } : {}),
+          ...(zOrder && zOrder.length > 0 ? { zOrder } : { zOrder: undefined }),
+        },
+        canonicalCanvasId,
+        true
+      );
+      this.writeDocument(updated);
+      for (const file of removedFiles) {
+        fs.rmSync(file, { force: true });
+        invalidateFileCaches(file);
+      }
+      return { canvas: updated, applied: true };
+    });
+  }
+
   private async appendSvgArtboard(
     canvasId: string,
     options: ArtboardPlacement & {
