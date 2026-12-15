@@ -996,7 +996,7 @@ export function createBackgroundRemoval() {
    */
   function stabilizeSequenceAlpha(frames: Uint8ClampedArray[], width: number, height: number) {
     if (frames.length < 3) return;
-    const originals = frames.map((buf) => new Uint8ClampedArray(buf));
+    let previous = frames[0];
     const countOpaqueNeighbors = (buf: Uint8ClampedArray, x: number, y: number) => {
       let n = 0;
       if (x > 0 && buf[(y * width + x - 1) * 4 + 3] >= 220) n++;
@@ -1006,9 +1006,10 @@ export function createBackgroundRemoval() {
       return n;
     };
     for (let f = 1; f < frames.length - 1; f++) {
-      const prev = originals[f - 1];
-      const curr = originals[f];
-      const next = originals[f + 1];
+      const prev = previous;
+      const curr = new Uint8ClampedArray(frames[f]);
+      const next = frames[f + 1];
+      previous = curr;
       const out = frames[f];
       for (let y = 0; y < height; y++) {
         const row = y * width;

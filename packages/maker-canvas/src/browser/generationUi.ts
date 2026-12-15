@@ -148,6 +148,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     workflow?: CanvasWorkflowEdit
   ): void;
   restore(): Promise<void>;
+  applyCutoutAttempt(attempt: CanvasGenerationAttempt, targetId?: string): CanvasNode | undefined;
   creditsLabel(node: any): string | undefined;
   imageParameters(node: any): CanvasGenerationDraft['parameters'] | undefined;
   runTemplateVideo(
@@ -3722,6 +3723,21 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   return {
     render,
     restore,
+    applyCutoutAttempt(attempt, targetId) {
+      const current = options.getDocument();
+      if (
+        !current ||
+        current.id !== attempt.canvasId ||
+        attempt.kind !== 'image' ||
+        attempt.targetNodeId !== targetId ||
+        current.supersededImageAttemptIds?.includes(attempt.id)
+      )
+        return;
+      attempts.set(attempt.id, attempt);
+      // The caller has just revalidated the source and any explicit replacement target.
+      if (!applyAttempt(attempt, true, Boolean(targetId))) return;
+      return current.nodes.find((node: CanvasNode) => node.generation?.attemptId === attempt.id);
+    },
     imageSizing(nodeId: string) {
       const current = options.getDocument();
       const node = current?.nodes.find((item: CanvasNode) => item.id === nodeId);
