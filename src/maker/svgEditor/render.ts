@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -776,6 +776,25 @@ function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
   }
   const removeProfile = () =>
     fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  const forceKillBrowser = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (process.platform === 'win32' && child.pid) {
+      try {
+        spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+          timeout: 3000,
+        });
+      } catch {
+        // Fall back to direct kill below.
+      }
+    }
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Process may already have exited after taskkill.
+    }
+  };
   async function dispose() {
     const cancellation = new AbortController();
     const timeout = () => delay(500, undefined, { signal: cancellation.signal }).catch(() => {});
@@ -789,8 +808,8 @@ function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
       cancellation.abort();
     }
     if (child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGKILL');
-      await closed;
+      forceKillBrowser();
+      await Promise.race([closed, delay(1500)]);
     }
     removeProfile();
   }
@@ -803,7 +822,7 @@ function createCaptureBrowser(onDisconnect: () => void): CaptureBrowser {
       socket?.readyState === WebSocket.OPEN,
     close: () => (closing ??= dispose()),
     forceClose: () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      forceKillBrowser();
       try {
         removeProfile();
       } catch {

@@ -1419,11 +1419,37 @@ export async function startMakerMcpServer(): Promise<void> {
           allowFallbackOnAmbiguousRoots: false,
         });
         const { executePreviewOperation } = await import('../cli/preview.js');
-        const previewResult = await executePreviewOperation(
-          args.action,
-          { target_dir: context.targetDir, json: true },
-          extra.signal
-        );
+        const progressReporter =
+          args.action === 'install'
+            ? createToolProgressReporter(
+                request.params._meta?.progressToken,
+                extra,
+                'maker_local_preview(install)'
+              )
+            : undefined;
+        let previewResult: Record<string, unknown>;
+        try {
+          previewResult = await executePreviewOperation(
+            args.action,
+            { target_dir: context.targetDir, json: true },
+            extra.signal,
+            undefined,
+            undefined,
+            [],
+            progressReporter
+              ? (progress) => {
+                  progressReporter.report({
+                    phase: progress.phase,
+                    message: progress.message,
+                    ...(progress.progress !== undefined ? { progress: progress.progress } : {}),
+                    ...(progress.total !== undefined ? { total: progress.total } : {}),
+                  });
+                }
+              : undefined
+          );
+        } finally {
+          progressReporter?.finish();
+        }
         const ok = previewResult.ok === true;
         const resolvedPrefs = readWorkbenchSettings(undefined, { projectDir: context.targetDir });
         const buildPref = resolvedPrefs.buildPreviewPreference;

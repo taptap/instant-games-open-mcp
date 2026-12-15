@@ -24,10 +24,13 @@ Runtime 按本机安装并由所有 Maker 项目共用，安装记录和新下�
 升级前已经安装在项目哈希目录中的有效 Runtime 会自动登记为本机 Runtime，不重复下载，
 也不会移动或删除可能仍在使用的旧文件。
 
-控制台服务每次启动时查一次当前平台的 Runtime 发布清单。总览和「构建与测试」显示已安装
-Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止当前项目预览后可点击「更新 Runtime」。
-用户确认后才下载。安装和更新均使用发布清单指定的版本目录，校验归档 SHA-256 后登记。
-清单检查失败时，已有 Runtime 仍可用于预览。
+控制台服务通过共用定时检查器（`PeriodicChecks`）在启动时及每 30 分钟检查一次当前平台的
+桌面与 Web Runtime 发布清单（后台检查不刷新控制台活跃时间，不影响空闲自动退出）。总览和
+「构建与测试」显示已安装 Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止当前项目
+预览后可点击「更新 Runtime」，用户确认后才下载。桌面与 Web Runtime 均使用纯 Node 流式下载，
+采用 60 秒无数据停滞超时 + 30 分钟总上限、实时回报下载进度，并对大包启用 HTTP `Range` 断点
+续传（临时分片保存在 `downloads/`，中断或超时后重试自动续传）；校验归档 SHA-256 并安全解压
+后登记，清单检查失败时已有 Runtime 仍可用于预览。
 
 安装完成和每次启动已登记 Runtime 前，Maker 会补齐 `Data/LuaScripts`、`Data/Fonts`、
 `CoreData` 和 `Res/Fonts`。中文兜底字体放在引擎实际挂载的
@@ -41,7 +44,7 @@ Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止
 
 `production` 项目（`.project/project.json` 含有效 `p_*` 或 `m_*` 引擎项目 ID）可在默认桌面免登录之外，显式启用桌面玩家登录预览：
 
-- 控制台：首次默认桌面免登录；点击「本地预览」右侧下拉箭头可在紧凑弹层中选择「运行位置（本地桌面 / Web 浏览器）」与「玩家身份（免登录 / 玩家登录）」，按项目持久记忆选择并作用于主按钮，运行中也可切换模式或停止。
+- 控制台：首次默认桌面免登录；点击「本地预览」右侧下拉箭头可在紧凑弹层中选择「运行位置（本地桌面 / Web 浏览器）」与「玩家身份」。**当前控制台的「玩家登录」选项已暂时禁用**（历史记住的 `player` 偏好会自动回退为免登录），待后续云存档方案优化后再开放；CLI 入口仍保留。
 - CLI / AI 入口：
   - `taptap-maker preview start --player --target-dir <PROJECT> --json`（或 `--auth player`）：由控制台托管启动，支持 `status` / `refresh` / `logs` / `stop` 与模式切换。
   - `taptap-maker preview run --player --target-dir <PROJECT> --json [--duration-ms 1000..600000]`：前台 Agent 托管，结束自动退出。
@@ -80,7 +83,8 @@ taptap-maker preview check --target-dir <PROJECT> --json
 taptap-maker preview stop --target-dir <PROJECT> --json
 ```
 
-安装使用 Python/curl，遵循宿主授权。已有 Runtime 可在 run 或 validate 时传
+桌面 Runtime 安装与更新直接由 Node 原生流式下载（支持 `Range` 断点续传与 60 秒停滞超时），
+不再要求本地预装 Python 或 `curl`；已有 Runtime 也可在 run 或 validate 时传
 `--runtime <绝对可执行文件路径>`。start/refresh 根据项目加载需求选择原目录或自动 prepare；
 单独排查产物可运行 `preview prepare --target-dir <PROJECT> --json`。
 新项目缺少 `.project` 配置时，prepare 仅在受管理副本补齐 project/resources/settings，

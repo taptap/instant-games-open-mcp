@@ -2922,11 +2922,20 @@ describe('Maker console standalone UI', () => {
       authMode: 'guest',
     });
 
-    // User edits draft to Web + Player inside open popover
+    // User edits draft to Web inside open popover; player authMode stays disabled (forced to guest)
     api.setPreviewMenuDraft({ target: 'web', authMode: 'player' });
-    const webPlayerEval = api.evaluatePreviewDraft(stoppedStatus, api.currentPreviewDraft());
-    expect(webPlayerEval.supported).toBe(true);
-    expect(webPlayerEval.buttonLabel).toBe('启动 Web 预览');
+    const webGuestEval = api.evaluatePreviewDraft(stoppedStatus, api.currentPreviewDraft());
+    expect(webGuestEval.supported).toBe(true);
+    expect(webGuestEval.authMode).toBe('guest');
+    expect(webGuestEval.buttonLabel).toBe('启动 Web 预览');
+
+    // Evaluating player authMode directly is also reported unsupported while UI toggle is off
+    const directPlayerEval = api.evaluatePreviewDraft(stoppedStatus, {
+      target: 'desktop',
+      authMode: 'player',
+    });
+    expect(directPlayerEval.supported).toBe(false);
+    expect(directPlayerEval.playerSupported).toBe(false);
 
     // Background refresh returns running desktop guest status; draft must NOT be cleared or overwritten
     fetch.mockResolvedValueOnce(
@@ -2947,7 +2956,7 @@ describe('Maker console standalone UI', () => {
     expect(api.currentPreviewDraft()).toEqual({
       projectKey: 'alpha',
       target: 'web',
-      authMode: 'player',
+      authMode: 'guest',
     });
 
     // Same draft against running desktop guest evaluates as single switch action
@@ -2983,7 +2992,7 @@ describe('Maker console standalone UI', () => {
     expect(multiEval.hint).toBe('Web Runtime 预览目前仅支持单机客户端。');
   });
 
-  it('remembers selected preview target and auth mode per project after closing menu or stopping preview', async () => {
+  it('remembers selected preview target per project and disables player auth mode in menu', async () => {
     const project = {
       key: 'alpha',
       name: 'Alpha',
@@ -2991,7 +3000,48 @@ describe('Maker console standalone UI', () => {
       projectid: 'p_alpha',
       valid: true,
     };
-    const { api, fetch } = harness();
+    const { api, context, fetch } = harness();
+    const byId = new Map<string, any>();
+    const makeEl = (tag: string): any => {
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Array<(...args: any[]) => void>>();
+      const el: any = {
+        tagName: tag.toUpperCase(),
+        children: [] as any[],
+        dataset: {} as Record<string, string>,
+        style: {},
+        className: '',
+        hidden: false,
+        disabled: false,
+        checked: false,
+        type: '',
+        name: '',
+        value: '',
+        textContent: '',
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k),
+        addEventListener: (ev: string, fn: (...args: any[]) => void) => {
+          const list = listeners.get(ev) || [];
+          list.push(fn);
+          listeners.set(ev, list);
+        },
+        append: (...nodes: any[]) => {
+          el.children.push(...nodes);
+        },
+        replaceChildren: (...nodes: any[]) => {
+          el.children = [...nodes];
+        },
+      };
+      return el;
+    };
+    const menuEl = makeEl('div');
+    menuEl.hidden = true;
+    byId.set('preview-mode-menu', menuEl);
+    (context.document as { getElementById: (id: string) => unknown }).getElementById = (
+      id: string
+    ) => byId.get(id) || null;
+    context.document.createElement = (tag: string) => makeEl(tag);
+
     api.setup([project], {
       render: jest.fn(),
       refresh: jest.fn(async () => {}),
@@ -3010,30 +3060,184 @@ describe('Maker console standalone UI', () => {
     };
     api.setPreviewState(stoppedStatus);
     api.openPreviewMenu();
-    api.setPreviewMenuDraft({ target: 'desktop', authMode: 'player' });
-    expect(api.rememberedPreviewMode('alpha')).toEqual({ target: 'desktop', authMode: 'player' });
+
+    // Verify rendered auth radio options: guest enabled, player disabled
+    const walk = (node: any, out: any[] = []): any[] => {
+      if (!node || typeof node !== 'object') return out;
+      out.push(node);
+      for (const child of node.children || []) walk(child, out);
+      return out;
+    };
+    const menuNodes = walk(menuEl);
+    const authLabels = menuNodes.filter(
+      (n) => n.tagName === 'LABEL' && String(n.className).includes('preview-mode-radio')
+    );
+    const guestLabel = authLabels.find((l) =>
+      walk(l).some((c) => c.tagName === 'INPUT' && c.name === 'preview-auth' && c.value === 'guest')
+    );
+    const playerLabel = authLabels.find((l) =>
+      walk(l).some(
+        (c) => c.tagName === 'INPUT' && c.name === 'preview-auth' && c.value === 'player'
+      )
+    );
+    expect(guestLabel).toBeDefined();
+    expect(playerLabel).toBeDefined();
+    const guestInput = walk(guestLabel).find((c) => c.tagName === 'INPUT');
+    const playerInput = walk(playerLabel).find((c) => c.tagName === 'INPUT');
+    expect(guestInput.disabled).toBe(false);
+    expect(guestInput.checked).toBe(true);
+    expect(playerInput.disabled).toBe(true);
+    expect(playerInput.checked).toBe(false);
+    expect(playerLabel.className).toContain('is-disabled');
+    expect(playerLabel.getAttribute('aria-disabled')).toBe('true');
+
+    // Selecting web target persists web + guest; player requests degrade to guest
+    api.setPreviewMenuDraft({ target: 'web', authMode: 'player' });
+    expect(api.rememberedPreviewMode('alpha')).toEqual({ target: 'web', authMode: 'guest' });
     expect(fetch.mock.calls.some(([url]) => url === '/api/console-preferences')).toBe(true);
 
-    // Closing with clearDraft and reopening must restore the remembered choice, not reset to guest
+    // Closing with clearDraft and reopening restores remembered web + guest choice
     api.closePreviewMenu(false, true);
     api.openPreviewMenu();
     expect(api.currentPreviewDraft()).toEqual({
       projectKey: 'alpha',
-      target: 'desktop',
-      authMode: 'player',
+      target: 'web',
+      authMode: 'guest',
     });
     const evaluated = api.evaluatePreviewDraft(stoppedStatus, api.currentPreviewDraft());
-    expect(evaluated.activeLabel).toBe('当前 · 本地桌面 · 玩家登录');
+    expect(evaluated.activeLabel).toBe('当前 · Web 浏览器 · 免登录');
 
-    // Hydrating persisted preferences restores Web + Player on next load
+    // Hydrating legacy persisted player preference safely falls back to guest while keeping target
     api.applyPreviewModePrefs({ alpha: { target: 'web', authMode: 'player' } });
     api.closePreviewMenu(false, true);
     api.openPreviewMenu();
     expect(api.currentPreviewDraft()).toEqual({
       projectKey: 'alpha',
       target: 'web',
-      authMode: 'player',
+      authMode: 'guest',
     });
+
+    // When Web preview is already running, evaluating Web draft offers direct reopen (refresh)
+    const runningWebStatus = {
+      process_alive: true,
+      install_state: 'ready',
+      target: 'web',
+      auth_mode: 'guest',
+      preview_url: 'http://maker-0123456789abcdef01234567.localhost:22344/',
+      web_preview: {
+        guest: { supported: true },
+        player: { supported: true, project_id: 'p_alpha' },
+      },
+    };
+    const reopenEval = api.evaluatePreviewDraft(runningWebStatus, {
+      target: 'web',
+      authMode: 'guest',
+    });
+    expect(reopenEval.action).toBe('preview.refresh');
+    expect(reopenEval.buttonLabel).toBe('打开 Web 预览');
+    expect(reopenEval.supported).toBe(true);
+  });
+
+  it('reopens Web preview without confirmation and falls back to start if tab already auto-stopped', async () => {
+    const project = {
+      key: 'alpha',
+      name: 'Alpha',
+      path: '/alpha',
+      projectid: 'p_alpha',
+      valid: true,
+    };
+    const response = (body: unknown) => ({
+      ok: true,
+      status: 200,
+      json: async () => body,
+    });
+    const uiHooks = () => ({
+      render: jest.fn(),
+      refresh: jest.fn(async () => {}),
+      confirm: jest.fn(async () => true),
+      notify: jest.fn(),
+      announce: jest.fn(),
+    });
+
+    // 1. Running Web preview: skipConfirm refresh succeeds without prompting user
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: true,
+          install_state: 'ready',
+          target: 'web',
+          auth_mode: 'guest',
+          preview_url: 'http://maker-0123456789abcdef01234567.localhost:22344/',
+          web_preview: { guest: { supported: true } },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'refresh-web',
+          projectKey: 'alpha',
+          action: 'preview.refresh',
+          status: 'succeeded',
+          result: {
+            ok: true,
+            preview_url: 'http://maker-0123456789abcdef01234567.localhost:22344/',
+          },
+        }) as never
+      );
+      await api.runAction('preview.refresh', {
+        previewTarget: 'web',
+        openWebTab: true,
+        skipConfirm: true,
+      });
+      expect(ui.confirm).not.toHaveBeenCalled();
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.refresh',
+      });
+    }
+
+    // 2. If Web preview already auto-stopped before console polled, refresh seamlessly falls back to start
+    {
+      const { api, fetch } = harness();
+      const ui = uiHooks();
+      api.setup([project], ui);
+      fetch.mockResolvedValueOnce(
+        response({
+          process_alive: false,
+          install_state: 'ready',
+          target: 'desktop',
+          auth_mode: 'guest',
+          web_runtime: { install_state: 'ready', version: '1.42.5' },
+          web_preview: { guest: { supported: true } },
+        }) as never
+      );
+      fetch.mockResolvedValueOnce(
+        response({
+          id: 'start-web-fallback',
+          projectKey: 'alpha',
+          action: 'preview.start',
+          previewTarget: 'web',
+          status: 'succeeded',
+          result: {
+            ok: true,
+            preview_url: 'http://maker-0123456789abcdef01234567.localhost:22344/',
+          },
+        }) as never
+      );
+      await api.runAction('preview.refresh', {
+        previewTarget: 'web',
+        openWebTab: true,
+        skipConfirm: true,
+      });
+      expect(ui.confirm).not.toHaveBeenCalled();
+      expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
+        projectKey: 'alpha',
+        action: 'preview.start',
+        previewTarget: 'web',
+      });
+    }
   });
 
   it('presents Web Runtime installation and update status symmetrically with desktop Runtime', () => {

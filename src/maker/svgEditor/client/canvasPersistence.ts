@@ -1068,7 +1068,7 @@ export async function openTutorialCanvas(automatic = false) {
       renderCanvasMenu();
       return;
     }
-    if (state.doc?.id !== tutorial.id) {
+    if (state.doc?.id !== tutorial.id || state.doc.revision !== tutorial.revision) {
       const finalOk = await flushPendingSavesBeforeSwitch(navGen);
       if (!finalOk) return;
       state.unavailableCanvasLink = false;

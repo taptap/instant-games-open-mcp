@@ -449,6 +449,116 @@ html.mlui-editing #mlui-workbench {
   border-left: 1px solid var(--mlui-border);
 }
 
+html.mlui-left-hidden #mlui-left,
+html.mlui-right-hidden #mlui-right {
+  visibility: hidden;
+  overflow: hidden;
+  pointer-events: none;
+  border: 0;
+}
+
+.mlui-split-v {
+  position: fixed;
+  top: var(--mlui-top-h);
+  bottom: 0;
+  width: 8px;
+  z-index: 100014;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.mlui-split-v::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background 0.12s ease, width 0.12s ease;
+}
+
+.mlui-split-v:hover::before,
+.mlui-split-v.dragging::before {
+  width: 3px;
+  background: var(--mlui-accent);
+}
+
+#mlui-split-left {
+  left: calc(var(--mlui-left-w) - 4px);
+}
+
+#mlui-split-right {
+  right: calc(var(--mlui-right-w) - 4px);
+}
+
+html.mlui-left-hidden #mlui-split-left {
+  left: 0;
+  width: 6px;
+}
+
+html.mlui-right-hidden #mlui-split-right {
+  right: 0;
+  width: 6px;
+}
+
+.mlui-split-toggle {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--mlui-border);
+  border-radius: 4px;
+  background: var(--mlui-surface-2);
+  color: var(--mlui-muted);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.mlui-split-toggle:hover,
+.mlui-split-toggle:focus-visible {
+  background: var(--mlui-accent);
+  border-color: var(--mlui-accent);
+  color: #06131f;
+  outline: none;
+}
+
+html.mlui-left-hidden #mlui-split-left .mlui-split-toggle {
+  left: 0;
+  transform: translateY(-50%);
+  border-left: none;
+  border-radius: 0 4px 4px 0;
+}
+
+html.mlui-right-hidden #mlui-split-right .mlui-split-toggle {
+  left: auto;
+  right: 0;
+  transform: translateY(-50%);
+  border-right: none;
+  border-radius: 4px 0 0 4px;
+}
+
+html.mlui-resizing,
+html.mlui-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+html.mlui-resizing #mlui-stage-overlay,
+html.mlui-resizing #canvas {
+  pointer-events: none !important;
+}
+
 .mlui-panel-head {
   padding: 8px 10px;
   background: var(--mlui-surface);
@@ -1107,6 +1217,16 @@ html.mlui-editing #mlui-stage-overlay {
   line-height: 1.45;
 }
 
+.mlui-guide-flow {
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 12px;
+  color: #e0f2fe;
+  line-height: 1.55;
+}
+
 .mlui-guide-legend {
   display: flex;
   flex-wrap: wrap;
@@ -1148,6 +1268,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   const TREE_FILE = 'maker-live-tree.json';
   const VIEWPORT_STORAGE_KEY = 'maker_live_viewport_v1';
   const GUIDE_DISMISSED_KEY = 'maker_live_ui_guide_dismissed_v1';
+  const PANEL_LAYOUT_STORAGE_KEY = 'maker_live_ui_panel_layout_v1';
+  const DEFAULT_LEFT_W = 280;
+  const DEFAULT_RIGHT_W = 296;
+  const MIN_PANEL_W = 180;
+  const MIN_STAGE_W = 220;
   let resolvedChannelDir = null;
 
   const HANDLE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -1223,6 +1348,35 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   const initialVp = loadInitialViewportConfig();
+
+  function loadInitialPanelLayout() {
+    const fallback = {
+      leftW: DEFAULT_LEFT_W,
+      rightW: DEFAULT_RIGHT_W,
+      leftVisible: true,
+      rightVisible: true,
+    };
+    try {
+      const raw = localStorage.getItem(PANEL_LAYOUT_STORAGE_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return fallback;
+      const leftW = Number.isFinite(parsed.left) && parsed.left >= MIN_PANEL_W ? Math.round(parsed.left) : DEFAULT_LEFT_W;
+      const rightW = Number.isFinite(parsed.right) && parsed.right >= MIN_PANEL_W ? Math.round(parsed.right) : DEFAULT_RIGHT_W;
+      return {
+        leftW,
+        rightW,
+        leftVisible: parsed.leftVisible !== false,
+        rightVisible: parsed.rightVisible !== false,
+      };
+    } catch {}
+    return fallback;
+  }
+
+  const panelLayout = loadInitialPanelLayout();
+  let leftSplitToggleEl = null;
+  let rightSplitToggleEl = null;
+  let dispatchingPanelResize = false;
 
   const state = {
     editing: false,
@@ -1415,7 +1569,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   let wireframeBtn;
   let undoAllBtn;
   let copyPromptBtn;
-  let saveEditsBtn;
   let unlockAllBtn;
   let unhideAllBtn;
   const vpSelects = [];
@@ -1527,7 +1680,20 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return Array.from(state.pendingEdits.values());
   }
 
+  let autoSaveTimer = null;
+  function scheduleAutoSaveEdits() {
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      void saveEditsToServer(true);
+    }, 400);
+  }
+
   async function saveEditsToServer(silent) {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
     const edits = getEditsArray();
     try {
       const res = await fetch('/ui-live/edits', {
@@ -1837,6 +2003,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
     Object.assign(rec.after, patch);
     updatePendingBadge();
+    scheduleAutoSaveEdits();
   }
 
   function applyNvgPatch(node, nextOffset, throttle) {
@@ -1876,6 +2043,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       dy,
     };
     updatePendingBadge();
+    scheduleAutoSaveEdits();
     const cmd = { type: 'nvg.patch', callKey: node.callKey, dx, dy, dw, dh };
     if (!throttle) {
       sendCommand(cmd);
@@ -1947,6 +2115,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
     state.pendingEdits.delete(nodeId);
     updatePendingBadge();
+    scheduleAutoSaveEdits();
     renderTree();
     renderInspector();
   }
@@ -1966,9 +2135,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (hasNvg) sendCommand({ type: 'nvg.revert', all: true });
     state.pendingEdits.clear();
     updatePendingBadge();
+    scheduleAutoSaveEdits();
     renderTree();
     renderInspector();
-    showToast('ok', '已还原全部未保存的精调修改');
+    showToast('ok', '已还原全部精调修改');
   }
 
   function updatePendingBadge() {
@@ -1978,8 +2148,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       pillCount.style.display = n > 0 ? 'inline-flex' : 'none';
     }
     if (undoAllBtn) undoAllBtn.disabled = n === 0;
-    if (copyPromptBtn) copyPromptBtn.disabled = n === 0;
-    if (saveEditsBtn) saveEditsBtn.disabled = n === 0;
+    if (copyPromptBtn) {
+      copyPromptBtn.disabled = n === 0;
+      copyPromptBtn.textContent = n > 0 ? '复制给 AI (' + n + ')' : '复制给 AI';
+    }
   }
 
   function closeContextMenu() {
@@ -2499,7 +2671,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       metaCard.appendChild(kv1);
 
       const kv2 = el('div', { className: 'mlui-kv' });
-      kv2.textContent = '提示：拖拽/改数值可实时预览偏移，点击「复制给 AI 写回」即可定位到该源码行修改。';
+      kv2.textContent = '提示：拖拽/改数值可实时预览效果，点击顶栏「复制给 AI」发给 AI 即可修改对应源码。';
       metaCard.appendChild(kv2);
       inspectorEl.appendChild(metaCard);
 
@@ -2677,7 +2849,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     const editsCard = el('div', { className: 'mlui-card' });
     editsCard.appendChild(
-      el('div', { className: 'mlui-card-title' }, '待写回修改 (' + state.pendingEdits.size + ')')
+      el('div', { className: 'mlui-card-title' }, '待发给 AI 的修改 (' + state.pendingEdits.size + ')')
     );
     const listBox = el('div', { id: 'mlui-edits-box', className: 'mlui-edits-list' });
     editsCard.appendChild(listBox);
@@ -3368,16 +3540,81 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     setTimeout(pollTreeLoop, state.editing ? 160 : 280);
   }
 
+  const previewTabId =
+    'tab_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+  let leaveBeaconSent = false;
+  function notifyPreviewTabLeave() {
+    if (leaveBeaconSent) return;
+    leaveBeaconSent = true;
+    const leaveUrl = '/ui-live/leave?tabId=' + encodeURIComponent(previewTabId);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon(leaveUrl);
+        return;
+      }
+    } catch {
+      // Fallback to keepalive fetch below.
+    }
+    try {
+      fetch(leaveUrl, { method: 'POST', keepalive: true }).catch(() => {});
+    } catch {
+      // Ignore best-effort leave notification errors during tab unload.
+    }
+  }
+
   let eventsPollActive = false;
+  let consecutivePollFailures = 0;
+  let serverStoppedNotified = false;
+  let stoppedOverlayEl = null;
+  function hideStoppedOverlay() {
+    if (stoppedOverlayEl && stoppedOverlayEl.parentNode) {
+      stoppedOverlayEl.parentNode.removeChild(stoppedOverlayEl);
+    }
+    stoppedOverlayEl = null;
+  }
+  function showStoppedOverlay() {
+    if (stoppedOverlayEl || typeof document === 'undefined' || !document.body) return;
+    const mask = document.createElement('div');
+    mask.id = 'mlui-stopped-overlay';
+    mask.style.cssText =
+      'position:fixed;inset:0;z-index:2147483646;display:flex;align-items:center;justify-content:center;' +
+      'background:rgba(12,15,20,0.82);backdrop-filter:blur(4px);color:#e6edf5;' +
+      'font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+    const card = document.createElement('div');
+    card.style.cssText =
+      'max-width:360px;padding:20px 24px;border-radius:12px;background:#181d26;' +
+      'border:1px solid rgba(255,255,255,0.12);text-align:center;box-shadow:0 12px 32px rgba(0,0,0,0.45);';
+    const title = document.createElement('div');
+    title.textContent = 'Web 预览已停止';
+    title.style.cssText = 'font-size:16px;font-weight:600;margin-bottom:8px;color:#ffffff;';
+    const desc = document.createElement('div');
+    desc.textContent = '本地预览服务已关闭，可直接关闭此标签页，或在控制台重新点击「本地预览」启动。';
+    desc.style.cssText = 'font-size:13px;color:#a8b3c2;';
+    card.appendChild(title);
+    card.appendChild(desc);
+    mask.appendChild(card);
+    document.body.appendChild(mask);
+    stoppedOverlayEl = mask;
+  }
   async function pollFileEventsLoop() {
     if (eventsPollActive) return;
     eventsPollActive = true;
     try {
       const res = await fetch(
-        '/ui-live/events?since=' + state.eventSeq + '&cmdSince=' + state.serverCmdSeq,
+        '/ui-live/events?since=' +
+          state.eventSeq +
+          '&cmdSince=' +
+          state.serverCmdSeq +
+          '&tabId=' +
+          encodeURIComponent(previewTabId),
         { cache: 'no-store' }
       );
       if (res.ok) {
+        consecutivePollFailures = 0;
+        if (serverStoppedNotified) {
+          serverStoppedNotified = false;
+          hideStoppedOverlay();
+        }
         const data = await res.json();
         if (typeof data.seq === 'number' && data.seq > state.eventSeq) {
           state.eventSeq = data.seq;
@@ -3402,10 +3639,20 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         }
       }
     } catch {
-      // Transient fetch error while server restarts; retry quietly.
+      consecutivePollFailures += 1;
+      if (consecutivePollFailures >= 2 && !serverStoppedNotified) {
+        serverStoppedNotified = true;
+        try {
+          window.close();
+        } catch {
+          // Ignore browser restriction if tab was not script-closable.
+        }
+        showStoppedOverlay();
+        showToast('warn', '本地 Web 预览已停止，可直接关闭此标签页', { title: 'Web 预览已停止' });
+      }
     } finally {
       eventsPollActive = false;
-      setTimeout(pollFileEventsLoop, 350);
+      setTimeout(pollFileEventsLoop, serverStoppedNotified ? 2500 : 350);
     }
   }
 
@@ -3537,6 +3784,12 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     modal.appendChild(head);
 
     const body = el('div', { className: 'mlui-modal-body' });
+    const flow = el(
+      'div',
+      { className: 'mlui-guide-flow' },
+      '使用流程：① 拖拽或改右侧数值（画面实时生效，不会直接改源码）→ ② 点击顶栏「复制给 AI」发给 AI 修改代码 → ③ 代码保存后自动热更新生效。'
+    );
+    body.appendChild(flow);
     const grid = el('div', { className: 'mlui-guide-grid' });
     const tips = [
       { k: '右键画布（推荐）', d: '弹出「选择图层」菜单，列出光标下重叠的所有 UI / NanoVG 图层，悬停高亮、点击精准选中不误拖。' },
@@ -3585,6 +3838,194 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       if (ev.target === guideBackdropEl) closeGuideModal();
     });
     return guideBackdropEl;
+  }
+
+  function persistPanelLayout() {
+    try {
+      localStorage.setItem(
+        PANEL_LAYOUT_STORAGE_KEY,
+        JSON.stringify({
+          left: panelLayout.leftW,
+          right: panelLayout.rightW,
+          leftVisible: panelLayout.leftVisible,
+          rightVisible: panelLayout.rightVisible,
+        })
+      );
+    } catch {}
+  }
+
+  function computeEffectivePanelWidths() {
+    const vw = Math.max(320, window.innerWidth || 1280);
+    const maxTotal = Math.max(240, vw - MIN_STAGE_W);
+    let lw = panelLayout.leftVisible ? Math.max(MIN_PANEL_W, Math.round(panelLayout.leftW)) : 0;
+    let rw = panelLayout.rightVisible ? Math.max(MIN_PANEL_W, Math.round(panelLayout.rightW)) : 0;
+    if (lw + rw > maxTotal) {
+      if (lw > 0 && rw > 0) {
+        const scale = maxTotal / (lw + rw);
+        lw = Math.max(120, Math.floor(lw * scale));
+        rw = Math.max(120, Math.floor(maxTotal - lw));
+      } else if (lw > 0) {
+        lw = Math.max(120, maxTotal);
+      } else if (rw > 0) {
+        rw = Math.max(120, maxTotal);
+      }
+    }
+    return { lw, rw };
+  }
+
+  function updatePanelToggle(kind, visible) {
+    const btn = kind === 'left' ? leftSplitToggleEl : rightSplitToggleEl;
+    if (!btn) return;
+    const name = kind === 'left' ? '左侧树状图' : '右侧属性面板';
+    const label = (visible ? '隐藏' : '显示') + name;
+    btn.textContent = visible ? (kind === 'left' ? '◀' : '▶') : kind === 'left' ? '▶' : '◀';
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    btn.setAttribute('aria-expanded', String(visible));
+  }
+
+  function applyPanelSizes(notifyResize) {
+    const rootEl = document.documentElement;
+    const eff = computeEffectivePanelWidths();
+    rootEl.style.setProperty('--mlui-left-w', eff.lw + 'px');
+    rootEl.style.setProperty('--mlui-right-w', eff.rw + 'px');
+    rootEl.classList.toggle('mlui-left-hidden', !panelLayout.leftVisible);
+    rootEl.classList.toggle('mlui-right-hidden', !panelLayout.rightVisible);
+    updatePanelToggle('left', panelLayout.leftVisible);
+    updatePanelToggle('right', panelLayout.rightVisible);
+    if (state.editing) {
+      if (notifyResize) {
+        dispatchingPanelResize = true;
+        try {
+          window.dispatchEvent(new Event('resize'));
+        } finally {
+          dispatchingPanelResize = false;
+        }
+      }
+      syncOverlayPosition();
+    }
+  }
+
+  function togglePanel(kind) {
+    if (kind === 'left') panelLayout.leftVisible = !panelLayout.leftVisible;
+    else if (kind === 'right') panelLayout.rightVisible = !panelLayout.rightVisible;
+    else return;
+    persistPanelLayout();
+    applyPanelSizes(true);
+  }
+
+  function resetPanelLayout(kind) {
+    if (!kind || kind === 'left') {
+      panelLayout.leftW = DEFAULT_LEFT_W;
+      panelLayout.leftVisible = true;
+    }
+    if (!kind || kind === 'right') {
+      panelLayout.rightW = DEFAULT_RIGHT_W;
+      panelLayout.rightVisible = true;
+    }
+    persistPanelLayout();
+    applyPanelSizes(true);
+  }
+
+  function createPanelSplitter(kind) {
+    const isLeft = kind === 'left';
+    const split = el('div', {
+      id: isLeft ? 'mlui-split-left' : 'mlui-split-right',
+      className: 'mlui-split-v',
+      'data-split': kind,
+      role: 'separator',
+      'aria-orientation': 'vertical',
+      'aria-label': isLeft ? '拖拽调整左侧树状图宽度（双击重置）' : '拖拽调整右侧属性面板宽度（双击重置）',
+      title: '拖拽调整宽度，双击恢复默认',
+    });
+    const toggleBtn = el('button', {
+      type: 'button',
+      className: 'mlui-split-toggle',
+      'data-toggle': kind,
+    });
+    toggleBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      togglePanel(kind);
+    });
+    split.appendChild(toggleBtn);
+    if (isLeft) leftSplitToggleEl = toggleBtn;
+    else rightSplitToggleEl = toggleBtn;
+
+    split.addEventListener('dblclick', (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest('[data-toggle]')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      resetPanelLayout(kind);
+    });
+
+    split.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target && ev.target.closest && ev.target.closest('[data-toggle]')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const pointerId = ev.pointerId;
+      if (typeof split.setPointerCapture === 'function') {
+        try {
+          split.setPointerCapture(pointerId);
+        } catch {}
+      }
+      split.classList.add('dragging');
+      document.documentElement.classList.add('mlui-resizing');
+
+      const startX = ev.clientX;
+      const effStart = computeEffectivePanelWidths();
+      const wasVisible = isLeft ? panelLayout.leftVisible : panelLayout.rightVisible;
+      const startW = wasVisible ? (isLeft ? effStart.lw : effStart.rw) : 0;
+
+      function onMove(mv) {
+        const delta = isLeft ? mv.clientX - startX : startX - mv.clientX;
+        const vw = Math.max(320, window.innerWidth || 1280);
+        const effCur = computeEffectivePanelWidths();
+        const otherW = isLeft ? effCur.rw : effCur.lw;
+        const maxW = Math.max(MIN_PANEL_W, vw - otherW - MIN_STAGE_W);
+        if (!wasVisible) {
+          if (delta < 24) return;
+          if (isLeft) {
+            panelLayout.leftVisible = true;
+            panelLayout.leftW = Math.max(MIN_PANEL_W, Math.min(maxW, Math.round(delta)));
+          } else {
+            panelLayout.rightVisible = true;
+            panelLayout.rightW = Math.max(MIN_PANEL_W, Math.min(maxW, Math.round(delta)));
+          }
+        } else {
+          const nextW = Math.max(MIN_PANEL_W, Math.min(maxW, Math.round(startW + delta)));
+          if (isLeft) panelLayout.leftW = nextW;
+          else panelLayout.rightW = nextW;
+        }
+        applyPanelSizes(false);
+      }
+
+      function finish() {
+        split.classList.remove('dragging');
+        document.documentElement.classList.remove('mlui-resizing');
+        if (typeof split.releasePointerCapture === 'function') {
+          try {
+            if (!split.hasPointerCapture || split.hasPointerCapture(pointerId)) {
+              split.releasePointerCapture(pointerId);
+            }
+          } catch {}
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        window.removeEventListener('blur', finish);
+        persistPanelLayout();
+        applyPanelSizes(true);
+      }
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+      window.addEventListener('blur', finish);
+    });
+
+    return split;
   }
 
   function mountUI() {
@@ -3640,17 +4081,24 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const rightGroup = el('div', { className: 'mlui-topbar-group' });
     undoAllBtn = el('button', { className: 'mlui-btn danger', type: 'button', disabled: 'true' }, '还原');
     undoAllBtn.addEventListener('click', revertAll);
-    saveEditsBtn = el('button', { className: 'mlui-btn', type: 'button', disabled: 'true' }, '保存');
-    saveEditsBtn.addEventListener('click', () => void saveEditsToServer(false));
-    copyPromptBtn = el('button', { className: 'mlui-btn primary', type: 'button', disabled: 'true' }, '复制给 AI');
+    copyPromptBtn = el(
+      'button',
+      {
+        className: 'mlui-btn primary',
+        type: 'button',
+        disabled: 'true',
+        title: '复制精调记录发给 AI 修改源码（同时自动暂存供 AI 读取）',
+      },
+      '复制给 AI'
+    );
     copyPromptBtn.addEventListener('click', async () => {
       const prompt = formatPrompt(getEditsArray());
       await saveEditsToServer(true);
       try {
         await navigator.clipboard.writeText(prompt);
-        showToast('ok', '已复制 AI 写回指令到剪贴板，并同步保存至 .maker-preview/live-ui-edits.json');
+        showToast('ok', '已复制，直接粘贴发给 AI 修改代码，保存后自动热更新');
       } catch {
-        showToast('warn', '剪贴板不可用，已保存到 .maker-preview/live-ui-edits.json');
+        showToast('warn', '剪贴板不可用，改动已自动暂存，可直接让 AI 读取 UI 精调记录修改代码');
       }
     });
     const reloadPageBtn = el('button', { className: 'mlui-btn', type: 'button', title: '重新加载游戏页面' }, '↻');
@@ -3666,7 +4114,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     rightGroup.appendChild(topHotEl);
     rightGroup.appendChild(undoAllBtn);
-    rightGroup.appendChild(saveEditsBtn);
     rightGroup.appendChild(copyPromptBtn);
     rightGroup.appendChild(reloadPageBtn);
     rightGroup.appendChild(helpBtn);
@@ -3731,6 +4178,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     treeEl = el('div', { id: 'mlui-tree' });
     leftPanel.appendChild(treeEl);
     wb.appendChild(leftPanel);
+    wb.appendChild(createPanelSplitter('left'));
 
     // Right inspector panel
     const rightPanel = el('div', { id: 'mlui-right' });
@@ -3740,6 +4188,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     inspectorEl = el('div', { id: 'mlui-inspector' });
     rightPanel.appendChild(inspectorEl);
     wb.appendChild(rightPanel);
+    wb.appendChild(createPanelSplitter('right'));
 
     // Center SVG overlay + Breadcrumb + Right-click menu
     overlayEl = el('div', { id: 'mlui-stage-overlay' });
@@ -3772,15 +4221,23 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     };
     window.addEventListener('pointerdown', closeMenuOnOutside);
     window.addEventListener('click', closeMenuOnOutside);
-    window.addEventListener('resize', syncOverlayPosition);
+    window.addEventListener('resize', () => {
+      if (!dispatchingPanelResize) applyPanelSizes(false);
+      else syncOverlayPosition();
+    });
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('pagehide', notifyPreviewTabLeave);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void pollFileEventsLoop();
+    });
 
     const canvas = getCanvas();
     if (canvas && typeof ResizeObserver === 'function') {
       new ResizeObserver(syncOverlayPosition).observe(canvas);
     }
 
+    applyPanelSizes(false);
     applyViewportPreset(state.vpPreset, state.vpOrientation, false);
     updatePendingBadge();
     updateTreeHeaderTools();
@@ -3789,28 +4246,37 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   window.__MAKER_LIVE_UI__ = {
-    getState: () => ({
-      editing: state.editing,
-      frozen: state.frozen,
-      wireframe: state.wireframe,
-      bridgeReady: state.bridgeReady,
-      nodeCount: state.nodeById.size,
-      nvgCount: state.nvgNodes.length,
-      selectedId: state.selectedId,
-      lockedCount: state.lockedIds.size,
-      tempHiddenCount: state.tempHiddenIds.size,
-      pendingEditsCount: state.pendingEdits.size,
-      eventSeq: state.eventSeq,
-      lastHotStatus: state.lastHotStatus,
-      lastHotReloadAt: state.lastHotReloadAt,
-      lastHotReloadFile: state.lastHotReloadFile,
-      viewportPreset: state.vpPreset,
-      viewportOrientation: state.vpOrientation,
-      guideOpen: Boolean(guideBackdropEl && guideBackdropEl.classList.contains('open')),
-    }),
+    getState: () => {
+      const effPanels = computeEffectivePanelWidths();
+      return {
+        editing: state.editing,
+        frozen: state.frozen,
+        wireframe: state.wireframe,
+        bridgeReady: state.bridgeReady,
+        nodeCount: state.nodeById.size,
+        nvgCount: state.nvgNodes.length,
+        selectedId: state.selectedId,
+        lockedCount: state.lockedIds.size,
+        tempHiddenCount: state.tempHiddenIds.size,
+        pendingEditsCount: state.pendingEdits.size,
+        eventSeq: state.eventSeq,
+        lastHotStatus: state.lastHotStatus,
+        lastHotReloadAt: state.lastHotReloadAt,
+        lastHotReloadFile: state.lastHotReloadFile,
+        viewportPreset: state.vpPreset,
+        viewportOrientation: state.vpOrientation,
+        guideOpen: Boolean(guideBackdropEl && guideBackdropEl.classList.contains('open')),
+        leftPanelWidth: effPanels.lw,
+        rightPanelWidth: effPanels.rw,
+        leftPanelVisible: panelLayout.leftVisible,
+        rightPanelVisible: panelLayout.rightVisible,
+      };
+    },
     setViewport: (presetId, orientation) => applyViewportPreset(presetId, orientation, true),
     getViewport: () => resolveViewportDims(state.vpPreset, state.vpOrientation),
     setEditing,
+    togglePanel,
+    resetPanelLayout,
     openGuide: openGuideModal,
     closeGuide: closeGuideModal,
     toggleLock,

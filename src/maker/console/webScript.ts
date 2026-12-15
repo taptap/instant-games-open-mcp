@@ -1590,10 +1590,12 @@ function activeRuntimeDisplayTarget(status = preview) {
   if (status?.process_alive === true) return previewTargetOf(status);
   return rememberedPreviewMode(selected).target;
 }
+// Temporarily disable player login option in the console preview menu until cloud save alignment is ready.
+const PLAYER_PREVIEW_UI_ENABLED = false;
 function normalizePreviewModePref(value) {
   return {
     target: value?.target === 'web' ? 'web' : 'desktop',
-    authMode: value?.authMode === 'player' ? 'player' : 'guest',
+    authMode: PLAYER_PREVIEW_UI_ENABLED && value?.authMode === 'player' ? 'player' : 'guest',
   };
 }
 function rememberedPreviewMode(key = selected) {
@@ -1641,10 +1643,12 @@ function currentPreviewDraft() {
 }
 function setPreviewMenuDraft(patch) {
   const base = currentPreviewDraft();
+  const requestedAuth =
+    patch.authMode === 'player' || patch.authMode === 'guest' ? patch.authMode : base.authMode;
   previewMenuDraft = {
     projectKey: selected,
     target: patch.target === 'web' || patch.target === 'desktop' ? patch.target : base.target,
-    authMode: patch.authMode === 'player' || patch.authMode === 'guest' ? patch.authMode : base.authMode,
+    authMode: PLAYER_PREVIEW_UI_ENABLED ? requestedAuth : 'guest',
   };
   if (selected && preview?.process_alive !== true) {
     savePreviewModePref(selected, previewMenuDraft);
@@ -1667,18 +1671,23 @@ function evaluatePreviewDraft(status, draft) {
   const webInstallMissing = status?.web_runtime?.install_state === 'missing';
   const desktopUnavailable = status?.supported === false || (status?.process_alive !== false && !running);
   const playerSupport = status?.player_preview;
-  const playerSupported = playerSupport ? playerSupport.supported === true : true;
+  const playerSupported = PLAYER_PREVIEW_UI_ENABLED && (playerSupport ? playerSupport.supported === true : true);
   const isMultiplayer = Boolean(
     status?.player_preview?.network_required || status?.web_preview?.network_required
   );
   const serverHint = isMultiplayer ? '（服务器代码改动需先推送并远端构建后才会生效）' : '';
-  const playerReason = playerSupport?.reason || '仅支持 production 环境下的项目（需有效 p_ 或 m_ 项目 ID）';
+  const playerReason = !PLAYER_PREVIEW_UI_ENABLED
+    ? '玩家登录模式暂未开放，请使用免登录模式。'
+    : playerSupport?.reason || '仅支持 production 环境下的项目（需有效 p_ 或 m_ 项目 ID）';
   const webGuestSupport = status?.web_preview?.guest;
   const webGuestSupported = webGuestSupport ? webGuestSupport.supported === true : true;
   const webGuestReason = webGuestSupport?.reason || '当前项目暂不支持 Web 免登录预览';
   const webPlayerSupport = status?.web_preview?.player;
-  const webPlayerSupported = webPlayerSupport ? webPlayerSupport.supported === true : playerSupported;
-  const webPlayerReason = webPlayerSupport?.reason || playerReason;
+  const webPlayerSupported =
+    PLAYER_PREVIEW_UI_ENABLED && (webPlayerSupport ? webPlayerSupport.supported === true : playerSupported);
+  const webPlayerReason = !PLAYER_PREVIEW_UI_ENABLED
+    ? playerReason
+    : webPlayerSupport?.reason || playerReason;
   let supported = true;
   let reason = '';
   if (target === 'desktop') {
@@ -1704,10 +1713,12 @@ function evaluatePreviewDraft(status, draft) {
   const needsInstall = target === 'desktop'
     ? (desktopInstallMissing && !running)
     : (webInstallMissing && !(running && activeTarget === 'web'));
-  const action = needsInstall ? 'preview.install' : 'preview.start';
+  const reopenWeb = running && isSameAsActive && target === 'web';
+  const action = needsInstall ? 'preview.install' : (reopenWeb ? 'preview.refresh' : 'preview.start');
   let buttonLabel = target === 'web' ? '启动 Web 预览' : '启动预览';
   if (running) {
-    if (isSameAsActive) buttonLabel = '当前运行中';
+    if (reopenWeb) buttonLabel = '打开 Web 预览';
+    else if (isSameAsActive) buttonLabel = '当前运行中';
     else if (needsInstall && target === 'web') buttonLabel = '安装 Web Runtime';
     else buttonLabel = '切换并重启';
   } else if (needsInstall) {
@@ -1715,6 +1726,7 @@ function evaluatePreviewDraft(status, draft) {
   }
   let hint = '';
   if (!supported) hint = reason;
+  else if (reopenWeb) hint = '将刷新本地代码并在浏览器新标签打开 Web 预览。';
   else if (isSameAsActive) hint = '当前已在此运行位置与身份下运行。';
   else if (needsInstall && target === 'web') {
     hint = running
@@ -1841,16 +1853,35 @@ function renderPreviewMenu() {
   radios.setAttribute('role','radiogroup');
   radios.setAttribute('aria-label','玩家身份');
   for (const option of [
-    { value: 'guest', title: '免登录', desc: '默认 · 不连玩家账号，离线快速调试' },
-    { value: 'player', title: '玩家登录', desc: '生产账号 · debug 云档 · 扫码或复用既有缓存' },
+    { value: 'guest', title: '免登录', desc: '默认 · 不连玩家账号，离线快速调试', disabled: false },
+    {
+      value: 'player',
+      title: '玩家登录',
+      desc: PLAYER_PREVIEW_UI_ENABLED
+        ? '生产账号 · debug 云档 · 扫码或复用既有缓存'
+        : '暂不可用 · 待后续优化后开放',
+      disabled: !PLAYER_PREVIEW_UI_ENABLED,
+    },
   ]) {
-    const label = node('label',undefined,'preview-mode-radio' + (draft.authMode === option.value ? ' is-selected' : ''));
+    const isDisabled = option.disabled === true;
+    const label = node(
+      'label',
+      undefined,
+      'preview-mode-radio' +
+        (draft.authMode === option.value ? ' is-selected' : '') +
+        (isDisabled ? ' is-disabled' : '')
+    );
     const input = node('input');
     input.type = 'radio';
     input.name = 'preview-auth';
     input.value = option.value;
     input.checked = draft.authMode === option.value;
-    input.addEventListener('change',() => { setPreviewMenuDraft({ authMode: option.value }); });
+    input.disabled = isDisabled;
+    if (isDisabled) label.setAttribute('aria-disabled','true');
+    input.addEventListener('change',() => {
+      if (isDisabled) return;
+      setPreviewMenuDraft({ authMode: option.value });
+    });
     const copy = node('span',undefined,'preview-mode-item-copy');
     copy.append(node('span',option.title,'preview-mode-item-title'), node('span',option.desc,'preview-mode-item-desc'));
     label.append(input, copy);
@@ -1863,19 +1894,22 @@ function renderPreviewMenu() {
     event?.stopPropagation?.();
     const chosen = { ...currentPreviewDraft() };
     const isRunningNow = preview?.process_alive === true;
-    const webWindow = chosen.target === 'web' && !isRunningNow && !stateInfo.needsInstall
+    const isWebReopen = chosen.target === 'web' && stateInfo.action === 'preview.refresh';
+    const webWindow = chosen.target === 'web' && (isWebReopen || (!isRunningNow && !stateInfo.needsInstall))
       ? openPendingWebPreviewTab() : null;
     closePreviewMenu(true, true);
     void runProjectAction(stateInfo.action,{
       previewTarget:chosen.target,
       previewAuthMode:chosen.authMode,
-      allowModeSwitch:isRunningNow && !stateInfo.needsInstall,
+      allowModeSwitch:isRunningNow && !stateInfo.needsInstall && !isWebReopen,
       startAfterInstall:stateInfo.needsInstall && !isRunningNow,
+      openWebTab:isWebReopen,
+      skipConfirm:isWebReopen,
       webWindow,
     });
   },{
     className:'primary preview-mode-apply',
-    disabled:offline || busy() || !stateInfo.supported || stateInfo.isSameAsActive,
+    disabled:offline || busy() || !stateInfo.supported || (stateInfo.isSameAsActive && stateInfo.target !== 'web'),
   });
   applyBtn.dataset.previewApply = 'true';
 
@@ -1924,7 +1958,7 @@ function headingActionButtons() {
     actionBusy('preview.install') || actionBusy('preview.update') || actionBusy('preview.stop');
   const qrcodeBusy = actionBusy('qrcode');
   const webGuestOk = preview?.web_preview?.guest?.supported === true;
-  const webPlayerOk = preview?.web_preview?.player?.supported === true;
+  const webPlayerOk = PLAYER_PREVIEW_UI_ENABLED && preview?.web_preview?.player?.supported === true;
   const remembered = rememberedPreviewMode(selected);
   const runningPreview = preview?.process_alive === true;
   const webRuntimeMissing = preview?.web_runtime?.install_state === 'missing';
@@ -1945,7 +1979,16 @@ function headingActionButtons() {
     closePreviewMenu(false, true);
     if (!mainAction) return;
     if (runningPreview) {
-      void runProjectAction(mainAction);
+      if (previewTargetOf(preview) === 'web' && mainAction === 'preview.refresh') {
+        void runProjectAction('preview.refresh', {
+          previewTarget: 'web',
+          openWebTab: true,
+          skipConfirm: true,
+          webWindow: openPendingWebPreviewTab(),
+        });
+      } else {
+        void runProjectAction(mainAction);
+      }
     } else {
       const extra = {};
       if (remembered.target !== 'desktop') {
@@ -1963,7 +2006,9 @@ function headingActionButtons() {
     ? '本地预览 · ' + (activePreviewTask ? taskActionLabel(activePreviewTask) : '正在处理') + '中…'
     : mainAction
       ? '本地预览 · ' + (runningPreview
-          ? actionLabels[mainAction] + '（' + previewModeBadge(preview) + '）'
+          ? (previewTargetOf(preview) === 'web' && mainAction === 'preview.refresh'
+              ? '刷新并打开 Web 预览'
+              : actionLabels[mainAction] + '（' + previewModeBadge(preview) + '）')
           : (remembered.target === 'web'
               ? (mainAction === 'preview.install' ? '安装并启动 Web 预览' : '启动 Web 预览')
               : actionLabels[mainAction]) + '（' + previewComboLabel(remembered) + '）')
@@ -3309,6 +3354,9 @@ async function runAction(action, options = {}) {
       preflight = ['preview.start','preview.refresh','preview.install','preview.update'].includes(action);
       const status = await api(projectPath(key,checkServerChanges ? '/preview?check_server_changes=1' : '/preview'));
       if (selectionMatches(key,epoch)) preview = status;
+      if (action === 'preview.refresh' && options.openWebTab === true && status.process_alive === false) {
+        action = 'preview.start';
+      }
       const requestedTarget = options.previewTarget || 'desktop';
       const requestedAuth = options.previewAuthMode;
       const effectiveAuth = requestedAuth || 'guest';
@@ -3340,7 +3388,11 @@ async function runAction(action, options = {}) {
         if (requestedTarget === 'web' && !options.webWindow) {
           options.webWindow = openPendingWebPreviewTab();
         }
-      } else if (action === 'preview.install' || action === 'preview.update' || action === 'preview.refresh') {
+      } else if (
+        action === 'preview.install' ||
+        action === 'preview.update' ||
+        (action === 'preview.refresh' && options.skipConfirm !== true)
+      ) {
         const confirmed = requestedTarget === 'web'
           ? await confirmAction(action,project.name,options.startAfterInstall === true,effectiveAuth,'web')
           : await confirmAction(action,project.name,options.startAfterInstall === true);
@@ -3428,13 +3480,18 @@ async function runAction(action, options = {}) {
         });
       }
       rememberTask(task);
-      if (action === 'preview.start' && options.previewTarget === 'web') {
+      if (
+        (action === 'preview.start' || (action === 'preview.refresh' && options.openWebTab === true)) &&
+        options.previewTarget === 'web'
+      ) {
         const preOpenedWin = options.webWindow || null;
         options.webWindow = null;
         if (task.status === 'succeeded') {
-          const url = safeLocalWebPreviewUrl(task.result?.preview_url);
+          const url = safeLocalWebPreviewUrl(task.result?.preview_url || preview?.preview_url);
           if (url && !navigateOrOpenWebPreview(url, preOpenedWin)) {
             notify('Web 预览已就绪，浏览器拦截了自动弹窗，请点击下方「打开 Web 预览」。','warning');
+          } else if (!url) {
+            closePendingWebPreviewTab(preOpenedWin);
           }
         } else if (task.status === 'running') {
           pendingWebOpenTasks.add(task.id);
@@ -3447,7 +3504,7 @@ async function runAction(action, options = {}) {
                 if (!pendingWebOpenTasks.has(task.id)) break;
                 const latest = await pollTask(task.id, key, epoch);
                 if (latest && latest.status !== 'running') {
-                  settlePendingWebOpenTask(latest);
+                  settlePendingWebOpenTask(latest, preview?.preview_url || '');
                   break;
                 }
                 if (!latest) break;
@@ -4954,7 +5011,8 @@ async function poll() {
     if (lastStateError !== error.message) { notify(error.message); lastStateError = error.message; }
   } finally {
     polling = false;
-    if (!document.hidden && !offline && !disposed) pollTimer = setTimeout(() => void poll(),5000);
+    const pollDelay = preview?.process_alive === true && previewTargetOf(preview) === 'web' ? 1200 : 5000;
+    if (!document.hidden && !offline && !disposed) pollTimer = setTimeout(() => void poll(), pollDelay);
   }
 }
 // 子页面在这里绑定切换：清掉自己的当前数据；正打开本页时再拉取。
