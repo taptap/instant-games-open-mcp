@@ -449,6 +449,116 @@ html.mlui-editing #mlui-workbench {
   border-left: 1px solid var(--mlui-border);
 }
 
+html.mlui-left-hidden #mlui-left,
+html.mlui-right-hidden #mlui-right {
+  visibility: hidden;
+  overflow: hidden;
+  pointer-events: none;
+  border: 0;
+}
+
+.mlui-split-v {
+  position: fixed;
+  top: var(--mlui-top-h);
+  bottom: 0;
+  width: 8px;
+  z-index: 100014;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.mlui-split-v::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background 0.12s ease, width 0.12s ease;
+}
+
+.mlui-split-v:hover::before,
+.mlui-split-v.dragging::before {
+  width: 3px;
+  background: var(--mlui-accent);
+}
+
+#mlui-split-left {
+  left: calc(var(--mlui-left-w) - 4px);
+}
+
+#mlui-split-right {
+  right: calc(var(--mlui-right-w) - 4px);
+}
+
+html.mlui-left-hidden #mlui-split-left {
+  left: 0;
+  width: 6px;
+}
+
+html.mlui-right-hidden #mlui-split-right {
+  right: 0;
+  width: 6px;
+}
+
+.mlui-split-toggle {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--mlui-border);
+  border-radius: 4px;
+  background: var(--mlui-surface-2);
+  color: var(--mlui-muted);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.mlui-split-toggle:hover,
+.mlui-split-toggle:focus-visible {
+  background: var(--mlui-accent);
+  border-color: var(--mlui-accent);
+  color: #06131f;
+  outline: none;
+}
+
+html.mlui-left-hidden #mlui-split-left .mlui-split-toggle {
+  left: 0;
+  transform: translateY(-50%);
+  border-left: none;
+  border-radius: 0 4px 4px 0;
+}
+
+html.mlui-right-hidden #mlui-split-right .mlui-split-toggle {
+  left: auto;
+  right: 0;
+  transform: translateY(-50%);
+  border-right: none;
+  border-radius: 4px 0 0 4px;
+}
+
+html.mlui-resizing,
+html.mlui-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+html.mlui-resizing #mlui-stage-overlay,
+html.mlui-resizing #canvas {
+  pointer-events: none !important;
+}
+
 .mlui-panel-head {
   padding: 8px 10px;
   background: var(--mlui-surface);
@@ -1148,6 +1258,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   const TREE_FILE = 'maker-live-tree.json';
   const VIEWPORT_STORAGE_KEY = 'maker_live_viewport_v1';
   const GUIDE_DISMISSED_KEY = 'maker_live_ui_guide_dismissed_v1';
+  const PANEL_LAYOUT_STORAGE_KEY = 'maker_live_ui_panel_layout_v1';
+  const DEFAULT_LEFT_W = 280;
+  const DEFAULT_RIGHT_W = 296;
+  const MIN_PANEL_W = 180;
+  const MIN_STAGE_W = 220;
   let resolvedChannelDir = null;
 
   const HANDLE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -1223,6 +1338,35 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   const initialVp = loadInitialViewportConfig();
+
+  function loadInitialPanelLayout() {
+    const fallback = {
+      leftW: DEFAULT_LEFT_W,
+      rightW: DEFAULT_RIGHT_W,
+      leftVisible: true,
+      rightVisible: true,
+    };
+    try {
+      const raw = localStorage.getItem(PANEL_LAYOUT_STORAGE_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return fallback;
+      const leftW = Number.isFinite(parsed.left) && parsed.left >= MIN_PANEL_W ? Math.round(parsed.left) : DEFAULT_LEFT_W;
+      const rightW = Number.isFinite(parsed.right) && parsed.right >= MIN_PANEL_W ? Math.round(parsed.right) : DEFAULT_RIGHT_W;
+      return {
+        leftW,
+        rightW,
+        leftVisible: parsed.leftVisible !== false,
+        rightVisible: parsed.rightVisible !== false,
+      };
+    } catch {}
+    return fallback;
+  }
+
+  const panelLayout = loadInitialPanelLayout();
+  let leftSplitToggleEl = null;
+  let rightSplitToggleEl = null;
+  let dispatchingPanelResize = false;
 
   const state = {
     editing: false,
@@ -3587,6 +3731,194 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return guideBackdropEl;
   }
 
+  function persistPanelLayout() {
+    try {
+      localStorage.setItem(
+        PANEL_LAYOUT_STORAGE_KEY,
+        JSON.stringify({
+          left: panelLayout.leftW,
+          right: panelLayout.rightW,
+          leftVisible: panelLayout.leftVisible,
+          rightVisible: panelLayout.rightVisible,
+        })
+      );
+    } catch {}
+  }
+
+  function computeEffectivePanelWidths() {
+    const vw = Math.max(320, window.innerWidth || 1280);
+    const maxTotal = Math.max(240, vw - MIN_STAGE_W);
+    let lw = panelLayout.leftVisible ? Math.max(MIN_PANEL_W, Math.round(panelLayout.leftW)) : 0;
+    let rw = panelLayout.rightVisible ? Math.max(MIN_PANEL_W, Math.round(panelLayout.rightW)) : 0;
+    if (lw + rw > maxTotal) {
+      if (lw > 0 && rw > 0) {
+        const scale = maxTotal / (lw + rw);
+        lw = Math.max(120, Math.floor(lw * scale));
+        rw = Math.max(120, Math.floor(maxTotal - lw));
+      } else if (lw > 0) {
+        lw = Math.max(120, maxTotal);
+      } else if (rw > 0) {
+        rw = Math.max(120, maxTotal);
+      }
+    }
+    return { lw, rw };
+  }
+
+  function updatePanelToggle(kind, visible) {
+    const btn = kind === 'left' ? leftSplitToggleEl : rightSplitToggleEl;
+    if (!btn) return;
+    const name = kind === 'left' ? '左侧树状图' : '右侧属性面板';
+    const label = (visible ? '隐藏' : '显示') + name;
+    btn.textContent = visible ? (kind === 'left' ? '◀' : '▶') : kind === 'left' ? '▶' : '◀';
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    btn.setAttribute('aria-expanded', String(visible));
+  }
+
+  function applyPanelSizes(notifyResize) {
+    const rootEl = document.documentElement;
+    const eff = computeEffectivePanelWidths();
+    rootEl.style.setProperty('--mlui-left-w', eff.lw + 'px');
+    rootEl.style.setProperty('--mlui-right-w', eff.rw + 'px');
+    rootEl.classList.toggle('mlui-left-hidden', !panelLayout.leftVisible);
+    rootEl.classList.toggle('mlui-right-hidden', !panelLayout.rightVisible);
+    updatePanelToggle('left', panelLayout.leftVisible);
+    updatePanelToggle('right', panelLayout.rightVisible);
+    if (state.editing) {
+      if (notifyResize) {
+        dispatchingPanelResize = true;
+        try {
+          window.dispatchEvent(new Event('resize'));
+        } finally {
+          dispatchingPanelResize = false;
+        }
+      }
+      syncOverlayPosition();
+    }
+  }
+
+  function togglePanel(kind) {
+    if (kind === 'left') panelLayout.leftVisible = !panelLayout.leftVisible;
+    else if (kind === 'right') panelLayout.rightVisible = !panelLayout.rightVisible;
+    else return;
+    persistPanelLayout();
+    applyPanelSizes(true);
+  }
+
+  function resetPanelLayout(kind) {
+    if (!kind || kind === 'left') {
+      panelLayout.leftW = DEFAULT_LEFT_W;
+      panelLayout.leftVisible = true;
+    }
+    if (!kind || kind === 'right') {
+      panelLayout.rightW = DEFAULT_RIGHT_W;
+      panelLayout.rightVisible = true;
+    }
+    persistPanelLayout();
+    applyPanelSizes(true);
+  }
+
+  function createPanelSplitter(kind) {
+    const isLeft = kind === 'left';
+    const split = el('div', {
+      id: isLeft ? 'mlui-split-left' : 'mlui-split-right',
+      className: 'mlui-split-v',
+      'data-split': kind,
+      role: 'separator',
+      'aria-orientation': 'vertical',
+      'aria-label': isLeft ? '拖拽调整左侧树状图宽度（双击重置）' : '拖拽调整右侧属性面板宽度（双击重置）',
+      title: '拖拽调整宽度，双击恢复默认',
+    });
+    const toggleBtn = el('button', {
+      type: 'button',
+      className: 'mlui-split-toggle',
+      'data-toggle': kind,
+    });
+    toggleBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      togglePanel(kind);
+    });
+    split.appendChild(toggleBtn);
+    if (isLeft) leftSplitToggleEl = toggleBtn;
+    else rightSplitToggleEl = toggleBtn;
+
+    split.addEventListener('dblclick', (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest('[data-toggle]')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      resetPanelLayout(kind);
+    });
+
+    split.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target && ev.target.closest && ev.target.closest('[data-toggle]')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const pointerId = ev.pointerId;
+      if (typeof split.setPointerCapture === 'function') {
+        try {
+          split.setPointerCapture(pointerId);
+        } catch {}
+      }
+      split.classList.add('dragging');
+      document.documentElement.classList.add('mlui-resizing');
+
+      const startX = ev.clientX;
+      const effStart = computeEffectivePanelWidths();
+      const wasVisible = isLeft ? panelLayout.leftVisible : panelLayout.rightVisible;
+      const startW = wasVisible ? (isLeft ? effStart.lw : effStart.rw) : 0;
+
+      function onMove(mv) {
+        const delta = isLeft ? mv.clientX - startX : startX - mv.clientX;
+        const vw = Math.max(320, window.innerWidth || 1280);
+        const effCur = computeEffectivePanelWidths();
+        const otherW = isLeft ? effCur.rw : effCur.lw;
+        const maxW = Math.max(MIN_PANEL_W, vw - otherW - MIN_STAGE_W);
+        if (!wasVisible) {
+          if (delta < 24) return;
+          if (isLeft) {
+            panelLayout.leftVisible = true;
+            panelLayout.leftW = Math.max(MIN_PANEL_W, Math.min(maxW, Math.round(delta)));
+          } else {
+            panelLayout.rightVisible = true;
+            panelLayout.rightW = Math.max(MIN_PANEL_W, Math.min(maxW, Math.round(delta)));
+          }
+        } else {
+          const nextW = Math.max(MIN_PANEL_W, Math.min(maxW, Math.round(startW + delta)));
+          if (isLeft) panelLayout.leftW = nextW;
+          else panelLayout.rightW = nextW;
+        }
+        applyPanelSizes(false);
+      }
+
+      function finish() {
+        split.classList.remove('dragging');
+        document.documentElement.classList.remove('mlui-resizing');
+        if (typeof split.releasePointerCapture === 'function') {
+          try {
+            if (!split.hasPointerCapture || split.hasPointerCapture(pointerId)) {
+              split.releasePointerCapture(pointerId);
+            }
+          } catch {}
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        window.removeEventListener('blur', finish);
+        persistPanelLayout();
+        applyPanelSizes(true);
+      }
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+      window.addEventListener('blur', finish);
+    });
+
+    return split;
+  }
+
   function mountUI() {
     const root = el('div', { id: 'mlui-root' });
 
@@ -3731,6 +4063,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     treeEl = el('div', { id: 'mlui-tree' });
     leftPanel.appendChild(treeEl);
     wb.appendChild(leftPanel);
+    wb.appendChild(createPanelSplitter('left'));
 
     // Right inspector panel
     const rightPanel = el('div', { id: 'mlui-right' });
@@ -3740,6 +4073,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     inspectorEl = el('div', { id: 'mlui-inspector' });
     rightPanel.appendChild(inspectorEl);
     wb.appendChild(rightPanel);
+    wb.appendChild(createPanelSplitter('right'));
 
     // Center SVG overlay + Breadcrumb + Right-click menu
     overlayEl = el('div', { id: 'mlui-stage-overlay' });
@@ -3772,7 +4106,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     };
     window.addEventListener('pointerdown', closeMenuOnOutside);
     window.addEventListener('click', closeMenuOnOutside);
-    window.addEventListener('resize', syncOverlayPosition);
+    window.addEventListener('resize', () => {
+      if (!dispatchingPanelResize) applyPanelSizes(false);
+      else syncOverlayPosition();
+    });
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
 
@@ -3781,6 +4118,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       new ResizeObserver(syncOverlayPosition).observe(canvas);
     }
 
+    applyPanelSizes(false);
     applyViewportPreset(state.vpPreset, state.vpOrientation, false);
     updatePendingBadge();
     updateTreeHeaderTools();
@@ -3789,28 +4127,37 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   window.__MAKER_LIVE_UI__ = {
-    getState: () => ({
-      editing: state.editing,
-      frozen: state.frozen,
-      wireframe: state.wireframe,
-      bridgeReady: state.bridgeReady,
-      nodeCount: state.nodeById.size,
-      nvgCount: state.nvgNodes.length,
-      selectedId: state.selectedId,
-      lockedCount: state.lockedIds.size,
-      tempHiddenCount: state.tempHiddenIds.size,
-      pendingEditsCount: state.pendingEdits.size,
-      eventSeq: state.eventSeq,
-      lastHotStatus: state.lastHotStatus,
-      lastHotReloadAt: state.lastHotReloadAt,
-      lastHotReloadFile: state.lastHotReloadFile,
-      viewportPreset: state.vpPreset,
-      viewportOrientation: state.vpOrientation,
-      guideOpen: Boolean(guideBackdropEl && guideBackdropEl.classList.contains('open')),
-    }),
+    getState: () => {
+      const effPanels = computeEffectivePanelWidths();
+      return {
+        editing: state.editing,
+        frozen: state.frozen,
+        wireframe: state.wireframe,
+        bridgeReady: state.bridgeReady,
+        nodeCount: state.nodeById.size,
+        nvgCount: state.nvgNodes.length,
+        selectedId: state.selectedId,
+        lockedCount: state.lockedIds.size,
+        tempHiddenCount: state.tempHiddenIds.size,
+        pendingEditsCount: state.pendingEdits.size,
+        eventSeq: state.eventSeq,
+        lastHotStatus: state.lastHotStatus,
+        lastHotReloadAt: state.lastHotReloadAt,
+        lastHotReloadFile: state.lastHotReloadFile,
+        viewportPreset: state.vpPreset,
+        viewportOrientation: state.vpOrientation,
+        guideOpen: Boolean(guideBackdropEl && guideBackdropEl.classList.contains('open')),
+        leftPanelWidth: effPanels.lw,
+        rightPanelWidth: effPanels.rw,
+        leftPanelVisible: panelLayout.leftVisible,
+        rightPanelVisible: panelLayout.rightVisible,
+      };
+    },
     setViewport: (presetId, orientation) => applyViewportPreset(presetId, orientation, true),
     getViewport: () => resolveViewportDims(state.vpPreset, state.vpOrientation),
     setEditing,
+    togglePanel,
+    resetPanelLayout,
     openGuide: openGuideModal,
     closeGuide: closeGuideModal,
     toggleLock,
