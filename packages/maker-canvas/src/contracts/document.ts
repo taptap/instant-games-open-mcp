@@ -7,6 +7,8 @@ import type {
   MergeIconSettings,
   ImageAtlasGrid,
   CanvasImageInfo,
+  CanvasAudioInfo,
+  CanvasVoiceInfo,
 } from './media.js';
 import type {
   UiRecognitionSettings,
@@ -28,7 +30,9 @@ export type CanvasNodeType =
   | 'model-views'
   | 'model'
   | 'section'
-  | 'mark';
+  | 'mark'
+  | 'audio'
+  | 'voice';
 
 export type CanvasEdgeKind =
   | 'workflow-step'
@@ -42,7 +46,11 @@ export type CanvasEdgeKind =
   | 'image-assets'
   | 'resource-bundle'
   | 'frame-first'
-  | 'frame-last';
+  | 'frame-last'
+  | 'audio-sync'
+  | 'voice-ref'
+  | 'audio-source'
+  | 'audio-stem';
 
 export type CanvasCreateTemplate = 'starter' | 'empty' | 'sequence';
 
@@ -140,6 +148,8 @@ export interface CanvasNode {
   sourceSnapshot?: CanvasSourceSnapshot;
   sourceSnapshots?: CanvasSourceSnapshot[];
   videoInfo?: VideoInfo;
+  audioInfo?: CanvasAudioInfo;
+  voiceInfo?: CanvasVoiceInfo;
   videoInputMode?: 'first_last_frame';
   /** Composite the portrait on this matte when used as a video first frame. */
   videoFrameBackground?: 'black';
@@ -169,7 +179,10 @@ export interface CanvasNode {
   mark?: CanvasMark;
   /** On a section: the sprite-gen run it mirrors. Progress stays in sprite-gen's own files. */
   spriteGen?: CanvasSpriteGen;
+  uiSplitRole?: 'split' | 'composed';
   uiSplit?: {
+    layout?: 'group';
+    role?: 'split' | 'composed';
     name: string;
     sourcePath: string;
     sourceId?: string;

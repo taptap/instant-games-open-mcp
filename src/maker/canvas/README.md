@@ -418,7 +418,7 @@ inspect 的实时和 --saved 模式均支持 --id 或 input.id 筛选卡片/分�
 | set-references                   | {"id":"目标ID","sourceIds":["图片ID"],"includeSelf":false} | 有序替换全部图片参考；[] 清空，includeSelf 仅图片卡可用           |
 | export                           | {"id":"结果ID","format":"atlas","loop":true}               | 导出已有结果；另传 --output-dir 已存在的绝对目录可直接保存        |
 | update-nodes                     | {"nodes":[{"id":"卡片ID","prompt":"完整猫咪，站立"}]}      | 批量校验后修改，不自动生成                                        |
-| delete-nodes / duplicate / group | {"ids":["卡片ID"]}                                         | 删除 / 复制 / 分组；删除分组本身不删除成员                        |
+| delete-nodes / duplicate / group | {"ids":["卡片ID"]}                                         | 删除 / 复制 / 分组。删普通组保留成员，删 UI 切分组清理派生卡      |
 | connect                          | {"from":"图片ID","to":"视频输入卡ID"}                      | 已保存图片连到视频输入卡（首帧），或连到图片作为参考图            |
 | disconnect                       | {"edgeId":"连线ID"}                                        | 只移除图片参考线，同时清掉草稿对该来源的引用；不拆派生来源        |
 | run                              | {"id":"卡片或分组ID"}                                      | 单卡执行或运行分组剩余步骤；已完成模板卡先修改参数                |
@@ -427,6 +427,8 @@ inspect 的实时和 --saved 模式均支持 --id 或 input.id 筛选卡片/分�
 | undo / redo                      | {}                                                         | 沿用页面撤销栈；保存失败时也可撤销；无可撤销时返回 INVALID_ARGS   |
 | fill-slot                        | {"id":"空图片卡ID","assetPath":"已有卡片的 assetPath"}     | 原位回填空槽；也可省略 assetPath 并传 --file，保留 ID、位置和连线 |
 | replace-image                    | {"id":"图片卡ID","assetPath":"已有卡片的 assetPath"}       | 原位替换已有图片，保留 ID、位置、宽度、标题和连线；可选 prompt    |
+
+删除 UI 切分组时，只有明确选中的原稿才会同时删除。
 
 页面在任何修改前拒绝的命令，status/wait 返回 status=failed 并带 code：INVALID_ARGS（参数或页面状态，
 如 revision 过期、面板打开、任务执行中）或 NOT_FOUND（画布、卡片或连线不存在）。修正后用新的 request-id

@@ -455,6 +455,8 @@ function testHostScript() {
       store,
       features: config.features,
       appearance: config.appearance,
+      openUiSplitEditor: config.uiSplitDelivery ? async () => {} : undefined,
+      downloadUiSplit: config.uiSplitDelivery ? async () => {} : undefined,
       readOnly: config.readOnly === true,
       recoverDraft: config.recoveredDraft
         ? async (loaded) =>
@@ -592,6 +594,11 @@ await check('Chrome 74：内联脚本与浏览器产物可按 ES2019 解析', as
   // Host code is injected verbatim and must be lowered by the host; check the shared page only.
   const shared = getCanvasPageHtml({ hostScript: '/* __MAKER_CANVAS_HOST__ */' });
   assert.ok(shared.includes('/* __MAKER_CANVAS_HOST__ */'));
+  const local = getCanvasPageHtml({ platform: 'local', hostScript: '/* __MAKER_CANVAS_HOST__ */' });
+  assert.ok(shared.includes('createUiSplitStudio'));
+  assert.doesNotMatch(local, /createUiSplitStudio|uiSplitStudioCss|createCanvasUiSplitController/);
+  for (const match of local.matchAll(/<script>([\s\S]*?)<\/script[^>]*>/gi))
+    acorn.parse(match[1], { ecmaVersion: 2019, sourceType: 'script' });
   const scripts = [...shared.matchAll(/<script>([\s\S]*?)<\/script[^>]*>/gi)].map(
     (match) => match[1]
   );
@@ -712,6 +719,653 @@ try {
       await card.getByText('已有请求结果待确认，暂不能重复生成。', { exact: false }).waitFor();
       await card.locator('.model-footer').getByRole('button', { name: '刷新本地状态' }).waitFor();
       assert.equal(await card.getByRole('button', { name: '生成多视图' }).count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+  await check('Web UI 切分：两张结果卡打开同一任务，三栏联动与拖动叠影', async () => {
+    const sourcePath = 'assets/image/design.png',
+      path = 'assets/image/ui-split/inventory/gem.png';
+    const design = { path: sourcePath, width: 120, height: 120, sha256: 'a'.repeat(64) };
+    const bbox = {
+      version: 1,
+      coordinateSpace: 'design-pixels',
+      bboxFormat: 'xywh',
+      design,
+      cutSource: design,
+      elements: [
+        { id: 'E001', name: '宝石', type: 'icon', bbox: [0, 0, 50, 50], parent: null },
+        {
+          id: 'E002',
+          name: '第二颗',
+          type: 'icon',
+          bbox: [60, 60, 50, 50],
+          parent: null,
+          duplicateOf: 'E001',
+        },
+      ],
+      texts: [
+        {
+          id: 'T001',
+          text: '行囊',
+          bbox: [0, 85, 40, 14],
+          parentId: null,
+          role: 'title',
+          align: 'center',
+          color: '#ffffff',
+          bold: true,
+          cutout: false,
+        },
+      ],
+    };
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      seedMedia: { [sourcePath]: '#234', [path]: '#4ab' },
+      uiSplitProgress: {
+        version: 1,
+        name: 'inventory',
+        phase: 'review',
+        revision: 1,
+        design,
+        artifacts: [],
+        bbox,
+        batches: [{ slots: [{ elementId: 'E001', state: 'normal' }], result: { path } }],
+        bindings: [{ elementId: 'E001', state: 'normal', path, width: 50, height: 50 }],
+      },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: '行囊',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 0.65 },
+          edges: [],
+          nodes: ['split', 'composed', undefined].map((role, i) => ({
+            id: role || 'legacy',
+            type: 'section',
+            x: 40 + 468 * i,
+            y: 30,
+            width: i ? 380 : 420,
+            height: 520,
+            uiSplit: { name: 'inventory', sourceId: 'src', sourcePath, role, dismissed: [] },
+          })),
+        },
+      ],
+    });
+    try {
+      const studio = page.locator('#ui-split-studio');
+      for (const role of ['split', 'composed', 'legacy']) {
+        const card = page.locator('.ui-split-result[data-role=' + role + ']');
+        const bounds = card.getByRole('button', { name: '边界', exact: true });
+        if (role !== 'split') {
+          assert.equal(await bounds.getAttribute('aria-pressed'), 'false');
+          await bounds.click();
+          assert.equal(await card.locator('.imagebox.bounds .layer').count(), 2);
+          assert.equal(await card.locator('.textlayer').count(), 1);
+        } else assert.equal(await bounds.count(), 0);
+        await card.locator(role === 'split' ? '[data-item=E001]' : '[data-element=E001]').click();
+        assert.equal(await studio.locator('.marker').count(), 2);
+        if (role !== 'split') {
+          const studioBounds = studio.getByRole('button', { name: '边界', exact: true });
+          assert.equal(await studioBounds.getAttribute('aria-pressed'), 'true');
+          await studioBounds.click();
+          assert.equal(await card.locator('.imagebox.bounds').count(), 0);
+          assert.equal(await bounds.getAttribute('aria-pressed'), 'false');
+        }
+        if (role === 'split') {
+          const viewer = studio.locator('dialog.lightbox[open]');
+          await studio.locator('.single-stage .zoom-target').click();
+          await viewer.getByRole('button', { name: '1:1', exact: true }).click();
+          assert.ok(await viewer.evaluate((n) => n.classList.contains('original')));
+          await viewer.getByRole('button', { name: '深底', exact: true }).click();
+          await page.keyboard.press('ArrowRight');
+          assert.equal(await viewer.locator('img').getAttribute('alt'), '第二颗');
+          assert.ok(
+            await viewer.evaluate(async (n) => {
+              window.__canvasTestConfig.uiSplitProgress.revision++;
+              await window.__canvasEditor.syncSprites();
+              return n.isConnected && n.open;
+            })
+          );
+          await page.keyboard.press('Escape');
+          await viewer.waitFor({ state: 'detached' });
+          assert.ok(await studio.locator('.single-stage.dark').isVisible());
+          assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'E002');
+          await studio.getByRole('button', { name: /过程批次/ }).click();
+          await studio.getByRole('button', { name: '放大批次 #0 · 分离图' }).click();
+          await viewer.waitFor();
+          assert.equal(await viewer.locator('img').getAttribute('alt'), '批次 #0 · 分离图');
+          await viewer.evaluate(async () => {
+            const p = window.__canvasTestConfig.uiSplitProgress;
+            p.batches.push(p.batches[0]);
+            p.revision++;
+            await window.__canvasEditor.syncSprites();
+          });
+          await studio
+            .locator('.batch')
+            .nth(1)
+            .locator('.zoom-target img')
+            .evaluate((img) => img.decode());
+          await page.keyboard.press('ArrowRight');
+          assert.equal(await viewer.locator('img').getAttribute('alt'), '批次 #1 · 分离图');
+
+          await page.keyboard.press('Escape');
+          await viewer.waitFor({ state: 'detached' });
+          await page.keyboard.press('Escape');
+          await studio.waitFor({ state: 'detached' });
+          await card.locator('[data-item=E001]').click();
+        }
+
+        await studio.locator('.preview-column [data-element=E002]').click();
+        assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'E002');
+        await studio.locator('.preview-column [data-text-id=T001]').click();
+        assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'T001');
+        const slider = studio.locator('input[type=range]');
+        await slider.focus();
+        assert.ok(
+          await slider.evaluate(async (n) => {
+            const root = n.getRootNode();
+            await window.__canvasEditor.syncSprites();
+            return n.isConnected && root.activeElement === n;
+          })
+        );
+        if (role === 'split') {
+          await studio.locator('.preview-column [data-element=E001]').click();
+          const sliderBox = await slider.boundingBox();
+          const label = studio.locator('.middle [data-item=E001] .caption');
+          const rename = (name) =>
+            page.evaluate(async (nextName) => {
+              const progress = window.__canvasTestConfig.uiSplitProgress;
+              progress.bbox.elements[0].name = nextName;
+              progress.revision++;
+              await window.__canvasEditor.syncSprites();
+            }, name);
+          await page.mouse.move(sliderBox.x + 8, sliderBox.y + sliderBox.height / 2);
+          await page.mouse.down();
+          await page.mouse.move(
+            sliderBox.x + sliderBox.width / 2,
+            sliderBox.y + sliderBox.height / 2
+          );
+          const opacity = await slider.inputValue();
+          assert.notEqual(opacity, '0');
+          await rename('拖动中');
+          await rename('最新切片');
+          assert.match(await label.textContent(), /宝石/);
+          await page.mouse.up();
+          assert.match(await label.textContent(), /最新切片/);
+          assert.equal(await slider.inputValue(), opacity);
+          assert.ok(await slider.evaluate((n) => n.getRootNode().activeElement === n));
+          await rename('宝石');
+          assert.match(await label.textContent(), /宝石/);
+          assert.ok(await slider.evaluate((n) => n.getRootNode().activeElement === n));
+        }
+        await page.keyboard.press('Escape');
+        await studio.waitFor({ state: 'detached' });
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+  await check('Web UI 切分：无图启动状态与过程对照槽', async () => {
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      uiSplitProgress: {
+        version: 1,
+        name: 'inventory',
+        phase: 'init',
+        design: { path: 'assets/image/absent.png' },
+        artifacts: [],
+      },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: '等待素材',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 1 },
+          edges: [],
+          nodes: [
+            {
+              id: 'legacy',
+              type: 'section',
+              x: 30,
+              y: 30,
+              width: 520,
+              height: 420,
+              uiSplit: { name: 'inventory', sourcePath: 'assets/image/absent.png', dismissed: [] },
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      const card = page.locator('.ui-split-result');
+      await card.locator('.skeleton-status-card').waitFor();
+      assert.equal(await card.locator('.stage').innerText(), '请在对话中发送指令开始切分');
+      assert.equal(await card.locator('.stage .notice').count(), 0);
+      await card.getByRole('button', { name: '查看进度' }).click();
+      const studio = page.locator('#ui-split-studio');
+      await studio.getByRole('button', { name: /过程批次/ }).click();
+      const pair = studio.locator('.pair');
+      assert.match(await pair.textContent(), /底图预处理/);
+      assert.doesNotMatch(await pair.textContent(), /待生成|等待素材/);
+      assert.deepEqual(
+        await pair
+          .locator('.pair-slot')
+          .evaluateAll((ns) => ns.map((n) => [n.offsetWidth, n.offsetHeight])),
+        [
+          [44, 44],
+          [44, 44],
+        ]
+      );
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+  await check('Web UI 切分：宽版分组的收口格与确认前后的卡片操作', async () => {
+    const sourcePath = 'assets/image/design.png';
+    const design = { path: sourcePath, width: 1920, height: 1080, sha256: 'a'.repeat(64) };
+    const elements = Array.from({ length: 38 }, (_, i) => ({
+      id: 'E' + String(i + 1).padStart(3, '0'),
+      name: '组件 ' + (i + 1),
+      type: 'icon',
+      bbox: [i * 12, 20, 12, 12],
+      parent: null,
+    }));
+    const group = {
+      id: 'group',
+      type: 'section',
+      x: 0,
+      y: 0,
+      width: 1090,
+      height: 510,
+      title: 'UI 切分 · inventory',
+      uiSplit: {
+        name: 'inventory',
+        sourceId: 'source',
+        sourcePath,
+        layout: 'group',
+        dismissed: [],
+      },
+    };
+    const bbox = {
+      version: 1,
+      coordinateSpace: 'design-pixels',
+      bboxFormat: 'xywh',
+      design,
+      cutSource: design,
+      elements,
+      texts: [],
+    };
+    const { page, errors } = await openCanvas({
+      appearance: 'web',
+      uiSplitDelivery: true,
+      startSpriteGen: true,
+      seedMedia: { [sourcePath]: '#234', 'assets/image/ui-split/inventory/icon.png': '#65b' },
+      uiSplitProgress: {
+        version: 1,
+        name: 'inventory',
+        design,
+        phase: 'init',
+        revision: 1,
+        artifacts: [],
+        bindings: [],
+      },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: '英雄养成',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 0.65 },
+          edges: [],
+          nodes: [
+            group,
+            {
+              id: 'source',
+              type: 'image',
+              sectionId: group.id,
+              assetPath: sourcePath,
+              x: 28,
+              y: 68,
+              width: 460,
+              height: 300,
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      const split = page.locator('.ui-split-result[data-role=split]');
+      const composed = page.locator('.ui-split-result[data-role=composed]');
+      const header = page.locator('[data-id=group] .canvas-group-state');
+      await page.locator('[data-id=group] .canvas-sprite-stage[data-state=empty]').waitFor();
+      assert.equal((await split.count()) + (await composed.count()), 0);
+      assert.equal(await header.textContent(), '等待对话开始');
+      assert.equal(await page.locator('[data-id=group] .ui-split-count').count(), 0);
+      const indicator = page.locator('.maker-toolbar-indicator');
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      for (const tool of ['#tool-select', '#tool-pan', '.workspace-add > summary']) {
+        const target = page.locator(tool);
+        await target.click();
+        await page.waitForFunction((selector) => {
+          const dot = document.querySelector('.maker-toolbar-indicator'),
+            target = document.querySelector(selector);
+          return (
+            target.classList.contains('indicator-active') &&
+            Math.abs(dot.getBoundingClientRect().top - target.getBoundingClientRect().top) < 1
+          );
+        }, tool);
+      }
+      assert.equal(await indicator.evaluate((n) => getComputedStyle(n).transitionDuration), '0s');
+      await page.locator('.workspace-add > summary').click();
+      await page.locator('#tool-select').click();
+      await page.evaluate(async (bbox) => {
+        const p = window.__canvasTestConfig.uiSplitProgress;
+        Object.assign(p, {
+          phase: 'separate',
+          bbox,
+          batches: [{ slots: [{ elementId: 'E001', state: 'normal' }] }],
+        });
+        p.revision++;
+        await window.__canvasEditor.syncSprites();
+      }, bbox);
+      await split.getByRole('button', { name: '整理与返修' }).click();
+      const delivery = page.locator('#ui-split-studio .delivery button');
+      assert.equal(await delivery.count(), 2);
+      assert.equal(
+        await delivery.evaluateAll((buttons) =>
+          buttons.every((control) => control.disabled && control.title === '对话确认后可用')
+        ),
+        true
+      );
+      const early = page.locator('#ui-split-studio .composite');
+      assert.equal(await early.locator('.blueprint').count(), 1);
+      assert.equal(await early.locator('.marker,.textlayer').count(), 0);
+      assert.equal(
+        await early
+          .locator('.layer.missing')
+          .first()
+          .evaluate((n) => getComputedStyle(n).borderTopStyle),
+        'none'
+      );
+      assert.equal(await split.locator('.in-progress .spinner-ring').count(), 1);
+      assert.equal(await split.locator('.pending-queue .spinner-ring').count(), 0);
+      assert.equal(
+        await page.locator('#ui-split-studio .generating-preview .spinner-ring').count(),
+        1
+      );
+      await page.keyboard.press('Escape');
+      await page.evaluate(async (bbox) => {
+        const p = window.__canvasTestConfig.uiSplitProgress;
+        p.phase = 'review';
+        p.bindings = bbox.elements.map((element) => ({
+          elementId: element.id,
+          state: 'normal',
+          path: 'assets/image/ui-split/inventory/icon.png',
+          width: 12,
+          height: 12,
+        }));
+        p.bbox = bbox;
+        p.revision++;
+        await window.__canvasEditor.syncSprites();
+      }, bbox);
+      const grid = split.locator('.compact');
+      await grid.waitFor();
+      assert.equal(await grid.locator('.tile').count(), 38);
+      const layout = await grid.evaluate((n) => ({
+        columns: getComputedStyle(n).gridTemplateColumns.split(' ').length,
+        heights: [...n.querySelectorAll('.thumb')].map((thumb) => thumb.offsetHeight),
+      }));
+      assert.equal(layout.columns, 3);
+      assert.equal(layout.heights.length, 38);
+      assert.ok(layout.heights.every((height) => height >= 84 && height <= 96));
+      assert.ok(await grid.evaluate((n) => n.scrollHeight > n.clientHeight));
+      assert.deepEqual(await split.locator('.actions button').allTextContents(), ['整理与返修']);
+      assert.deepEqual(await composed.locator('.actions button').allTextContents(), [
+        '打开 UI 编辑器',
+        '下载 ZIP',
+      ]);
+      assert.equal(await composed.locator('.blueprint').count(), 0);
+      assert.equal(await composed.locator('.actions button:disabled').count(), 2);
+      assert.deepEqual(
+        await composed
+          .locator('.actions button')
+          .evaluateAll((buttons) => buttons.map((control) => control.title)),
+        ['对话确认后可打开 UI 编辑器', '对话确认后可用']
+      );
+      assert.equal(await page.locator('[data-id=group] .ui-split-actions').count(), 0);
+      await split.getByRole('button', { name: '整理与返修' }).click();
+      assert.equal(await page.locator('#ui-split-studio .middle .tile').count(), 38);
+      const studio = page.locator('#ui-split-studio');
+      assert.ok(
+        await delivery.evaluateAll(
+          (buttons) =>
+            buttons.length === 2 &&
+            buttons.every((control) => control.disabled && control.title === '对话确认后可用')
+        )
+      );
+      assert.equal(await studio.locator('.tabs button').count(), 2);
+      assert.equal(await studio.locator('.edit.landscape').count(), 1);
+      assert.equal(await studio.locator('input[type=checkbox]').count(), 0);
+      await studio.getByRole('button', { name: '原稿叠影', exact: true }).click();
+      assert.equal(await studio.locator('input[type=range]').inputValue(), '45');
+      await studio.locator('input[type=range]').press('ArrowRight');
+      assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'E001');
+      await studio.locator('.close').press('ArrowRight');
+      assert.equal(await studio.locator('.middle .selected').getAttribute('data-item'), 'E002');
+      const steps = page.locator('#ui-split-studio ol.stepper');
+      assert.equal(await steps.locator('.step-node[data-state=done] svg').count(), 4);
+      assert.equal(
+        await steps.locator('.step-node[aria-current=step]').getAttribute('data-state'),
+        'review'
+      );
+      assert.equal(await steps.locator('.step-suffix').last().textContent(), '待对话确认');
+      assert.equal(await steps.locator('.step-link[data-link=leading]').count(), 0);
+      assert.doesNotMatch(await steps.textContent(), /[●◉○]/u);
+      assert.equal(
+        await steps
+          .locator('.step-node')
+          .evaluateAll((nodes) =>
+            nodes.every(
+              (node) =>
+                getComputedStyle(node).textDecorationLine === 'none' &&
+                node.children.length === 2 &&
+                getComputedStyle(node, '::after').content === 'none'
+            )
+          ),
+        true
+      );
+      await page.evaluate(async () => {
+        const p = window.__canvasTestConfig.uiSplitProgress;
+        p.batches = ['E001', 'E002'].map((elementId) => ({
+          slots: [{ elementId, state: 'normal' }],
+        }));
+        p.bindings = [];
+        p.error = '分离结果不可用';
+        p.phase = 'separate';
+        p.revision++;
+        await window.__canvasEditor.syncSprites();
+      });
+      assert.equal(
+        await steps.locator('.step-node[data-state=error]').getAttribute('data-phase'),
+        'separate'
+      );
+      assert.equal(await steps.locator('.step-link[data-link=leading]').count(), 0);
+
+      await studio.getByRole('button', { name: '过程批次 (2)' }).click();
+      assert.deepEqual(await studio.locator('.batch .pill').allTextContents(), [
+        '组件 1',
+        '组件 2',
+      ]);
+      assert.equal(await studio.locator('.batch .pair-slot').count(), 0);
+      assert.equal(await studio.locator('.batch button').count(), 0);
+
+      await page.keyboard.press('Escape');
+      await page.evaluate(async () => {
+        const p = window.__canvasTestConfig.uiSplitProgress;
+        delete p.error;
+        p.bindings = p.bbox.elements.map((element) => ({
+          elementId: element.id,
+          state: 'normal',
+          path: 'assets/image/ui-split/inventory/icon.png',
+          width: 12,
+          height: 12,
+        }));
+        p.phase = 'done';
+        p.revision++;
+        await window.__canvasEditor.syncSprites();
+      });
+      await split.getByRole('button', { name: '整理与返修' }).click();
+      assert.ok(await steps.isHidden());
+      assert.ok(await studio.locator('.primary').isEnabled());
+      const focused = (target) => target.evaluate((n) => n.getRootNode().activeElement === n);
+      const refreshFocused = async (target) => {
+        assert.ok(await focused(target));
+        await page.evaluate(async () => {
+          const p = window.__canvasTestConfig.uiSplitProgress;
+          p.batches.push({ slots: [] });
+          p.revision++;
+          await window.__canvasEditor.syncSprites();
+        });
+        assert.ok(await focused(target));
+      };
+      const tabs = studio.locator('.tabs button');
+      await tabs.first().focus();
+      await page.keyboard.press('Tab');
+      await refreshFocused(tabs.last());
+      await page.keyboard.press('Enter');
+      await studio.locator('.batch-grid').waitFor();
+      await page.keyboard.press('Shift+Tab');
+      await refreshFocused(tabs.first());
+      await page.keyboard.press('Enter');
+      const tile = studio.locator('.middle [data-item=E002]');
+      await tile.focus();
+      await refreshFocused(tile);
+      await page.keyboard.press('Enter');
+      await studio.locator('.middle .selected[data-item=E002]').waitFor();
+      await delivery.first().focus();
+      await refreshFocused(delivery.first());
+      await page.keyboard.press('Tab');
+      await refreshFocused(delivery.last());
+      await page.keyboard.press('Escape');
+      await composed.getByRole('button', { name: '打开 UI 编辑器' }).waitFor();
+      assert.equal(await composed.locator('.actions button:disabled').count(), 0);
+
+      const composedCard = page.locator('.card:has(> .ui-split-result[data-role=composed])');
+      await composed.locator('.bar').click({ position: { x: 18, y: 12 } });
+      const surface = composed.locator('.imagebox');
+      const originalSurface = await surface.elementHandle();
+      const resize = async (delta) => {
+        const grip = await composedCard.locator(':scope > .resize-handle').boundingBox();
+        const x = grip.x + grip.width / 2;
+        const y = grip.y + grip.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + delta, y + delta);
+        await page.mouse.up();
+      };
+      const previewWidth = () => surface.evaluate((n) => n.clientWidth);
+      const originalWidth = await previewWidth();
+      await resize(-74);
+      assert.ok((await previewWidth()) < originalWidth, '合成预览随卡片缩小');
+      assert.ok(await originalSurface.evaluate((n) => n.isConnected));
+      await resize(74);
+      assert.equal(await previewWidth(), originalWidth, '合成预览随卡片重新放大');
+      assert.ok(await originalSurface.evaluate((n) => n.isConnected));
+      await originalSurface.dispose();
+
+      // Move a result card without replacing either result tree. The final
+      // pointerup still reconciles membership and the rendered document.
+      const bar = await split.locator('.bar').boundingBox();
+      const x = bar.x + 18,
+        y = bar.y + bar.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      // Returning to the starting point does not turn a drag into a click.
+      await page.mouse.move(x + 24, y);
+      await page.mouse.move(x, y);
+      await page.mouse.up();
+      await page.mouse.down();
+      assert.equal(await studio.isVisible(), false, 'a second drag must not open Studio');
+      const roots = await page.evaluateHandle(() =>
+        [...document.querySelectorAll('.ui-split-result')].map((host) =>
+          host.shadowRoot.querySelector('.frame')
+        )
+      );
+      const wire = page.locator('path.wire[data-from=source]');
+      const beforePath = await wire.getAttribute('d');
+      for (const dx of [12, 24, 36]) {
+        await page.mouse.move(x + dx, y + dx / 2);
+        assert.ok(
+          await roots.evaluate(
+            (frames) => frames.length === 2 && frames.every((frame) => frame && frame.isConnected)
+          )
+        );
+      }
+      assert.notEqual(await wire.getAttribute('d'), beforePath);
+      await page.mouse.up();
+      // Pointerup runs an ordinary render that replaces the outer article.
+      assert.ok(await roots.evaluate((frames) => frames.every((frame) => frame.isConnected)));
+      await roots.dispose();
+      assert.equal(
+        await page.locator('.card.selected .ui-split-result[data-role=split]').count(),
+        1
+      );
+      const snapshot = () =>
+        page.evaluate(() =>
+          window.__canvasEditor.current().nodes.map((n) => [n.id, n.sectionId, n.uiSplitRole])
+        );
+      const original = await snapshot();
+      for (const key of ['Meta+d', 'Meta+g', 'Meta+c', 'Meta+v']) {
+        await page.keyboard.press(key);
+        assert.deepEqual(await snapshot(), original);
+      }
+      assert.equal(await grid.locator('.tile').count(), 38);
+      const replace = () =>
+        page.evaluate(() => {
+          const editor = window.__canvasEditor;
+          const incoming = structuredClone(editor.current());
+          incoming.nodes.find((n) => n.id === 'group').uiSplit.chatId = 'replacement';
+          return editor.applyExternalDocument(incoming, { saved: true });
+        });
+      assert.ok(await replace());
+      await split.locator('.bar').dblclick({ position: { x: 18, y: 12 } });
+      await studio.getByRole('button', { name: '回到原对话 ↗' }).click({ timeout: 3500 });
+      assert.deepEqual(await page.evaluate(() => window.__canvasSpriteChats), ['replacement']);
+      if (await studio.isVisible()) await page.keyboard.press('Escape');
+      const groupCard = page.locator('.card[data-id=group]');
+      const selectGroup = () => groupCard.click({ position: { x: 18, y: 16 }, timeout: 3000 });
+      await selectGroup();
+      await page
+        .locator('#selection-menu')
+        .getByRole('button', { name: '取消分组' })
+        .click({ timeout: 3000 });
+      assert.equal(await grid.locator('.tile').count(), 38);
+      assert.equal(await composed.locator('.actions button:disabled').count(), 0);
+      await page.keyboard.press('Meta+z');
+      await grid.locator('.tile').first().waitFor({ timeout: 4000 });
+      await page.evaluate(async () => {
+        const editor = window.__canvasEditor;
+        const doc = editor.current();
+        await editor.execute({
+          requestId: 'remove-group',
+          pageId: 'p1',
+          canvasId: doc.id,
+          revision: doc.revision,
+          action: 'delete-nodes',
+          input: { ids: ['group'] },
+        });
+      });
+      assert.deepEqual(
+        (await snapshot()).map(([id]) => id),
+        ['source']
+      );
+      await page.keyboard.press('Meta+z');
+      await grid.locator('.tile').first().waitFor({ timeout: 4000 });
+      await page.keyboard.press('Meta+a');
+      await page.keyboard.press('Delete');
+      assert.deepEqual(await snapshot(), []);
       assert.deepEqual(errors, []);
     } finally {
       await page.close();
@@ -5785,27 +6439,31 @@ try {
         console.log(await dialog.locator('.sequence-editor-footer').textContent());
         throw error;
       });
-    await page.waitForTimeout(800);
-    // Editor re-renders (progress ticks, tab switches) keep the preview canvas and redraw thumbnails before paint.
-    const kept = await page.evaluate(async () => {
-      const dialog = document.querySelector('dialog.sequence-editor');
-      const preview = dialog.querySelector('.sequence-editor-canvas');
-      const tab = [...dialog.querySelectorAll('.sequence-editor-tabs button')].find(
-        (item) => item.textContent === '整理与输出'
-      );
-      tab.click();
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      const thumb = dialog.querySelector('.sequence-editor-tile canvas');
-      const data = thumb.getContext('2d').getImageData(0, 0, thumb.width, thumb.height).data;
-      let drawn = false;
-      for (let index = 3; index < data.length && !drawn; index += 4) drawn = data[index] > 0;
-      const back = [...dialog.querySelectorAll('.sequence-editor-tabs button')].find(
-        (item) => item.textContent === '帧编辑'
-      );
-      back.click();
-      return { same: dialog.querySelector('.sequence-editor-canvas') === preview, drawn };
-    });
-    assert.deepEqual(kept, { same: true, drawn: true });
+    // Frame decoding can replace the tile after the tab switch. Sample the live canvas each frame.
+    const preview = await dialog.locator('.sequence-editor-canvas').elementHandle();
+    const tabs = dialog.locator('.sequence-editor-tabs');
+    await tabs.getByRole('button', { name: '整理与输出', exact: true }).click();
+    await page.waitForFunction(
+      () => {
+        const thumb = document.querySelector(
+          'dialog.sequence-editor[open] .sequence-editor-tile canvas'
+        );
+        if (!thumb?.width || !thumb.height) return false;
+        const data = thumb.getContext('2d').getImageData(0, 0, thumb.width, thumb.height).data;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] > 0) return true;
+        }
+        return false;
+      },
+      undefined,
+      { timeout: 10000 }
+    );
+    await tabs.getByRole('button', { name: '帧编辑', exact: true }).click();
+    assert.ok(
+      await dialog
+        .locator('.sequence-editor-canvas')
+        .evaluate((n, previous) => n === previous, preview)
+    );
     await themes(page, (theme) => shoot('v10-' + theme + '-sequence-editor.png'));
     assert.deepEqual(errors, []);
     await page.close();

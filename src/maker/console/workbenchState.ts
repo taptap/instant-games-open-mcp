@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { getMakerHome } from '../storage.js';
 import { writePrivateJson } from '../system/privateJson.js';
 import { ConsoleError } from './types.js';
@@ -34,8 +35,95 @@ const MAX_COOLDOWN_KEYS = 64;
 const SESSION_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/;
 const TAB_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/;
 
-export interface WorkbenchSettings {
+export const BUILD_PREVIEW_PREFERENCES = ['unset', 'local_preview', 'remote_build', 'ask'] as const;
+export type BuildPreviewPreference = (typeof BUILD_PREVIEW_PREFERENCES)[number];
+
+export const CANVAS_CREATION_PREFERENCES = ['canvas', 'direct_chat', 'ask'] as const;
+export type CanvasCreationPreference = (typeof CANVAS_CREATION_PREFERENCES)[number];
+
+export const UI_WORKFLOW_PREFERENCES = ['workbench_ui', 'code_direct', 'ask'] as const;
+export type UiWorkflowPreference = (typeof UI_WORKFLOW_PREFERENCES)[number];
+
+export const WORKFLOW_PREFERENCE_KEYS = [
+  'buildPreviewPreference',
+  'canvasCreationPreference',
+  'uiWorkflowPreference',
+  'autoOpenWorkbench',
+] as const;
+export type WorkflowPreferenceKey = (typeof WORKFLOW_PREFERENCE_KEYS)[number];
+
+export interface WorkflowPreferences {
+  buildPreviewPreference: BuildPreviewPreference;
+  canvasCreationPreference: CanvasCreationPreference;
+  uiWorkflowPreference: UiWorkflowPreference;
   autoOpenWorkbench: boolean;
+}
+
+export type ProjectWorkflowPreferenceOverrides = Partial<WorkflowPreferences>;
+
+export interface WorkbenchSettingsDocument {
+  schema: 2;
+  global: WorkflowPreferences;
+  projects: Record<string, ProjectWorkflowPreferenceOverrides>;
+}
+
+export type PreferenceSource = 'project' | 'global' | 'default';
+
+export interface ResolvedWorkbenchSettings extends WorkflowPreferences {
+  schema: 2;
+  scope: 'global' | 'project';
+  projectKey?: string;
+  effective: WorkflowPreferences;
+  global: WorkflowPreferences;
+  project: ProjectWorkflowPreferenceOverrides;
+  sources: Record<WorkflowPreferenceKey, PreferenceSource>;
+  overriddenKeys: WorkflowPreferenceKey[];
+}
+
+export type WorkbenchSettings = ResolvedWorkbenchSettings;
+
+export const DEFAULT_WORKFLOW_PREFERENCES: Readonly<WorkflowPreferences> = Object.freeze({
+  buildPreviewPreference: 'unset',
+  canvasCreationPreference: 'canvas',
+  uiWorkflowPreference: 'workbench_ui',
+  autoOpenWorkbench: true,
+});
+
+const MAX_PROJECT_PREFERENCE_OVERRIDES = 200;
+const PROJECT_KEY_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/;
+
+export function isBuildPreviewPreference(value: unknown): value is BuildPreviewPreference {
+  return (
+    typeof value === 'string' && (BUILD_PREVIEW_PREFERENCES as readonly string[]).includes(value)
+  );
+}
+
+export function isCanvasCreationPreference(value: unknown): value is CanvasCreationPreference {
+  return (
+    typeof value === 'string' && (CANVAS_CREATION_PREFERENCES as readonly string[]).includes(value)
+  );
+}
+
+export function isUiWorkflowPreference(value: unknown): value is UiWorkflowPreference {
+  return (
+    typeof value === 'string' && (UI_WORKFLOW_PREFERENCES as readonly string[]).includes(value)
+  );
+}
+
+export function isWorkflowPreferenceKey(value: unknown): value is WorkflowPreferenceKey {
+  return (
+    typeof value === 'string' && (WORKFLOW_PREFERENCE_KEYS as readonly string[]).includes(value)
+  );
+}
+
+export function workbenchProjectKeyForPath(projectDir: string): string {
+  let canonical = path.resolve(projectDir);
+  try {
+    canonical = fs.realpathSync.native(canonical);
+  } catch {
+    // Keep resolved path if directory does not exist yet.
+  }
+  return createHash('sha256').update(canonical).digest('hex');
 }
 
 export interface WorkbenchPendingCommand {
@@ -116,23 +204,264 @@ export function isValidWorkbenchSessionId(value: unknown): value is string {
   return typeof value === 'string' && SESSION_ID_PATTERN.test(value);
 }
 
-export function readWorkbenchSettings(
+function sanitizePartialPreferences(
+  raw: unknown,
+  options: { strict?: boolean } = {}
+): ProjectWorkflowPreferenceOverrides {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    if (options.strict) throw new ConsoleError('偏好设置参数必须是对象。', 400);
+    return {};
+  }
+  const source = raw as Record<string, unknown>;
+  const out: ProjectWorkflowPreferenceOverrides = {};
+  if (source.buildPreviewPreference !== undefined) {
+    if (isBuildPreviewPreference(source.buildPreviewPreference)) {
+      out.buildPreviewPreference = source.buildPreviewPreference;
+    } else if (options.strict) {
+      throw new ConsoleError('buildPreviewPreference 参数无效。', 400);
+    }
+  }
+  if (source.canvasCreationPreference !== undefined) {
+    if (isCanvasCreationPreference(source.canvasCreationPreference)) {
+      out.canvasCreationPreference = source.canvasCreationPreference;
+    } else if (options.strict) {
+      throw new ConsoleError('canvasCreationPreference 参数无效。', 400);
+    }
+  }
+  if (source.uiWorkflowPreference !== undefined) {
+    if (isUiWorkflowPreference(source.uiWorkflowPreference)) {
+      out.uiWorkflowPreference = source.uiWorkflowPreference;
+    } else if (options.strict) {
+      throw new ConsoleError('uiWorkflowPreference 参数无效。', 400);
+    }
+  }
+  if (source.autoOpenWorkbench !== undefined) {
+    if (typeof source.autoOpenWorkbench === 'boolean') {
+      out.autoOpenWorkbench = source.autoOpenWorkbench;
+    } else if (options.strict) {
+      throw new ConsoleError('autoOpenWorkbench 必须是布尔值。', 400);
+    }
+  }
+  return out;
+}
+
+export function createDefaultWorkbenchSettingsDocument(): WorkbenchSettingsDocument {
+  return {
+    schema: 2,
+    global: { ...DEFAULT_WORKFLOW_PREFERENCES },
+    projects: {},
+  };
+}
+
+export function readWorkbenchSettingsDocument(
   filename = defaultWorkbenchSettingsPath()
-): WorkbenchSettings {
+): WorkbenchSettingsDocument {
+  const fallback = createDefaultWorkbenchSettingsDocument();
   try {
     const stat = fs.lstatSync(filename);
-    if (!stat.isFile() || stat.size > 16 * 1024) return { autoOpenWorkbench: true };
-    const parsed = JSON.parse(fs.readFileSync(filename, 'utf8')) as {
-      schema?: unknown;
-      autoOpenWorkbench?: unknown;
-    };
-    if (parsed?.schema === 1 && typeof parsed.autoOpenWorkbench === 'boolean') {
-      return { autoOpenWorkbench: parsed.autoOpenWorkbench };
+    if (!stat.isFile() || stat.size > 128 * 1024) return fallback;
+    const parsed = JSON.parse(fs.readFileSync(filename, 'utf8')) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback;
+    if (parsed.schema === 1) {
+      const legacyAuto =
+        typeof parsed.autoOpenWorkbench === 'boolean'
+          ? parsed.autoOpenWorkbench
+          : DEFAULT_WORKFLOW_PREFERENCES.autoOpenWorkbench;
+      return {
+        schema: 2,
+        global: { ...DEFAULT_WORKFLOW_PREFERENCES, autoOpenWorkbench: legacyAuto },
+        projects: {},
+      };
+    }
+    if (parsed.schema === 2) {
+      const globalPatch = sanitizePartialPreferences(parsed.global);
+      const projects: Record<string, ProjectWorkflowPreferenceOverrides> = {};
+      if (
+        parsed.projects &&
+        typeof parsed.projects === 'object' &&
+        !Array.isArray(parsed.projects)
+      ) {
+        let count = 0;
+        for (const [key, value] of Object.entries(parsed.projects as Record<string, unknown>)) {
+          if (count >= MAX_PROJECT_PREFERENCE_OVERRIDES) break;
+          if (!PROJECT_KEY_PATTERN.test(key)) continue;
+          const sanitized = sanitizePartialPreferences(value);
+          if (Object.keys(sanitized).length > 0) {
+            projects[key] = sanitized;
+            count += 1;
+          }
+        }
+      }
+      return {
+        schema: 2,
+        global: { ...DEFAULT_WORKFLOW_PREFERENCES, ...globalPatch },
+        projects,
+      };
     }
   } catch {
-    // Missing or unreadable file safely defaults to enabled.
+    // Missing or unreadable file safely defaults.
   }
-  return { autoOpenWorkbench: true };
+  return fallback;
+}
+
+export function resolveWorkbenchSettingsDocument(
+  doc: WorkbenchSettingsDocument,
+  projectKey?: string | null
+): ResolvedWorkbenchSettings {
+  const normalizedProjectKey =
+    typeof projectKey === 'string' && PROJECT_KEY_PATTERN.test(projectKey) ? projectKey : undefined;
+  const projectOverrides: ProjectWorkflowPreferenceOverrides = normalizedProjectKey
+    ? { ...(doc.projects[normalizedProjectKey] ?? {}) }
+    : {};
+  const globalPrefs: WorkflowPreferences = {
+    ...DEFAULT_WORKFLOW_PREFERENCES,
+    ...doc.global,
+  };
+  const effective: WorkflowPreferences = {
+    ...globalPrefs,
+    ...projectOverrides,
+  };
+  const sources = {} as Record<WorkflowPreferenceKey, PreferenceSource>;
+  const overriddenKeys: WorkflowPreferenceKey[] = [];
+  for (const key of WORKFLOW_PREFERENCE_KEYS) {
+    if (projectOverrides[key] !== undefined) {
+      sources[key] = 'project';
+      overriddenKeys.push(key);
+    } else if (globalPrefs[key] !== DEFAULT_WORKFLOW_PREFERENCES[key]) {
+      sources[key] = 'global';
+    } else {
+      sources[key] = 'default';
+    }
+  }
+  return {
+    schema: 2,
+    scope: normalizedProjectKey ? 'project' : 'global',
+    ...(normalizedProjectKey ? { projectKey: normalizedProjectKey } : {}),
+    ...effective,
+    effective,
+    global: globalPrefs,
+    project: projectOverrides,
+    sources,
+    overriddenKeys,
+  };
+}
+
+export function readWorkbenchSettings(
+  filename?: string,
+  options: { projectKey?: string | null; projectDir?: string } = {}
+): WorkbenchSettings {
+  const projectKey =
+    options.projectKey ??
+    (options.projectDir ? workbenchProjectKeyForPath(options.projectDir) : undefined);
+  let targetFile = filename;
+  if (!targetFile) {
+    try {
+      targetFile = defaultWorkbenchSettingsPath();
+    } catch {
+      return resolveWorkbenchSettingsDocument(createDefaultWorkbenchSettingsDocument(), projectKey);
+    }
+  }
+  return resolveWorkbenchSettingsDocument(readWorkbenchSettingsDocument(targetFile), projectKey);
+}
+
+const WORKBENCH_SETTINGS_LOCK_TIMEOUT_MS = 3_000;
+const WORKBENCH_SETTINGS_LOCK_STALE_MS = 5_000;
+const WORKBENCH_SETTINGS_LOCK_RETRY_MS = 15;
+const SYNC_SLEEP_ARRAY =
+  typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+function sleepSync(ms: number): void {
+  if (SYNC_SLEEP_ARRAY && typeof Atomics?.wait === 'function') {
+    Atomics.wait(SYNC_SLEEP_ARRAY, 0, 0, ms);
+    return;
+  }
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    // Fallback busy-wait only when SharedArrayBuffer is unavailable.
+  }
+}
+
+function isLockOwnerDead(lockPath: string): boolean {
+  try {
+    const content = fs.readFileSync(lockPath, 'utf8').trim();
+    const pid = Number.parseInt(content.split(':')[0] || '', 10);
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
+    }
+  } catch {
+    return false;
+  }
+}
+
+function withWorkbenchSettingsLock<T>(filename: string, fn: () => T): T {
+  const dir = path.dirname(filename);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    throw new ConsoleError('无法创建制造工作台设置目录。', 500);
+  }
+  const lockPath = `${filename}.lock`;
+  const token = `${process.pid}:${randomUUID()}`;
+  const deadline = Date.now() + WORKBENCH_SETTINGS_LOCK_TIMEOUT_MS;
+  let acquired = false;
+
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, token, 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      acquired = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'EEXIST') {
+        throw new ConsoleError('无法获取制造工作台设置锁。', 500);
+      }
+      let stale = false;
+      try {
+        const stat = fs.lstatSync(lockPath);
+        if (
+          Date.now() - stat.mtimeMs > WORKBENCH_SETTINGS_LOCK_STALE_MS ||
+          isLockOwnerDead(lockPath)
+        ) {
+          stale = true;
+        }
+      } catch {
+        // Lock disappeared between openSync and lstatSync; retry immediately.
+        continue;
+      }
+      if (stale) {
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          // Ignore race if another waiter already cleaned the stale lock.
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new ConsoleError('制造工作台设置正在被其他进程保存，请稍后重试。', 409);
+      }
+      sleepSync(WORKBENCH_SETTINGS_LOCK_RETRY_MS);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      if (fs.readFileSync(lockPath, 'utf8').trim() === token) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch {
+      // Ignore cleanup errors if the lock file was already removed.
+    }
+  }
 }
 
 export function saveWorkbenchSettings(
@@ -142,17 +471,91 @@ export function saveWorkbenchSettings(
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ConsoleError('工作台设置参数无效。', 400);
   }
-  const autoOpenWorkbench = (input as Record<string, unknown>).autoOpenWorkbench;
-  if (typeof autoOpenWorkbench !== 'boolean') {
-    throw new ConsoleError('autoOpenWorkbench 必须是布尔值。', 400);
+  const raw = input as Record<string, unknown>;
+  const scopeRaw = raw.scope;
+  const scope: 'global' | 'project' =
+    scopeRaw === undefined
+      ? 'global'
+      : scopeRaw === 'global' || scopeRaw === 'project'
+        ? scopeRaw
+        : (() => {
+            throw new ConsoleError('scope 必须是 global 或 project。', 400);
+          })();
+
+  let projectKey: string | undefined;
+  if (typeof raw.projectKey === 'string' && raw.projectKey.trim()) {
+    const trimmed = raw.projectKey.trim();
+    if (!PROJECT_KEY_PATTERN.test(trimmed)) {
+      throw new ConsoleError('projectKey 格式无效。', 400);
+    }
+    projectKey = trimmed;
+  } else if (typeof raw.projectDir === 'string' && raw.projectDir.trim()) {
+    projectKey = workbenchProjectKeyForPath(raw.projectDir.trim());
   }
-  const next: WorkbenchSettings = { autoOpenWorkbench };
-  try {
-    writePrivateJson(filename, { schema: 1, ...next });
-  } catch {
-    throw new ConsoleError('无法保存制造工作台设置。', 500);
+  if (scope === 'project' && !projectKey) {
+    throw new ConsoleError('保存项目级偏好设置时必须提供 projectKey 或 projectDir。', 400);
   }
-  return next;
+
+  const patchSource = raw.patch !== undefined ? raw.patch : raw;
+  const patch = sanitizePartialPreferences(patchSource, { strict: true });
+
+  const resetKeys: WorkflowPreferenceKey[] = [];
+  if (raw.resetKeys !== undefined) {
+    if (!Array.isArray(raw.resetKeys)) {
+      throw new ConsoleError('resetKeys 必须是数组。', 400);
+    }
+    for (const item of raw.resetKeys) {
+      if (!isWorkflowPreferenceKey(item)) {
+        throw new ConsoleError(`不支持重置的偏好字段：${String(item)}`, 400);
+      }
+      resetKeys.push(item);
+    }
+  }
+
+  if (Object.keys(patch).length === 0 && resetKeys.length === 0) {
+    throw new ConsoleError('至少需要提供一个有效的偏好设置字段或 resetKeys。', 400);
+  }
+
+  return withWorkbenchSettingsLock(filename, () => {
+    const current = readWorkbenchSettingsDocument(filename);
+    const next: WorkbenchSettingsDocument = {
+      schema: 2,
+      global: { ...current.global },
+      projects: { ...current.projects },
+    };
+
+    if (scope === 'global') {
+      for (const key of resetKeys) {
+        (next.global as unknown as Record<string, unknown>)[key] =
+          DEFAULT_WORKFLOW_PREFERENCES[key];
+      }
+      Object.assign(next.global, patch);
+    } else if (projectKey) {
+      const nextProject: ProjectWorkflowPreferenceOverrides = {
+        ...(next.projects[projectKey] ?? {}),
+      };
+      for (const key of resetKeys) {
+        delete nextProject[key];
+      }
+      Object.assign(nextProject, patch);
+      if (Object.keys(nextProject).length === 0) {
+        delete next.projects[projectKey];
+      } else {
+        const keys = Object.keys(next.projects);
+        if (!(projectKey in next.projects) && keys.length >= MAX_PROJECT_PREFERENCE_OVERRIDES) {
+          delete next.projects[keys[0]];
+        }
+        next.projects[projectKey] = nextProject;
+      }
+    }
+
+    try {
+      writePrivateJson(filename, next);
+    } catch {
+      throw new ConsoleError('无法保存制造工作台设置。', 500);
+    }
+    return resolveWorkbenchSettingsDocument(next, projectKey);
+  });
 }
 
 function readPersistedOpenGuard(filename: string | undefined, now: number): PersistedOpenGuard {
@@ -212,7 +615,7 @@ export class WorkbenchPresenceTracker {
   private readonly now: () => number;
   private readonly settingsFile: string;
   private readonly openGuardFile?: string;
-  private cachedSettings?: { value: WorkbenchSettings; mtimeMs: number | null };
+  private cachedSettingsDoc?: { value: WorkbenchSettingsDocument; mtimeMs: number | null };
 
   constructor(options?: { now?: () => number; settingsFile?: string; openGuardFile?: string }) {
     this.now = options?.now ?? Date.now;
@@ -275,7 +678,7 @@ export class WorkbenchPresenceTracker {
     }
   }
 
-  getSettings(): WorkbenchSettings {
+  private getSettingsDocument(): WorkbenchSettingsDocument {
     let mtimeMs: number | null = null;
     try {
       const stat = fs.lstatSync(this.settingsFile);
@@ -283,24 +686,21 @@ export class WorkbenchPresenceTracker {
     } catch {
       mtimeMs = null;
     }
-    if (this.cachedSettings && this.cachedSettings.mtimeMs === mtimeMs) {
-      return this.cachedSettings.value;
+    if (this.cachedSettingsDoc && this.cachedSettingsDoc.mtimeMs === mtimeMs) {
+      return this.cachedSettingsDoc.value;
     }
-    const value = readWorkbenchSettings(this.settingsFile);
-    this.cachedSettings = { value, mtimeMs };
+    const value = readWorkbenchSettingsDocument(this.settingsFile);
+    this.cachedSettingsDoc = { value, mtimeMs };
     return value;
+  }
+
+  getSettings(projectKey?: string | null): WorkbenchSettings {
+    return resolveWorkbenchSettingsDocument(this.getSettingsDocument(), projectKey);
   }
 
   updateSettings(input: unknown): WorkbenchSettings {
     const saved = saveWorkbenchSettings(input, this.settingsFile);
-    let mtimeMs: number | null = null;
-    try {
-      const stat = fs.lstatSync(this.settingsFile);
-      mtimeMs = stat.isFile() ? stat.mtimeMs : null;
-    } catch {
-      mtimeMs = null;
-    }
-    this.cachedSettings = { value: saved, mtimeMs };
+    this.cachedSettingsDoc = undefined;
     return saved;
   }
 
@@ -408,14 +808,14 @@ export class WorkbenchPresenceTracker {
       hasVisibleTab: visibleTabs.length > 0,
       lastVisibleAt,
       activePage: (visibleTabs[0] ?? matching[0])?.page,
-      autoOpenWorkbench: this.getSettings().autoOpenWorkbench,
+      autoOpenWorkbench: this.getSettings(projectKey).autoOpenWorkbench,
     };
   }
 
   evaluateOpenIntent(input: OpenIntentInput): OpenIntentResult {
     this.pruneExpired();
     const now = this.now();
-    const settings = this.getSettings();
+    const settings = this.getSettings(input.projectKey);
     const scopeKey = input.projectKey || '__root__';
     const effectivePage: WorkbenchPage | undefined =
       input.page ?? (!input.projectKey && input.auto !== true ? 'projects' : undefined);

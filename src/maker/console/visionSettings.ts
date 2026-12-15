@@ -298,6 +298,8 @@ export function readModelSettings(): ModelSettings {
                 : input.vision.source,
             }
           : { source: 'server' },
+      // Retain existing audio credentials on disk when saving unrelated settings.
+      ...(input.audio !== undefined ? { audio: input.audio } : {}),
       generation: input.generation,
       profiles,
     };

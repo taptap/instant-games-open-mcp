@@ -167,6 +167,36 @@ test('update-nodes applies validated patches and requires recognition checks', a
   ).rejects.toMatchObject({ code: 'INVALID_ARGS' });
 });
 
+test('headless deletion expands only UI split outputs, preserving ordinary members and explicit IDs', async () => {
+  const group = card('ui', {
+    type: 'section',
+    uiSplit: { layout: 'group', name: 'hero', sourcePath: 'assets/image/a.png', dismissed: [] },
+  });
+  const doc = documentWith(
+    [
+      group,
+      card('source', { assetPath: 'assets/image/a.png', sectionId: 'ui' }),
+      card('result', { type: 'note', uiSplitRole: 'split', sectionId: 'ui' }),
+      card('plain', { type: 'section' }),
+      card('other', { sectionId: 'plain' }),
+    ],
+    [{ id: 'edge', from: 'source', to: 'result', kind: 'image-variant' }]
+  );
+  const remove = async (...ids: string[]) =>
+    (await executeDocumentCommand(doc, command('delete-nodes', { ids }))).document;
+  const detached = await remove('ui', 'plain');
+  expect(detached.nodes.map((n) => n.id)).toEqual(['source', 'other']);
+  expect(detached.edges).toEqual([]);
+  expect((await remove('ui', 'source', 'plain')).nodes.map((n) => n.id)).toEqual(['other']);
+  expect((await remove('result')).nodes[0].uiSplit?.dismissed).toEqual(['role:split']);
+  expect(group.uiSplit?.dismissed).toEqual([]);
+  await expect(
+    executeDocumentCommand(doc, command('delete-nodes', { ids: ['ui'] }), {
+      nodeBlocked: (id) => id === 'result',
+    })
+  ).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+});
+
 test('delete, duplicate and group follow the page rules', async () => {
   const doc = documentWith(
     [card('a', { assetPath: 'a.png' }), card('b', { x: 300, assetPath: 'b.png' })],
