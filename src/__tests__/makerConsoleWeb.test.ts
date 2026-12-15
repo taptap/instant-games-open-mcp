@@ -110,6 +110,7 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
       offerIssueReport, showPendingIssueReport,
       showBuildFailureDialog, showPendingBuildFailureDialog, onConsoleDialogClosed,
       poll, pollState, renderSettingsPage, renderVisionSettings, parseCommitFiles, renderUnifiedDiff,
+      openPendingWebPreviewTab,
       bumpViewEpoch: () => { viewEpoch++; },
       sendActivity, startActivityLease, dispose, shutdownConsole, rememberTask, buildPresentation, buildFailureMessage,
       canvasFrames, renderSvgEditor, setUiEditorFrame: frame => { uiEditorFrame = frame; },
@@ -163,14 +164,100 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
     addEventListener: jest.fn(),
     removeEventListener: jest.fn(),
     dispatchEvent: jest.fn(),
+    open: jest.fn(),
     parent: undefined as unknown,
   };
   window.parent = window;
   const api = runInNewContext(exposed, { ...context, window });
-  return { api, fetch, storage, replaceState, intervals, setInterval, clearInterval, context };
+  return {
+    api,
+    fetch,
+    storage,
+    replaceState,
+    intervals,
+    setInterval,
+    clearInterval,
+    context,
+    window,
+  };
 }
 
 describe('Maker console standalone UI', () => {
+  it.each(['missing URL', 'temporary read failure', 'unavailable status', 'failed task'])(
+    'settles the Web preview tab after %s',
+    async (scenario) => {
+      const { api, fetch, window } = harness();
+      const popup = { closed: false, location: { replace: jest.fn() }, close: jest.fn() };
+      window.open.mockReturnValue(popup);
+      const notify = jest.fn();
+      const refresh = jest.fn(async () => {});
+      api.setup([{ key: 'alpha', name: 'Test', valid: true }], {
+        render: jest.fn(),
+        confirm: jest.fn(),
+        notify,
+        announce: jest.fn(),
+        refresh,
+      });
+      const url = 'http://maker-0123456789abcdef01234567.localhost:22344/';
+      const task = {
+        id: 'one',
+        projectKey: 'alpha',
+        action: 'preview.start',
+        status: 'succeeded',
+        result: { preview_url: url },
+      };
+      const response = (data: object, code = 200) => ({
+        ok: code === 200,
+        status: code,
+        json: async () => data,
+      });
+      const stopped = {
+        process_alive: false,
+        install_state: 'ready',
+        web_runtime: { install_state: 'ready' },
+      };
+      let reads = 0;
+      fetch.mockImplementation(async (path, options) => {
+        if (path.endsWith('?check_server_changes=1')) return response(stopped);
+        if (path.endsWith('/preview'))
+          return response({ ...stopped, process_alive: true, target: 'web', preview_url: url });
+        if (path === '/api/tasks' && options.method === 'POST') {
+          if (scenario === 'missing URL')
+            return response({ ...task, result: { result_truncated: true } });
+          if (scenario === 'failed task')
+            return response({ ...task, status: 'failed', error: 'Runtime failed' });
+          return response({ ...task, status: 'running' });
+        }
+        if (path === '/api/tasks/one') {
+          reads++;
+          if (reads === 1 || scenario === 'unavailable status')
+            return response({ error: 'Read failed' }, 503);
+          return response(task);
+        }
+        return response({});
+      });
+      const webWindow = api.openPendingWebPreviewTab();
+      await api.runAction('preview.start', { previewTarget: 'web', webWindow });
+      expect(window.open).toHaveBeenCalledTimes(1);
+      expect(window.open).toHaveBeenCalledWith('/web-preview/pending', '_blank');
+      expect(
+        fetch.mock.calls.filter(([path, opts]) => path === '/api/tasks' && opts.method === 'POST')
+      ).toHaveLength(1);
+      if (scenario === 'missing URL' || scenario === 'temporary read failure') {
+        expect(popup.location.replace).toHaveBeenCalledWith(url);
+        expect(popup.close).not.toHaveBeenCalled();
+      } else {
+        expect(popup.location.replace).not.toHaveBeenCalled();
+        expect(popup.close).toHaveBeenCalledTimes(1);
+      }
+      if (scenario === 'temporary read failure') expect(reads).toBe(2);
+      if (scenario === 'unavailable status') {
+        expect(reads).toBe(3);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('暂时无法确认'), 'warning');
+      }
+    }
+  );
+
   it('delegates cross-origin isolation to the SVG editor iframe', () => {
     const { api, context } = harness();
     const host = context.document.getElementById();
