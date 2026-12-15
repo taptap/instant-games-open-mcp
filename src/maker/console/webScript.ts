@@ -5011,7 +5011,8 @@ async function poll() {
     if (lastStateError !== error.message) { notify(error.message); lastStateError = error.message; }
   } finally {
     polling = false;
-    if (!document.hidden && !offline && !disposed) pollTimer = setTimeout(() => void poll(),5000);
+    const pollDelay = preview?.process_alive === true && previewTargetOf(preview) === 'web' ? 1200 : 5000;
+    if (!document.hidden && !offline && !disposed) pollTimer = setTimeout(() => void poll(), pollDelay);
   }
 }
 // 子页面在这里绑定切换：清掉自己的当前数据；正打开本页时再拉取。

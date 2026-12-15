@@ -200,7 +200,7 @@ export async function startPreviewAssetServer(
   let playerSearch = '';
   let closing: Promise<void> | undefined;
   const activeClientTabs = new Set<string>();
-  const clientCloseGraceMs = Math.max(0, web?.clientCloseGraceMs ?? 2500);
+  const clientCloseGraceMs = Math.max(0, web?.clientCloseGraceMs ?? 1200);
   let idleCloseTimer: NodeJS.Timeout | undefined;
   const cancelIdleClose = (): void => {
     if (idleCloseTimer) {

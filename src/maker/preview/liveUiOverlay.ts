@@ -3640,7 +3640,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       }
     } catch {
       consecutivePollFailures += 1;
-      if (consecutivePollFailures >= 4 && !serverStoppedNotified) {
+      if (consecutivePollFailures >= 2 && !serverStoppedNotified) {
         serverStoppedNotified = true;
         try {
           window.close();
@@ -4228,6 +4228,9 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('pagehide', notifyPreviewTabLeave);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void pollFileEventsLoop();
+    });
 
     const canvas = getCanvas();
     if (canvas && typeof ResizeObserver === 'function') {
