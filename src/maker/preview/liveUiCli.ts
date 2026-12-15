@@ -262,7 +262,7 @@ export async function handlePreviewUiCommand(
       saved_at: saved?.savedAt ?? null,
       count: edits.length,
       edits,
-      prompt: saved?.prompt ?? '当前没有待应用的 UI 精调修改。',
+      prompt: saved?.prompt ?? '当前没有待应用的UI调整记录。',
     };
   }
 

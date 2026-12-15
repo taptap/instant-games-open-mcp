@@ -440,8 +440,15 @@ export async function startPreviewAssetServer(
         }
         if (request.method === 'POST') {
           readJsonBody(MAX_LIVE_EDITS_BODY_BYTES, (parsed) => {
-            const edits = (parsed as { edits?: unknown } | null)?.edits;
-            sendJson(liveDevHub!.saveEdits(edits));
+            const draft = parsed as { edits?: unknown; baseSavedAt?: unknown } | null;
+            if (
+              draft?.baseSavedAt !== undefined &&
+              draft.baseSavedAt !== (liveDevHub!.readEdits()?.savedAt ?? null)
+            ) {
+              sendJson({ ok: false, error: 'Saved UI edits changed in another session.' }, 409);
+              return;
+            }
+            sendJson(liveDevHub!.saveEdits(draft?.edits));
           });
           return;
         }
