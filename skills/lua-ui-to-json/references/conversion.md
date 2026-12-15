@@ -23,7 +23,7 @@
 
 ### 1.2 整项目提取清单
 
-整项目提取先把盘点写到游戏项目根目录下的 `docs/.ui-extraction/manifest.json`，再开始导出。每次完成条目或确认跳过时更新清单。该文件随项目保留，供后续提取复用。
+整项目提取先把盘点写到游戏项目根目录下的 `docs/.ui-extraction/manifest.json`，再开始导出。每次完成条目或确认跳过时更新清单。该文件随项目保留，供后续提取复用。禁止在 `assets/ui/` 下新建 `ui-export-manifest.ui.json` 或其他清单文件，避免 UI 编辑器将清单列为页面。
 
 ```json
 {
