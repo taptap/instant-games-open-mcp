@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import unicodedata
@@ -95,6 +96,22 @@ def save(path, state):
     temporary.replace(path)
 
 
+def best_aspect_ratio(width: int, height: int) -> str:
+    """Pick the supported edit_image ratio closest to the source dimensions."""
+    ratio = width / height
+    candidates = (
+        ("1:1", 1.0),
+        ("16:9", 16 / 9),
+        ("9:16", 9 / 16),
+        ("4:3", 4 / 3),
+        ("3:4", 3 / 4),
+        ("3:2", 3 / 2),
+        ("2:3", 2 / 3),
+        ("21:9", 21 / 9),
+    )
+    return min(candidates, key=lambda c: abs(math.log(c[1] / ratio)))[0]
+
+
 def descriptor(state, root):
     """Describe the next external action; completed work is never submitted again."""
     phase = state["phase"]
@@ -107,6 +124,7 @@ def descriptor(state, root):
             tool="edit_image",
             image=source["path"],
             target_size=f"{source['width']}x{source['height']}",
+            aspect_ratio=best_aspect_ratio(source["width"], source["height"]),
             prompt="仅移除参考 UI 中的文字、字母和数字，用原底板纹理修复。保留所有图标、按钮底板、人物和场景，构图、位置和比例不变。不要新增文字或标记。",
             name=f"ui-split/{state['name']}/text-free",
         )
@@ -144,6 +162,7 @@ def descriptor(state, root):
             tool="edit_image",
             image=batch["reference"],
             target_size="1024x1024",
+            aspect_ratio="1:1",
             transparent=True,
             prompt=batch["prompt"],
             name=f"ui-split/{state['name']}/batch-{state['batch']}",

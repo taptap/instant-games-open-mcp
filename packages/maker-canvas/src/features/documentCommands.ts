@@ -17,7 +17,7 @@ import { appendAnimation } from './animation.js';
 import { defaultSequenceSettings } from './sequenceModel.js';
 import { canvasMarkFromInput } from '../core/marks.js';
 import { canvasDependents, snapshotCanvasSource } from '../core/dependencies.js';
-import { removeNodes } from '../core/edit.js';
+import { dismissUiSplitMembers, removeNodes, selectionDeletionIds } from '../core/edit.js';
 import { canvasAppendModelNode } from './model3d.js';
 
 /*
@@ -254,16 +254,19 @@ export function canvasDeleteNodes(
   ids: readonly string[]
 ): CanvasDocument {
   dismissSpriteMirrors(document, ids);
+  dismissUiSplitMembers(document, ids);
   const next = removeNodes(document, ids);
   if (next.templateFlow && next.templateFlow.stage === 'complete') delete next.templateFlow;
   return next;
 }
 
-/** The page refuses to copy model cards: they depend on their complete source chain. */
+/** Model cards and UI split results depend on their original source chain. */
 export function canvasDuplicateRefusal(
   document: CanvasDocument,
   ids: readonly string[]
 ): string | undefined {
+  if (document.nodes.some((node) => ids.includes(node.id) && node.uiSplitRole))
+    return '切分结果卡不能单独复制。';
   if (
     document.nodes.some(
       (node) => ids.indexOf(node.id) >= 0 && ['model', 'model-views'].includes(node.type)
@@ -279,6 +282,8 @@ export function canvasDuplicateNodes(
   ids: readonly string[],
   options: { createId(): string; beforeChange?(): void }
 ): { copies: CanvasNode[]; error?: undefined } | { error: string; copies?: undefined } {
+  const refused = canvasDuplicateRefusal(document, ids);
+  if (refused) return { error: refused };
   const originals = document.nodes.filter(
     (node) => ids.indexOf(node.id) >= 0 && node.type !== 'section'
   );
@@ -319,6 +324,8 @@ export function canvasGroupNodes(
   }
 ): { sectionId: string; error?: undefined } | { error: string; sectionId?: undefined } {
   const chosen = document.nodes.filter((node) => ids.indexOf(node.id) >= 0);
+  if (chosen.some((node) => node.uiSplitRole))
+    return { error: '切分结果卡不能移入其他分组，请先取消原分组。' };
   const sections = chosen.filter((node) => node.type === 'section');
   if (sections.length) {
     if (sections.length > 1) return { error: '一次只能把卡片加入一个分组，请只选中一个分组。' };
@@ -1040,7 +1047,13 @@ export async function executeDocumentCommand(
     command.action === 'duplicate' ||
     command.action === 'group'
   ) {
-    const chosen = ids(input, current);
+    const requested = ids(input, current);
+    // The page expands task selections inside deleteSelected. A headless
+    // command must also check implicit UI split outputs before removing them.
+    const chosen =
+      !page && command.action === 'delete-nodes'
+        ? [...selectionDeletionIds(current, new Set(requested), false, true)]
+        : requested;
     if (chosen.some(nodeBlocked)) throw invalid('选中卡片存在未确认任务或草稿。');
     if (page) {
       page.select(chosen);
@@ -1057,8 +1070,6 @@ export async function executeDocumentCommand(
       canvasReplaceDocument(current, canvasDeleteNodes(current, chosen));
       select([]);
     } else if (command.action === 'duplicate') {
-      const refused = canvasDuplicateRefusal(current, chosen);
-      if (refused) throw new Error(refused);
       if (current.nodes.some((item) => chosen.includes(item.id) && item.mirror))
         throw invalid('精灵镜像卡需要复制素材文件，请在画布页面中复制。');
       const outcome = canvasDuplicateNodes(current, chosen, { createId });

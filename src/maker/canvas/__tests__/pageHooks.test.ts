@@ -105,7 +105,7 @@ function runtime(
     'const uiRecognitionUi = null; const wireUi = null; const resourceExport = null;',
     'const pendingExports = 0; const canvasAutomationBusy = false;',
     'const nodeBlocked = env.nodeBlocked;',
-    'function setError() {} function syncAllSprites() {} function loadMedia() {}',
+    'function setError() {} function resumeCanvasMirrorPolls() { env.host.onResume?.(); } function loadMedia() {}',
     'function markDirty() { queueHostSync(); }',
     'function dirty() { return layout(documentState) !== savedKey; }',
     hookLines(),
@@ -382,6 +382,21 @@ test('an injected history records before/after pairs and serves undo and redo', 
   await page.tick();
   // Undo is a change, not a new step.
   expect(history.record).toHaveBeenCalledTimes(1);
+});
+
+test('restoring a task through realtime undo resumes mirror reads once', () => {
+  const onResume = jest.fn();
+  const page = runtime({ onResume });
+  const restored = doc();
+  restored.nodes.push({
+    ...restored.nodes[0],
+    id: 'group',
+    type: 'section',
+    uiSplit: { name: 'hero', sourcePath: 'assets/image/design.jpg', dismissed: [] },
+  });
+  page.call('applyExternalDocument', restored);
+  page.call('applyExternalDocument', restored);
+  expect(onResume).toHaveBeenCalledTimes(1);
 });
 
 test('applyExternalDocument keeps the local view and reports the held box once after release', async () => {

@@ -179,7 +179,10 @@ export interface CanvasNode {
   mark?: CanvasMark;
   /** On a section: the sprite-gen run it mirrors. Progress stays in sprite-gen's own files. */
   spriteGen?: CanvasSpriteGen;
+  uiSplitRole?: 'split' | 'composed';
   uiSplit?: {
+    layout?: 'group';
+    role?: 'split' | 'composed';
     name: string;
     sourcePath: string;
     sourceId?: string;

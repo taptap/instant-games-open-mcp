@@ -4,6 +4,63 @@ export function nodeOf(document: CanvasDocument, id: string): CanvasNode | undef
   return document.nodes.find((node) => node.id === id);
 }
 
+// Only the explicit "delete group" command owns ordinary members. Keyboard
+// deletion expands the selection just enough to avoid orphaning task outputs.
+export function selectionDeletionIds(
+  document: CanvasDocument,
+  selected: ReadonlySet<string>,
+  deleteGroup = false,
+  uiSplitOnly = false
+) {
+  const ids = new Set(selected);
+  const sections = new Map<string, CanvasNode>();
+  for (const node of document.nodes) {
+    if (node.type === 'section' && selected.has(node.id) && (!uiSplitOnly || node.uiSplit))
+      sections.set(node.id, node);
+  }
+  if (!sections.size) return ids;
+  for (const node of document.nodes) {
+    const section = node.sectionId && sections.get(node.sectionId);
+    if (!section) continue;
+    const isSource =
+      node.type === 'image' &&
+      !node.mirror &&
+      !node.uiSplitRole &&
+      (section.spriteGen?.sourceId === node.id ||
+        (section.uiSplit && node.assetPath === section.uiSplit.sourcePath));
+    // Keep the existing sprite marquee safeguard. A UI split source is
+    // protected only from implicit expansion, not an explicit selection.
+    if (isSource) {
+      if (section.spriteGen) ids.delete(node.id);
+      continue;
+    }
+    if (
+      deleteGroup ||
+      (section.uiSplit && node.uiSplitRole) ||
+      ((section.uiSplit || section.spriteGen) && node.mirror)
+    )
+      ids.add(node.id);
+  }
+  return ids;
+}
+
+export function dismissUiSplitMembers(document: CanvasDocument, nodeIds: readonly string[]) {
+  const removed = new Set(nodeIds);
+  for (const node of document.nodes) {
+    if (!removed.has(node.id) || !node.sectionId || removed.has(node.sectionId)) continue;
+    const key = node.uiSplitRole
+      ? 'role:' + node.uiSplitRole
+      : node.mirror?.source === 'ui-split'
+        ? node.mirror.key
+        : undefined;
+    if (!key) continue;
+    const run = document.nodes.find((item) => item.id === node.sectionId)?.uiSplit;
+    if (!run) continue;
+    const dismissed = Array.isArray(run.dismissed) ? run.dismissed : [];
+    if (!dismissed.includes(key)) run.dismissed = [...dismissed, key];
+  }
+}
+
 export function removeNodes(document: CanvasDocument, nodeIds: readonly string[]): CanvasDocument {
   const removed = new Set(nodeIds);
   const deletedGenerationIds = [
