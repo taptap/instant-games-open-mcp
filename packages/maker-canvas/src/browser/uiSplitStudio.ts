@@ -195,6 +195,18 @@ export function createUiSplitStudio(o: {
   refresh: () => Promise<void>;
 }) {
   const states = new WeakMap<object, ReturnType<typeof initial>>();
+  // render() replaces the outer cards. Retain only the inner host for the
+  // same node and owner, never handlers bound to a previous document.
+  const cards = new WeakMap<
+    object,
+    {
+      host: HTMLElement;
+      owner: object;
+      view?: CutView;
+      key: string;
+      media: Map<string, string>;
+    }
+  >();
   const reveals = new Map<string, Set<string>>();
   let modal: HTMLElement | undefined, active: any, world: HTMLElement | undefined;
   let paintedView: CutView | undefined,
@@ -417,7 +429,13 @@ export function createUiSplitStudio(o: {
   function refresh() {
     if (world) decorate(world, true);
   }
-  function paint(g: any, root: ShadowRoot, dialog: boolean, role = g.uiSplit.role) {
+  function paint(
+    g: any,
+    root: ShadowRoot,
+    dialog: boolean,
+    role = g.uiSplit.role,
+    media?: Map<string, string>
+  ) {
     let s = states.get(g);
     if (!s) {
       s = initial();
@@ -468,6 +486,7 @@ export function createUiSplitStudio(o: {
       v?.previews.get((e.duplicateOf || e.id) + '-' + stateName);
     function readableImage(path?: string) {
       const url = path && (v?.ready.has(path) || path === g.uiSplit.sourcePath) && o.media(path);
+      if (path) media?.set(path, url || '');
       if (!url) return;
       const image = document.createElement('img');
       image.src = url;
@@ -1339,7 +1358,8 @@ export function createUiSplitStudio(o: {
     if (modal && canvasId !== doc?.id) close();
     if (canvasId !== doc?.id) reveals.clear();
     canvasId = doc?.id;
-    if (active && !doc?.nodes.includes(active)) {
+    const replaced = active && !doc?.nodes.includes(active);
+    if (replaced) {
       const next = doc?.nodes.find(
         (n: any) =>
           n.id === active.id &&
@@ -1364,26 +1384,77 @@ export function createUiSplitStudio(o: {
         continue;
       const card = w.querySelector<HTMLElement>('.card[data-id="' + CSS.escape(node.id) + '"]');
       if (!card) continue;
-      let host = card.querySelector<HTMLElement>('.ui-split-result');
-      if (!host) {
-        host = el('div', 'ui-split-result');
+      const role = node.uiSplitRole || g.uiSplit.role;
+      const view = o.view(g);
+      const prior = cards.get(node);
+      const key = JSON.stringify([
+        canvasId,
+        g.id,
+        g.uiSplit.name,
+        g.uiSplit.sourcePath,
+        g.uiSplit.layout,
+        role,
+        statusKey(g),
+        document.documentElement.dataset.theme,
+        document.body.dataset.theme,
+      ]);
+      const reuse =
+        prior &&
+        prior.owner === g &&
+        prior.view === view &&
+        prior.key === key &&
+        !userChange &&
+        [...prior.media].every(([path, url]) => (o.media(path) || '') === url);
+      const host = prior?.host || el('div', 'ui-split-result');
+      if (!host.shadowRoot) {
         host.style.cssText =
           'position:absolute;top:0;right:0;bottom:0;left:0;z-index:2;pointer-events:auto';
-        host.dataset.role = node.uiSplitRole || g.uiSplit.role || 'legacy';
         host.attachShadow({ mode: 'open' });
-        host.ondblclick = (event) => {
-          event.stopPropagation();
-          const s = states.get(g);
-          if (s) s.tab = 'edit';
-          open(g);
-        };
+      }
+      if (host.parentElement !== card) {
+        card.querySelector('.ui-split-result')?.remove();
         card.append(host);
       }
-      paint(g, host.shadowRoot!, false, node.uiSplitRole || g.uiSplit.role);
+      if (reuse) continue;
+      host.dataset.role = role || 'legacy';
+      const openCurrent = (event: Event) => {
+        event.stopPropagation();
+        const current = o.current();
+        const member = current?.nodes.find((n: any) => n.id === node.id);
+        const owner = member?.uiSplitRole
+          ? current.nodes.find(
+              (n: any) => n.id === member.sectionId && n.uiSplit?.layout === 'group'
+            )
+          : member;
+        if (!owner?.uiSplit || current.id !== canvasId) return;
+        const state = states.get(owner);
+        if (state) state.tab = 'edit';
+        open(owner);
+      };
+      host.ondblclick = openCurrent;
+      // The board captures the pointer and replaces the outer article on selection.
+      // Recognize the second press here when Chrome cannot dispatch dblclick.
+      let press: PointerEvent | undefined;
+      host.onpointerdown = (event) => {
+        if (event.button !== 0 || event.pointerType !== 'mouse') return;
+        if (
+          press &&
+          event.timeStamp - press.timeStamp < 450 &&
+          Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) <= 4
+        ) {
+          press = undefined;
+          event.preventDefault();
+          openCurrent(event);
+        } else press = event;
+      };
+      const media = new Map<string, string>();
+      paint(g, host.shadowRoot!, false, role, media);
+      cards.set(node, { host, owner: g, key, view, media });
     }
     if (modal && active) {
       const root = modal.shadowRoot!;
-      const changed = paintedView !== o.view(active) || paintedStatus !== statusKey(active);
+      const changed =
+        replaced || paintedView !== o.view(active) || paintedStatus !== statusKey(active);
       // Preserve the native thumb during a drag, then restore keyboard focus on repaint.
       const slider = root.querySelector<HTMLInputElement>('input[type=range]');
       if (userChange || (changed && !slider?.dataset.dragging)) {

@@ -1,3 +1,4 @@
+import { dismissUiSplitMembers } from '../core/edit.js';
 import {
   canvasSpriteStage,
   canvasTaskSectionBounds,
@@ -846,20 +847,13 @@ export function createCanvasUiSplitController(options: {
     for (const key of views.keys()) if (!keys.has(key)) views.delete(key);
     studio.decorate(world);
   }
+  function inheritView(group: any, card: any) {
+    const view = views.get(viewKey(group));
+    if (view) views.set(viewKey(card), view);
+  }
   function dismiss(nodeIds: string[]) {
     const doc = options.current();
-    if (!doc) return;
-    for (const node of doc.nodes) {
-      if (!nodeIds.includes(node.id)) continue;
-      const key = node.uiSplitRole
-        ? 'role:' + node.uiSplitRole
-        : node.mirror?.source === 'ui-split'
-          ? node.mirror.key
-          : undefined;
-      if (!key) continue;
-      const group = doc.nodes.find((item: any) => item.id === node.sectionId && item.uiSplit);
-      if (group && !group.uiSplit.dismissed.includes(key)) group.uiSplit.dismissed.push(key);
-    }
+    if (doc) dismissUiSplitMembers(doc, nodeIds);
   }
   return {
     start,
@@ -872,6 +866,7 @@ export function createCanvasUiSplitController(options: {
     copy,
     view: (group: object) => views.get(viewKey(group)),
     dismiss,
+    inheritView,
     fitGroups,
     actions,
     tidy,

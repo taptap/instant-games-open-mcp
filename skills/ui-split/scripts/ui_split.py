@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import unicodedata
@@ -108,7 +109,7 @@ def best_aspect_ratio(width: int, height: int) -> str:
         ("2:3", 2 / 3),
         ("21:9", 21 / 9),
     )
-    return min(candidates, key=lambda c: abs(c[1] - ratio))[0]
+    return min(candidates, key=lambda c: abs(math.log(c[1] / ratio)))[0]
 
 
 def descriptor(state, root):

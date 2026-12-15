@@ -1001,6 +1001,7 @@ try {
     const { page, errors } = await openCanvas({
       appearance: 'web',
       uiSplitDelivery: true,
+      startSpriteGen: true,
       seedMedia: { [sourcePath]: '#234', 'assets/image/ui-split/inventory/icon.png': '#65b' },
       uiSplitProgress: {
         version: 1,
@@ -1275,6 +1276,8 @@ try {
       }
       assert.notEqual(await wire.getAttribute('d'), beforePath);
       await page.mouse.up();
+      // Pointerup runs an ordinary render that replaces the outer article.
+      assert.ok(await roots.evaluate((frames) => frames.every((frame) => frame.isConnected)));
       await roots.dispose();
       assert.equal(
         await page.locator('.card.selected .ui-split-result[data-role=split]').count(),
@@ -1290,6 +1293,50 @@ try {
         assert.deepEqual(await snapshot(), original);
       }
       assert.equal(await grid.locator('.tile').count(), 38);
+      const replace = () =>
+        page.evaluate(() => {
+          const editor = window.__canvasEditor;
+          const incoming = structuredClone(editor.current());
+          incoming.nodes.find((n) => n.id === 'group').uiSplit.chatId = 'replacement';
+          return editor.applyExternalDocument(incoming, { saved: true });
+        });
+      assert.ok(await replace());
+      await split.locator('.bar').dblclick({ position: { x: 18, y: 12 } });
+      await studio.getByRole('button', { name: '回到原对话 ↗' }).click({ timeout: 3500 });
+      assert.deepEqual(await page.evaluate(() => window.__canvasSpriteChats), ['replacement']);
+      if (await studio.isVisible()) await page.keyboard.press('Escape');
+      const groupCard = page.locator('.card[data-id=group]');
+      const selectGroup = () => groupCard.click({ position: { x: 18, y: 16 }, timeout: 3000 });
+      await selectGroup();
+      await page
+        .locator('#selection-menu')
+        .getByRole('button', { name: '取消分组' })
+        .click({ timeout: 3000 });
+      assert.equal(await grid.locator('.tile').count(), 38);
+      assert.equal(await composed.locator('.actions button:disabled').count(), 0);
+      await page.keyboard.press('Meta+z');
+      await grid.locator('.tile').first().waitFor({ timeout: 4000 });
+      await page.evaluate(async () => {
+        const editor = window.__canvasEditor;
+        const doc = editor.current();
+        await editor.execute({
+          requestId: 'remove-group',
+          pageId: 'p1',
+          canvasId: doc.id,
+          revision: doc.revision,
+          action: 'delete-nodes',
+          input: { ids: ['group'] },
+        });
+      });
+      assert.deepEqual(
+        (await snapshot()).map(([id]) => id),
+        ['source']
+      );
+      await page.keyboard.press('Meta+z');
+      await grid.locator('.tile').first().waitFor({ timeout: 4000 });
+      await page.keyboard.press('Meta+a');
+      await page.keyboard.press('Delete');
+      assert.deepEqual(await snapshot(), []);
       assert.deepEqual(errors, []);
     } finally {
       await page.close();

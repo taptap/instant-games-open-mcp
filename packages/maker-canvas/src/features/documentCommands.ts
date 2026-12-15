@@ -17,7 +17,7 @@ import { appendAnimation } from './animation.js';
 import { defaultSequenceSettings } from './sequenceModel.js';
 import { canvasMarkFromInput } from '../core/marks.js';
 import { canvasDependents, snapshotCanvasSource } from '../core/dependencies.js';
-import { removeNodes } from '../core/edit.js';
+import { dismissUiSplitMembers, removeNodes, selectionDeletionIds } from '../core/edit.js';
 import { canvasAppendModelNode } from './model3d.js';
 
 /*
@@ -254,6 +254,7 @@ export function canvasDeleteNodes(
   ids: readonly string[]
 ): CanvasDocument {
   dismissSpriteMirrors(document, ids);
+  dismissUiSplitMembers(document, ids);
   const next = removeNodes(document, ids);
   if (next.templateFlow && next.templateFlow.stage === 'complete') delete next.templateFlow;
   return next;
@@ -1046,7 +1047,13 @@ export async function executeDocumentCommand(
     command.action === 'duplicate' ||
     command.action === 'group'
   ) {
-    const chosen = ids(input, current);
+    const requested = ids(input, current);
+    // The page expands task selections inside deleteSelected. A headless
+    // command must also check implicit UI split outputs before removing them.
+    const chosen =
+      !page && command.action === 'delete-nodes'
+        ? [...selectionDeletionIds(current, new Set(requested), false, true)]
+        : requested;
     if (chosen.some(nodeBlocked)) throw invalid('选中卡片存在未确认任务或草稿。');
     if (page) {
       page.select(chosen);

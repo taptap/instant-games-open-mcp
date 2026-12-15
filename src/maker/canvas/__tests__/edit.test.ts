@@ -45,6 +45,7 @@ describe('deleteSelected section membership', () => {
       { id: 'b', from: 'split', to: 'composed', kind: 'image-variant' },
       { id: 'c', from: 'source', to: 'outside', kind: 'image-variant' },
     ];
+    expect(selectionDeletionIds(doc, new Set(['ui', 'source']))).toContain('source');
     const selection = new Set(['ui']);
     const after = removeNodes(doc, [...selectionDeletionIds(doc, selection)]);
     expect(after.nodes.map((n) => n.id)).toEqual(['source', 'outside']);

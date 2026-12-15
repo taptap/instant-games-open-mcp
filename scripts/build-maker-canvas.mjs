@@ -88,7 +88,13 @@ const { getCanvasPageHtml } = await import(
     Date.now()
 );
 const page = getCanvasPageHtml({ platform: 'web', hostScript: HOST_SLOT, themeScript: THEME_SLOT });
-const pieces = page.split(/(<script>[\s\S]*?<\/script[^>]*>)/i);
+// Convert the page's inert boundaries to the same lowering-safe slots as host/theme.
+const splitStart = '__MAKER_CANVAS_SPLIT_START__();';
+const splitEnd = '__MAKER_CANVAS_SPLIT_END__();';
+const pieces = page
+  .replace('/*__CANVAS_SPLIT_START__*/', splitStart)
+  .replace('/*__CANVAS_SPLIT_END__*/', splitEnd)
+  .split(/(<script>[\s\S]*?<\/script[^>]*>)/i);
 for (let index = 1; index < pieces.length; index += 2) {
   const source = pieces[index].replace(/^<script>/i, '').replace(/<\/script[^>]*>$/i, '');
   const { code } = await transform(source, {
@@ -107,18 +113,11 @@ const [beforeHost, afterHost, ...extraHost] = (afterTheme || '').split(HOST_SLOT
 if (extraTheme.length || extraHost.length || afterTheme === undefined || afterHost === undefined)
   throw new Error('Canvas page host slots did not survive lowering.');
 // Keep the lowered Web-only block separate without bundling two copies of the page.
-const start = afterHost.indexOf('var uiSplitFactory;');
-const end = afterHost.indexOf('var uiSplitController;');
-if (start < 0 || end <= start)
+const [prefix, rest, ...extraStart] = afterHost.split(splitStart);
+const [studio, suffix, ...extraEnd] = (rest || '').split(splitEnd);
+if (extraStart.length || extraEnd.length || !studio || suffix === undefined)
   throw new Error('Canvas UI split boundaries did not survive lowering.');
-const studio = start + 'var uiSplitFactory;'.length;
-const precompiled = JSON.stringify([
-  beforeTheme,
-  beforeHost,
-  afterHost.slice(0, studio),
-  afterHost.slice(studio, end),
-  afterHost.slice(end),
-]);
+const precompiled = JSON.stringify([beforeTheme, beforeHost, prefix, studio, suffix]);
 // Rebuild so dist serves the lowered page; source imports (local console) stay unchanged.
 await bundle([
   inlinePreview,

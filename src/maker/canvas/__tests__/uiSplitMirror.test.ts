@@ -105,6 +105,7 @@ test.each(['split', 'composed'])('deleting %s survives polling, reload and tidy'
   const { controller, group, doc, options } = replica('delete');
   await controller.sync();
   const card = doc.nodes.find((n: any) => n.uiSplitRole === role);
+  Reflect.deleteProperty(group.uiSplit, 'dismissed');
   controller.dismiss([card.id]);
   controller.dismiss([card.id]);
   doc.nodes = doc.nodes.filter((n: any) => n !== card);
@@ -1031,5 +1032,28 @@ test.each(['button', 'tab'])(
     expect(controller.actions(group)?.editor).toBeUndefined();
     await controller.openEditor(group.id);
     expect(open).toHaveBeenCalledTimes(1);
+  }
+);
+
+test.each(['E002', 'E001'])(
+  'missing and cyclic parents are rejected before preview (%s)',
+  (parent) => {
+    const { progress } = fixture();
+    const design = { ...progress.design, width: 720, height: 1080, sha256: 'a'.repeat(64) };
+    const bbox = {
+      version: 1,
+      coordinateSpace: 'design-pixels',
+      bboxFormat: 'xywh',
+      design,
+      cutSource: design,
+      elements: [{ id: 'E001', name: 'icon', type: 'icon', bbox: [0, 0, 100, 100], parent }],
+      texts: [],
+    };
+    expect(() => readCutProgress({ ...progress, bbox }, progress.name, design.path)).toThrow(
+      '父级缺失或存在循环'
+    );
+    expect(() =>
+      readCutProgress({ ...progress, bbox }, progress.name, 'assets/image/sub/design.png')
+    ).toThrow('原稿不匹配');
   }
 );

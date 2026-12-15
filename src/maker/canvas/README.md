@@ -418,7 +418,7 @@ inspect 的实时和 --saved 模式均支持 --id 或 input.id 筛选卡片/分�
 | set-references                   | {"id":"目标ID","sourceIds":["图片ID"],"includeSelf":false} | 有序替换全部图片参考；[] 清空，includeSelf 仅图片卡可用           |
 | export                           | {"id":"结果ID","format":"atlas","loop":true}               | 导出已有结果；另传 --output-dir 已存在的绝对目录可直接保存        |
 | update-nodes                     | {"nodes":[{"id":"卡片ID","prompt":"完整猫咪，站立"}]}      | 批量校验后修改，不自动生成                                        |
-| delete-nodes / duplicate / group | {"ids":["卡片ID"]}                                         | 删除 / 复制 / 分组；删除分组本身不删除成员                        |
+| delete-nodes / duplicate / group | {"ids":["卡片ID"]}                                         | 删除 / 复制 / 分组。删除普通组保留成员。删除 UI 切分组会清理派生结果，原稿仅在明确选中时删除                        |
 | connect                          | {"from":"图片ID","to":"视频输入卡ID"}                      | 已保存图片连到视频输入卡（首帧），或连到图片作为参考图            |
 | disconnect                       | {"edgeId":"连线ID"}                                        | 只移除图片参考线，同时清掉草稿对该来源的引用；不拆派生来源        |
 | run                              | {"id":"卡片或分组ID"}                                      | 单卡执行或运行分组剩余步骤；已完成模板卡先修改参数                |

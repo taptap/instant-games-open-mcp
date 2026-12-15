@@ -63,7 +63,7 @@ import { validateUiRecognitionStructure } from '../features/uiRecognition.js';
 import { validateUiAtlasPlanStructure } from '../features/uiAssetBindings.js';
 import { collectImageAssetEntriesFromReader } from './imageAssets.js';
 import { nodesInMarquee } from '../core/edit.js';
-import { removeNodes, selectionDeletionIds } from '../core/edit.js';
+import { dismissUiSplitMembers, removeNodes, selectionDeletionIds } from '../core/edit.js';
 import { saveAcknowledgement } from '../core/edit.js';
 import { canvasStructureKey, createCanvasSaveScheduler } from './saveSchedule.js';
 import { canvasFlowDuration } from './workTiming.js';
@@ -1049,10 +1049,18 @@ function applyWebMediaPatches(source: string): string {
       '    if (protectTemplateSelection()) return;',
       '    const members = documentState.nodes.filter(function (node) { return node.sectionId === id; }).map(function (node) { return node.id; });',
       '    remember();',
-      "    if(section.uiSplit && section.uiSplit.layout === 'group') documentState.nodes.forEach(function(n){ if(n.sectionId === id && n.uiSplitRole){n.type='section';n.uiSplit=Object.assign({},section.uiSplit,{layout:undefined,role:n.uiSplitRole});delete n.uiSplitRole;} });",
+      "    const splitGroup = section.uiSplit && section.uiSplit.layout === 'group';",
+      '    if (splitGroup) documentState.nodes.forEach(function (node) {',
+      '      if (node.sectionId !== id || !node.uiSplitRole) return;',
+      "      node.type = 'section';",
+      '      node.uiSplit = Object.assign({}, section.uiSplit, { layout: undefined, role: node.uiSplitRole });',
+      '      delete node.uiSplitRole;',
+      '      if (uiSplitController) uiSplitController.inheritView(section, node);',
+      '    });',
       '    documentState = removeNodes(documentState, [id]);',
       '    selected.clear(); members.forEach(function (member) { selected.add(member); });',
       '    markDirty(); render();',
+      '    if (splitGroup) void uiSplitSync(true);',
       '  }',
       // Deleting a group removes its members too, through the normal delete guards and undo.
       '  function deleteSection(id) {',
@@ -2943,6 +2951,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     canvasStructureKey.toString(),
     nodesInMarquee.toString(),
     selectionDeletionIds.toString(),
+    dismissUiSplitMembers.toString(),
     removeNodes.toString(),
   ].join('\n');
   let page = template;
@@ -3452,7 +3461,6 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       "    if (!sequenceUi.deleteNodes(ids)) { setError('拆帧任务运行中，请先取消后再删除。'); return; }",
       '    if (groupQueue) groupQueue.remove(ids);',
       '    remember();',
-      '    if (uiSplitController) uiSplitController.dismiss(ids);',
       '    documentState = canvasDeleteNodes(documentState, ids);',
       '    selected.clear();',
       '    markDirty();',
@@ -5207,6 +5215,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  var uiSplitFactory;',
       ...(canvasSupportsPlatform(CANVAS_FEATURE_PLATFORMS.uiSplit, integration.platform ?? 'web')
         ? [
+            '/*__CANVAS_SPLIT_START__*/',
             readCutProgress.toString(),
             uiSplitVacancy.toString(),
             uiSplitArrivals.toString(),
@@ -5218,6 +5227,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
             createUiSplitStudio.toString(),
             createCanvasUiSplitController.toString(),
             '  uiSplitFactory = createCanvasUiSplitController;',
+            '/*__CANVAS_SPLIT_END__*/',
           ]
         : []),
       '  var uiSplitController; var uiSplitTimer = 0; var canvasMirrorRefreshPending = false;',
