@@ -302,7 +302,7 @@ import { resolveImageSize } from '../features/imageSizing.js';
 import { canvasOriginalImage, preservesUiDesignPixels } from '../features/imageSizing.js';
 import { imageResultWarning } from '../features/imageSizing.js';
 import { createImageEditing } from './imageEditing.js';
-import { applyLocalImageResult } from '../features/localImageResult.js';
+import { applyLocalImageResult, cutoutTargetVersion } from '../features/localImageResult.js';
 import { createVideoHistoryUi } from './videoHistoryUi.js';
 import { createVideoPrompts } from '../features/videoPrompts.js';
 import { videoTaskTiming } from '../features/videoTaskTiming.js';
@@ -2929,6 +2929,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     renderImageInfo.toString(),
     createImageEditing.toString(),
     applyLocalImageResult.toString(),
+    cutoutTargetVersion.toString(),
     createVideoHistoryUi.toString(),
     createVideoPrompts.toString(),
     videoTaskTiming.toString(),
@@ -4438,6 +4439,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '        sourceImageIds: [sourceId],',
       '        sourceImagePaths: [sourcePath],',
       '        ...(targetId ? { targetNodeId: targetId } : {}),',
+      '        ...(live.targetVersion ? { cutoutTargetVersion: live.targetVersion } : {}),',
       '      });',
       '      if (!documentState || documentState.id !== current.id) return;',
       '      if (!attempt || attempt.status !== "succeeded") {',
@@ -4454,7 +4456,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '        return;',
       '      }',
       '      const latestSource = live();',
-      '      const applied = generationUi.applyCutoutAttempt(attempt, targetId, latestSource);',
+      '      const applied = generationUi.applyCutoutAttempt(attempt, targetId, latestSource, live.targetVersion);',
       '      if (!applied) return;',
       '      selected.clear(); selected.add(applied.id); selectionAction = "";',
       '      if (!(await flush())) {',
@@ -4474,15 +4476,16 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  function canvasCutoutSource(node, targetId) {',
       '    const canvasId = documentState.id; const sourceId = node.id; const sourcePath = node.assetPath;',
       '    const find = function (current, id) { return current && current.id === canvasId ? current.nodes.find(function (entry) { return entry.id === id; }) : undefined; };',
-      '    const targetKey = function (target) { return target ? JSON.stringify([canvasNodeVersion(target), target.templatePending]) : ""; };',
+      '    const targetKey = function (current, target) { return target && cutoutTargetVersion(current, target); };',
       // A reused template target filled by another writer meanwhile keeps their image.
-      '    const otherTarget = targetId && targetId !== sourceId ? targetId : undefined; const targetBefore = otherTarget ? targetKey(find(documentState, otherTarget)) : "";',
+      '    const otherTarget = targetId && targetId !== sourceId ? targetId : undefined; const targetBefore = otherTarget ? targetKey(documentState, find(documentState, otherTarget)) : undefined;',
       // Same-path overwrites sync a new content version; stage changes mark the card pending.
       '    const sourceKey = function (item) { return JSON.stringify([item.assetPath, item.assetVersion && item.assetVersion.path === item.assetPath ? item.assetVersion.version : "", item.templatePending]); };',
       '    let sourceBefore = sourceKey(node);',
-      '    const live = function () { const current = documentState; const item = find(current, sourceId); if (!item || item.assetPath !== sourcePath || sourceKey(item) !== sourceBefore) throw new Error("来源图片已变化，未创建抠图结果。"); if (item.mergeIcons && (item.templatePending || mergeIconNeedsGeneration(item))) throw new Error("阶段设置或参考已变更，未覆盖图集。"); if (otherTarget && targetKey(find(current, otherTarget)) !== targetBefore) throw new Error("目标图片卡已被更新，未覆盖抠图结果。"); return item; };',
+      '    const live = function () { const current = documentState; const item = find(current, sourceId); if (!item || item.assetPath !== sourcePath || sourceKey(item) !== sourceBefore) throw new Error("来源图片已变化，未创建抠图结果。"); if (item.mergeIcons && (item.templatePending || mergeIconNeedsGeneration(item))) throw new Error("阶段设置或参考已变更，未覆盖图集。"); if (otherTarget && (!targetBefore || targetKey(current, find(current, otherTarget)) !== targetBefore)) throw new Error("目标图片卡已被更新，未覆盖抠图结果。"); return item; };',
       // Called after refreshCanvasMedia, which may record the version of the bytes about to be read.
       '    live.pin = function () { const current = documentState; const item = find(current, sourceId); if (item) sourceBefore = sourceKey(item); return live(); };',
+      '    live.targetVersion = targetBefore;',
       '    return live;',
       '  }',
       '  async function quickCutout(node) {',

@@ -4,6 +4,7 @@ import {
   createCanvasGenerationUiWithHost,
   gptCutoutPrompt,
 } from '../../../../packages/maker-canvas/src/browser/generationUi.js';
+import { cutoutTargetVersion } from '../../../../packages/maker-canvas/src/features/localImageResult.js';
 import { snapshotCanvasSource } from '../dependencies.js';
 import { canvasNeedsProcessing } from '../templateWorkflow.js';
 import { configureMergeIcons, mergeIconNeedsGeneration, mergeIconPrompt } from '../mergeIcons.js';
@@ -569,6 +570,62 @@ test.each(['new pixels at the same path', 'edited stages', 'newer attempt'])(
     await ui.restore();
     expect(atlas.assetPath).toBe('atlas.png');
     expect(options.flush).not.toHaveBeenCalled();
+  }
+);
+
+test.each(['unchanged', 'prompt', 'model', 'wiring', 'legacy'])(
+  'a completed GPT cutout respects the submitted downstream target after %s',
+  async (change) => {
+    const { document, options, ui, atlas, cutout } = cutoutRecoveryFixture();
+    const target = {
+      id: 'downstream',
+      type: 'image' as const,
+      title: '下游卡',
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 200,
+      assetPath: 'old-target.png',
+      templatePending: true,
+      generationDraft: { operation: 'variant' as const, prompt: 'old', parameters: { model: 'a' } },
+    };
+    document.nodes.push(target);
+    document.edges.push({
+      id: 'downstream-wire',
+      kind: 'image-variant',
+      from: atlas.id,
+      to: target.id,
+    });
+    const receipt = {
+      ...cutout,
+      targetNodeId: target.id,
+      targetAssetPath: target.assetPath,
+      cutoutTargetVersion: change === 'legacy' ? undefined : cutoutTargetVersion(document, target),
+    };
+    options.store.listGeneration.mockResolvedValue([receipt] as any);
+
+    if (change === 'prompt') target.generationDraft.prompt = 'new prompt';
+    if (change === 'model') target.generationDraft.parameters.model = 'new model';
+    if (change === 'wiring') {
+      document.edges.push({ id: 'other-wire', kind: 'image-variant', from: 'head', to: target.id });
+    }
+    target.x += 50;
+    if (change !== 'unchanged') {
+      const editedDraft = structuredClone(target.generationDraft);
+      expect(
+        ui.applyCutoutAttempt(receipt as any, target.id, atlas, receipt.cutoutTargetVersion)
+      ).toBeUndefined();
+      await ui.restore();
+      expect(target.assetPath).toBe('old-target.png');
+      expect(target.generationDraft).toEqual(editedDraft);
+      expect(options.flush).not.toHaveBeenCalled();
+    } else {
+      await ui.restore();
+      expect(target.assetPath).toBe(cutout.resultAssetPath);
+      expect(target.generationDraft).toBeUndefined();
+      expect(options.flush).toHaveBeenCalledTimes(1);
+    }
+    expect(options.store.generateImage).not.toHaveBeenCalled();
   }
 );
 

@@ -1,6 +1,7 @@
 import { refreshCanvasMedia } from './mediaVersions.js';
 import { canvasCapabilityReason, type CanvasHostCapabilities } from './capabilities.js';
 import { canvasImageTool } from '../features/imageModels.js';
+import { cutoutTargetVersion } from '../features/localImageResult.js';
 import type { CanvasImageModels } from '../contracts.js';
 declare const document: any;
 import {
@@ -160,7 +161,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   applyCutoutAttempt(
     attempt: CanvasGenerationAttempt,
     targetId: string | undefined,
-    source: CanvasNode
+    source: CanvasNode,
+    targetVersion?: string
   ): CanvasNode | undefined;
   creditsLabel(node: any): string | undefined;
   imageParameters(node: any): CanvasGenerationDraft['parameters'] | undefined;
@@ -3541,7 +3543,12 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     );
   }
 
-  function applyCutoutResult(attempt: any, source: CanvasNode, persist: boolean) {
+  function applyCutoutResult(
+    attempt: any,
+    source: CanvasNode,
+    persist: boolean,
+    targetVersion: string | undefined
+  ) {
     const current: CanvasDocument | undefined = options.getDocument();
     if (
       !current ||
@@ -3560,6 +3567,16 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     )
       return;
     if (imageAttemptApplied(attempt, target)) return;
+    if (
+      target &&
+      target.id !== source.id &&
+      (targetVersion !== cutoutTargetVersion(current, target) ||
+        !current.edges.some(
+          (edge) =>
+            edge.kind === 'image-variant' && edge.from === source.id && edge.to === target.id
+        ))
+    )
+      return;
 
     const title = (source.title + ' · GPT精抠').slice(0, 80);
     let result: CanvasNode | undefined;
@@ -3607,22 +3624,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       (source.mergeIcons && (source.templatePending || mergeIconNeedsGeneration(source)))
     )
       return false;
-    if (attempt.targetNodeId) {
-      const target = current.nodes.find((node) => node.id === attempt.targetNodeId);
-      if (target?.type !== 'image') return false;
-      if (target.id !== source.id) {
-        if (
-          (target.assetPath || '') !== attempt.targetAssetPath ||
-          (target.assetPath && !target.templatePending) ||
-          !current.edges.some(
-            (edge) =>
-              edge.kind === 'image-variant' && edge.from === source.id && edge.to === target.id
-          )
-        )
-          return false;
-      }
-    }
-    return Boolean(applyCutoutResult(attempt, source, persist));
+    return Boolean(applyCutoutResult(attempt, source, persist, attempt.cutoutTargetVersion));
   }
 
   function recoverImage(attempt: any, list: any[], persist = true): boolean {
@@ -3844,11 +3846,11 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   return {
     render,
     restore,
-    applyCutoutAttempt(attempt, targetId, source) {
+    applyCutoutAttempt(attempt, targetId, source, targetVersion) {
       if (attempt.kind !== 'image' || attempt.targetNodeId !== targetId) return;
       // The caller has just revalidated the source and any explicit replacement target.
       attempts.set(attempt.id, attempt);
-      return applyCutoutResult(attempt, source, true);
+      return applyCutoutResult(attempt, source, true, targetVersion);
     },
     imageSizing(nodeId: string) {
       const current = options.getDocument();

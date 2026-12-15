@@ -576,6 +576,8 @@ export async function handleCanvasProjectRoute(options: {
                   throw new ConsoleError('图片来源节点列表无效。');
                 })(),
         targetNodeId: typeof body.targetNodeId === 'string' ? body.targetNodeId : undefined,
+        cutoutTargetVersion:
+          typeof body.cutoutTargetVersion === 'string' ? body.cutoutTargetVersion : undefined,
         designPng,
       });
       send(response, 200, attempt);
