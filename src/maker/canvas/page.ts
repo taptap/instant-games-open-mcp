@@ -80,5 +80,5 @@ export function getCanvasPageHtml(): string {
     'return createLocalCanvasHost(projectKey);',
     '}',
   ].join('\n');
-  return createSharedCanvasPage({ hostScript, themeScript: consoleThemeScript });
+  return createSharedCanvasPage({ platform: 'local', hostScript, themeScript: consoleThemeScript });
 }

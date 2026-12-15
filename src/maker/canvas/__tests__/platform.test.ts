@@ -11,6 +11,19 @@ import { cloneDocument } from '../../../../packages/maker-canvas/src/browser/doc
 import { layoutKey, removeNodes } from '../../../../packages/maker-canvas/src/core/edit.js';
 import type { CanvasDocument } from '../../../../packages/maker-canvas/src/contracts.js';
 
+import { getCanvasPageHtml } from '../../../../packages/maker-canvas/src/browser/page.js';
+import { getCanvasPageHtml as getLocalCanvas } from '../page.js';
+
+test('local pages omit the studio and Web keeps the factory with or without explicit platform', () => {
+  const hostScript = 'function createCanvasHost() {}';
+  const web = getCanvasPageHtml({ hostScript, platform: 'web' });
+  expect(web).toContain('createUiSplitStudio');
+  expect(web).toBe(getCanvasPageHtml({ hostScript }));
+  for (const local of [getLocalCanvas(), getCanvasPageHtml({ hostScript, platform: 'local' })]) {
+    expect(local).not.toMatch(/createUiSplitStudio|uiSplitStudioCss|createCanvasUiSplitController/);
+  }
+});
+
 test('legacy templates support both hosts; explicit scopes do not leak', () => {
   expect(canvasSupportsPlatform({}, 'local')).toBe(true);
   expect(canvasSupportsPlatform({}, 'web')).toBe(true);

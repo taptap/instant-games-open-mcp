@@ -4,8 +4,13 @@ export function nodeOf(document: CanvasDocument, id: string): CanvasNode | undef
   return document.nodes.find((node) => node.id === id);
 }
 
-// Expand only deletion commands. Ungroup uses removeNodes directly to keep every member.
-export function selectionDeletionIds(document: CanvasDocument, selected: ReadonlySet<string>) {
+// Only the explicit "delete group" command owns ordinary members. Keyboard
+// deletion expands the selection just enough to avoid orphaning task outputs.
+export function selectionDeletionIds(
+  document: CanvasDocument,
+  selected: ReadonlySet<string>,
+  deleteGroup = false
+) {
   const ids = new Set(selected);
   const sections = new Map<string, CanvasNode>();
   for (const node of document.nodes) {
@@ -22,7 +27,12 @@ export function selectionDeletionIds(document: CanvasDocument, selected: Readonl
       (section.spriteGen?.sourceId === node.id ||
         (section.uiSplit && node.assetPath === section.uiSplit.sourcePath));
     if (isSource) ids.delete(node.id);
-    else ids.add(node.id);
+    else if (
+      deleteGroup ||
+      (section.uiSplit && node.uiSplitRole) ||
+      ((section.uiSplit || section.spriteGen) && node.mirror)
+    )
+      ids.add(node.id);
   }
   return ids;
 }

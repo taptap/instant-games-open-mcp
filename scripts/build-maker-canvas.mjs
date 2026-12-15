@@ -87,7 +87,7 @@ const { getCanvasPageHtml } = await import(
     '?page=' +
     Date.now()
 );
-const page = getCanvasPageHtml({ hostScript: HOST_SLOT, themeScript: THEME_SLOT });
+const page = getCanvasPageHtml({ platform: 'web', hostScript: HOST_SLOT, themeScript: THEME_SLOT });
 const pieces = page.split(/(<script>[\s\S]*?<\/script[^>]*>)/i);
 for (let index = 1; index < pieces.length; index += 2) {
   const source = pieces[index].replace(/^<script>/i, '').replace(/<\/script[^>]*>$/i, '');
@@ -106,7 +106,19 @@ const [beforeTheme, afterTheme, ...extraTheme] = lowered.split(THEME_SLOT);
 const [beforeHost, afterHost, ...extraHost] = (afterTheme || '').split(HOST_SLOT);
 if (extraTheme.length || extraHost.length || afterTheme === undefined || afterHost === undefined)
   throw new Error('Canvas page host slots did not survive lowering.');
-const precompiled = JSON.stringify([beforeTheme, beforeHost, afterHost]);
+// Keep the lowered Web-only block separate without bundling two copies of the page.
+const start = afterHost.indexOf('var uiSplitFactory;');
+const end = afterHost.indexOf('var uiSplitController;');
+if (start < 0 || end <= start)
+  throw new Error('Canvas UI split boundaries did not survive lowering.');
+const studio = start + 'var uiSplitFactory;'.length;
+const precompiled = JSON.stringify([
+  beforeTheme,
+  beforeHost,
+  afterHost.slice(0, studio),
+  afterHost.slice(studio, end),
+  afterHost.slice(end),
+]);
 // Rebuild so dist serves the lowered page; source imports (local console) stay unchanged.
 await bundle([
   inlinePreview,
@@ -127,7 +139,7 @@ await bundle([
           `import type { CanvasPageIntegration } from ${JSON.stringify(pageModule)};`,
           `const parts: string[] = ${precompiled};`,
           'export function getCanvasPageHtml(integration: CanvasPageIntegration): string {',
-          '  return parts[0] + (integration.themeScript || "") + parts[1] + integration.hostScript + parts[2];',
+          '  return parts[0] + (integration.themeScript || "") + parts[1] + integration.hostScript + parts[2] + (integration.platform === "local" ? "" : parts[3]) + parts[4];',
           '}',
         ].join('\n'),
       }));

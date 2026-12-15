@@ -21,7 +21,11 @@ import {
   canvasCapabilityReason,
   canvasFeatureEnabled,
 } from './capabilities.js';
-import { canvasSupportsPlatform, validateCanvasPlatforms } from '../contracts/platform.js';
+import {
+  canvasSupportsPlatform,
+  validateCanvasPlatforms,
+  type CanvasPlatform,
+} from '../contracts/platform.js';
 import { installCanvasPolyfills } from './polyfills.js';
 import { nextCanvasExportCode } from './exportNaming.js';
 import { downloadCanvasResourceWithHost } from './resourceDownload.js';
@@ -1054,7 +1058,7 @@ function applyWebMediaPatches(source: string): string {
       '  function deleteSection(id) {',
       '    if (!documentState) return;',
       '    selected.clear(); selected.add(id);',
-      '    deleteSelected();',
+      '    deleteSelected(true);',
       '  }',
       '  function duplicateSelected() {',
     ].join('\n')
@@ -1154,7 +1158,7 @@ function applyMediaReusePatches(source: string): string {
   );
   patch(
     "  board.addEventListener('pointerdown', function (event) {",
-    "  board.addEventListener('pointercancel', function (event) { canvasDragToChat(event, 'cancel'); if (drag && drag.clickTarget) drag = null; });\n  board.addEventListener('pointerdown', function (event) {"
+    "  board.addEventListener('pointercancel', function (event) { canvasDragToChat(event, 'cancel'); if (drag && drag.kind === 'move') { drag = null; render(); } });\n  board.addEventListener('pointerdown', function (event) {"
   );
   return page;
 }
@@ -1558,6 +1562,7 @@ function applyCardMenuPatches(source: string): string {
       '    return true;',
       '  }',
       '  function createSection() {',
+      "    if (documentState && documentState.nodes.some(function (node) { return selected.has(node.id) && node.uiSplitRole; })) { setError('切分结果卡不能移入其他分组，请先取消原分组。'); return; }",
       '    if (joinSelectedSection()) return;',
     ].join('\n')
   );
@@ -2586,6 +2591,8 @@ function applySpriteGenPatches(source: string): string {
   return page;
 }
 export interface CanvasPageIntegration {
+  /** Generation target. Existing Web embedders omit this field. */
+  platform?: CanvasPlatform;
   /** Trusted host adapter code defining createCanvasHost(): CanvasPageHost. */
   hostScript: string;
   themeScript?: string;
@@ -3273,12 +3280,16 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '      const node = documentState.nodes.find(function (item) { return item.id === drag.id; });',
       '      node.x = drag.ox + dx;',
       '      node.y = drag.oy + dy;',
+      '      markDirty();',
+      '      render();',
     ].join('\n'),
     [
       '      for (const position of drag.positions) {',
       '        const node = documentState.nodes.find(function (item) { return item.id === position.id; });',
       '        if (node) { node.x = position.x + dx; node.y = position.y + dy; }',
       '      }',
+      '      markDirty();',
+      '      if (uiSplitController && world.querySelector(".ui-split-result")) renderMovingCards(); else render();',
     ].join('\n')
   );
   page = replaceCanvasPageText(
@@ -3431,9 +3442,9 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     page,
     '  async function saveOnce() {',
     [
-      '  function deleteSelected() {',
+      '  function deleteSelected(deleteGroup) {',
       '    if (!documentState || !selected.size) return;',
-      '    const targets = selectionDeletionIds(documentState, selected);',
+      '    const targets = selectionDeletionIds(documentState, selected, deleteGroup === true);',
       '    const ids = Array.from(targets);',
       '    const queued = Boolean(groupQueue && ids.some(function (id) { return groupQueue.protects(id); }));',
       '    if (queued && !confirm("所选卡片正在执行，删除后将停止相关后续并忽略迟到结果，已提交远端任务不会取消。继续删除？")) return;',
@@ -5173,16 +5184,42 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     page,
     '  function decorateWebCards() {',
     [
-      readCutProgress.toString(),
-      uiSplitVacancy.toString(),
-      uiSplitArrivals.toString(),
-      uiSplitGridRank.toString(),
-      uiSplitSteps.toString(),
-      updateUiSplitStepper.toString(),
-      'var uiSplitStudioCss=' + JSON.stringify(uiSplitStudioCss) + ';',
-      uiSplitRedoPrompt.toString(),
-      createUiSplitStudio.toString(),
-      createCanvasUiSplitController.toString(),
+      // TODO(local): Include the studio once local provides progress, delivery and chat prefill.
+      // fitGroups can also resize the frame and displace neighbouring groups.
+      // Keep the card hosts (and their shadow trees) attached until pointerup.
+      '  function renderMovingCards() {',
+      '    const nodes = new Map(documentState.nodes.map(function (node) { return [node.id, node]; }));',
+      '    for (const card of world.children) {',
+      '      const node = nodes.get(card.dataset.id);',
+      '      if (!node) continue;',
+      '      card.style.left = node.x + "px"; card.style.top = node.y + "px";',
+      '      card.style.width = node.width + "px"; card.style.height = node.height + "px";',
+      '    }',
+      '    const view = documentState.viewport;',
+      '    wires.querySelectorAll("path[data-from][data-to]").forEach(function (path) {',
+      '      const from = nodes.get(path.dataset.from);',
+      '      const to = (!selected.has(path.dataset.to) && resourceBundleOwner(documentState, path.dataset.to)) || nodes.get(path.dataset.to);',
+      '      if (from && to) path.setAttribute("d", canvasWebWire(from, to, view).d);',
+      '    });',
+      '    if (wireUi) wireUi.sync();',
+      '    positionSelectionToolbar();',
+      '  }',
+      '  var uiSplitFactory;',
+      ...(canvasSupportsPlatform(CANVAS_FEATURE_PLATFORMS.uiSplit, integration.platform ?? 'web')
+        ? [
+            readCutProgress.toString(),
+            uiSplitVacancy.toString(),
+            uiSplitArrivals.toString(),
+            uiSplitGridRank.toString(),
+            uiSplitSteps.toString(),
+            updateUiSplitStepper.toString(),
+            'var uiSplitStudioCss=' + JSON.stringify(uiSplitStudioCss) + ';',
+            uiSplitRedoPrompt.toString(),
+            createUiSplitStudio.toString(),
+            createCanvasUiSplitController.toString(),
+            '  uiSplitFactory = createCanvasUiSplitController;',
+          ]
+        : []),
       '  var uiSplitController; var uiSplitTimer = 0; var canvasMirrorRefreshPending = false;',
       '  function syncCanvasMirrors() {',
       '    canvasMirrorRefreshPending = !canvasPollVisible();',
@@ -5212,7 +5249,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    missingMedia.delete(path); media[path] = url;',
       '    return true;',
       '  }',
-      '  function uiSplitSync(force) { if (!canvasWeb || !canvasFeatureEnabled(host, "uiSplit") || host.readOnly || !store.readUiSplitProgress) return Promise.resolve(); if (!uiSplitController) uiSplitController = createCanvasUiSplitController({ current: function () { return documentState; }, blocked: function () { return Boolean(drag || canvasOpening); }, paused: function () { return !canvasPollVisible(); }, needsMediaRead: uiSplitMediaNeedsRead, recoverMedia: recoverUiSplitMedia, store: store, host: host, save: flush, changed: markDirty, render: renderUiSplit, selectGroup: function(id){selected.clear();selected.add(id);selectionAction="";}, remember: remember, createId: function () { return crypto.randomUUID(); }, error: setError }); return (force ? uiSplitController.refresh() : uiSplitController.sync(undefined, true)).catch(function (error) { setError(error.message); }).finally(scheduleUiSplitPoll); }',
+      '  function uiSplitSync(force) { if (!uiSplitFactory || !canvasWeb || !canvasFeatureEnabled(host, "uiSplit") || host.readOnly || !store.readUiSplitProgress) return Promise.resolve(); if (!uiSplitController) uiSplitController = uiSplitFactory({ current: function () { return documentState; }, blocked: function () { return Boolean(drag || canvasOpening); }, paused: function () { return !canvasPollVisible(); }, needsMediaRead: uiSplitMediaNeedsRead, recoverMedia: recoverUiSplitMedia, store: store, host: host, save: flush, changed: markDirty, render: renderUiSplit, selectGroup: function(id){selected.clear();selected.add(id);selectionAction="";}, remember: remember, createId: function () { return crypto.randomUUID(); }, error: setError }); return (force ? uiSplitController.refresh() : uiSplitController.sync(undefined, true)).catch(function (error) { setError(error.message); }).finally(scheduleUiSplitPoll); }',
       '  function stopUiSplitPoll() { clearTimeout(uiSplitTimer); uiSplitTimer = 0; }',
       '  function scheduleUiSplitPoll() {',
       '    stopUiSplitPoll();',

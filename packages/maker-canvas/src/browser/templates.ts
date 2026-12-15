@@ -127,6 +127,7 @@ export function createCanvasTemplateModel(createId: () => string = () => crypto.
   }
   function snapshot(document: CanvasDocument, ids: string[], name: string): CanvasWorkflowTemplate {
     const nodes: CanvasNode[] = JSON.parse(JSON.stringify(members(document, ids)));
+    if (nodes.some((node) => node.uiSplitRole)) throw new Error('切分结果卡不能独立存入模板。');
     if (nodes.length < 2) throw new Error('请至少选择两张卡片。');
     const selected = new Set(nodes.map((node) => node.id));
     const edges = document.edges.filter((edge) => selected.has(edge.from) && selected.has(edge.to));
@@ -324,6 +325,7 @@ export function createCanvasTemplateModel(createId: () => string = () => crypto.
     for (const node of document.nodes) {
       if (
         node.type === 'section' ||
+        node.uiSplitRole ||
         !moved.has(node.id) ||
         (node.sectionId && moved.has(node.sectionId))
       )

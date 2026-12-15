@@ -594,6 +594,11 @@ await check('Chrome 74：内联脚本与浏览器产物可按 ES2019 解析', as
   // Host code is injected verbatim and must be lowered by the host; check the shared page only.
   const shared = getCanvasPageHtml({ hostScript: '/* __MAKER_CANVAS_HOST__ */' });
   assert.ok(shared.includes('/* __MAKER_CANVAS_HOST__ */'));
+  const local = getCanvasPageHtml({ platform: 'local', hostScript: '/* __MAKER_CANVAS_HOST__ */' });
+  assert.ok(shared.includes('createUiSplitStudio'));
+  assert.doesNotMatch(local, /createUiSplitStudio|uiSplitStudioCss|createCanvasUiSplitController/);
+  for (const match of local.matchAll(/<script>([\s\S]*?)<\/script[^>]*>/gi))
+    acorn.parse(match[1], { ecmaVersion: 2019, sourceType: 'script' });
   const scripts = [...shared.matchAll(/<script>([\s\S]*?)<\/script[^>]*>/gi)].map(
     (match) => match[1]
   );
@@ -1245,6 +1250,46 @@ try {
       await page.keyboard.press('Escape');
       await composed.getByRole('button', { name: '打开 UI 编辑器' }).waitFor();
       assert.equal(await composed.locator('.actions button:disabled').count(), 0);
+
+      // Move a result card without replacing either result tree. The final
+      // pointerup still reconciles membership and the rendered document.
+      const bar = await split.locator('.bar').boundingBox();
+      const x = bar.x + 18,
+        y = bar.y + bar.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      const roots = await page.evaluateHandle(() =>
+        [...document.querySelectorAll('.ui-split-result')].map((host) =>
+          host.shadowRoot.querySelector('.frame')
+        )
+      );
+      const wire = page.locator('path.wire[data-from=source]');
+      const beforePath = await wire.getAttribute('d');
+      for (const dx of [12, 24, 36]) {
+        await page.mouse.move(x + dx, y + dx / 2);
+        assert.ok(
+          await roots.evaluate(
+            (frames) => frames.length === 2 && frames.every((frame) => frame && frame.isConnected)
+          )
+        );
+      }
+      assert.notEqual(await wire.getAttribute('d'), beforePath);
+      await page.mouse.up();
+      await roots.dispose();
+      assert.equal(
+        await page.locator('.card.selected .ui-split-result[data-role=split]').count(),
+        1
+      );
+      const snapshot = () =>
+        page.evaluate(() =>
+          window.__canvasEditor.current().nodes.map((n) => [n.id, n.sectionId, n.uiSplitRole])
+        );
+      const original = await snapshot();
+      for (const key of ['Meta+d', 'Meta+g', 'Meta+c', 'Meta+v']) {
+        await page.keyboard.press(key);
+        assert.deepEqual(await snapshot(), original);
+      }
+      assert.equal(await grid.locator('.tile').count(), 38);
       assert.deepEqual(errors, []);
     } finally {
       await page.close();

@@ -328,7 +328,7 @@ test('Web canvas syncs existing UI splits even when starting new runs is disable
     setError(message: string) {
       assert.fail(message);
     },
-    createCanvasUiSplitController() {
+    uiSplitFactory() {
       return {
         async sync() {
           syncs++;
