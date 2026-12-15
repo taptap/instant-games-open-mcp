@@ -112,6 +112,11 @@ describe('Maker console project isolation', () => {
         expect(shell.headers.get('cross-origin-embedder-policy')).toBe('credentialless');
         expect(await shell.text()).toBe(html);
       }
+      const pendingPreview = await fetch(server.origin + '/web-preview/pending');
+      expect(pendingPreview.status).toBe(200);
+      expect(pendingPreview.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(pendingPreview.headers.get('cross-origin-embedder-policy')).toBe('credentialless');
+      expect(await pendingPreview.text()).toContain('正在准备 Web Runtime 预览');
       for (const route of [
         '/svg-editor/',
         '/canvas',

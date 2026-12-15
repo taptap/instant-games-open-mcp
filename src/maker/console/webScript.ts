@@ -319,19 +319,10 @@ let previewMenuOpen = false;
 let previewMenuDraft = null;
 let runtimeCardTargetOverride = null;
 const previewModePrefs = new Map();
-const pendingWebOpenTasks = new Set();
-const pendingWebOpenWindows = new Map();
 function openPendingWebPreviewTab() {
   if (typeof window === 'undefined' || typeof window.open !== 'function') return null;
   try {
-    const win = window.open('', '_blank');
-    if (win && win.document) {
-      win.document.title = '正在启动 Web 预览…';
-      win.document.body.style.cssText =
-        'margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#111418;color:#d6dde6;font:14px -apple-system,BlinkMacSystemFont,sans-serif;';
-      win.document.body.textContent = '正在准备 Web Runtime 预览，请稍候…';
-    }
-    return win;
+    return window.open('/web-preview/pending', '_blank');
   } catch {
     return null;
   }
@@ -342,39 +333,43 @@ function closePendingWebPreviewTab(win) {
     if (!win.closed) win.close();
   } catch {}
 }
-function navigateOrOpenWebPreview(url, preOpenedWin) {
-  if (!url) {
-    closePendingWebPreviewTab(preOpenedWin);
-    return false;
-  }
-  if (preOpenedWin && !preOpenedWin.closed) {
-    try {
+function navigatePendingWebPreview(url, preOpenedWin) {
+  try {
+    if (preOpenedWin && !preOpenedWin.closed) {
       try { preOpenedWin.opener = null; } catch {}
       preOpenedWin.location.replace(url);
       return true;
-    } catch {}
-  }
-  if (typeof window !== 'undefined' && typeof window.open === 'function') {
-    const opened = window.open(url, '_blank', 'noopener,noreferrer');
-    return Boolean(opened);
-  }
+    }
+  } catch {}
   return false;
 }
-function settlePendingWebOpenTask(task, fallbackUrl = '') {
-  if (!task || task.status === 'running' || !pendingWebOpenTasks.has(task.id)) return;
-  pendingWebOpenTasks.delete(task.id);
-  const preOpenedWin = pendingWebOpenWindows.get(task.id) || null;
-  pendingWebOpenWindows.delete(task.id);
-  if (task.status === 'succeeded') {
-    const url = safeLocalWebPreviewUrl(task.result?.preview_url || fallbackUrl);
-    if (url && !navigateOrOpenWebPreview(url, preOpenedWin)) {
-      notify('Web 预览已就绪，浏览器拦截了自动弹窗，请点击下方「打开 Web 预览」。','warning');
-    } else if (!url) {
-      closePendingWebPreviewTab(preOpenedWin);
-    }
-  } else {
-    closePendingWebPreviewTab(preOpenedWin);
+async function finishWebPreviewStart(task, preOpenedWin, key, epoch) {
+  if (offline || disposed) return false;
+  if (!task || task.status === 'running') {
+    if (selectionMatches(key,epoch))
+      notify('暂时无法确认 Web 预览是否启动，请在「本地预览」查看状态。','warning');
+    return false;
   }
+  if (task.status !== 'succeeded') return false;
+  let url = safeLocalWebPreviewUrl(nestedResult(task)?.preview_url);
+  if (!url) {
+    try {
+      const status = await api(projectPath(key,'/preview'));
+      if (status.process_alive === true && status.target === 'web') {
+        url = safeLocalWebPreviewUrl(status.preview_url);
+        if (url && selectionMatches(key,epoch)) {
+          preview = status;
+          previewError = '';
+        }
+      }
+    } catch {}
+  }
+  if (offline || disposed) return false;
+  if (url && navigatePendingWebPreview(url, preOpenedWin)) return true;
+  if (selectionMatches(key,epoch)) notify(url
+    ? 'Web 预览已就绪，请点击「打开 Web 预览」。'
+    : 'Web 预览任务已完成，但未取得可用地址，请重新检测预览状态。','warning');
+  return false;
 }
 const PREVIEW_PROBE_RETRY_LIMIT = 3;
 const settledTaskRefresh = new Set();
@@ -3276,13 +3271,13 @@ function confirmQrcode(project, config = {}) {
     dialog.showModal();
   });
 }
-async function startTask(action, key, epoch, project, extraBody = undefined) {
+async function startTask(action, key, epoch, project, extraBody = undefined, tolerateReadErrors = false) {
   const task = await api('/api/tasks',{method:'POST',body:{projectKey:key,action,...(extraBody || {})}});
   if (task.projectKey !== key) throw new Error('任务项目与请求不一致，已停止更新。请检查任务状态。');
   rememberTask(task);
   if (selectionMatches(key,epoch))
     announce(actionLabels[action] + ' · ' + project.name + ' · ' + (statusLabels[task.status] || '结果未知'));
-  if (task.status === 'running') return await waitForTask(task.id,key,epoch) || task;
+  if (task.status === 'running') return await waitForTask(task.id,key,epoch,tolerateReadErrors) || task;
   return tasksFor(key).find(item => item.id === task.id) || task;
 }
 function luaCheckBlocksBuild(task) {
@@ -3296,7 +3291,10 @@ async function runAction(action, options = {}) {
   const key = selected, epoch = selectionEpoch;
   const project = currentProject();
   let preflight = false;
-  if (!project?.valid || busy(key) || !Object.hasOwn(actionLabels,action)) return;
+  if (!project?.valid || busy(key) || !Object.hasOwn(actionLabels,action)) {
+    closePendingWebPreviewTab(options.webWindow);
+    return;
+  }
   if (action === 'build' || action === 'lua-lsp.check') logView().tab = action === 'build' ? 'build' : 'lua';
   pending.add(key); pendingActions.set(key,action); updateChrome(); updateBuild();
   try {
@@ -3382,7 +3380,6 @@ async function runAction(action, options = {}) {
         throw new Error(text(status.error,'预览状态已改变，请重新检测后操作。'));
       if (isModeSwitch) {
         if (!await confirmAction('preview.switch',project.name,false,effectiveAuth,requestedTarget)) {
-          closePendingWebPreviewTab(options.webWindow);
           return;
         }
         if (requestedTarget === 'web' && !options.webWindow) {
@@ -3396,9 +3393,10 @@ async function runAction(action, options = {}) {
         const confirmed = requestedTarget === 'web'
           ? await confirmAction(action,project.name,options.startAfterInstall === true,effectiveAuth,'web')
           : await confirmAction(action,project.name,options.startAfterInstall === true);
-        if (!confirmed) {
-          closePendingWebPreviewTab(options.webWindow);
-          return;
+        if (!confirmed) return;
+        if (action === 'preview.install' && options.startAfterInstall && requestedTarget === 'web' && !options.webWindow) {
+          // Reserve the tab while the install confirmation still grants browser user activation.
+          options.webWindow = openPendingWebPreviewTab();
         }
       }
       if (selectionMatches(key,epoch) && checkServerChanges && status.server_changes?.changed) {
@@ -3430,9 +3428,14 @@ async function runAction(action, options = {}) {
         key,
         epoch,
         project,
-        installTarget === 'web' ? {previewTarget:'web'} : undefined
+        installTarget === 'web' ? {previewTarget:'web'} : undefined,
+        installTarget === 'web'
       );
-      if (installed?.status !== 'succeeded') return;
+      if (installed?.status !== 'succeeded') {
+        if (installTarget === 'web' && installed?.status === 'running' && selectionMatches(key,epoch))
+          notify('暂时无法确认 Web Runtime 是否安装完成，请在「本地预览」查看状态。','warning');
+        return;
+      }
       const status = await api(projectPath(key,'/preview?check_server_changes=1'));
       if (selectionMatches(key,epoch)) preview = status;
       const canStartAfterInstall = installTarget === 'web'
@@ -3456,12 +3459,9 @@ async function runAction(action, options = {}) {
       }
       pendingActions.set(key,'preview.start');
       const startedTask = await startTask('preview.start',key,epoch,project,
-        Object.keys(extraPreviewBody).length ? extraPreviewBody : undefined);
-      if (installTarget === 'web' && startedTask?.status === 'succeeded') {
-        const url = safeLocalWebPreviewUrl(startedTask.result?.preview_url || preview?.preview_url);
-        if (url && !navigateOrOpenWebPreview(url, null)) {
-          notify('Web Runtime 安装并启动完成，请点击下方「打开 Web 预览」。','warning');
-        }
+        Object.keys(extraPreviewBody).length ? extraPreviewBody : undefined, installTarget === 'web');
+      if (installTarget === 'web' && await finishWebPreviewStart(startedTask,options.webWindow,key,epoch)) {
+        options.webWindow = null;
       }
     } else if (action === 'lua-lsp.check') await startTask(action,key,epoch,project);
     else {
@@ -3484,43 +3484,10 @@ async function runAction(action, options = {}) {
         (action === 'preview.start' || (action === 'preview.refresh' && options.openWebTab === true)) &&
         options.previewTarget === 'web'
       ) {
-        const preOpenedWin = options.webWindow || null;
-        options.webWindow = null;
-        if (task.status === 'succeeded') {
-          const url = safeLocalWebPreviewUrl(task.result?.preview_url || preview?.preview_url);
-          if (url && !navigateOrOpenWebPreview(url, preOpenedWin)) {
-            notify('Web 预览已就绪，浏览器拦截了自动弹窗，请点击下方「打开 Web 预览」。','warning');
-          } else if (!url) {
-            closePendingWebPreviewTab(preOpenedWin);
-          }
-        } else if (task.status === 'running') {
-          pendingWebOpenTasks.add(task.id);
-          if (preOpenedWin) pendingWebOpenWindows.set(task.id, preOpenedWin);
-          // Keep polling this task even while the pre-opened Web tab is in focus (console tab hidden).
-          void (async () => {
-            try {
-              while (!offline && !disposed && pendingWebOpenTasks.has(task.id)) {
-                await new Promise(resolve => setTimeout(resolve, 400));
-                if (!pendingWebOpenTasks.has(task.id)) break;
-                const latest = await pollTask(task.id, key, epoch);
-                if (latest && latest.status !== 'running') {
-                  settlePendingWebOpenTask(latest, preview?.preview_url || '');
-                  break;
-                }
-                if (!latest) break;
-              }
-            } finally {
-              if (pendingWebOpenTasks.has(task.id) && (offline || disposed)) {
-                pendingWebOpenTasks.delete(task.id);
-                const staleWin = pendingWebOpenWindows.get(task.id) || null;
-                pendingWebOpenWindows.delete(task.id);
-                closePendingWebPreviewTab(staleWin);
-              }
-            }
-          })();
-        } else {
-          closePendingWebPreviewTab(preOpenedWin);
-        }
+        const result = task.status === 'running' ? await waitForTask(task.id,key,epoch,true) : task;
+        if (await finishWebPreviewStart(result,options.webWindow,key,epoch)) options.webWindow = null;
+        if (selectionMatches(key,epoch)) await refreshPreview();
+        return;
       }
       if (!selectionMatches(key,epoch)) return;
       announce(actionLabels[action] + ' · ' + project.name + ' · ' + (statusLabels[task.status] || '结果未知'));
@@ -3546,6 +3513,7 @@ async function runAction(action, options = {}) {
       }
     }
   } finally {
+    closePendingWebPreviewTab(options.webWindow);
     pending.delete(key);
     pendingActions.delete(key);
     if (selectionMatches(key,epoch)) { updateChrome(); updateBuild(); }
@@ -3583,7 +3551,6 @@ async function refreshSettledTask(task) {
   }
   settledTaskPending.delete(task.id);
   settledTaskRefresh.delete(task.id);
-  settlePendingWebOpenTask(task, preview?.preview_url);
   handleQrcodeCompletion(task);
 }
 async function refreshPendingSettledTasks(projectKey) {
@@ -3591,7 +3558,7 @@ async function refreshPendingSettledTasks(projectKey) {
     if (task.projectKey === projectKey) await refreshSettledTask(task);
   }
 }
-async function pollTask(id,key,epoch) {
+async function pollTask(id,key,epoch,quiet = false) {
   try {
     const prior = tasksFor(key).find(t => t.id === id);
     const task = await api('/api/tasks/' + encodeURIComponent(id));
@@ -3600,18 +3567,20 @@ async function pollTask(id,key,epoch) {
     if (prior?.status === 'running' && task.status !== 'running') offerIssueReport(task);
     const index = state.tasks.findIndex(t => t.id === id);
     if (index >= 0) state.tasks[index] = task; else state.tasks.push(task);
-    if (task.status !== 'running') settlePendingWebOpenTask(task);
     if (!selectionMatches(key,epoch)) return task;
     updateChrome(); updateBuild();
     if (task.status !== 'running' && prior?.status === 'running') await refreshSettledTask(task);
     showPendingIssueReport();
     return task;
-  } catch (error) { if (selectionMatches(key,epoch)) notify(error.message); }
+  } catch (error) { if (!quiet && selectionMatches(key,epoch)) notify(error.message); }
 }
-async function waitForTask(id,key,epoch) {
+async function waitForTask(id,key,epoch,tolerateReadErrors = false) {
+  let failures = 0;
   while (!offline && !disposed) {
-    const task = await pollTask(id,key,epoch);
-    if (!task || task.status !== 'running') return task;
+    const task = await pollTask(id,key,epoch,tolerateReadErrors);
+    if (task && task.status !== 'running') return task;
+    if (task) failures = 0;
+    else if (!tolerateReadErrors || ++failures >= PREVIEW_PROBE_RETRY_LIMIT) return;
     await new Promise(resolve => setTimeout(resolve,1000));
   }
 }

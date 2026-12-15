@@ -559,6 +559,22 @@ export async function startConsoleServer(options: {
         response.end();
         return;
       }
+      if (request.method === 'GET' && url.pathname === '/web-preview/pending') {
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'credentialless',
+        });
+        response.end(
+          '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
+            '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+            '<title>正在启动 Web 预览</title>' +
+            '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;' +
+            'background:#111418;color:#d6dde6;font:16px system-ui}</style>' +
+            '<main role="status">正在准备 Web Runtime 预览，请稍候…</main></html>'
+        );
+        return;
+      }
       if (request.method === 'GET' && url.pathname === '/') {
         response.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',

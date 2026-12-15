@@ -56,6 +56,7 @@ Runtime 按本机安装并由所有 Maker 项目共用，安装记录和新下�
 单机与多人项目均可通过显式指定启用浏览器 Web Runtime 预览（默认仍为桌面免登录，不把 Web 设为默认）：
 
 - 控制台：在「本地预览」右侧展开弹层，将「运行位置」选为「Web 浏览器」并选择「免登录」或「玩家登录」；首次使用时自动引导安装本机共享 Web Runtime（约 46 MB，保存在 `~/.taptap-maker/web-runtime/`，与桌面 Runtime 同级管理、保留最近 2 版、自动检查版本与外壳更新），总览页「本地 Runtime」卡片可一键切换查看并安装/更新桌面或 Web Runtime。
+- Web 预览启动时，新标签页显示准备状态，Runtime 就绪后自动跳转。如果浏览器拦截自动打开，可在「本地预览」点击「打开 Web 预览」。启动失败或暂时查不到任务状态时，控制台关闭等待页并保留诊断信息。
 - CLI / AI 入口：
   - `taptap-maker preview install --web [--update] --target-dir <PROJECT> --json`：安装或更新本机共享 Web Runtime（多/单线程 WASM + 播放器外壳，Safari 所需的 `UrhoXRuntime.data` 按需单飞懒缓存）。
   - `taptap-maker preview start --web [--player] --target-dir <PROJECT> --json`（或 `--target web --auth guest|player`）：由控制台托管启动并返回 `preview_url`，支持 `status` / `refresh` / `stop` 与桌面/Web 互切。

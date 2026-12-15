@@ -110,6 +110,7 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
       offerIssueReport, showPendingIssueReport,
       showBuildFailureDialog, showPendingBuildFailureDialog, onConsoleDialogClosed,
       poll, pollState, renderSettingsPage, renderVisionSettings, parseCommitFiles, renderUnifiedDiff,
+      openPendingWebPreviewTab,
       bumpViewEpoch: () => { viewEpoch++; },
       sendActivity, startActivityLease, dispose, shutdownConsole, rememberTask, buildPresentation, buildFailureMessage,
       canvasFrames, renderSvgEditor, setUiEditorFrame: frame => { uiEditorFrame = frame; },
@@ -163,14 +164,157 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
     addEventListener: jest.fn(),
     removeEventListener: jest.fn(),
     dispatchEvent: jest.fn(),
+    open: jest.fn(),
     parent: undefined as unknown,
   };
   window.parent = window;
   const api = runInNewContext(exposed, { ...context, window });
-  return { api, fetch, storage, replaceState, intervals, setInterval, clearInterval, context };
+  return {
+    api,
+    fetch,
+    storage,
+    replaceState,
+    intervals,
+    setInterval,
+    clearInterval,
+    context,
+    window,
+  };
 }
 
 describe('Maker console standalone UI', () => {
+  it.each(['missing URL', 'temporary read failure', 'unavailable status', 'failed task'])(
+    'settles the Web preview tab after %s',
+    async (scenario) => {
+      const { api, fetch, window } = harness();
+      const popup = { closed: false, location: { replace: jest.fn() }, close: jest.fn() };
+      window.open.mockReturnValue(popup);
+      const notify = jest.fn();
+      const refresh = jest.fn(async () => {});
+      api.setup([{ key: 'alpha', name: 'Test', valid: true }], {
+        render: jest.fn(),
+        confirm: jest.fn(),
+        notify,
+        announce: jest.fn(),
+        refresh,
+      });
+      const url = 'http://maker-0123456789abcdef01234567.localhost:22344/';
+      const task = {
+        id: 'one',
+        projectKey: 'alpha',
+        action: 'preview.start',
+        status: 'succeeded',
+        result: { preview_url: url },
+      };
+      const response = (data: object, code = 200) => ({
+        ok: code === 200,
+        status: code,
+        json: async () => data,
+      });
+      const stopped = {
+        process_alive: false,
+        install_state: 'ready',
+        web_runtime: { install_state: 'ready' },
+      };
+      let reads = 0;
+      fetch.mockImplementation(async (path, options) => {
+        if (path.endsWith('?check_server_changes=1')) return response(stopped);
+        if (path.endsWith('/preview'))
+          return response({ ...stopped, process_alive: true, target: 'web', preview_url: url });
+        if (path === '/api/tasks' && options.method === 'POST') {
+          if (scenario === 'missing URL')
+            return response({ ...task, result: { result_truncated: true } });
+          if (scenario === 'failed task')
+            return response({ ...task, status: 'failed', error: 'Runtime failed' });
+          return response({ ...task, status: 'running' });
+        }
+        if (path === '/api/tasks/one') {
+          reads++;
+          if (reads === 1 || scenario === 'unavailable status')
+            return response({ error: 'Read failed' }, 503);
+          return response(task);
+        }
+        return response({});
+      });
+      const webWindow = api.openPendingWebPreviewTab();
+      await api.runAction('preview.start', { previewTarget: 'web', webWindow });
+      expect(window.open).toHaveBeenCalledTimes(1);
+      expect(window.open).toHaveBeenCalledWith('/web-preview/pending', '_blank');
+      expect(
+        fetch.mock.calls.filter(([path, opts]) => path === '/api/tasks' && opts.method === 'POST')
+      ).toHaveLength(1);
+      if (scenario === 'missing URL' || scenario === 'temporary read failure') {
+        expect(popup.location.replace).toHaveBeenCalledWith(url);
+        expect(popup.close).not.toHaveBeenCalled();
+      } else {
+        expect(popup.location.replace).not.toHaveBeenCalled();
+        expect(popup.close).toHaveBeenCalledTimes(1);
+      }
+      if (scenario === 'temporary read failure') expect(reads).toBe(2);
+      if (scenario === 'unavailable status') {
+        expect(reads).toBe(3);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('暂时无法确认'), 'warning');
+      }
+    }
+  );
+
+  it.each(['success', 'cancel', 'install failure', 'start failure', 'popup blocked'])(
+    'handles the first Web Runtime installation and launch after %s',
+    async (scenario) => {
+      const { api, fetch, window } = harness();
+      const popup = { closed: false, location: { replace: jest.fn() }, close: jest.fn() };
+      const notify = jest.fn();
+      const actions: string[] = [];
+      const confirm = jest.fn(async () => scenario !== 'cancel');
+      const url = 'http://maker-0123456789abcdef01234567.localhost:22344/';
+      api.setup([{ key: 'alpha', name: 'Test', valid: true }], {
+        render: jest.fn(),
+        confirm,
+        notify,
+        announce: jest.fn(),
+        refresh: jest.fn(),
+      });
+      window.open.mockImplementation(() => {
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(actions).toEqual([]);
+        return scenario === 'popup blocked' ? null : popup;
+      });
+      fetch.mockImplementation(async (path, options) => {
+        const response = (data: object) => ({ ok: true, status: 200, json: async () => data });
+        if (path === '/api/tasks' && options.method === 'POST') {
+          const { action } = JSON.parse(options.body!);
+          actions.push(action);
+          const failed =
+            action === 'preview.install'
+              ? scenario === 'install failure'
+              : scenario === 'start failure';
+          return response({
+            id: action,
+            projectKey: 'alpha',
+            action,
+            status: failed ? 'failed' : 'succeeded',
+            result: { preview_url: url },
+          });
+        }
+        return response({
+          process_alive: false,
+          web_runtime: { install_state: actions.length ? 'ready' : 'missing' },
+        });
+      });
+      await api.runAction('preview.install', { previewTarget: 'web', startAfterInstall: true });
+      expect(window.open).toHaveBeenCalledTimes(scenario === 'cancel' ? 0 : 1);
+      const expectedActions = scenario === 'cancel' ? [] : ['preview.install'];
+      if (scenario !== 'cancel' && scenario !== 'install failure')
+        expectedActions.push('preview.start');
+      expect(actions).toEqual(expectedActions);
+      if (scenario === 'success') expect(popup.location.replace).toHaveBeenCalledWith(url);
+      else expect(popup.location.replace).not.toHaveBeenCalled();
+      expect(popup.close).toHaveBeenCalledTimes(scenario.endsWith('failure') ? 1 : 0);
+      if (scenario === 'popup blocked')
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('打开 Web 预览'), 'warning');
+    }
+  );
+
   it('delegates cross-origin isolation to the SVG editor iframe', () => {
     const { api, context } = harness();
     const host = context.document.getElementById();
@@ -3163,6 +3307,7 @@ describe('Maker console standalone UI', () => {
     {
       const { api, fetch } = harness();
       const ui = uiHooks();
+      const popup = { closed: false, location: { replace: jest.fn() }, close: jest.fn() };
       api.setup([project], ui);
       fetch.mockResolvedValueOnce(
         response({
@@ -3190,7 +3335,12 @@ describe('Maker console standalone UI', () => {
         previewTarget: 'web',
         openWebTab: true,
         skipConfirm: true,
+        webWindow: popup,
       });
+      expect(popup.location.replace).toHaveBeenCalledWith(
+        'http://maker-0123456789abcdef01234567.localhost:22344/'
+      );
+      expect(popup.close).not.toHaveBeenCalled();
       expect(ui.confirm).not.toHaveBeenCalled();
       expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
         projectKey: 'alpha',
@@ -3202,6 +3352,7 @@ describe('Maker console standalone UI', () => {
     {
       const { api, fetch } = harness();
       const ui = uiHooks();
+      const popup = { closed: false, location: { replace: jest.fn() }, close: jest.fn() };
       api.setup([project], ui);
       fetch.mockResolvedValueOnce(
         response({
@@ -3230,7 +3381,12 @@ describe('Maker console standalone UI', () => {
         previewTarget: 'web',
         openWebTab: true,
         skipConfirm: true,
+        webWindow: popup,
       });
+      expect(popup.location.replace).toHaveBeenCalledWith(
+        'http://maker-0123456789abcdef01234567.localhost:22344/'
+      );
+      expect(popup.close).not.toHaveBeenCalled();
       expect(ui.confirm).not.toHaveBeenCalled();
       expect(JSON.parse(fetch.mock.calls[1][1].body!)).toEqual({
         projectKey: 'alpha',
