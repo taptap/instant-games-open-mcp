@@ -1184,7 +1184,16 @@ function applyWebCardUxPatches(source: string): string {
   // Pointer capture routes the release to the board; forward stationary releases back to preview.
   patch(
     '        startDrag(event, node.id);',
-    "        startDrag(event, node.id);\n        if (canvasWeb && drag && drag.kind === 'move') drag.clickTarget = event.target.closest('.model-thumbnail');"
+    [
+      '        startDrag(event, node.id);',
+      "        if (canvasWeb && drag && drag.kind === 'move') {",
+      "          drag.clickTarget = event.target.closest('.model-thumbnail');",
+      "          if (event.pointerType === 'mouse' && event.target.matches('.ui-split-result') &&",
+      "              !event.composedPath().some(function (part) { return part.matches && part.matches('button,input,select,textarea,a,[role=button]'); })) {",
+      '            drag.result = node; drag.resultPointer = event.pointerId;',
+      '          }',
+      '        }',
+    ].join('\n')
   );
   patch(
     "      if (canvasWeb && edge.kind === 'image-variant') path.setAttribute('d', canvasWebWire(from, to, view).d);",
@@ -4469,7 +4478,29 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     "  board.addEventListener('pointerup', function (event) {",
-    "  board.addEventListener('pointerup', function (event) {\n    if (drag && drag.kind === 'move' && drag.moved) { templateModel.updateMembership(documentState, drag.positions.map(function (item) { return item.id; })); markDirty(); render(); }"
+    [
+      // Pointer capture prevents native dblclick. Count only completed board
+      // clicks, using the same movement threshold and cancellation as dragging.
+      '  var lastResultClick;',
+      "  document.addEventListener('pointercancel', function () { lastResultClick = null; }, true);",
+      "  document.addEventListener('pointerup', function (event) {",
+      '    const previous = lastResultClick;',
+      '    lastResultClick = null;',
+      "    if (!drag || drag.kind !== 'move' || !drag.result || drag.resultPointer !== event.pointerId || drag.moved || !uiSplitController ||",
+      '        space || handMode() || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 3) return;',
+      '    const node = drag.result;',
+      '    if (!documentState || !documentState.nodes.includes(node)) return;',
+      '    if (!previous || previous.node !== node || event.timeStamp - previous.at >= 450 ||',
+      '        Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 4) {',
+      '      lastResultClick = { node: node, at: event.timeStamp, x: event.clientX, y: event.clientY };',
+      '      return;',
+      '    }',
+      "    const owner = node.uiSplitRole ? documentState.nodes.find(function (n) { return n.id === node.sectionId && n.uiSplit && n.uiSplit.layout === 'group'; }) : node;",
+      '    if (owner && owner.uiSplit) uiSplitController.openStudio(owner, true);',
+      '  }, true);',
+      "  board.addEventListener('pointerup', function (event) {",
+      "    if (drag && drag.kind === 'move' && drag.moved) { templateModel.updateMembership(documentState, drag.positions.map(function (item) { return item.id; })); markDirty(); render(); }",
+    ].join('\n')
   );
   page = replaceCanvasPageText(
     page,

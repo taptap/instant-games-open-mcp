@@ -1259,6 +1259,12 @@ try {
         y = bar.y + bar.height / 2;
       await page.mouse.move(x, y);
       await page.mouse.down();
+      // Returning to the starting point does not turn a drag into a click.
+      await page.mouse.move(x + 24, y);
+      await page.mouse.move(x, y);
+      await page.mouse.up();
+      await page.mouse.down();
+      assert.equal(await studio.isVisible(), false, 'a second drag must not open Studio');
       const roots = await page.evaluateHandle(() =>
         [...document.querySelectorAll('.ui-split-result')].map((host) =>
           host.shadowRoot.querySelector('.frame')

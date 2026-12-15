@@ -1318,7 +1318,9 @@ export function createUiSplitStudio(o: {
   function statusKey(g: any) {
     return JSON.stringify([g.uiSplit.phase, g.uiSplit.chatId]);
   }
-  function open(g: any) {
+  function open(g: any, edit = false) {
+    const state = states.get(g);
+    if (edit && state) state.tab = 'edit';
     active = g;
     if (!modal) {
       modal = document.createElement('div');
@@ -1417,36 +1419,6 @@ export function createUiSplitStudio(o: {
       }
       if (reuse) continue;
       host.dataset.role = role || 'legacy';
-      const openCurrent = (event: Event) => {
-        event.stopPropagation();
-        const current = o.current();
-        const member = current?.nodes.find((n: any) => n.id === node.id);
-        const owner = member?.uiSplitRole
-          ? current.nodes.find(
-              (n: any) => n.id === member.sectionId && n.uiSplit?.layout === 'group'
-            )
-          : member;
-        if (!owner?.uiSplit || current.id !== canvasId) return;
-        const state = states.get(owner);
-        if (state) state.tab = 'edit';
-        open(owner);
-      };
-      host.ondblclick = openCurrent;
-      // The board captures the pointer and replaces the outer article on selection.
-      // Recognize the second press here when Chrome cannot dispatch dblclick.
-      let press: PointerEvent | undefined;
-      host.onpointerdown = (event) => {
-        if (event.button !== 0 || event.pointerType !== 'mouse') return;
-        if (
-          press &&
-          event.timeStamp - press.timeStamp < 450 &&
-          Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) <= 4
-        ) {
-          press = undefined;
-          event.preventDefault();
-          openCurrent(event);
-        } else press = event;
-      };
       const media = new Map<string, string>();
       paint(g, host.shadowRoot!, false, role, media);
       cards.set(node, { host, owner: g, key, view, media });
