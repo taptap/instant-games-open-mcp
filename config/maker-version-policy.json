@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "latest": "0.0.43",
-  "latest_beta": "0.0.44-beta.5",
+  "latest_beta": "0.0.44-beta.6",
   "minimum_supported": "0.0.1",
   "blacklist": [],
   "message": "TapTap Maker MCP package policy is current.",
-  "updated_at": "2026-12-15T06:58:29.772Z"
+  "updated_at": "2026-12-15T08:42:10.184Z"
 }
