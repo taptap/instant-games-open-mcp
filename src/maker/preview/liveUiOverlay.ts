@@ -1217,6 +1217,16 @@ html.mlui-editing #mlui-stage-overlay {
   line-height: 1.45;
 }
 
+.mlui-guide-flow {
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 12px;
+  color: #e0f2fe;
+  line-height: 1.55;
+}
+
 .mlui-guide-legend {
   display: flex;
   flex-wrap: wrap;
@@ -1559,7 +1569,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   let wireframeBtn;
   let undoAllBtn;
   let copyPromptBtn;
-  let saveEditsBtn;
   let unlockAllBtn;
   let unhideAllBtn;
   const vpSelects = [];
@@ -1671,7 +1680,20 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return Array.from(state.pendingEdits.values());
   }
 
+  let autoSaveTimer = null;
+  function scheduleAutoSaveEdits() {
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      void saveEditsToServer(true);
+    }, 400);
+  }
+
   async function saveEditsToServer(silent) {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
     const edits = getEditsArray();
     try {
       const res = await fetch('/ui-live/edits', {
@@ -1981,6 +2003,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
     Object.assign(rec.after, patch);
     updatePendingBadge();
+    scheduleAutoSaveEdits();
   }
 
   function applyNvgPatch(node, nextOffset, throttle) {
@@ -2020,6 +2043,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       dy,
     };
     updatePendingBadge();
+    scheduleAutoSaveEdits();
     const cmd = { type: 'nvg.patch', callKey: node.callKey, dx, dy, dw, dh };
     if (!throttle) {
       sendCommand(cmd);
@@ -2091,6 +2115,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
     state.pendingEdits.delete(nodeId);
     updatePendingBadge();
+    scheduleAutoSaveEdits();
     renderTree();
     renderInspector();
   }
@@ -2110,9 +2135,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (hasNvg) sendCommand({ type: 'nvg.revert', all: true });
     state.pendingEdits.clear();
     updatePendingBadge();
+    scheduleAutoSaveEdits();
     renderTree();
     renderInspector();
-    showToast('ok', '已还原全部未保存的精调修改');
+    showToast('ok', '已还原全部精调修改');
   }
 
   function updatePendingBadge() {
@@ -2122,8 +2148,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       pillCount.style.display = n > 0 ? 'inline-flex' : 'none';
     }
     if (undoAllBtn) undoAllBtn.disabled = n === 0;
-    if (copyPromptBtn) copyPromptBtn.disabled = n === 0;
-    if (saveEditsBtn) saveEditsBtn.disabled = n === 0;
+    if (copyPromptBtn) {
+      copyPromptBtn.disabled = n === 0;
+      copyPromptBtn.textContent = n > 0 ? '复制给 AI (' + n + ')' : '复制给 AI';
+    }
   }
 
   function closeContextMenu() {
@@ -2643,7 +2671,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       metaCard.appendChild(kv1);
 
       const kv2 = el('div', { className: 'mlui-kv' });
-      kv2.textContent = '提示：拖拽/改数值可实时预览偏移，点击「复制给 AI 写回」即可定位到该源码行修改。';
+      kv2.textContent = '提示：拖拽/改数值可实时预览效果，点击顶栏「复制给 AI」发给 AI 即可修改对应源码。';
       metaCard.appendChild(kv2);
       inspectorEl.appendChild(metaCard);
 
@@ -2821,7 +2849,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     const editsCard = el('div', { className: 'mlui-card' });
     editsCard.appendChild(
-      el('div', { className: 'mlui-card-title' }, '待写回修改 (' + state.pendingEdits.size + ')')
+      el('div', { className: 'mlui-card-title' }, '待发给 AI 的修改 (' + state.pendingEdits.size + ')')
     );
     const listBox = el('div', { id: 'mlui-edits-box', className: 'mlui-edits-list' });
     editsCard.appendChild(listBox);
@@ -3681,6 +3709,12 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     modal.appendChild(head);
 
     const body = el('div', { className: 'mlui-modal-body' });
+    const flow = el(
+      'div',
+      { className: 'mlui-guide-flow' },
+      '使用流程：① 拖拽或改右侧数值（画面实时生效，不会直接改源码）→ ② 点击顶栏「复制给 AI」发给 AI 修改代码 → ③ 代码保存后自动热更新生效。'
+    );
+    body.appendChild(flow);
     const grid = el('div', { className: 'mlui-guide-grid' });
     const tips = [
       { k: '右键画布（推荐）', d: '弹出「选择图层」菜单，列出光标下重叠的所有 UI / NanoVG 图层，悬停高亮、点击精准选中不误拖。' },
@@ -3972,17 +4006,24 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const rightGroup = el('div', { className: 'mlui-topbar-group' });
     undoAllBtn = el('button', { className: 'mlui-btn danger', type: 'button', disabled: 'true' }, '还原');
     undoAllBtn.addEventListener('click', revertAll);
-    saveEditsBtn = el('button', { className: 'mlui-btn', type: 'button', disabled: 'true' }, '保存');
-    saveEditsBtn.addEventListener('click', () => void saveEditsToServer(false));
-    copyPromptBtn = el('button', { className: 'mlui-btn primary', type: 'button', disabled: 'true' }, '复制给 AI');
+    copyPromptBtn = el(
+      'button',
+      {
+        className: 'mlui-btn primary',
+        type: 'button',
+        disabled: 'true',
+        title: '复制精调记录发给 AI 修改源码（同时自动暂存供 AI 读取）',
+      },
+      '复制给 AI'
+    );
     copyPromptBtn.addEventListener('click', async () => {
       const prompt = formatPrompt(getEditsArray());
       await saveEditsToServer(true);
       try {
         await navigator.clipboard.writeText(prompt);
-        showToast('ok', '已复制 AI 写回指令到剪贴板，并同步保存至 .maker-preview/live-ui-edits.json');
+        showToast('ok', '已复制，直接粘贴发给 AI 修改代码，保存后自动热更新');
       } catch {
-        showToast('warn', '剪贴板不可用，已保存到 .maker-preview/live-ui-edits.json');
+        showToast('warn', '剪贴板不可用，改动已自动暂存，可直接让 AI 读取 UI 精调记录修改代码');
       }
     });
     const reloadPageBtn = el('button', { className: 'mlui-btn', type: 'button', title: '重新加载游戏页面' }, '↻');
@@ -3998,7 +4039,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     rightGroup.appendChild(topHotEl);
     rightGroup.appendChild(undoAllBtn);
-    rightGroup.appendChild(saveEditsBtn);
     rightGroup.appendChild(copyPromptBtn);
     rightGroup.appendChild(reloadPageBtn);
     rightGroup.appendChild(helpBtn);

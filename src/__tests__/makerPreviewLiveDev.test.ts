@@ -131,7 +131,10 @@ describe('Maker preview live UI & hot reload', () => {
     expect(LIVE_UI_OVERLAY_CSS).toContain('.mlui-split-toggle');
     expect(LIVE_UI_OVERLAY_CSS).toContain('html.mlui-left-hidden');
     expect(LIVE_UI_OVERLAY_CSS).toContain('html.mlui-right-hidden');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('.mlui-guide-flow');
     expect(LIVE_UI_OVERLAY_JS).toContain('__MAKER_LIVE_UI__');
+    expect(LIVE_UI_OVERLAY_JS).toContain('scheduleAutoSaveEdits');
+    expect(LIVE_UI_OVERLAY_JS).not.toContain('saveEditsBtn');
     expect(LIVE_UI_OVERLAY_JS).toContain('iphone_duo_inner');
     expect(LIVE_UI_OVERLAY_JS).toContain('2K QHD (16:9)');
     expect(LIVE_UI_OVERLAY_JS).toContain('mlui-ctx-menu');
