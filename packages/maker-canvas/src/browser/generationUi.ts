@@ -1,7 +1,7 @@
 import { refreshCanvasMedia } from './mediaVersions.js';
 import { canvasCapabilityReason, type CanvasHostCapabilities } from './capabilities.js';
 import { canvasImageTool } from '../features/imageModels.js';
-import { cutoutTargetVersion } from '../features/localImageResult.js';
+import { matchesCutoutTargetVersion } from '../features/localImageResult.js';
 import type { CanvasImageModels } from '../contracts.js';
 declare const document: any;
 import {
@@ -3570,7 +3570,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     if (
       target &&
       target.id !== source.id &&
-      (targetVersion !== cutoutTargetVersion(current, target) ||
+      (!matchesCutoutTargetVersion(current, target, targetVersion) ||
         !current.edges.some(
           (edge) =>
             edge.kind === 'image-variant' && edge.from === source.id && edge.to === target.id

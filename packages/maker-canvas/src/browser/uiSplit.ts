@@ -1,4 +1,5 @@
 import { dismissUiSplitMembers } from '../core/edit.js';
+import { fnv1a128 } from '../core/fnv1a128.js';
 import {
   canvasSpriteStage,
   canvasTaskSectionBounds,
@@ -90,11 +91,7 @@ export function createCanvasUiSplitController(options: {
   }
   // A name-based UUIDv8 (FNV-1a-128). Every replica hashes the same immutable tuple.
   function mirrorId(items: { id: string }[], ...parts: string[]): string {
-    const bytes = new TextEncoder().encode(JSON.stringify(['ui-split', ...parts]));
-    let hash = BigInt('0x6c62272e07bb014262b821756295c58d');
-    const prime = BigInt('0x1000000000000000000013b');
-    for (const byte of bytes) hash = BigInt.asUintN(128, (hash ^ BigInt(byte)) * prime);
-    const hex = hash.toString(16).padStart(32, '0');
+    const hex = fnv1a128(JSON.stringify(['ui-split', ...parts]));
     const variant = ((parseInt(hex[16], 16) & 3) | 8).toString(16);
     const id = [
       hex.slice(0, 8),

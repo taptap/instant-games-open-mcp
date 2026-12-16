@@ -1,4 +1,5 @@
 import type { CanvasDocument, CanvasNode } from '../contracts.js';
+import { fnv1a128 } from '../core/fnv1a128.js';
 import {
   canvasNodeVersion,
   isCanvasSourceCurrent,
@@ -64,13 +65,17 @@ export function applyLocalImageResult(
   return target;
 }
 
-/** Compare the saved content, settings and incoming wires of a reused cutout target. */
-export function cutoutTargetVersion(document: CanvasDocument, target: CanvasNode): string {
+/** Keep the task mapping bounded even when the reused target has a long prompt. */
+export function cutoutTargetVersion(
+  document: CanvasDocument,
+  target: CanvasNode,
+  legacy = false
+): string {
   const inputs = document.edges
     .filter((edge) => edge.to === target.id && edge.kind !== 'workflow-step')
     .map((edge) => JSON.stringify([edge.from, edge.kind]))
     .sort();
-  return JSON.stringify(
+  const serialized = JSON.stringify(
     [
       target.id,
       canvasNodeVersion(target),
@@ -91,4 +96,15 @@ export function cutoutTargetVersion(document: CanvasDocument, target: CanvasNode
           )
         : value
   );
+  return legacy ? serialized : 'fnv1a128:' + fnv1a128(serialized);
+}
+
+export function matchesCutoutTargetVersion(
+  document: CanvasDocument,
+  target: CanvasNode,
+  expected: string | undefined
+): boolean {
+  if (!expected) return false;
+  // Versions saved by 0.3.1 contain the serialized target itself.
+  return expected === cutoutTargetVersion(document, target, expected.startsWith('['));
 }
