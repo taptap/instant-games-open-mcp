@@ -597,7 +597,9 @@ export function openCanvasTemplatePreview(
               video.preload = 'metadata';
               video.src = mediaSrc;
               video.addEventListener('play', () => {
-                for (const other of Array.from(dialog.querySelectorAll<HTMLMediaElement>('audio,video'))) {
+                for (const other of Array.from(
+                  dialog.querySelectorAll<HTMLMediaElement>('audio,video')
+                )) {
                   if (other !== video) other.pause();
                 }
               });
@@ -667,7 +669,9 @@ export function openCanvasTemplatePreview(
               audio.preload = 'metadata';
               audio.src = audioSrc;
               audio.addEventListener('play', () => {
-                for (const other of Array.from(dialog.querySelectorAll<HTMLMediaElement>('audio,video'))) {
+                for (const other of Array.from(
+                  dialog.querySelectorAll<HTMLMediaElement>('audio,video')
+                )) {
                   if (other !== audio) other.pause();
                 }
               });
@@ -730,7 +734,9 @@ export function openCanvasTemplatePreview(
               audio.preload = 'metadata';
               audio.src = voiceSrc;
               audio.addEventListener('play', () => {
-                for (const other of Array.from(dialog.querySelectorAll<HTMLMediaElement>('audio,video'))) {
+                for (const other of Array.from(
+                  dialog.querySelectorAll<HTMLMediaElement>('audio,video')
+                )) {
                   if (other !== audio) other.pause();
                 }
               });

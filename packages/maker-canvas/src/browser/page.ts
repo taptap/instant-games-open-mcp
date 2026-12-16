@@ -1839,7 +1839,7 @@ function applyMediaDropPatches(source: string): string {
       "    if (documentState.nodes.length + accepted.length - (slot && documentState.nodes.indexOf(slot) >= 0 ? 1 : 0) > 400) { setError('卡片已达到容量限制。'); return; }",
       '    const current = documentState;',
       '    remember();',
-      "    let at = point || nextPlacement(canvasDropKind(accepted[0]));",
+      '    let at = point || nextPlacement(canvasDropKind(accepted[0]));',
       '    const items = accepted.map(function (file, index) {',
       '      const kind = canvasDropKind(file);',
       '      let target = index === 0 && slot && current.nodes.indexOf(slot) >= 0 ? slot : null;',

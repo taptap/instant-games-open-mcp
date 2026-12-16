@@ -59,7 +59,12 @@ export function decorateCanvasCard(
               sfx: '音效',
               bgm: '配乐',
               scene: '场景',
-              stem: info.stemType === 'speaker' ? '人声轨' : info.stemType === 'bgm' ? '音乐轨' : '音效轨',
+              stem:
+                info.stemType === 'speaker'
+                  ? '人声轨'
+                  : info.stemType === 'bgm'
+                    ? '音乐轨'
+                    : '音效轨',
             };
             const parts: string[] = [];
             const speaker = info.generatedSnapshot?.characterName || info.characterName;
