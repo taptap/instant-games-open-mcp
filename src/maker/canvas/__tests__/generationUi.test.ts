@@ -573,7 +573,7 @@ test.each(['new pixels at the same path', 'edited stages', 'newer attempt'])(
   }
 );
 
-test.each(['unchanged', 'prompt', 'model', 'wiring', 'legacy'])(
+test.each(['unchanged', 'prompt', 'model', 'wiring', 'no-version', 'legacy', 'legacy-edit'])(
   'a completed GPT cutout respects the submitted downstream target after %s',
   async (change) => {
     const { document, options, ui, atlas, cutout } = cutoutRecoveryFixture();
@@ -587,7 +587,11 @@ test.each(['unchanged', 'prompt', 'model', 'wiring', 'legacy'])(
       height: 200,
       assetPath: 'old-target.png',
       templatePending: true,
-      generationDraft: { operation: 'variant' as const, prompt: 'old', parameters: { model: 'a' } },
+      generationDraft: {
+        operation: 'variant' as const,
+        prompt: change.startsWith('legacy') ? 'old' : '保持图层和边缘'.repeat(700),
+        parameters: { model: 'a' },
+      },
     };
     document.nodes.push(target);
     document.edges.push({
@@ -596,21 +600,27 @@ test.each(['unchanged', 'prompt', 'model', 'wiring', 'legacy'])(
       from: atlas.id,
       to: target.id,
     });
+    const version = cutoutTargetVersion(document, target, change.startsWith('legacy'));
+    if (change === 'unchanged') {
+      expect(new TextEncoder().encode(target.generationDraft.prompt).length).toBeGreaterThan(8192);
+      expect(version).toMatch(/^fnv1a128:[a-f0-9]{32}$/);
+    }
     const receipt = {
       ...cutout,
       targetNodeId: target.id,
       targetAssetPath: target.assetPath,
-      cutoutTargetVersion: change === 'legacy' ? undefined : cutoutTargetVersion(document, target),
+      cutoutTargetVersion: change === 'no-version' ? undefined : version,
     };
     options.store.listGeneration.mockResolvedValue([receipt] as any);
 
-    if (change === 'prompt') target.generationDraft.prompt = 'new prompt';
+    if (change === 'prompt' || change === 'legacy-edit')
+      target.generationDraft.prompt = 'new prompt';
     if (change === 'model') target.generationDraft.parameters.model = 'new model';
     if (change === 'wiring') {
       document.edges.push({ id: 'other-wire', kind: 'image-variant', from: 'head', to: target.id });
     }
     target.x += 50;
-    if (change !== 'unchanged') {
+    if (change !== 'unchanged' && change !== 'legacy') {
       const editedDraft = structuredClone(target.generationDraft);
       expect(
         ui.applyCutoutAttempt(receipt as any, target.id, atlas, receipt.cutoutTargetVersion)

@@ -1,6 +1,6 @@
 import { canvasImageModels, canvasImageProviderIdentity } from './canvasImageModels.js';
 import { canvasImageTool } from '../../../packages/maker-canvas/src/features/imageModels.js';
-import { cutoutTargetVersion } from '../../../packages/maker-canvas/src/features/localImageResult.js';
+import { matchesCutoutTargetVersion } from '../../../packages/maker-canvas/src/features/localImageResult.js';
 import type { CanvasGenerationAttempt } from '../../../packages/maker-canvas/src/contracts.js';
 export type {
   CanvasGenerationKind,
@@ -229,7 +229,7 @@ export class CanvasGenerationService {
       const target = document.nodes.find((node) => node.id === options.targetNodeId);
       if (
         options.cutoutTargetVersion !== undefined &&
-        (!target || cutoutTargetVersion(document, target) !== options.cutoutTargetVersion)
+        (!target || !matchesCutoutTargetVersion(document, target, options.cutoutTargetVersion))
       )
         throw new ConsoleError('目标图片卡设置已变化，本次未提交精抠。', 409);
       const uiAtlasPlan = target && selectedUiAtlasPlan(document, target);

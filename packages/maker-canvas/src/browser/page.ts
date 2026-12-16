@@ -302,7 +302,12 @@ import { resolveImageSize } from '../features/imageSizing.js';
 import { canvasOriginalImage, preservesUiDesignPixels } from '../features/imageSizing.js';
 import { imageResultWarning } from '../features/imageSizing.js';
 import { createImageEditing } from './imageEditing.js';
-import { applyLocalImageResult, cutoutTargetVersion } from '../features/localImageResult.js';
+import {
+  applyLocalImageResult,
+  cutoutTargetVersion,
+  matchesCutoutTargetVersion,
+} from '../features/localImageResult.js';
+import { fnv1a128 } from '../core/fnv1a128.js';
 import { createVideoHistoryUi } from './videoHistoryUi.js';
 import { createVideoPrompts } from '../features/videoPrompts.js';
 import { videoTaskTiming } from '../features/videoTaskTiming.js';
@@ -2929,7 +2934,9 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     renderImageInfo.toString(),
     createImageEditing.toString(),
     applyLocalImageResult.toString(),
+    fnv1a128.toString(),
     cutoutTargetVersion.toString(),
+    matchesCutoutTargetVersion.toString(),
     createVideoHistoryUi.toString(),
     createVideoPrompts.toString(),
     videoTaskTiming.toString(),
