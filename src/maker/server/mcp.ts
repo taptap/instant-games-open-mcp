@@ -1954,6 +1954,7 @@ export async function formatStatus(
       `- 查询画布模板: ${cliEntry} canvas templates --target-dir ${quotedProjectDir} --q "关键词"`,
       `- 打开/唤醒画布: ${cliEntry} console open --target-dir ${quotedProjectDir} --page canvas --wait-canvas --auto${sessionFlag} --json`,
       `- 本地窗口预览: ${cliEntry} preview start --target-dir ${quotedProjectDir} --json`,
+      `- 修改正在试玩的 Web UI: ${cliEntry} preview ui tree --visible-only --target-dir ${quotedProjectDir} --json。结合当前画面核实控件及源码，修改后用同一 tab 回读并截图。详见本地预览工作指引。`,
       `- 打开 UI 编辑器: ${cliEntry} console open --target-dir ${quotedProjectDir} --page ui-editor --json`,
       `- 查看 UI 能力: ${cliEntry} ui capabilities`,
       `- 完整 CLI 列表: ${cliEntry} --help ；详细工作流见 taptap-maker-local。`,

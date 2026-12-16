@@ -91,7 +91,7 @@ export function formatMakerSkillStatus(
     '- Use Git for an explicit branch-only request. Branch push support depends on the project remote.',
     '- Use maker_build_current_directory on main for Maker submission and build.',
     '- Local preview uses taptap-maker preview with explicit --target-dir; never commits or remotely builds.',
-    '- For Web live UI workflows, use taptap-maker preview ui edits [--clear] to read saved UI tweaks, preview ui tree [--nvg] to inspect live layout, and preview ui apply to test coordinates/viewport.',
+    '- For a requested UI fix in an active Web preview, locate the widget or draw call with preview ui tree [--nvg], edit the confirmed project source, then re-read the same tab with --after-file PATH --revision SHA256 and inspect a browser screenshot. preview ui apply only queues temporary overrides.',
     '- During a requested local-preview iteration only: check status after running-game edits; refresh live sessions and collect logs/check once. Never revive a stopped session.',
     '- Clarify ambiguous preview/run intent. Read the current image before visual judgment; missing evidence is UNDETERMINED.',
     '',

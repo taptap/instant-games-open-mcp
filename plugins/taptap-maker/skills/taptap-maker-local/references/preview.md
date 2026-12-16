@@ -39,13 +39,14 @@ remote test version; it never builds or uploads server code automatically.
 3. During a user-requested local-preview iteration, after a batch changes the running game's
    code/resources, query preview status once for that project. Skip this for documentation-only
    edits, unrelated files, or work outside that preview task.
-   If `process_alive=true`, automatically run preview refresh and collect logs/check.
+   If `process_alive=true`, run preview refresh and collect logs/check for desktop or planned restart
+   workflows. For a UI fix in the user's active Web game, follow the in-place workflow below.
    This includes a failed-but-live Runtime after Lua fixes within the same preview task.
    If stopped, missing, or ownership is unknown, do not start or revive the session.
 4. Explicit refresh also only refreshes an active session. Tell the user it is a restart and loses
    in-memory state. Merge related edits into batches; do not restart on every file save. The CLI
-   coalesces overlapping refreshes, with stop/cancel taking priority. No default file watcher exists;
-   edits from other editors/agents need explicit refresh unless they follow this same preview task.
+   coalesces overlapping refreshes, with stop/cancel taking priority. Desktop has no default file
+   watcher. Active Web previews watch client Lua and UI JSON files.
 5. For stop, run `taptap-maker preview stop --target-dir <PROJECT> --json`. Manual window close
    is detected by status. Never kill by process name or trust a stored PID alone.
 6. Fetch current evidence with `preview logs` and `preview check`, each with
@@ -61,6 +62,38 @@ remote test version; it never builds or uploads server code automatically.
    - `taptap-maker preview ui apply [--node ID --left/--top/--width/--height/--text/--visible]
 [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset]`:
      preview coordinate, visibility, or viewport changes live without editing source files.
+
+### Edit UI in the running Web game
+
+Use this path when the user describes a specific problem in the game they are already playing.
+That request authorizes the source edit once the project, tab, and widget or draw call are clear.
+No UI editor, manual selection, draft export, or new binding is needed for a verified project.
+
+1. Resolve the existing project context and run `preview ui tree --visible-only --target-dir <PROJECT> --json`.
+   Inspect the current game tab with the browser and match the displayed text, position, hierarchy
+   and source together. Use `--filter TEXT` to narrow the summary and inspect `props.$screen` or
+   `rect` for geometry. Add `--nvg` for custom drawing. If multiple tabs report snapshots, identify
+   the current one through the browser's `html[data-maker-live-tab]` attribute and pass `--tab ID`.
+   Ask a focused question if the intended tab, node, or source remains ambiguous.
+2. Read the current source. `source.projectFile` identifies a unique file inside the project when
+   Maker can resolve it. For file-backed widgets confirm it matches `uiJsonFile` and the authored
+   `props.id`. Run `ui inspect --file PATH --id ID`, then
+   `ui patch --file PATH --revision <inspect revision> --input-file PATCH` with a scoped
+   `{"operations":[{"op":"set","id":"ID","props":{...}}]}` patch. Preserve anchors, percentages, flex
+   and constraints. Derive the change from the authored style and the observed layout. For Lua or
+   NanoVG use the source file and line as a lead, confirm the actual expression and edit only
+   that part of the project script. Prefer a targeted edit that checks the current file content.
+   Preserve open drafts and temporary overlay changes. If those changes mask the result, report it.
+3. Run `preview ui tree --tab ID --after-file PATH --revision SHA256 --target-dir <PROJECT> --json`
+   with the saved revision from `ui patch` or the SHA-256 of the saved UTF-8 Lua file. Add `--nvg`
+   for a fresh NanoVG sample. Compare the same widget's or draw call's new geometry/text with the
+   original snapshot and take a screenshot of that same browser tab. An `applied` event reports
+   that the runtime accepted the change. Actual geometry/text and the screenshot establish whether
+   it achieved the request. Report any missing evidence.
+4. For `requires_restart`, `not_applied`, an unconfirmed revision, or unchanged layout, report what
+   was saved and what happened in the running game. Keep the active tab and its state. Let the
+   user decide whether to refresh when doing so would discard their game state. `preview ui apply`
+   only queues temporary runtime overrides and is optional.
 
 ### AI Local Preview Launch Playbook
 
