@@ -382,6 +382,12 @@ describe('Maker preview live UI & hot reload', () => {
     overlay.onKeyDown({ key: ' ', preventDefault, stopPropagation: jest.fn() });
     expect(preventDefault).not.toHaveBeenCalled();
     expect(ui.getState().playing).toBe(false);
+    for (const shiftKey of [false, true]) {
+      const tab = { key: 'Tab', shiftKey, preventDefault: jest.fn(), stopPropagation: jest.fn() };
+      overlay.onKeyDown(tab);
+      expect(tab.preventDefault).not.toHaveBeenCalled();
+      expect(tab.stopPropagation).not.toHaveBeenCalled();
+    }
     document.activeElement.tagName = 'BODY';
     key('Alt');
     expect(overlay.state.altHeld).toBe(true);

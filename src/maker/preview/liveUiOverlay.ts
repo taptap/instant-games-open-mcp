@@ -4029,7 +4029,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     } else if(key===' ') run=()=>setPlaying(true,true);
     else if(key==='v') run=()=>setPlaying(false);
     else if(key==='p') run=toggleFreeze;
-    else if(key==='tab') run=togglePanels;
+    else if (
+      key === 'tab' && !ev.shiftKey && !ev.altKey &&
+      (active === getCanvas() || active === document.body || active === document.documentElement)
+    ) run = togglePanels;
     else if(key==='?') run=openGuideModal;
     else if(ev.shiftKey){
       if(key==='r')run=toggleRulers;
@@ -4530,7 +4533,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     ]);
     addSection('frame', '工作台', [
       ['按住临时试玩', 'Space'],
-      ['恢复编辑', 'V'], ['暂停或继续','P'], ['收起两栏','Tab'],
+      ['恢复编辑', 'V'], ['暂停或继续','P'], ['收起两栏（画布或页面背景）','Tab'],
       ['显示标尺 / 网格','Shift','R / G'], ['适配画面 / 聚焦选择','Shift','1 / 2'],
       ['平移 / 缩放','中键拖动','滚轮'], ['撤销 / 重做',isMac?'⌘':'Ctrl','Z / Shift Z'],
       ['保存记录 / 搜索', isMac?'⌘':'Ctrl','S / F'],
