@@ -1,4 +1,7 @@
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   clearSavedLiveUiEdits,
   liveUiEditsFilePath,
@@ -17,12 +20,56 @@ type UiTreeNode = {
   path?: string;
   visible?: boolean;
   tempHidden?: boolean;
+  temporaryOverride?: boolean;
   isTransparentShell?: boolean;
   props?: Record<string, unknown>;
   rect?: { x?: number; y?: number; w?: number; h?: number };
-  source?: { file?: string; line?: number };
+  source?: { file?: string; line?: number; projectFile?: string };
   children?: UiTreeNode[];
 };
+
+type SnapshotResponse = Partial<LiveUiSnapshotPayload> & {
+  available?: boolean;
+  tabs?: { tabId?: string; updatedAt: string; viewport?: Record<string, unknown> }[];
+};
+
+function resolveTreeSources(project: string, root: UiTreeNode | null, nvgNodes: UiTreeNode[]) {
+  const checked = new Map<string, string | undefined>();
+  const visit = (node: UiTreeNode) => {
+    const raw = node.uiJsonFile ?? node.source?.file;
+    if (
+      raw &&
+      !path.isAbsolute(raw) &&
+      !/[\\:\0]/.test(raw) &&
+      raw.split('/').every((part) => part && part !== '.' && part !== '..')
+    ) {
+      if (!checked.has(raw)) {
+        const candidates = raw.endsWith('.ui.json')
+          ? [raw.startsWith('assets/') ? raw : 'assets/' + raw]
+          : raw.endsWith('.lua')
+            ? [raw.startsWith('scripts/') ? raw : 'scripts/' + raw]
+            : ['scripts/' + raw + '.lua', 'scripts/' + raw.replace(/\./g, '/') + '.lua'];
+        const existing = [...new Set(candidates)].filter((candidate) => {
+          const absolute = path.join(project, candidate);
+          try {
+            return (
+              path.relative(absolute, fs.realpathSync.native(absolute)) === '' &&
+              fs.statSync(absolute).isFile()
+            );
+          } catch {
+            return false;
+          }
+        });
+        checked.set(raw, existing.length === 1 ? existing[0] : undefined);
+      }
+      const projectFile = checked.get(raw);
+      if (projectFile) node.source = { ...node.source, projectFile };
+    }
+    if (Array.isArray(node.children)) node.children.forEach(visit);
+  };
+  if (root) visit(root);
+  nvgNodes.forEach(visit);
+}
 
 function requestLoopbackJson(
   previewUrl: string,
@@ -134,7 +181,9 @@ function summarizeTree(
       node.name,
       node.type,
       node.uiJsonFile,
+      node.path,
       node.source?.file,
+      node.source?.projectFile,
       typeof props.id === 'string' ? props.id : '',
       typeof props.text === 'string' ? props.text : '',
       typeof props.title === 'string' ? props.title : '',
@@ -146,14 +195,14 @@ function summarizeTree(
   };
 
   const hasMatch = (node: UiTreeNode): boolean => {
-    if (opts.visibleOnly && node.visible === false) return false;
+    if (opts.visibleOnly && (node.visible === false || node.tempHidden)) return false;
     if (matches(node)) return true;
     const kids = Array.isArray(node.children) ? node.children : [];
     return kids.some(hasMatch);
   };
 
   const visit = (node: UiTreeNode, depth: number): void => {
-    if (opts.visibleOnly && node.visible === false) return;
+    if (opts.visibleOnly && (node.visible === false || node.tempHidden)) return;
     if (q && !hasMatch(node)) return;
     uiCount += 1;
     const props = node.props ?? {};
@@ -168,14 +217,15 @@ function summarizeTree(
           ? ` "${props.title.slice(0, 24)}"`
           : '';
     const originTag = node.uiJsonFile
-      ? ` (${node.uiJsonFile})`
+      ? ` (${node.source?.projectFile ?? node.uiJsonFile})`
       : node.source?.file
-        ? ` (${node.source.file}${node.source.line ? ':' + node.source.line : ''})`
+        ? ` (${node.source.projectFile ?? node.source.file}${node.source.line ? ':' + node.source.line : ''})`
         : '';
     const flags = [
       node.isTransparentShell ? 'shell' : '',
       node.visible === false ? 'hidden' : '',
       node.tempHidden ? 'tempHidden' : '',
+      node.temporaryOverride ? 'temporaryOverride' : '',
     ]
       .filter(Boolean)
       .join(',');
@@ -213,12 +263,14 @@ function summarizeTree(
   if (root) visit(root, 0);
 
   if (opts.includeNvg && nvgNodes.length) {
-    const matchedNvg = nvgNodes.filter(matches);
+    const matchedNvg = nvgNodes.filter(
+      (node) => (!opts.visibleOnly || (node.visible !== false && !node.tempHidden)) && matches(node)
+    );
     if (matchedNvg.length) {
       lines.push(`NanoVG (${matchedNvg.length})`);
       for (const n of matchedNvg.slice(0, 60)) {
         const src = n.source?.file
-          ? ` (${n.source.file}${n.source.line ? ':' + n.source.line : ''})`
+          ? ` (${n.source.projectFile ?? n.source.file}${n.source.line ? ':' + n.source.line : ''})`
           : '';
         lines.push(
           `  ${n.type ?? 'NanoVG'} ${n.name ?? n.id ?? ''} ${formatRectSummary(n.rect)}${src}`
@@ -236,7 +288,8 @@ function summarizeTree(
 export async function handlePreviewUiCommand(
   project: string,
   subAction: string | undefined,
-  options: Record<string, string | boolean>
+  options: Record<string, string | boolean>,
+  signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
   if (!subAction || !['edits', 'tree', 'apply'].includes(subAction)) {
     throw new Error('Use preview ui edits|tree|apply.');
@@ -267,25 +320,36 @@ export async function handlePreviewUiCommand(
   }
 
   const previewUrl = await requireActiveWebPreviewUrl(project);
+  const tabId = typeof options.tab === 'string' ? options.tab : undefined;
+  if (options.tab !== undefined && (!tabId || !/^[a-f0-9-]{36}$/.test(tabId)))
+    throw new Error('--tab requires the tab_id returned by preview ui tree.');
+  const snapshotPath = '/ui-live/snapshot' + (tabId ? '?tab=' + tabId : '');
+  const readSnapshot = async (): Promise<SnapshotResponse> => {
+    const response = await requestLoopbackJson(previewUrl, snapshotPath, 'GET');
+    if (response.status !== 200)
+      throw new Error(`Failed to fetch live UI snapshot (HTTP ${response.status}).`);
+    return response.data;
+  };
 
   if (subAction === 'tree') {
     const includeNvg = options.nvg === true;
     const visibleOnly = options.visible_only === true;
     const filter = typeof options.filter === 'string' ? options.filter : '';
-    let snapRes = await requestLoopbackJson(previewUrl, '/ui-live/snapshot', 'GET');
-    if (snapRes.status !== 200) {
-      throw new Error(`Failed to fetch live UI snapshot (HTTP ${snapRes.status}).`);
-    }
-    let snap = snapRes.data as Partial<LiveUiSnapshotPayload> & { available?: boolean };
-    if (includeNvg && snap.available && (!Array.isArray(snap.nvgNodes) || !snap.nvgNodes.length)) {
-      await requestLoopbackJson(previewUrl, '/ui-live/cmd', 'POST', { type: 'nvg.sample' });
-      for (let attempt = 0; attempt < 8; attempt += 1) {
-        await new Promise((r) => setTimeout(r, 200));
-        snapRes = await requestLoopbackJson(previewUrl, '/ui-live/snapshot', 'GET');
-        snap = snapRes.data as Partial<LiveUiSnapshotPayload> & { available?: boolean };
-        if (Array.isArray(snap.nvgNodes) && snap.nvgNodes.length > 0) break;
-      }
-    }
+    const afterFile = typeof options.after_file === 'string' ? options.after_file : '';
+    const revision = typeof options.revision === 'string' ? options.revision : '';
+    const verify = options.after_file !== undefined || options.revision !== undefined;
+    if (
+      verify &&
+      (!tabId ||
+        !/^[a-f0-9]{64}$/.test(revision) ||
+        !/^(?:assets\/.+\.ui\.json|scripts\/.+\.lua)$/.test(afterFile) ||
+        afterFile.includes('\\') ||
+        afterFile.split('/').some((segment) => !segment || segment === '..' || segment === '.'))
+    )
+      throw new Error(
+        'Reload verification requires --tab, --after-file <project-relative path>, and --revision <saved file SHA-256>.'
+      );
+    let snap = await readSnapshot();
     if (!snap.available) {
       return {
         ok: false,
@@ -293,30 +357,104 @@ export async function handlePreviewUiCommand(
         action: 'ui.tree',
         preview_url: previewUrl,
         available: false,
+        tabs: snap.tabs ?? [],
         error:
-          'Web preview server is running, but no browser tab has reported a UI snapshot yet. Open the preview URL in a browser first.',
+          !tabId && (snap.tabs?.length ?? 0) > 1
+            ? 'Several Web tabs are reporting. Identify the user’s tab and pass --tab <id>.'
+            : 'No fresh UI snapshot from the requested Web preview tab.',
+        ...(verify ? { hot_reload_status: 'unconfirmed' } : {}),
       };
     }
+    const selectedTab = tabId ?? snap.tabId;
+    const readSelectedSnapshot = async () => {
+      if (!selectedTab || tabId) return readSnapshot();
+      const res = await requestLoopbackJson(
+        previewUrl,
+        '/ui-live/snapshot?tab=' + selectedTab,
+        'GET'
+      );
+      if (res.status !== 200)
+        throw new Error(`Failed to fetch live UI snapshot (HTTP ${res.status}).`);
+      return res.data as SnapshotResponse;
+    };
+    const latestFileEvent = () =>
+      snap.hotReloadEvents
+        ?.slice()
+        .reverse()
+        .find((event) => event.relPath === afterFile);
+    let event = verify ? latestFileEvent() : undefined;
+    const reloadDeadline = Date.now() + 5000;
+    while (
+      verify &&
+      snap.available &&
+      event?.revision !== revision &&
+      Date.now() < reloadDeadline
+    ) {
+      await delay(200, undefined, { signal });
+      snap = await readSelectedSnapshot();
+      event = latestFileEvent();
+    }
+    let nvgSampled = false;
+    if (includeNvg && snap.available) {
+      const request = await requestLoopbackJson(previewUrl, '/ui-live/cmd', 'POST', {
+        type: 'nvg.sample',
+        tabId: selectedTab,
+      });
+      const deadline = Date.now() + 2000;
+      while (
+        request.status === 200 &&
+        typeof request.data.cmdSeq === 'number' &&
+        Date.now() < deadline
+      ) {
+        await delay(200, undefined, { signal });
+        snap = await readSelectedSnapshot();
+        if (!snap.available) break;
+        if (snap.nvgSampleCommand === request.data.cmdSeq) {
+          nvgSampled = true;
+          break;
+        }
+      }
+    }
+    event = verify ? latestFileEvent() : undefined;
+    const matchingEvent = event?.revision === revision ? event : undefined;
+    const reloadStatus = !matchingEvent
+      ? 'unconfirmed'
+      : matchingEvent.mode === 'requires_restart'
+        ? 'requires_restart'
+        : matchingEvent.ok === true
+          ? 'applied'
+          : 'not_applied';
     const root = (snap.root as UiTreeNode | null) ?? null;
-    const nvgNodes = Array.isArray(snap.nvgNodes) ? (snap.nvgNodes as UiTreeNode[]) : [];
+    const nvgNodes =
+      nvgSampled && Array.isArray(snap.nvgNodes) ? (snap.nvgNodes as UiTreeNode[]) : [];
+    resolveTreeSources(project, root, nvgNodes);
     const summary = summarizeTree(root, nvgNodes, snap.viewport ?? null, {
       visibleOnly,
       includeNvg,
       filter,
     });
     return {
-      ok: true,
+      ok: snap.available === true,
       protocol_version: 1,
       action: 'ui.tree',
       preview_url: previewUrl,
+      tab_id: selectedTab,
+      available: snap.available === true,
       revision: snap.revision ?? 0,
       updated_at: snap.updatedAt ?? null,
       viewport: snap.viewport ?? null,
       nvg_viewport: snap.nvgViewport ?? null,
       ui_count: summary.uiCount,
       nvg_count: nvgNodes.length,
+      ...(includeNvg ? { nvg_sampled: nvgSampled } : {}),
       issues: summary.issues,
       hot_reload_events: snap.hotReloadEvents ?? [],
+      ...(verify
+        ? {
+            hot_reload_status: snap.available ? reloadStatus : 'unconfirmed',
+            hot_reload_event: matchingEvent ?? null,
+          }
+        : {}),
       tree_text: summary.lines.join('\n'),
       ...(options.json ? { root, ...(includeNvg ? { nvg_nodes: nvgNodes } : {}) } : {}),
     };
@@ -370,8 +508,16 @@ export async function handlePreviewUiCommand(
   }
 
   const results: unknown[] = [];
+  const snapshot = await readSnapshot();
+  if (!snapshot.available)
+    throw new Error(
+      'No unique, fresh Web preview tab. Inspect with preview ui tree and pass --tab.'
+    );
   for (const cmd of commands) {
-    const res = await requestLoopbackJson(previewUrl, '/ui-live/cmd', 'POST', cmd);
+    const res = await requestLoopbackJson(previewUrl, '/ui-live/cmd', 'POST', {
+      ...cmd,
+      tabId: tabId ?? snapshot.tabId,
+    });
     if (res.status !== 200 || !res.data.ok) {
       throw new Error(
         `Failed to queue live UI command ${String(cmd.type)}: ${String(res.data.error ?? `HTTP ${res.status}`)}`
@@ -384,6 +530,7 @@ export async function handlePreviewUiCommand(
     protocol_version: 1,
     action: 'ui.apply',
     preview_url: previewUrl,
+    persistence: 'temporary',
     commands_sent: commands.length,
     results,
   };

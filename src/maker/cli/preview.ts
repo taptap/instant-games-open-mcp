@@ -197,7 +197,7 @@ export async function executePreviewOperation(
       typeof options.target_dir === 'string' ? options.target_dir : ''
     );
     if (action === 'ui') {
-      result = await handlePreviewUiCommand(project, positionals[0], options);
+      result = await handlePreviewUiCommand(project, positionals[0], options, controller.signal);
     } else if (action === 'prepare')
       result = await withPreviewLock(project, async () => {
         await requireNoActiveValidationRuntime(project);

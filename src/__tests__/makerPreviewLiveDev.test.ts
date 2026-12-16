@@ -184,11 +184,12 @@ describe('Maker preview live UI & hot reload', () => {
       {
         window,
         document: {
-          documentElement: { classList: { contains: () => false, toggle: jest.fn() } },
+          documentElement: { dataset: {}, classList: { contains: () => false, toggle: jest.fn() } },
           getElementById: () => null,
         },
         fetch,
         structuredClone,
+        crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
         TextEncoder,
         setTimeout: jest.fn(),
         clearTimeout: jest.fn(),
@@ -283,7 +284,7 @@ describe('Maker preview live UI & hot reload', () => {
       stat: jest.fn(),
     };
     const document = {
-      documentElement: { classList: { contains: () => false, toggle: jest.fn() } },
+      documentElement: { dataset: {}, classList: { contains: () => false, toggle: jest.fn() } },
       activeElement: { tagName: 'BODY' },
       getElementById: () => null,
     };
@@ -308,6 +309,7 @@ describe('Maker preview live UI & hot reload', () => {
         document,
         fetch,
         structuredClone,
+        crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
         TextEncoder,
         setTimeout: jest.fn(),
         clearTimeout: jest.fn(),
@@ -919,16 +921,35 @@ describe('Maker preview live UI & hot reload', () => {
       })
 
       -- 2) Hot reload assets/ui/card.ui.json -> must update BOTH card instances, NOT other.ui.json or luaWidget
+      card1.children[1].props.opacity = 0.5
       sendCmd({
         type = "ui_json.hotreload",
         relPath = "assets/ui/card.ui.json",
+        revision = "test-revision",
+        fileSeq = 17,
+        previousContent = cjson.encode({
+          id = "wrap",
+          children = {
+            { id = "title", props = { text = "old_card", left = 0, opacity = 1 } }
+          }
+        }),
         content = cjson.encode({
           id = "wrap",
           children = {
-            { id = "title", props = { text = "updated_card", left = 42 } }
+            { id = "title", props = { text = "updated_card", left = 42, opacity = 1 } }
           }
         })
       })
+      local reload = cjson.decode(memfs["maker-live-tree.json"]).hotReloadEvents[3]
+      assert(reload.seq == 17 and reload.revision == "test-revision" and reload.updatedWidgets == 2)
+      assert(card1.children[1].props.opacity == 0.5)
+      assert(card1.children[1].__makerPins == nil)
+      sendCmd({
+        type = "ui_json.hotreload",
+        relPath = "assets/ui/card.ui.json",
+        content = cjson.encode({ id = "wrap", children = {} })
+      })
+      assert(cjson.decode(memfs["maker-live-tree.json"]).hotReloadEvents[4].mode == "requires_restart")
 
       -- 3) Patch flexBtn adding position="absolute", left=88, top=99, width=160; then revert with removeKeys
       sendCmd({

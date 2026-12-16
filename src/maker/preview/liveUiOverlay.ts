@@ -3575,14 +3575,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       state.seenHotReloadIds.add(ev.id);
       const clock = formatClockTime(new Date());
       const fileLabel = ev.relPath || '脚本';
-      if (!ev.ok) {
-        setStatusDot('err', '热更新失败 ' + clock, {
-          title: clock + ' · ' + fileLabel + ' 热加载失败',
-        });
-        showToast('err', fileLabel + '：' + (ev.error || '未知错误'), {
-          title: '热更新语法错误 · ' + clock,
-        });
-      } else if (ev.mode === 'requires_restart') {
+      if (ev.mode === 'requires_restart') {
         setStatusDot('warn', '需刷新重开 ' + clock, {
           title: clock + ' · ' + fileLabel + ' 需刷新生效',
         });
@@ -3590,6 +3583,14 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
           title: '代码已保存（需刷新）· ' + clock,
           reloadAction: true,
         });
+      } else if (ev.mode === 'no_matching_widgets' || ev.mode === 'no_layout_change') {
+        const detail = ev.mode === 'no_matching_widgets' ? '当前画面无匹配控件' : '布局属性未变化';
+        setStatusDot('warn', detail, { title: fileLabel + ' 已保存' });
+        showToast('warn', fileLabel + ' · ' + detail);
+      } else if (!ev.ok) {
+        const detail = ev.error || ev.failures?.[0]?.error || '当前画面未确认生效';
+        setStatusDot('err', '热更新未生效 ' + clock, { title: fileLabel + ' · ' + detail });
+        showToast('err', fileLabel + ' · ' + detail, { title: '热更新未生效 · ' + clock });
       } else {
         state.lastHotReloadAt = clock;
         state.lastHotReloadFile = fileLabel;
@@ -3611,6 +3612,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   let snapshotPostInFlight = false;
+  const liveTabId = crypto.randomUUID();
+  document.documentElement.dataset.makerLiveTab = liveTabId;
   function maybePostSnapshotToServer(snap) {
     if (snapshotPostInFlight || !snap) return;
     const now = Date.now();
@@ -3622,11 +3625,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        tabId: liveTabId,
         revision: snap.revision || 0,
         viewport: snap.viewport || null,
         nvgViewport: snap.nvgViewport || null,
         root: snap.root || null,
         nvgNodes: Array.isArray(snap.nvgNodes) ? snap.nvgNodes : [],
+        nvgSampleCommand: snap.nvgSampleCommand,
         hotReloadEvents: Array.isArray(snap.hotReloadEvents) ? snap.hotReloadEvents : [],
       }),
     })
@@ -3651,6 +3656,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   function handleServerCommand(cmd) {
     if (!cmd || typeof cmd.type !== 'string') return;
+    if (cmd.tabId && cmd.tabId !== liveTabId) return;
     state.forceSnapshotUntil = Date.now() + 1400;
     if (cmd.type === 'viewport.set') {
       applyViewportPreset(cmd.preset || state.vpPreset, cmd.orientation || state.vpOrientation, true);
@@ -3826,11 +3832,15 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         if (Array.isArray(data.events) && data.events.length) {
           for (let i = 0; i < data.events.length; i++) {
             const ev = data.events[i];
-            if (ev.kind === 'lua') {
-              sendCommand({ type: 'lua.hotreload', relPath: ev.relPath, content: ev.content });
-            } else if (ev.kind === 'ui_json') {
-              sendCommand({ type: 'ui_json.hotreload', relPath: ev.relPath, content: ev.content });
-            }
+            if (ev.kind !== 'lua' && ev.kind !== 'ui_json') continue;
+            sendCommand({
+              type: ev.kind + '.hotreload',
+              relPath: ev.relPath,
+              content: ev.content,
+              previousContent: ev.previousContent,
+              revision: ev.revision,
+              fileSeq: ev.seq,
+            });
           }
         }
         if (Array.isArray(data.commands) && data.commands.length) {

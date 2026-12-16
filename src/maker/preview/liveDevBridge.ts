@@ -36,12 +36,15 @@ local state = {
     pinHooksInstalled = false,
     applyingPin = false,
     hotReloadEvents = {},
+    fileEvent = nil,
     isWeb = nil,
     requireHooked = false,
     loadedModules = {},
     tempHiddenWidgets = {},
     nvgHooked = false,
     nvgSampleRequested = false,
+    nvgSampleCommand = nil,
+    nvgSampleCompleted = nil,
     nvgInGameFrame = false,
     nvgViewport = nil,
     nvgStack = {},
@@ -129,6 +132,10 @@ local function writeText(filepath, content)
 end
 
 local function pushHotReloadEvent(ev)
+    if state.fileEvent then
+        ev.revision = state.fileEvent.revision
+        ev.seq = state.fileEvent.fileSeq
+    end
     ev.id = (#state.hotReloadEvents > 0 and (state.hotReloadEvents[#state.hotReloadEvents].id + 1)) or 1
     ev.time = (type(os) == "table" and type(os.clock) == "function") and os.clock() or 0
     state.hotReloadEvents[#state.hotReloadEvents + 1] = ev
@@ -164,7 +171,6 @@ local function getUIModule()
         state.uiModule = mod
         return mod
     end
-    state.uiModule = false
     return nil
 end
 
@@ -618,6 +624,8 @@ end
 
 local function hookUiJsonLoader(mod)
     if type(mod) ~= "table" then return end
+    local loader = rawget(mod, "UILoader")
+    if type(loader) == "table" and loader ~= mod then hookUiJsonLoader(loader) end
     if not (rawget(mod, "GetRoot") or rawget(mod, "LoadFromFile") or rawget(mod, "Decode")) then
         return
     end
@@ -682,11 +690,8 @@ local function snapshotWidget(widget, depth, inheritedUiJson)
         ownUiJson = nil
     end
     local srcFile = normalizeSourceFile(widget._sourceFile or "")
-    if not ownUiJson and not inheritedUiJson and (srcFile:find("UiJson", 1, true) or srcFile:find("UILoader", 1, true)) then
-        ownUiJson = srcFile
-    end
-    local effectiveUiJson = ownUiJson or inheritedUiJson
-    local isUiJsonRoot = (effectiveUiJson ~= nil) and (inheritedUiJson == nil)
+    local effectiveUiJson = ownUiJson
+    local isUiJsonRoot = ownUiJson ~= nil and ownUiJson ~= inheritedUiJson
     local children = {}
     for _, child in ipairs(structuralChildren(widget)) do
         local snap = snapshotWidget(child, depth + 1, effectiveUiJson)
@@ -721,6 +726,7 @@ local function snapshotWidget(widget, depth, inheritedUiJson)
         path = pathStr,
         visible = srcProps.visible ~= false,
         tempHidden = rawget(widget, "__makerTempHidden") == true,
+        temporaryOverride = next(rawget(widget, "__makerPins") or {}) ~= nil,
         pointerEvents = pe,
         hasVisual = hasVisual,
         isTransparentShell = isTransparentShell,
@@ -773,6 +779,7 @@ local function writeTreeSnapshot()
         },
         nvgViewport = state.nvgViewport,
         nvgNodes = state.nvgCaptured,
+        nvgSampleCommand = state.nvgSampleCompleted,
         root = rootSnap,
         hotReloadEvents = state.hotReloadEvents,
     }
@@ -921,6 +928,7 @@ local function hotReloadLua(relPath, content)
     end
     local patchedCount = 0
     local rebuilt = false
+    local hookError
     if type(oldMod) == "table" and type(newMod) == "table" then
         local visitedUpvalues = {}
         local function rebindValue(val)
@@ -957,8 +965,12 @@ local function hotReloadLua(relPath, content)
         for _, hookName in ipairs({ "OnHotReload", "Rebuild", "RefreshUI", "Refresh" }) do
             local hook = rawget(oldMod, hookName)
             if type(hook) == "function" then
-                local okHook = pcall(hook, oldMod)
-                if okHook then rebuilt = true; break end
+                local okHook, err = pcall(hook, oldMod)
+                if okHook then
+                    rebuilt = true
+                    break
+                end
+                hookError = hookName .. ": " .. tostring(err)
             end
         end
     else
@@ -968,11 +980,12 @@ local function hotReloadLua(relPath, content)
     end
     print(string.format("[MakerLiveDev] Hot-reloaded %s (%s, %d symbols%s)", tostring(relPath), matchedKey, patchedCount, rebuilt and ", rebuilt UI" or ""))
     pushHotReloadEvent({
-        ok = true,
+        ok = rebuilt or hookError == nil,
         kind = "lua",
         relPath = relPath,
         moduleKey = matchedKey,
-        mode = rebuilt and "rebuilt" or "in_place",
+        mode = rebuilt and "rebuilt" or hookError and "refresh_hook_error" or "in_place",
+        error = not rebuilt and hookError or nil,
         patchedCount = patchedCount,
         message = rebuilt
             and ("已热加载 " .. tostring(relPath) .. " 并重绘界面")
@@ -996,12 +1009,11 @@ local function normalizeUiJsonKey(pathStr)
     return norm:lower()
 end
 
-local function indexWidgetsByExplicitId(widget, map, targetUiJsonKey, inheritedUiJsonKey)
+local function indexWidgetsByExplicitId(widget, map, targetUiJsonKey)
     if type(widget) ~= "table" then return end
     local ownKey = normalizeUiJsonKey(rawget(widget, "__makerUiJson"))
-    local effectiveKey = ownKey or inheritedUiJsonKey
     local eid = widget.props and widget.props.id
-    if type(eid) == "string" and eid ~= "" and targetUiJsonKey ~= nil and effectiveKey == targetUiJsonKey then
+    if type(eid) == "string" and eid ~= "" and targetUiJsonKey ~= nil and ownKey == targetUiJsonKey then
         local bucket = map[eid]
         if not bucket then
             bucket = {}
@@ -1010,61 +1022,117 @@ local function indexWidgetsByExplicitId(widget, map, targetUiJsonKey, inheritedU
         bucket[#bucket + 1] = widget
     end
     for _, child in ipairs(structuralChildren(widget)) do
-        indexWidgetsByExplicitId(child, map, targetUiJsonKey, effectiveKey)
+        indexWidgetsByExplicitId(child, map, targetUiJsonKey)
     end
 end
 
-local function applyUiJsonNode(node, widgetsByExplicitId, stats)
-    if type(node) ~= "table" then return end
-    local id = node.id or (type(node.props) == "table" and node.props.id)
-    local targets = type(id) == "string" and widgetsByExplicitId[id] or nil
-    if targets and #targets > 0 then
-        local style = {}
-        local count = 0
-        local src = type(node.props) == "table" and node.props or node
-        for k, v in pairs(src) do
-            if UI_JSON_STYLE_KEYS[k] then style[k] = v; count = count + 1 end
-        end
-        if type(node.x) == "number" and style.left == nil then style.left = node.x; count = count + 1 end
-        if type(node.y) == "number" and style.top == nil then style.top = node.y; count = count + 1 end
-        if type(node.w) == "number" and style.width == nil then style.width = node.w; count = count + 1 end
-        if type(node.h) == "number" and style.height == nil then style.height = node.h; count = count + 1 end
-        if count > 0 then
-            for _, targetWidget in ipairs(targets) do
-                local ok = applyWidgetPatch(targetWidget, style, false)
-                if ok then stats.updated = stats.updated + 1 end
+local function sameJsonValue(a, b)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    for k, v in pairs(a) do if not sameJsonValue(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
+    return true
+end
+
+-- Validate the shape before touching mounted widgets. Only changed authored styles
+-- are applied, so e.g. a width edit cannot restore unrelated runtime text or visibility.
+local function planUiJsonPatch(before, after, plan, ids)
+    if type(before) ~= "table" or type(after) ~= "table" then return false end
+    local props = type(after.props) == "table" and after.props or after
+    local id = after.id or props.id
+    if type(id) == "string" and id ~= "" then ids[id] = (ids[id] or 0) + 1 end
+    local style = {}
+    local function collect(old, new, nodeFields)
+        for k in pairs(old) do if new[k] == nil then return false end end
+        for k, v in pairs(new) do
+            local nested = nodeFields and (k == "children" or k == "props")
+            if not nested and not sameJsonValue(old[k], v) then
+                if not UI_JSON_STYLE_KEYS[k] or type(v) == "userdata"
+                    or (type(v) == "string" and v:sub(1, 1) == "$") then return false end
+                style[k] = v
             end
         end
+        return true
     end
-    for _, child in ipairs(node.children or {}) do
-        applyUiJsonNode(child, widgetsByExplicitId, stats)
+    if not collect(before, after, true) then return false end
+    if before.props ~= nil or after.props ~= nil then
+        if type(before.props) ~= "table" or type(after.props) ~= "table"
+            or not collect(before.props, after.props, false) then return false end
     end
+    if next(style) then
+        if type(id) ~= "string" or id == "" then return false end
+        plan[id] = style
+    end
+    local oldKids, newKids = before.children or {}, after.children or {}
+    if type(oldKids) ~= "table" or type(newKids) ~= "table" or #oldKids ~= #newKids then return false end
+    for i, child in ipairs(newKids) do
+        if not planUiJsonPatch(oldKids[i], child, plan, ids) then return false end
+    end
+    return true
 end
 
-local function hotReloadUiJson(relPath, content)
+local lastUiJsonContent = {}
+local function hotReloadUiJson(relPath, content, previousContent)
     if not cjson then return end
     local ok, parsed = pcall(cjson.decode, content)
     if not ok or type(parsed) ~= "table" then
         pushHotReloadEvent({ ok = false, kind = "ui_json", relPath = relPath, error = "invalid_json" })
         return
     end
+    local targetKey = normalizeUiJsonKey(relPath)
+    local baseline = lastUiJsonContent[targetKey] or previousContent
+    if targetKey and type(baseline) == "string" then lastUiJsonContent[targetKey] = baseline end
+    local okBefore, before
+    if type(baseline) == "string" then okBefore, before = pcall(cjson.decode, baseline) end
+    local plan, ids = {}, {}
+    local okPlan = okBefore and type(before) == "table"
+        and sameJsonValue(before.root and before.params, parsed.root and parsed.params)
+        and planUiJsonPatch(before.root or before, parsed.root or parsed, plan, ids)
+    if okPlan then
+        for id in pairs(plan) do if ids[id] ~= 1 then okPlan = false; break end end
+    end
+    if not okPlan then
+        pushHotReloadEvent({
+            ok = false, kind = "ui_json", relPath = relPath, mode = "requires_restart",
+            error = baseline and "unsupported_document_change" or "missing_document_baseline",
+        })
+        return
+    end
     local UI = getUIModule()
     local root = UI and UI.GetRoot and UI.GetRoot() or nil
-    if not root then return end
-    local targetKey = normalizeUiJsonKey(relPath)
     local byId = {}
-    indexWidgetsByExplicitId(root, byId, targetKey, nil)
-    local stats = { updated = 0 }
-    applyUiJsonNode(parsed.root or parsed, byId, stats)
+    indexWidgetsByExplicitId(root, byId, targetKey)
+    local updated, missing, failed = {}, {}, {}
+    for id, style in pairs(plan) do
+        local targets = byId[id]
+        if not targets then missing[#missing + 1] = id end
+        for _, widget in ipairs(targets or {}) do
+            local pins = rawget(widget, "__makerPins") or {}
+            local blocked = false
+            for key in pairs(style) do if pins[key] ~= nil then blocked = true; break end end
+            if blocked then
+                failed[#failed + 1] = { id = id, error = "temporary_override" }
+            else
+                local okStyle, err = pcall(function() widget:SetStyle(style) end)
+                if okStyle then
+                    updated[#updated + 1] = widgetId(widget)
+                else
+                    failed[#failed + 1] = { id = id, error = tostring(err) }
+                end
+            end
+        end
+    end
+    if #missing == 0 and #failed == 0 and targetKey then lastUiJsonContent[targetKey] = content end
     pushHotReloadEvent({
-        ok = true,
+        ok = #failed == 0 and #missing == 0 and #updated > 0,
         kind = "ui_json",
         relPath = relPath,
-        mode = stats.updated > 0 and "in_place" or "no_matching_widgets",
-        updatedWidgets = stats.updated,
-        message = stats.updated > 0
-            and ("已热同步 " .. tostring(relPath) .. "（更新 " .. tostring(stats.updated) .. " 个控件）")
-            or ("已保存 " .. tostring(relPath) .. "（当前画面无匹配控件 ID）"),
+        mode = #failed > 0 and "style_error" or #missing > 0 and "no_matching_widgets"
+            or #updated > 0 and "in_place" or "no_layout_change",
+        updatedWidgets = #updated,
+        updatedNodeIds = updated,
+        missingIds = missing,
+        failures = failed,
     })
 end
 
@@ -1195,6 +1263,7 @@ local function installNvgHooks()
             if state.nvgInGameFrame then
                 if state.nvgSampleRequested then
                     state.nvgCaptured = state.nvgFrameItems
+                    state.nvgSampleCompleted = state.nvgSampleCommand
                     state.nvgSampleRequested = false
                 end
                 state.nvgInGameFrame = false
@@ -1367,6 +1436,7 @@ local function processCommands()
                 changed = true
             elseif cmd.type == "nvg.sample" then
                 state.nvgSampleRequested = true
+                state.nvgSampleCommand = cmd.seq
                 changed = true
             elseif cmd.type == "nvg.temp_hide_batch" and type(cmd.callKeys) == "table" then
                 local h = cmd.hidden == true or nil
@@ -1375,11 +1445,15 @@ local function processCommands()
                 end
                 state.nvgSampleRequested = true
                 changed = true
-            elseif cmd.type == "lua.hotreload" then
-                hotReloadLua(cmd.relPath, cmd.content)
-                changed = true
-            elseif cmd.type == "ui_json.hotreload" then
-                hotReloadUiJson(cmd.relPath, cmd.content)
+            elseif cmd.type == "lua.hotreload" or cmd.type == "ui_json.hotreload" then
+                state.fileEvent = cmd
+                local reload = cmd.type == "lua.hotreload" and hotReloadLua or hotReloadUiJson
+                local okReload, err = pcall(reload, cmd.relPath, cmd.content, cmd.previousContent)
+                if not okReload then
+                    pushHotReloadEvent({ ok = false, kind = cmd.type == "lua.hotreload" and "lua" or "ui_json",
+                        relPath = cmd.relPath, mode = "runtime_error", error = tostring(err) })
+                end
+                state.fileEvent = nil
                 changed = true
             end
         end

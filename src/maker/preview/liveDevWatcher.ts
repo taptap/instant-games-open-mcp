@@ -1,12 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { writePrivateJson } from './protocol.js';
 
 export type LiveDevFileEvent = {
   seq: number;
   kind: 'lua' | 'ui_json';
   relPath: string;
+  revision: string;
   content: string;
+  previousContent?: string;
   at: string;
 };
 
@@ -30,12 +33,14 @@ export type LiveUiEditsPayload = {
 };
 
 export type LiveUiSnapshotPayload = {
+  tabId?: string;
   updatedAt: string;
   revision: number;
   viewport?: Record<string, unknown> | null;
   nvgViewport?: Record<string, unknown> | null;
   root?: Record<string, unknown> | null;
   nvgNodes?: Record<string, unknown>[];
+  nvgSampleCommand?: number;
   hotReloadEvents?: Record<string, unknown>[];
 };
 
@@ -66,7 +71,7 @@ export interface LiveDevHub {
   readEdits(): LiveUiEditsPayload | null;
   clearEdits(): { ok: true; file: string; cleared: boolean };
   updateSnapshot(raw: unknown): { ok: true; revision: number; updatedAt: string };
-  getSnapshot(): LiveUiSnapshotPayload | null;
+  getSnapshots(): LiveUiSnapshotPayload[];
   enqueueCommand(raw: unknown): { ok: true; cmdSeq: number; command: LiveDevQueuedCommand };
   pushManualEvent(kind: 'lua' | 'ui_json', relPath: string, content: string): LiveDevFileEvent;
   close(): void;
@@ -76,6 +81,7 @@ const MAX_WATCHED_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_RETAINED_EVENTS = 30;
 const MAX_RETAINED_COMMANDS = 40;
 const DEBOUNCE_MS = 140;
+const SNAPSHOT_TTL_MS = 5000;
 const IGNORED_SEGMENTS = new Set(['.git', '.maker-preview', 'node_modules', 'urhox-libs', 'dist']);
 
 export function liveUiEditsFilePath(projectRoot: string): string {
@@ -183,18 +189,38 @@ export function formatLiveUiEditsPrompt(edits: LiveUiPendingEdit[]): string {
   return lines.join('\n');
 }
 
-export function createLiveDevHub(projectRoot: string): LiveDevHub {
+export function createLiveDevHub(
+  projectRoot: string,
+  preparedUiFiles: Iterable<string> = []
+): LiveDevHub {
   const realRoot = fs.realpathSync(projectRoot);
   const events: LiveDevFileEvent[] = [];
   const commands: LiveDevQueuedCommand[] = [];
   let seq = 0;
   let cmdSeq = 0;
-  let latestSnapshot: LiveUiSnapshotPayload | null = null;
+  const snapshots = new Map<string, LiveUiSnapshotPayload>();
   let closed = false;
   const watchers: fs.FSWatcher[] = [];
   const timers = new Map<string, NodeJS.Timeout>();
   const lastContentByPath = new Map<string, string>();
   const editsFile = path.join(realRoot, '.maker-preview', 'live-ui-edits.json');
+
+  // Seed the authored baseline from this round's manifest files before a tab can mount them.
+  for (const filename of preparedUiFiles) {
+    const relative = path.relative(realRoot, filename).split(path.sep).join('/');
+    if (!relative.startsWith('assets/') || classifyWatchedFile(relative) !== 'ui_json') continue;
+    try {
+      const stat = fs.lstatSync(filename);
+      if (
+        stat.isFile() &&
+        stat.size <= MAX_WATCHED_FILE_BYTES &&
+        fs.realpathSync(filename) === filename
+      )
+        lastContentByPath.set(relative, fs.readFileSync(filename, 'utf8'));
+    } catch {
+      // A missing baseline will require a refresh for this document.
+    }
+  }
 
   const recordEvent = (
     kind: 'lua' | 'ui_json',
@@ -206,10 +232,13 @@ export function createLiveDevHub(projectRoot: string): LiveDevHub {
       seq,
       kind,
       relPath,
+      revision: createHash('sha256').update(content).digest('hex'),
       content,
+      ...(kind === 'ui_json' ? { previousContent: lastContentByPath.get(relPath) } : {}),
       at: new Date().toISOString(),
     };
     events.push(ev);
+    lastContentByPath.set(relPath, content);
     if (events.length > MAX_RETAINED_EVENTS) events.shift();
     return ev;
   };
@@ -223,12 +252,12 @@ export function createLiveDevHub(projectRoot: string): LiveDevHub {
       }
       const resolved = fs.realpathSync(fullPath);
       if (!isInsideRoot(realRoot, resolved)) return;
+      if (path.relative(resolved, fullPath) !== '') return;
       const relPosix = path.relative(realRoot, resolved).split(path.sep).join('/');
       const kind = classifyWatchedFile(relPosix);
       if (!kind) return;
       const content = fs.readFileSync(resolved, 'utf8');
       if (lastContentByPath.get(relPosix) === content) return;
-      lastContentByPath.set(relPosix, content);
       recordEvent(kind, relPosix, content);
     } catch {
       // Ignore transient rename/lock errors during editor atomic saves.
@@ -314,8 +343,11 @@ export function createLiveDevHub(projectRoot: string): LiveDevHub {
       const obj = raw as Record<string, unknown>;
       const revision =
         typeof obj.revision === 'number' && Number.isFinite(obj.revision) ? obj.revision : 0;
+      const tabId =
+        typeof obj.tabId === 'string' && /^[a-f0-9-]{36}$/.test(obj.tabId) ? obj.tabId : undefined;
       const updatedAt = new Date().toISOString();
-      latestSnapshot = {
+      snapshots.set(tabId ?? '', {
+        tabId,
         updatedAt,
         revision,
         viewport:
@@ -333,17 +365,23 @@ export function createLiveDevHub(projectRoot: string): LiveDevHub {
         nvgNodes: Array.isArray(obj.nvgNodes)
           ? (obj.nvgNodes.filter((n) => n && typeof n === 'object') as Record<string, unknown>[])
           : [],
+        nvgSampleCommand:
+          typeof obj.nvgSampleCommand === 'number' ? obj.nvgSampleCommand : undefined,
         hotReloadEvents: Array.isArray(obj.hotReloadEvents)
           ? (obj.hotReloadEvents.filter((n) => n && typeof n === 'object') as Record<
               string,
               unknown
             >[])
           : [],
-      };
+      });
+      if (snapshots.size > 32) snapshots.delete(snapshots.keys().next().value!);
       return { ok: true, revision, updatedAt };
     },
-    getSnapshot() {
-      return latestSnapshot;
+    getSnapshots() {
+      const cutoff = Date.now() - SNAPSHOT_TTL_MS;
+      for (const [tabId, snapshot] of snapshots)
+        if (Date.parse(snapshot.updatedAt) < cutoff) snapshots.delete(tabId);
+      return [...snapshots.values()];
     },
     enqueueCommand(raw: unknown) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -365,7 +403,6 @@ export function createLiveDevHub(projectRoot: string): LiveDevHub {
       return { ok: true, cmdSeq, command: entry };
     },
     pushManualEvent(kind, relPath, content) {
-      lastContentByPath.set(relPath, content);
       return recordEvent(kind, relPath, content);
     },
     close() {

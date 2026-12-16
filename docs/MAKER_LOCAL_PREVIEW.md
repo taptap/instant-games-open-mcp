@@ -381,12 +381,30 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
 - 工作台右上角的刷新按钮会先保存记录，再从源码重新加载游戏。上次调整会在清单中标为「已暂存」，可以继续复制给 AI 或移除。继续编辑会保留之前的记录，多个预览窗口同时保存时会提示冲突。
 - **Web 端代码与 `.ui.json` 自动热加载**：本地 asset server 监听项目 `scripts/**/*.lua` 与 `**/*.ui.json`（仅同源 loopback 访问，拒绝越界/符号链接/忽略目录），经由 Emscripten MEMFS `/tmp/maker-live-*.json` 直接投递至运行中的 Lua 虚拟机：
   - 已 `require` 的 Lua 模块：语法校验通过后原地更新模块表并智能迁移运行时状态 upvalue（同时保留新改常量与样式表），如模块导出 `OnHotReload`/`Rebuild`/`RefreshUI`/`Refresh` 则自动触发界面重绘；语法错误在顶部红条提示行号，不崩溃当前游戏。
-  - `.ui.json` 布局文件：按显式 `id` 实时热同步已挂载控件样式。
+  - `.ui.json` 布局文件：从本轮已准备的文件读取原始样式，按文档内唯一显式 `id` 同步已挂载控件的变更属性。未改动的运行时属性保留，例如游戏过程更新过的文本。删除属性、改层级、参数替换和无匹配控件等情况会返回具体结果。已有临时覆盖可能阻挡修改，预览不会自动清除覆盖。
   - 入口脚本（如 `scripts/main.lua`）或未加载模块、新增贴图/音频/C++ 资源、服务端 `server` 代码需通过顶部「刷新重开」或推送远端构建生效。
 - **轻量 AI 协同 CLI（`preview ui`）**：
   - `taptap-maker preview ui edits [--clear] --target-dir <PROJECT> [--json]`：读取（或清空）用户在浏览器中保存的 `.maker-preview/live-ui-edits.json` 及格式化写回提示。
-  - `taptap-maker preview ui tree [--nvg] [--visible-only] [--filter TEXT] --target-dir <PROJECT> [--json]`：读取运行中 Web 预览的实时 UI/NanoVG 层级树与越界诊断（不含源码修改）。
-  - `taptap-maker preview ui apply [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset] --target-dir <PROJECT> [--json]`：向运行中 Web 预览即时下发坐标/视口/编辑态预览指令。
+  - `taptap-maker preview ui tree [--tab ID] [--nvg] [--visible-only] [--filter TEXT] --target-dir <PROJECT> [--json]`：读取活跃 Web 标签页的游戏 UI 树、可选 NanoVG 样本与越界诊断。多个标签页在线时按浏览器 `html[data-maker-live-tab]` 识别当前试玩页。NanoVG 仅覆盖采样器支持的绘制调用，`nvg_sampled=false` 表示本轮未取得新样本。
+  - `taptap-maker preview ui apply [--tab ID] [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset] --target-dir <PROJECT> [--json]`：向选定标签页排队下发临时覆盖或视口指令，`persistence: "temporary"` 表明其作用范围。
+
+### 用户直接描述要改的 UI
+
+例如「右下角开始游戏按钮太小，放大 20%，往上移一点」。Agent 用已核实的本地项目执行
+`preview ui tree --visible-only --json`，结合试玩画面中的文字、位置、层级、`props.$screen` 和来源
+确定控件。自绘内容加 `--nvg`，查看绘制矩形和 Lua 调用位置。遇到重复控件或来源不明时，先核实
+候选和目标源码。
+
+静态控件用 `ui inspect` 确认文件和显式 ID，再使用 `ui patch --revision` 原子保存；Lua 则针对
+确认的布局表达式或绘制调用改项目源码。保留响应式单位、锚点和 Flex 约束，避免直接把屏幕坐标
+写成绝对定位。UI 编辑器仍保留未保存的草稿，基线变化时会拒绝覆盖式保存。
+
+保存后执行 `preview ui tree --tab ID --after-file PATH --revision SHA256 --target-dir <PROJECT> --json`，
+`PATH` 使用项目相对路径，SHA-256 使用 `ui patch` 返回的保存版本或 Lua 文件实际的 UTF-8 内容摘要。
+`hot_reload_status` 返回 `applied`、`requires_restart`、`not_applied` 或 `unconfirmed`，详细事件在
+`hot_reload_event`。对照更新前后的实际矩形或文字，并用同一标签页的浏览器截图确认画面。入口 Lua、
+未加载模块、部分已有闭包和未重新挂载的场景可能需要刷新。先告知用户源码已保存及当前画面证据，
+由用户决定何时刷新并丢弃游戏内存状态。
 
 ## 维护约束
 

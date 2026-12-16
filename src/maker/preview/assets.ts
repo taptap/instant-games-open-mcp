@@ -192,7 +192,7 @@ export async function startPreviewAssetServer(
       webRuntimeBundle = loadLocalWebRuntimeBundle(web.webRuntimeDir);
     }
     if (web.enableLiveDev !== false && mappedProjectRoot) {
-      liveDevHub = createLiveDevHub(mappedProjectRoot);
+      liveDevHub = createLiveDevHub(mappedProjectRoot, files.values());
     }
   }
   const prefix = web ? '/game/' : '/' + randomBytes(32).toString('hex') + '/';
@@ -419,8 +419,20 @@ export async function startPreviewAssetServer(
           });
           return;
         }
-        const snap = liveDevHub.getSnapshot();
-        sendJson(snap ? { ok: true, available: true, ...snap } : { ok: true, available: false });
+        const query = new URL(request.url || '/', 'http://localhost').searchParams;
+        const tab = query.get('tab');
+        const snapshots = liveDevHub.getSnapshots();
+        const snap = tab
+          ? snapshots.find((item) => item.tabId === tab)
+          : snapshots.length === 1
+            ? snapshots[0]
+            : undefined;
+        sendJson({
+          ok: true,
+          available: Boolean(snap),
+          ...snap,
+          tabs: snapshots.map(({ tabId, updatedAt, viewport }) => ({ tabId, updatedAt, viewport })),
+        });
         return;
       }
       if (liveDevHub && !closing && pathname === '/ui-live/cmd') {
