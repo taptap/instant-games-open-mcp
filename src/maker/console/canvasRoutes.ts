@@ -8,6 +8,8 @@ import {
   withRegistryLock,
 } from '../audio/characterRegistry.js';
 import { readCanvasMedia } from './canvasMedia.js';
+import { generatedVideoCdnUrl } from '../server/proxyAssets.js';
+import { demoResourceIdFromReference, demoResourceInfo } from '../demoResources.js';
 import { canvasImagePreview } from './canvasImagePreview.js';
 import { canvasImageModels } from './canvasImageModels.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -896,6 +898,29 @@ export async function handleCanvasProjectRoute(options: {
         const info = node?.audioInfo;
         if (action === 'generate' && body.nodeId !== undefined && node?.type !== 'audio')
           throw new ConsoleError('请先在画布保存音频卡。', 409);
+        if (action === 'generate' && (body.mode === 'tav2a' || body.mode === 'dubbing')) {
+          if (body.videoAssetPath !== undefined)
+            throw new ConsoleError('视频只支持公网 HTTPS URL，请使用 videoUrl。', 400);
+          if (body.videoUrl === undefined && node) {
+            const sources = document.nodes.filter(
+              (source) =>
+                (source.type === 'video-source' || source.type === 'video') &&
+                document.edges.some(
+                  (edge) =>
+                    edge.from === source.id &&
+                    edge.to === node.id &&
+                    (edge.kind === 'audio-source' || edge.kind === 'audio-sync')
+                )
+            );
+            if (sources.length === 1) {
+              const source = sources[0];
+              const demoId = demoResourceIdFromReference(source.assetPath || '');
+              if (demoId) body.videoUrl = demoResourceInfo(demoId).cdn;
+              else if (source.generation?.taskId)
+                body.videoUrl = generatedVideoCdnUrl(files.root, source.generation.taskId);
+            }
+          }
+        }
         if (
           action === 'generate' &&
           info?.auditionForVoiceId &&
@@ -915,6 +940,7 @@ export async function handleCanvasProjectRoute(options: {
             body.mode !== 'voice' ||
             body.imageAssetPath ||
             body.videoAssetPath ||
+            body.videoUrl ||
             typeof body.prompt !== 'string' ||
             !body.prompt.trim() ||
             body.prompt !== info.prompt ||

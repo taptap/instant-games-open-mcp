@@ -3,6 +3,8 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isIP } from 'node:net';
+import { isPrivateIpAddress } from '../svgEditor/videoMedia.js';
 import { randomUUID } from 'node:crypto';
 import type {
   CanvasAudioEdit,
@@ -408,6 +410,30 @@ export async function renderEditedAudio(
       // ignore cleanup error
     }
   }
+}
+
+function requireAudioVideoUrl(value: unknown): string {
+  const message =
+    '视频配声和翻配需要公网 HTTPS 视频 URL，请传 videoUrl 或连接有 CDN 地址的视频卡。';
+  if (typeof value !== 'string' || !value.toLowerCase().startsWith('https://'))
+    throw new ConsoleError(message, 400);
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new ConsoleError(message, 400);
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (
+    parsed.username ||
+    parsed.password ||
+    (isIP(host)
+      ? isPrivateIpAddress(host)
+      : !host.includes('.') || /\.(localhost|internal|local)$/.test(host))
+  ) {
+    throw new ConsoleError(message, 400);
+  }
+  return parsed.href;
 }
 
 export function validateArtifactUrl(raw: string): URL {
@@ -992,13 +1018,17 @@ export class CanvasAudioService {
       prompt?: string;
       voiceRefs?: Array<{ uri?: string; assetPath?: string; name?: string }>;
       imageAssetPath?: string;
-      videoAssetPath?: string;
+      videoUrl?: string;
       targetLanguage?: string;
       glossaries?: Array<{ source: string; target: string }>;
       includeSubtitles?: boolean;
       category?: string;
     }
   ) {
+    const videoUrl =
+      input.mode === 'tav2a' || input.mode === 'dubbing'
+        ? requireAudioVideoUrl(input.videoUrl)
+        : undefined;
     const ctx = await resolveAudioGatewayContext(this.files.root);
     const pollOptions = {
       progress: this.options.progress,
@@ -1007,15 +1037,14 @@ export class CanvasAudioService {
     };
     const content: Array<Record<string, unknown>> = [];
 
-    if (input.mode === 'dubbing') {
-      if (!input.videoAssetPath) throw new ConsoleError('视频翻配需要连接一张视频卡。', 400);
-      const vidMedia = await this.files.loadMedia(input.videoAssetPath);
-      const uploaded = await uploadGatewayFile(ctx, vidMedia.file, 'user_data', vidMedia.type);
+    if (videoUrl) {
       content.push({
         type: 'video_url',
-        role: 'dubbing_video',
-        video_url: { url: 'file://' + uploaded.fileId },
+        role: input.mode === 'dubbing' ? 'dubbing_video' : 'reference_video',
+        video_url: { url: videoUrl },
       });
+    }
+    if (input.mode === 'dubbing') {
       const resp = await submitAndPollAudioJob(
         ctx,
         {
@@ -1030,17 +1059,6 @@ export class CanvasAudioService {
         pollOptions
       );
       return this.materializeSeedAudioResult(canvasId, resp, 'dubbing', input.prompt || '');
-    }
-
-    if (input.mode === 'tav2a') {
-      if (!input.videoAssetPath) throw new ConsoleError('视频配声需要连接一张视频卡。', 400);
-      const vidMedia = await this.files.loadMedia(input.videoAssetPath);
-      const uploaded = await uploadGatewayFile(ctx, vidMedia.file, 'user_data', vidMedia.type);
-      content.push({
-        type: 'video_url',
-        role: 'reference_video',
-        video_url: { url: 'file://' + uploaded.fileId },
-      });
     }
 
     if (input.mode === 'ti2a') {

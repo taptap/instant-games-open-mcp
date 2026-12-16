@@ -822,6 +822,13 @@ async function materializeVideoResult(
     : options.payload;
 }
 
+export function generatedVideoCdnUrl(targetDir: string, taskId: string): string | undefined {
+  const entry = Object.values(readGeneratedAssetRegistry(targetDir)).find(
+    (record) => record?.taskId === taskId && record.localPath?.startsWith('assets/video/')
+  );
+  return entry?.cdnUrl;
+}
+
 function findExistingMaterializedVideo(
   targetDir: string,
   options: {

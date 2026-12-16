@@ -338,28 +338,23 @@ test('CanvasAudioService routes dubbing, polling and voice deletion through the 
     mac_algorithm: 'hmac-sha-1',
   });
 
-  const file = path.join(projectRoot, 'clip.mp4');
-  fs.writeFileSync(file, 'fixture-video-bytes');
+  const videoUrl = 'https://app-res.tapimg.com/file/demo.mp4';
   const files = new MakerCanvasFiles(projectRoot);
-  jest.spyOn(files, 'loadMedia').mockResolvedValue({ file, type: 'video/mp4' });
   const service = new CanvasAudioService(files, { pollIntervalMs: 1, pollTimeoutMs: 5000 });
   const calls: Array<{ url: string; method: string; headers: Headers; body?: unknown }> = [];
   const mock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const headers = new Headers(init?.headers);
     calls.push({ url: String(url), method: init?.method || 'GET', headers, body: init?.body });
     if (calls.length === 1) {
-      return Response.json({ fileId: 'file-gw-1', status: 'active', purpose: 'user_data' });
-    }
-    if (calls.length === 2) {
       return Response.json(
         { jobId: '33333333-3333-4333-8333-333333333333', status: 'running' },
         { status: 202 }
       );
     }
-    if (calls.length === 3) {
+    if (calls.length === 2) {
       return Response.json({ jobId: '33333333-3333-4333-8333-333333333333', status: 'running' });
     }
-    if (calls.length === 4) {
+    if (calls.length === 3) {
       return Response.json({
         jobId: '33333333-3333-4333-8333-333333333333',
         status: 'failed',
@@ -370,13 +365,25 @@ test('CanvasAudioService routes dubbing, polling and voice deletion through the 
     return Response.json({ fileId: 'file-gw-1', deleted: true });
   });
   try {
-    await expect(
-      service.generate('canvas', { mode: 'dubbing', videoAssetPath: 'clip.mp4' })
-    ).rejects.toThrow('denied [已隐藏] [UPSTREAM_ERR] (requestId: req-1)');
+    for (const mode of ['tav2a', 'dubbing'] as const) {
+      for (const value of [
+        'clip.mp4',
+        'file://file-123',
+        'data:video/mp4;base64,AAAA',
+        'https://127.0.0.1/clip.mp4',
+      ]) {
+        await expect(service.generate('canvas', { mode, videoUrl: value })).rejects.toThrow(
+          '公网 HTTPS'
+        );
+      }
+    }
+    expect(calls).toHaveLength(0);
+    await expect(service.generate('canvas', { mode: 'dubbing', videoUrl })).rejects.toThrow(
+      'denied [已隐藏] [UPSTREAM_ERR] (requestId: req-1)'
+    );
     await expect(service.deleteVoice('file-gw-1')).resolves.toEqual({ deleted: true });
 
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
-      'POST https://fuping.invalid/mcp/v1/audio-v15/files?purpose=user_data',
       'POST https://fuping.invalid/mcp/v1/audio-v15/jobs',
       'GET https://fuping.invalid/mcp/v1/audio-v15/jobs/33333333-3333-4333-8333-333333333333',
       'GET https://fuping.invalid/mcp/v1/audio-v15/jobs/33333333-3333-4333-8333-333333333333',
@@ -390,11 +397,13 @@ test('CanvasAudioService routes dubbing, polling and voice deletion through the 
         mac_key: macKey,
       });
     }
-    expect(calls[0].headers.get('content-type')).toBe('video/mp4');
-    expect(calls[1].headers.get('x-taptap-operation-id')).toMatch(
+    expect(calls[0].headers.get('x-taptap-operation-id')).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
     );
-    const jobPayload = JSON.parse(String(calls[1].body));
+    const jobPayload = JSON.parse(String(calls[0].body));
+    expect(jobPayload.content).toEqual([
+      { type: 'video_url', role: 'dubbing_video', video_url: { url: videoUrl } },
+    ]);
     expect(jobPayload.model).toBeUndefined();
     expect(jobPayload.dubbing_config).toEqual({
       target_language: 'en',

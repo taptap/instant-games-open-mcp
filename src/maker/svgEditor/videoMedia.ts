@@ -86,7 +86,7 @@ export function decodeVideoBase64(dataBase64: string, mimeType?: string): Valida
   return validateVideoBytes(bytes, effectiveMime);
 }
 
-function isPrivateIpAddress(address: string): boolean {
+export function isPrivateIpAddress(address: string): boolean {
   const clean = address.toLowerCase();
   if (clean === '::1' || clean === '::' || clean.startsWith('fc') || clean.startsWith('fd')) {
     return true;
