@@ -1,3 +1,4 @@
+import { createBackgroundRemoval } from '../backgroundRemoval.js';
 import { createSequenceProcessor, type SequenceProcessorOptions } from '../sequence.js';
 
 type Sample = { color: [number, number, number]; coverage: number } | undefined;
@@ -21,7 +22,7 @@ function fixture(samples: Sample[]) {
     maxSourceSide: 2048,
     estimateFrameCount: () => 1,
   } as unknown as SequenceProcessorOptions;
-  return { frames, identify, apply, processor: createSequenceProcessor(options) };
+  return { frames, identify, apply, options, processor: createSequenceProcessor(options) };
 }
 
 describe('sequence video compatibility', () => {
@@ -32,6 +33,87 @@ describe('sequence video compatibility', () => {
   afterAll(() => {
     Object.assign(globalThis, { window: previousWindow });
   });
+
+  test.each(['success', 'size mismatch', 'decode failure', 'encode failure', 'cancel'])(
+    'streams the original alpha window with one canvas: %s',
+    async (scenario) => {
+      const alpha = [255, 80, 255, 80, 255];
+      const { frames, processor, options } = fixture(alpha.map(() => pink));
+      const inputs = frames.map((frame, index) => ({ ...frame, tag: 'frame-' + index }));
+      const { stabilizeSequenceAlpha } = createBackgroundRemoval();
+      const stabilize = jest.fn(stabilizeSequenceAlpha);
+      Object.assign(options.backgroundRemoval, { stabilizeSequenceAlpha: stabilize });
+      const original = alpha.map((a) => new Uint8ClampedArray([80, 90, 100, a]));
+      stabilizeSequenceAlpha(original, 1, 1);
+      expect(original.map((pixel) => pixel[3])).toEqual([255, 255, 80, 255, 255]);
+      const controller = new AbortController();
+      const close = jest.fn();
+      let decoded = 0;
+      let encoded = 0;
+      let output: Uint8ClampedArray;
+      const context = {
+        clearRect: jest.fn(),
+        drawImage: jest.fn(),
+        getImageData: () => ({ data: new Uint8ClampedArray([80, 90, 100, alpha[decoded - 1]]) }),
+        createImageData: () => ({ data: new Uint8ClampedArray(4) }),
+        putImageData: (image: ImageData) => {
+          output = image.data;
+        },
+      };
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext: () => context,
+        toBlob: (done: BlobCallback) => {
+          encoded++;
+          if (scenario === 'cancel') controller.abort();
+          done(
+            scenario === 'encode failure' && encoded === 2 ? null : new Blob([String(output[3])])
+          );
+        },
+      };
+      const createElement = jest.fn(() => canvas);
+      const previous = {
+        document: globalThis.document,
+        createImageBitmap: globalThis.createImageBitmap,
+      };
+      Object.assign(globalThis, {
+        document: { createElement },
+        createImageBitmap: async () => {
+          decoded++;
+          if (scenario === 'decode failure' && decoded === 5) throw new Error('decode');
+          return { width: scenario === 'size mismatch' && decoded === 5 ? 2 : 1, height: 1, close };
+        },
+      });
+      try {
+        const pending = processor.cutout(inputs, '#ff00ff', 32, controller.signal, jest.fn());
+        if (scenario === 'cancel') {
+          await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+          expect(decoded).toBe(3);
+        } else {
+          const result = await pending;
+          expect(result.map(({ blob: _blob, ...info }) => info)).toEqual(
+            inputs.map(({ blob: _blob, ...info }) => info)
+          );
+          expect(result[0].blob).toBe(frames[0].blob);
+          expect(result[4].blob).toBe(frames[4].blob);
+          if (scenario === 'success') {
+            expect(
+              await Promise.all(result.slice(1, -1).map((frame) => frame.blob.text()))
+            ).toEqual(['255', '80', '255']);
+            expect(stabilize.mock.calls.map(([buffers]) => buffers.length)).toEqual([3, 3, 3]);
+          } else {
+            result.forEach((frame, i) => expect(frame.blob).toBe(frames[i].blob));
+          }
+        }
+        expect(createElement).toHaveBeenCalledTimes(1);
+        expect(close).toHaveBeenCalledTimes(decoded - (scenario === 'decode failure' ? 1 : 0));
+        expect(canvas.width).toBe(0);
+      } finally {
+        Object.assign(globalThis, previous);
+      }
+    }
+  );
 
   test.each([white, { color: [3, 2, 3], coverage: 1 } as Sample])(
     'skips only a brief uniform leading flash: %s',

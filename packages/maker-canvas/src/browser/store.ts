@@ -163,6 +163,8 @@ export interface CanvasDocumentStore {
       /** @platform web Rasterized inputs; source paths still identify the editable image nodes. */
       referenceSnapshotPaths?: string[];
       targetNodeId?: string;
+      /** Persist with the attempt and compare before backfilling a reused GPT cutout target. */
+      cutoutTargetVersion?: string;
       /** Base64 PNG of a non-PNG design, sent inline for art-text prelayout only. */
       designPng?: string;
     },

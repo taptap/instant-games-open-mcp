@@ -1,5 +1,9 @@
 import type { CanvasDocument, CanvasNode } from '../contracts.js';
-import { isCanvasSourceCurrent, snapshotCanvasSource } from '../core/dependencies.js';
+import {
+  canvasNodeVersion,
+  isCanvasSourceCurrent,
+  snapshotCanvasSource,
+} from '../core/dependencies.js';
 
 export function applyLocalImageResult(
   document: CanvasDocument,
@@ -58,4 +62,33 @@ export function applyLocalImageResult(
       });
   }
   return target;
+}
+
+/** Compare the saved content, settings and incoming wires of a reused cutout target. */
+export function cutoutTargetVersion(document: CanvasDocument, target: CanvasNode): string {
+  const inputs = document.edges
+    .filter((edge) => edge.to === target.id && edge.kind !== 'workflow-step')
+    .map((edge) => JSON.stringify([edge.from, edge.kind]))
+    .sort();
+  return JSON.stringify(
+    [
+      target.id,
+      canvasNodeVersion(target),
+      target.sectionId,
+      Boolean(target.templatePending),
+      target.generation,
+      target.generationDraft,
+      target.referenceInput,
+      target.mergeIcons,
+      inputs,
+    ],
+    (_key, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]])
+          )
+        : value
+  );
 }

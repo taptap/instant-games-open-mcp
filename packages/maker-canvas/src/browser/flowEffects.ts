@@ -73,6 +73,9 @@ export function syncCanvasFlowEffects(board: HTMLElement) {
   };
   for (const card of cards.values())
     if (card.dataset.flowState === 'running') card.dataset.flowOffscreen = String(!visible(card));
+  // Normal renders replace the SVG. Moving cards only updates the wire geometry.
+  const layers = board.querySelectorAll<SVGPathElement>('#wires > .canvas-flow-wire');
+  let used = 0;
   for (const path of board.querySelectorAll<SVGPathElement>('.wire[data-from][data-to]')) {
     const from = cards.get(path.dataset.from);
     const to = cards.get(path.dataset.to);
@@ -87,8 +90,11 @@ export function syncCanvasFlowEffects(board: HTMLElement) {
       [18, 38, 0.5],
       [5, 51, 1],
     ]) {
-      const glow = document.createElementNS(path.namespaceURI, 'path') as SVGPathElement;
+      const existing = layers[used++];
+      const glow =
+        existing || (document.createElementNS(path.namespaceURI, 'path') as SVGPathElement);
       glow.setAttribute('d', path.getAttribute('d') || '');
+      if (existing) continue;
       glow.setAttribute('class', 'canvas-flow-wire');
       glow.setAttribute('stroke-dasharray', length + ' ' + (180 - length));
       glow.style.opacity = String(opacity);
@@ -96,6 +102,7 @@ export function syncCanvasFlowEffects(board: HTMLElement) {
       path.parentNode!.appendChild(glow);
     }
   }
+  for (; used < layers.length; used++) layers[used].remove();
 }
 
 export const CANVAS_FLOW_STYLES = `

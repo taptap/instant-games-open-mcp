@@ -38,6 +38,8 @@ export interface CanvasGenerationAttempt {
   referenceImagePaths?: string[];
   targetNodeId?: string;
   targetAssetPath?: string;
+  /** Submitted state of a separate image card reused by a GPT cutout. */
+  cutoutTargetVersion?: string;
   backfill?: 'skipped' | 'unconfirmed';
   remoteStatus?: 'pending' | 'succeeded' | 'failed';
   failureStage?: 'submission' | 'remote' | 'query' | 'download';
