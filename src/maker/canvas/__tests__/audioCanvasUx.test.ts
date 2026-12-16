@@ -173,6 +173,7 @@ function bootAudioController(options: { doc: any; selected: Set<string>; audioAc
     querySelector: () => null,
     getElementById: () => null,
   };
+  let nextFrame: (() => void) | undefined;
   const fakeWin: any = {
     innerWidth: 1280,
     innerHeight: 800,
@@ -181,8 +182,13 @@ function bootAudioController(options: { doc: any; selected: Set<string>; audioAc
     Audio: FakeAudio,
     document: fakeDoc,
     crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
-    requestAnimationFrame: () => 1,
-    cancelAnimationFrame: () => {},
+    requestAnimationFrame: (callback: () => void) => {
+      nextFrame = callback;
+      return 1;
+    },
+    cancelAnimationFrame: () => {
+      nextFrame = undefined;
+    },
     queueMicrotask: (fn: () => void) => fn(),
   };
   const sandbox: any = {
@@ -240,6 +246,11 @@ function bootAudioController(options: { doc: any; selected: Set<string>; audioAc
     controller,
     errors,
     audioInstances,
+    advanceFrame() {
+      const callback = nextFrame;
+      nextFrame = undefined;
+      callback?.();
+    },
     world,
     getRememberCount: () => rememberCount,
     createFakeElement,
@@ -474,23 +485,33 @@ describe('Audio canvas minimalist UX invariants and runtime controller behavior'
     expect(node.audioInfo.edit).toEqual({ trimStart: 0.3 });
   });
 
-  it.each([-400, 400])('previews saved speed and signed sync offset %i', async (syncOffsetMs) => {
+  async function startVideoPreview(edit: Record<string, number>) {
     const nodes = [
       { id: 'clip', type: 'video-source', assetPath: 'clip.mp4' },
       {
         id: 'line',
         type: 'audio',
         assetPath: 'line.mp3',
-        audioInfo: { duration: 5, edit: { speed: 1.25, syncOffsetMs } },
+        audioInfo: { duration: 5, edit },
       },
     ];
     const selected = new Set(['clip', 'line']);
-    const { controller, world, audioInstances } = bootAudioController({
+    const { controller, world, audioInstances, advanceFrame, errors } = bootAudioController({
       doc: { id: 'doc', nodes, edges: [] },
       selected,
       audioAction: jest.fn(),
     });
-    const video = { isConnected: true, play: async () => {}, pause: jest.fn() };
+    const video = {
+      isConnected: true,
+      currentTime: 0,
+      paused: false,
+      ended: false,
+      seeking: false,
+      readyState: 4,
+      muted: false,
+      play: async () => {},
+      pause: jest.fn(),
+    };
     const menu = createFakeElement('div');
     controller.handleSelection(nodes, menu, createFakeElement('div'));
     world.querySelector = () => ({ querySelector: () => video });
@@ -499,9 +520,63 @@ describe('Audio canvas minimalist UX invariants and runtime controller behavior'
       .find((button: any) => button.textContent === '音画同播')
       .click();
     await Promise.resolve();
-    expect(audioInstances[0].playbackRate).toBe(1.25);
-    expect(audioInstances[0].muted).toBe(syncOffsetMs > 0);
-    expect(audioInstances[0].currentTime).toBeCloseTo(syncOffsetMs < 0 ? 0.5 : 0);
+    return { audio: audioInstances[0], video, advanceFrame, errors };
+  }
+
+  it.each([-400, 0, 400])(
+    'follows video pauses, seeks and buffering at offset %i',
+    async (syncOffsetMs) => {
+      const { audio, video, advanceFrame } = await startVideoPreview({ speed: 1.25, syncOffsetMs });
+      expect(audio.playbackRate).toBe(1.25);
+      expect(audio.muted).toBe(syncOffsetMs > 0);
+      expect(audio.currentTime).toBeCloseTo(syncOffsetMs < 0 ? 0.5 : 0);
+      video.currentTime = 1;
+      advanceFrame();
+      expect(audio.paused).toBe(false);
+      expect(audio.muted).toBe(false);
+      for (const state of [{ paused: true }, { readyState: 2 }, { seeking: true }]) {
+        const before = audio.currentTime;
+        Object.assign(video, state);
+        video.currentTime += 0.5;
+        advanceFrame();
+        expect(audio.paused).toBe(true);
+        expect(audio.currentTime).toBe(before);
+        Object.assign(video, { paused: false, readyState: 4, seeking: false });
+        advanceFrame();
+        expect(audio.paused).toBe(false);
+        expect(audio.currentTime).toBeCloseTo((video.currentTime - syncOffsetMs / 1000) * 1.25);
+      }
+      video.ended = true;
+      advanceFrame();
+      expect(audio.paused).toBe(true);
+      expect(video.muted).toBe(false);
+    }
+  );
+
+  it('aligns short offsets and restores video sound after a media error', async () => {
+    const { audio, video, advanceFrame, errors } = await startVideoPreview({ syncOffsetMs: -40 });
+    expect(audio.currentTime).toBeCloseTo(0.04);
+    Object.assign(video, { error: { code: 3 } });
+    advanceFrame();
+    expect(audio.paused).toBe(true);
+    expect(video.muted).toBe(false);
+    expect(errors).toHaveLength(1);
+  });
+
+  it.each([0.5, 2])('times both fades in output seconds at speed %f', async (speed) => {
+    const { audio, video, advanceFrame } = await startVideoPreview({
+      speed,
+      trimStart: 1,
+      trimEnd: 5,
+      fadeIn: 0.8,
+      fadeOut: 0.8,
+    });
+    for (const elapsed of [0.4, 4 / speed - 0.4]) {
+      video.currentTime = elapsed;
+      audio.currentTime = 1 + elapsed * speed;
+      advanceFrame();
+      expect(audio.volume).toBeCloseTo(0.5);
+    }
   });
 
   it('throws from audio-apply-result when receipt is unconfirmed or failed instead of false-succeeding', async () => {

@@ -566,8 +566,9 @@ function createCanvasAudioUi(ctx) {
 
   function computeEnvelopeGain(entry, timeSec) {
     const base = gainLinear(entry.gainDb);
-    const span = Math.max(0.05, entry.end - entry.start);
-    const rel = Math.max(0, timeSec - entry.start);
+    const speed = entry.audio.playbackRate;
+    const span = Math.max(0, entry.end - entry.start) / speed;
+    const rel = Math.max(0, timeSec - entry.start) / speed;
     const fadeIn = entry.fadeIn > 0 ? Math.min(span * 0.45, entry.fadeIn) : 0;
     const fadeOut = entry.fadeOut > 0 ? Math.min(span * 0.45, entry.fadeOut) : 0;
     let env = 1;
@@ -744,6 +745,12 @@ function createCanvasAudioUi(ctx) {
     prevIds.forEach(function (id) { updateWaveView(id, 0, false); });
   }
 
+  function syncPlaybackFailed(mySeq) {
+    if (mySeq !== session.seq) return;
+    stopPlayback();
+    setError('音画同播失败，请检查视频和音频后重试。');
+  }
+
   function tickPlayback(mySeq) {
     if (mySeq !== session.seq || !session.playing) return;
     const doc = current();
@@ -751,10 +758,11 @@ function createCanvasAudioUi(ctx) {
 
     // Check participant integrity (stop whole group if any node deleted or video detached)
     if (session.videoNodeId) {
-      if (!findNode(session.videoNodeId) || (session.videoEl && !session.videoEl.isConnected)) {
+      if (!findNode(session.videoNodeId) || !session.videoEl?.isConnected || session.videoEl.ended) {
         stopPlayback();
         return;
       }
+      if (session.videoEl.error) { syncPlaybackFailed(mySeq); return; }
     }
     for (let i = 0; i < session.entries.length; i++) {
       const entry = session.entries[i];
@@ -770,13 +778,24 @@ function createCanvasAudioUi(ctx) {
       entry.fadeOut = typeof edit.fadeOut === 'number' ? edit.fadeOut : 0;
 
       const cur = Number.isFinite(entry.audio.currentTime) ? entry.audio.currentTime : 0;
-      if (session.videoEl && entry.syncOffset) {
-        const elapsed = session.videoEl.currentTime - entry.syncOffset;
-        const position = Math.max(0, elapsed) * entry.audio.playbackRate;
+      if (session.videoEl) {
+        const video = session.videoEl;
+        const elapsed = video.currentTime - entry.syncOffset;
+        if (video.paused || video.seeking || video.readyState < 3 || elapsed < 0) {
+          if (!entry.audio.paused) entry.audio.pause();
+          entry.audio.muted = true;
+          continue;
+        }
+        const position = elapsed * entry.audio.playbackRate;
         const target = entry.start + (entry.end > entry.start ? position % (entry.end - entry.start) : position);
-        entry.audio.muted = elapsed < 0;
-        if (elapsed >= 0 && Math.abs(cur - target) > 0.08) {
+        if (entry.audio.muted || entry.audio.paused || Math.abs(cur - target) > 0.08) {
           try { entry.audio.currentTime = target; } catch (_) {}
+        }
+        entry.audio.muted = false;
+        if (entry.audio.paused) {
+          entry.audio.play().catch(function (error) {
+            if (error?.name !== 'AbortError') syncPlaybackFailed(mySeq);
+          });
         }
       } else if (entry.end > entry.start && (cur >= entry.end - 0.03 || cur < entry.start - 0.08)) {
         try {
@@ -967,14 +986,19 @@ function createCanvasAudioUi(ctx) {
       try {
         videoEl.muted = true;
         videoEl.currentTime = 0;
-        videoEl.play().catch(function () {});
-      } catch (_) {}
+        videoEl.play().catch(function (error) {
+          if (error?.name !== 'AbortError') syncPlaybackFailed(mySeq);
+        });
+      } catch (_) {
+        syncPlaybackFailed(mySeq);
+        return;
+      }
     }
 
     const entry = buildAudioEntry(audioNode);
     const offset = audioNode.audioInfo?.edit?.syncOffsetMs;
-    if (videoEl && Number.isFinite(offset) && offset !== 0) {
-      entry.syncOffset = offset / 1000;
+    if (videoEl) {
+      entry.syncOffset = Number.isFinite(offset) ? offset / 1000 : 0;
       entry.audio.muted = true;
     }
     session.entries = [entry];
@@ -984,11 +1008,7 @@ function createCanvasAudioUi(ctx) {
       p.then(function () {
         if (mySeq !== session.seq) { try { entry.audio.pause(); } catch (_) {} return; }
         tickPlayback(mySeq);
-      }).catch(function () {
-        if (mySeq !== session.seq) return;
-        stopPlayback();
-        setError('浏览器阻止了音画同播，请重试。');
-      });
+      }).catch(function () { syncPlaybackFailed(mySeq); });
     } else {
       tickPlayback(mySeq);
     }
