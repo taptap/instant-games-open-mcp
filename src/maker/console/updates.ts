@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveMakerMcpLauncher } from '../cli/mcpLauncher.js';
 import { getMakerHome } from '../storage.js';
+import { PeriodicChecks } from '../system/periodicChecks.js';
 import { ConsoleError } from './types.js';
 import { compareMakerVersionStrings } from '../versionCheck.js';
 
@@ -260,15 +261,26 @@ function hasInstalledRuntime(home: string, version: string): boolean {
 
 export class ConsoleUpdates {
   job: Job = { status: 'idle' };
-  private catalog?: Catalog;
-  private checkedAt = 0;
-  private query?: Promise<Catalog>;
+  private readonly checks: PeriodicChecks;
+  private readonly checkId = 'console.updates';
   constructor(
     readonly current: string,
     readonly distribution?: string,
     private readonly fetchVersions = fetchConsoleVersions,
-    private readonly upgrade = runConsoleUpgrade
-  ) {}
+    private readonly upgrade = runConsoleUpgrade,
+    periodicChecks?: PeriodicChecks
+  ) {
+    this.checks = periodicChecks ?? new PeriodicChecks();
+    if (!this.checks.has(this.checkId)) {
+      this.checks.register<Catalog>({
+        id: this.checkId,
+        intervalMs: 5 * 60_000,
+        mode: 'stale-while-revalidate',
+        runOnStart: false,
+        check: () => this.fetchVersions(),
+      });
+    }
+  }
   get managed(): boolean {
     return Boolean(this.distribution && this.distribution !== 'standalone');
   }
@@ -277,19 +289,9 @@ export class ConsoleUpdates {
   > {
     if (this.managed)
       return { versions: [], managed: true, updateAvailable: false, downgrades: [] };
-    if (!this.catalog || Date.now() - this.checkedAt > 5 * 60_000) {
-      this.query ||= this.fetchVersions()
-        .then((value) => {
-          this.catalog = value;
-          this.checkedAt = Date.now();
-          return value;
-        })
-        .finally(() => {
-          this.query = undefined;
-        });
-      await this.query;
-    }
-    const catalog = this.catalog!;
+    const catalog = (await this.checks.getOrWait<Catalog>(this.checkId, {
+      throwOnError: true,
+    }))!;
     const candidates = [catalog.latest, ...(this.current.includes('-') ? [catalog.beta] : [])];
     return {
       ...catalog,

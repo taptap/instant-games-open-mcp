@@ -15,6 +15,7 @@ import { ConsoleTasks } from './tasks.js';
 import { ConsoleError, type ConsoleAction, type ConsoleExecutor } from './types.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import { checkMakerLuaLspEnvironmentAsync } from '../system/luaLsp.js';
+import { PeriodicChecks } from '../system/periodicChecks.js';
 import { ConsolePlugins, type ConsolePlugin } from './plugins.js';
 import { readPreviewWindowSettings, savePreviewWindowSettings } from '../preview/windowSettings.js';
 import { previewCacheUsage, clearPreviewCache } from '../preview/cacheManagement.js';
@@ -202,21 +203,35 @@ export async function startConsoleServer(options: {
   drainMs?: number;
   onDraining?: () => void;
   closePreviews?: () => Promise<void>;
+  /** @deprecated One-shot release override for legacy callers/tests; prefer fetchRuntimeRelease for periodic checks. */
   runtimeRelease?: Promise<RuntimeRelease | undefined>;
+  /** @deprecated One-shot release override for legacy callers/tests; prefer fetchWebRuntimeRelease for periodic checks. */
   webRuntimeRelease?: Promise<WebRuntimeRelease | undefined>;
+  fetchRuntimeRelease?: (signal: AbortSignal) => Promise<RuntimeRelease | undefined>;
+  fetchWebRuntimeRelease?: (signal: AbortSignal) => Promise<WebRuntimeRelease | undefined>;
+  runtimeCheckIntervalMs?: number;
+  periodicChecks?: PeriodicChecks;
   plugins?: readonly ConsolePlugin[];
   remoteProxyManager?: MakerRemoteProxyManager;
   preferredPort?: number;
 }) {
   const now = options.now || Date.now;
   const idleMs = options.idleMs ?? 30 * 60 * 1000;
+  const runtimeCheckIntervalMs = options.runtimeCheckIntervalMs ?? 30 * 60 * 1000;
+  const periodicChecks = options.periodicChecks ?? new PeriodicChecks({ now });
   let lastActivity = now();
   const touch = (): void => {
     lastActivity = now();
   };
   const tasks = new ConsoleTasks(options.registry, options.execute, options.historyFile, touch);
   const plugins = new ConsolePlugins(options.registry, options.plugins);
-  const updates = new ConsoleUpdates(options.version, options.distribution);
+  const updates = new ConsoleUpdates(
+    options.version,
+    options.distribution,
+    undefined,
+    undefined,
+    periodicChecks
+  );
   const documents = new ConsoleDocuments(options.packageRoot || '');
   const canvasAutomation = new CanvasAutomationBridge(now);
   const workbenchPresence = new WorkbenchPresenceTracker({
@@ -247,41 +262,61 @@ export async function startConsoleServer(options: {
     }
     preferences = next;
   }
-  let luaLspCache: { at: number; value: Record<string, unknown> } | undefined;
-  let luaLspPending: Promise<void> | undefined;
-  const luaLspStatus = (): Record<string, unknown> => {
-    if (luaLspCache && now() - luaLspCache.at < 30_000) return luaLspCache.value;
-    luaLspPending ??= checkMakerLuaLspEnvironmentAsync(readAbort.signal)
-      .then((environment) => {
-        luaLspCache = {
-          at: now(),
-          value: {
+  if (!periodicChecks.has('lua-lsp.status')) {
+    periodicChecks.register<Record<string, unknown>>({
+      id: 'lua-lsp.status',
+      intervalMs: 30_000,
+      mode: 'stale-while-revalidate',
+      runOnStart: false,
+      initialValue: { ready: false, status: 'checking', version: null },
+      check: async (signal) => {
+        try {
+          const environment = await checkMakerLuaLspEnvironmentAsync(signal);
+          return {
             ready: environment.ready,
             status: environment.status,
             version: environment.version || null,
             nextAction: environment.nextAction,
             error: environment.error ? environment.error.slice(0, 512) : null,
-          },
-        };
-      })
-      .catch((error) => {
-        luaLspCache = {
-          at: now(),
-          value: {
+          };
+        } catch (error) {
+          return {
             ready: false,
             status: 'setup_failed',
             version: null,
             error: String(
               sanitizeDiagnosticValue(error instanceof Error ? error.message : error)
             ).slice(0, 512),
-          },
-        };
-      })
-      .finally(() => {
-        luaLspPending = undefined;
-      });
-    return luaLspCache?.value || { ready: false, status: 'checking', version: null };
-  };
+          };
+        }
+      },
+    });
+  }
+  if (options.fetchRuntimeRelease && !periodicChecks.has('runtime.desktop')) {
+    periodicChecks.register<RuntimeRelease | undefined>({
+      id: 'runtime.desktop',
+      intervalMs: runtimeCheckIntervalMs,
+      mode: 'interval',
+      runOnStart: true,
+      check: (signal) => options.fetchRuntimeRelease!(signal),
+    });
+  }
+  if (options.fetchWebRuntimeRelease && !periodicChecks.has('runtime.web')) {
+    periodicChecks.register<WebRuntimeRelease | undefined>({
+      id: 'runtime.web',
+      intervalMs: runtimeCheckIntervalMs,
+      mode: 'interval',
+      runOnStart: true,
+      check: (signal) => options.fetchWebRuntimeRelease!(signal),
+    });
+  }
+  periodicChecks.start();
+  const luaLspStatus = (): Record<string, unknown> =>
+    periodicChecks.get<Record<string, unknown>>('lua-lsp.status') || {
+      ready: false,
+      status: 'checking',
+      version: null,
+    };
   const previewsActive = (): boolean => {
     try {
       return options.hasActivePreview?.() ?? false;
@@ -522,6 +557,22 @@ export async function startConsoleServer(options: {
       if (request.method === 'GET' && url.pathname === '/favicon.ico') {
         response.writeHead(204);
         response.end();
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/web-preview/pending') {
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'credentialless',
+        });
+        response.end(
+          '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
+            '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+            '<title>正在启动 Web 预览</title>' +
+            '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;' +
+            'background:#111418;color:#d6dde6;font:16px system-ui}</style>' +
+            '<main role="status">正在准备 Web Runtime 预览，请稍候…</main></html>'
+        );
         return;
       }
       if (request.method === 'GET' && url.pathname === '/') {
@@ -1250,19 +1301,33 @@ export async function startConsoleServer(options: {
             if (suffix === 'preview/logs') return status;
             const installedRuntime = status.runtime as RuntimeInfo | undefined;
             const installedWebRuntime = status.web_runtime as WebRuntimeInstallation | undefined;
+            const forceRuntimeRefresh = url.searchParams.get('refresh_runtime') === '1';
+            const [desktopRelease, webRelease] = await Promise.all([
+              status.install_state === 'ready'
+                ? periodicChecks.has('runtime.desktop')
+                  ? periodicChecks.getOrWait<RuntimeRelease | undefined>('runtime.desktop', {
+                      force: forceRuntimeRefresh,
+                    })
+                  : options.runtimeRelease?.catch(() => undefined)
+                : Promise.resolve(undefined),
+              installedWebRuntime?.install_state === 'ready'
+                ? periodicChecks.has('runtime.web')
+                  ? periodicChecks.getOrWait<WebRuntimeRelease | undefined>('runtime.web', {
+                      force: forceRuntimeRefresh,
+                    })
+                  : options.webRuntimeRelease?.catch(() => undefined)
+                : Promise.resolve(undefined),
+            ]);
             const result = {
               ...status,
               window_settings: readPreviewWindowSettings(directory),
               runtime_update_version:
                 status.install_state === 'ready'
-                  ? runtimeUpdateVersion(
-                      await options.runtimeRelease,
-                      installedRuntime?.runtime_version
-                    )
+                  ? runtimeUpdateVersion(desktopRelease, installedRuntime?.runtime_version)
                   : undefined,
               web_runtime_update_version:
                 installedWebRuntime?.install_state === 'ready'
-                  ? webRuntimeUpdateVersion(await options.webRuntimeRelease, installedWebRuntime)
+                  ? webRuntimeUpdateVersion(webRelease, installedWebRuntime)
                   : undefined,
             };
             if (!checkServerChanges) return result;
@@ -1370,7 +1435,7 @@ export async function startConsoleServer(options: {
       /* A full/read-only disk must not prevent an otherwise clean shutdown. */
     }
     closePromise = (async () => {
-      await luaLspPending;
+      await periodicChecks.stop();
       await plugins.close();
       await tasks.settled();
       // Paid canvas generation is not a console task. Wait for it before closing proxy connections.
@@ -1419,7 +1484,7 @@ export async function startConsoleServer(options: {
     });
     return closePromise;
   }
-  return { origin, tasks, close, closed };
+  return { origin, tasks, periodicChecks, close, closed };
 }
 
 async function readBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {

@@ -1,3 +1,4 @@
+import { WasmPreviewError } from './previewError.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -196,7 +197,7 @@ function safeRelativePath(raw: string): string {
           /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part)
       )
   )
-    throw new Error('无效的虚拟资源相对路径。');
+    throw new WasmPreviewError('无效的虚拟资源相对路径。');
   return clean;
 }
 
@@ -216,7 +217,7 @@ function projectResource(
       (index < parts.length - 1 ? !stat.isDirectory() : !stat.isDirectory() && !stat.isFile()) ||
       path.relative(current, fs.realpathSync(current))
     ) {
-      throw new Error('虚拟资源路径必须位于项目的普通目录内。');
+      throw new WasmPreviewError('虚拟资源路径必须位于项目的普通目录内。');
     }
   }
   return stat && { file: current, stat };
@@ -235,13 +236,13 @@ function collectProjectFiles(
     if (seen.has(fsPath)) return;
     totalBytes += bytes;
     if (out.length >= MAX_VIRTUAL_FILES || totalBytes > MAX_VIRTUAL_BYTES) {
-      throw new Error('虚拟资源包超过 1500 个文件或 64 MiB。请缩小包含范围。');
+      throw new WasmPreviewError('虚拟资源包超过 1500 个文件或 64 MiB。请缩小包含范围。');
     }
     seen.add(fsPath);
     out.push({ fsPath, filePath });
   };
   const walk = (absDir: string, baseDir: string, depth: number) => {
-    if (depth > 24) throw new Error('虚拟资源目录嵌套过深。');
+    if (depth > 24) throw new WasmPreviewError('虚拟资源目录嵌套过深。');
     for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
       if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
       const full = path.join(absDir, entry.name);
@@ -258,7 +259,7 @@ function collectProjectFiles(
     const clean = safeRelativePath(rawRel);
     const prefix = clean.split('/')[0];
     if (prefix !== 'assets' && prefix !== 'scripts')
-      throw new Error('仅可包含 assets/ 或 scripts/ 内的资源。');
+      throw new WasmPreviewError('仅可包含 assets/ 或 scripts/ 内的资源。');
     const resource = projectResource(projectRoot, clean);
     if (!resource) continue;
     const base = path.join(projectRoot, prefix);
@@ -273,19 +274,20 @@ export function readWasmExtraFiles(
 ): Map<string, string> {
   if (input === undefined) return extras;
   if (!Array.isArray(input) || input.length + extras.size > MAX_EXTRA_FILES)
-    throw new Error(`extraFiles 最多包含 ${MAX_EXTRA_FILES} 个文件。`);
+    throw new WasmPreviewError(`extraFiles 最多包含 ${MAX_EXTRA_FILES} 个文件。`);
   let bytes = 0;
   for (const content of extras.values()) bytes += Buffer.byteLength(content);
   for (const item of input) {
     if (!item || typeof item.fsPath !== 'string' || typeof item.content !== 'string') {
-      throw new Error('extraFiles 需要 fsPath 和文本 content。');
+      throw new WasmPreviewError('extraFiles 需要 fsPath 和文本 content。');
     }
     const fsPath = safeRelativePath(item.fsPath);
     if (!TEXT_ASSET_EXTS.has(path.extname(fsPath).toLowerCase()) || extras.has(fsPath)) {
-      throw new Error('extraFiles 必须使用唯一的文本资源路径。');
+      throw new WasmPreviewError('extraFiles 必须使用唯一的文本资源路径。');
     }
     bytes += Buffer.byteLength(item.content);
-    if (bytes > MAX_WASM_DRAFT_BYTES) throw new Error('extraFiles 的文本总量不能超过 10 MiB。');
+    if (bytes > MAX_WASM_DRAFT_BYTES)
+      throw new WasmPreviewError('extraFiles 的文本总量不能超过 10 MiB。');
     extras.set(fsPath, item.content);
   }
   return extras;
@@ -390,7 +392,7 @@ export class UrhoXWasmSessionManager {
     const addBufferFile = (fsPath: string, buffer: Buffer, uuid?: string) => {
       virtualBytes += buffer.length;
       if (fileEntries.length >= MAX_VIRTUAL_FILES || virtualBytes > MAX_VIRTUAL_BYTES) {
-        throw new Error('虚拟资源包超过 1500 个文件或 64 MiB。请缩小包含范围。');
+        throw new WasmPreviewError('虚拟资源包超过 1500 个文件或 64 MiB。请缩小包含范围。');
       }
       const cleanPath = normalizeRelFsPath(fsPath);
       const ext = path.extname(cleanPath);
@@ -450,7 +452,7 @@ export class UrhoXWasmSessionManager {
         }
       }
       if (effects.length === 0) {
-        throw new Error('所选项目目录中未找到 .effect 粒子文件。');
+        throw new WasmPreviewError('所选项目目录中未找到 .effect 粒子文件。');
       }
       const defaultEntry = input.defaultEffectPath
         ? effects.find(
@@ -472,7 +474,7 @@ export class UrhoXWasmSessionManager {
       const cleanEntry = safeRelativePath(input.entry).replace(/^scripts\//, '');
       const entryResource = projectResource(root, 'scripts/' + cleanEntry);
       if (!entryResource?.stat.isFile() || path.extname(cleanEntry).toLowerCase() !== '.lua') {
-        throw new Error(`找不到入口脚本：scripts/${cleanEntry}`);
+        throw new WasmPreviewError(`找不到入口脚本：scripts/${cleanEntry}`);
       }
       entryLuaPath = cleanEntry;
       const extras = new Map<string, Buffer>(
@@ -496,12 +498,12 @@ export class UrhoXWasmSessionManager {
           const receipt = await buildBoardParticles(svg, spec, dir, (fsPath, buffer, shader) => {
             if (extras.has(fsPath) || input.excludedBoardSpecs?.has(fsPath)) {
               if (shader) return;
-              throw new Error(`画板粒子挂载路径冲突：${fsPath}`);
+              throw new WasmPreviewError(`画板粒子挂载路径冲突：${fsPath}`);
             }
             if (shader && diskPaths.has(fsPath)) return;
             draftBytes += buffer.length;
             if (extras.size >= MAX_VIRTUAL_FILES || draftBytes > MAX_VIRTUAL_BYTES) {
-              throw new Error('虚拟资源包超过 1500 个文件或 64 MiB。请缩小包含范围。');
+              throw new WasmPreviewError('虚拟资源包超过 1500 个文件或 64 MiB。请缩小包含范围。');
             }
             extras.set(fsPath, buffer);
           });
@@ -530,7 +532,7 @@ export class UrhoXWasmSessionManager {
       for (const fsPath of filePaths) {
         for (let slash = fsPath.indexOf('/'); slash >= 0; slash = fsPath.indexOf('/', slash + 1)) {
           if (filePaths.has(fsPath.slice(0, slash))) {
-            throw new Error(`虚拟资源的文件与目录路径冲突：${fsPath}`);
+            throw new WasmPreviewError(`虚拟资源的文件与目录路径冲突：${fsPath}`);
           }
         }
       }

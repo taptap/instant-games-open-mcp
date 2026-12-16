@@ -74,6 +74,7 @@ describe('Maker tool description override coverage', () => {
       'nanobanana',
       'gpt',
       'image3',
+      'seedream',
     ]);
     expect(toolSchema('generate_image')?.properties.quality.enum).toEqual([
       'low',

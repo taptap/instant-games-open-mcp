@@ -143,7 +143,7 @@ function testHostScript() {
       return attempt;
     }
     const store = {
-      platform: 'web',
+      platform: config.platform || 'web',
       capabilities: config.capabilities,
       ...(config.modelAttempts && {
         listModels: async () => copy(config.modelAttempts),
@@ -483,6 +483,7 @@ function testHostScript() {
     }
     return {
       store,
+      platform: store.platform,
       features: config.features,
       appearance: config.appearance,
       openUiSplitEditor: config.uiSplitDelivery ? async () => {} : undefined,
@@ -4875,13 +4876,15 @@ try {
     await page.close();
   });
 
-  await check('Web GPT 精抠：单次变体请求、复用任务恢复、尊重服务端回填', async () => {
+  await check('本地 GPT 精抠：单次变体请求、复用任务恢复、尊重服务端回填', async () => {
     for (const gpt of ['local', 'central', 'skipped']) {
-      const { page, errors, editor, settle, current, card, blank } = await webPage({
-        features: { ...webFeatures, cutout: true },
+      const { page, errors } = await openCanvas({
+        platform: 'local',
         gpt,
         skippedImage: gpt === 'skipped',
       });
+      const current = () => page.evaluate(() => window.__canvasEditor.current());
+      const settle = () => page.waitForFunction(() => window.__canvasUnsaved === false);
       const assetPath = await page.evaluate(() => window.__canvasAddPainted('subject', 80, 60));
       await page.evaluate((assetPath) => {
         window.confirm = () => true;
@@ -4892,11 +4895,9 @@ try {
         });
       }, assetPath);
       const source = (await current()).nodes.find((node) => node.assetPath === assetPath);
-      await editor('update-nodes', { nodes: [{ id: source.id, x: 300, y: 260 }] });
       await settle();
-      await blank();
-      await card(source.id).click({ position: { x: 100, y: 120 } });
-      await page.locator('#selection-menu').getByRole('button', { name: '调整抠图' }).click();
+      await page.locator('.card[data-id="' + source.id + '"] img').click();
+      await page.locator('#selection-menu').getByRole('button', { name: '去纯色背景' }).click();
       await page.locator('.background-gpt-btn').click();
       await page.waitForFunction(() => window.__canvasCalls.generate.length === 1);
       await settle();
@@ -4949,6 +4950,7 @@ try {
     async () => {
       const { page, errors, editor, settle, current, nodeOf, card, blank, shoot } = await webPage({
         features: { ...webFeatures, cutout: true },
+        gpt: 'local',
       });
       const assetPath = await page.evaluate(() => window.__canvasAddPainted('subject', 80, 60));
       await page.evaluate(
@@ -4988,6 +4990,7 @@ try {
       await card(sourceId).click({ button: 'right', position: { x: 100, y: 120 } });
       await page.locator('#canvas-context-menu').getByRole('button', { name: '调整抠图' }).click();
       await background.waitFor();
+      assert.equal(await background.locator('.background-gpt-btn').isVisible(), false);
       for (const label of ['颜色容差', '边缘过渡', '去溢色强度', '手动背景色 HEX', '背景处理范围'])
         assert.equal(await background.getByLabel(label).count(), 1, label);
       await background.getByRole('button', { name: '从原图取色' }).waitFor();

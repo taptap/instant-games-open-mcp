@@ -56,7 +56,13 @@ export interface LiveDevHub {
     cmdSeq?: number;
     commands?: LiveDevQueuedCommand[];
   };
-  saveEdits(edits: unknown): { ok: true; file: string; count: number; prompt: string };
+  saveEdits(edits: unknown): {
+    ok: true;
+    file: string;
+    count: number;
+    prompt: string;
+    savedAt: string;
+  };
   readEdits(): LiveUiEditsPayload | null;
   clearEdits(): { ok: true; file: string; cleared: boolean };
   updateSnapshot(raw: unknown): { ok: true; revision: number; updatedAt: string };
@@ -149,7 +155,7 @@ function sanitizeEditRecord(raw: unknown): LiveUiPendingEdit | null {
 }
 
 export function formatLiveUiEditsPrompt(edits: LiveUiPendingEdit[]): string {
-  if (!edits.length) return '当前没有待应用的 UI 精调修改。';
+  if (!edits.length) return '当前没有待应用的UI调整记录。';
   const lines: string[] = [
     '请将以下在 Maker Web 预览中实机微调好的 UI 坐标与尺寸同步回项目源码：',
     '要求：优先保持原有 Flex/响应式布局语义（尽量调整 width/height/margin/gap/left/top，不要粗暴把所有节点写死成 position="absolute"）；如对应界面使用 .ui.json 则直接更新该 .ui.json。',
@@ -283,15 +289,17 @@ export function createLiveDevHub(projectRoot: string): LiveDevHub {
         .map(sanitizeEditRecord)
         .filter((item): item is LiveUiPendingEdit => item !== null);
       const prompt = formatLiveUiEditsPrompt(edits);
+      const previousStamp = Date.parse(readSavedLiveUiEdits(realRoot)?.savedAt ?? '');
+      const now = Math.max(Date.now(), Number.isFinite(previousStamp) ? previousStamp + 1 : 0);
       const payload: LiveUiEditsPayload = {
         schema: 1,
-        savedAt: new Date().toISOString(),
+        savedAt: new Date(now).toISOString(),
         projectRoot: realRoot,
         edits,
         prompt,
       };
       writePrivateJson(editsFile, payload);
-      return { ok: true, file: editsFile, count: edits.length, prompt };
+      return { ok: true, file: editsFile, count: edits.length, prompt, savedAt: payload.savedAt };
     },
     readEdits() {
       return readSavedLiveUiEdits(realRoot);

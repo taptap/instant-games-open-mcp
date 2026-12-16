@@ -271,6 +271,7 @@ local function setWidgetTempHidden(widget, hidden)
         applyWidgetVisibility(widget, false)
     else
         local origVis = state.tempHiddenWidgets[widget]
+        if origVis == nil then return end
         state.tempHiddenWidgets[widget] = nil
         rawset(widget, "__makerTempHidden", nil)
         applyWidgetVisibility(widget, origVis ~= false)
@@ -759,6 +760,7 @@ local function writeTreeSnapshot()
     end
     local payload = {
         revision = state.revision,
+        lastCmdId = state.lastCmdId,
         externalMode = state.externalMode,
         frozen = state.frozen,
         inspectorAvailable = state.inspectorInited,
@@ -1123,7 +1125,7 @@ local function recordNvgCall(subType, x, y, w, h, labelExtra)
         local sy = tr.ty + ny * tr.sy
         local sw = nw * math.abs(tr.sx)
         local sh = nh * math.abs(tr.sy)
-        if sw >= 8 and sh >= 8 then
+        if (sw >= 8 and sh >= 8) or (ov and sw > 0 and sh > 0) then
             local dedupKey = subType .. ":" .. tostring(math.floor(sx + 0.5)) .. "," .. tostring(math.floor(sy + 0.5)) .. "," .. tostring(math.floor(sw + 0.5)) .. "," .. tostring(math.floor(sh + 0.5))
             if not state.nvgFrameSeen[dedupKey] then
                 state.nvgFrameSeen[dedupKey] = true
@@ -1144,6 +1146,7 @@ local function recordNvgCall(subType, x, y, w, h, labelExtra)
                     isTransparentShell = false,
                     source = { file = file, line = line },
                     rect = { x = sx, y = sy, w = sw, h = sh },
+                    scale = { x = tr.sx, y = tr.sy },
                     offset = ov and { dx = ov.dx or 0, dy = ov.dy or 0, dw = ov.dw or 0, dh = ov.dh or 0 } or { dx = 0, dy = 0, dw = 0, dh = 0 },
                 }
             end

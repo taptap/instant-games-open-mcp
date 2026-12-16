@@ -47,7 +47,9 @@ export function createConsoleExecutor(options: {
         },
         signal,
         options.previewOwner,
-        onOutput
+        onOutput,
+        [],
+        onProgress
       );
       return { ...result, ok: result.ok === true };
     }
@@ -176,9 +178,11 @@ export function createConsoleExecutor(options: {
         },
         action === 'build' || action === 'qrcode'
           ? 65 * 60 * 1000
-          : action === 'preview.status' || action === 'preview.logs' || action === 'issue.report'
-            ? 30000
-            : 7 * 60 * 1000
+          : action === 'preview.install' || action === 'preview.update'
+            ? 35 * 60 * 1000
+            : action === 'preview.status' || action === 'preview.logs' || action === 'issue.report'
+              ? 30000
+              : 7 * 60 * 1000
       );
       const cleanup = (): void => {
         finished = true;

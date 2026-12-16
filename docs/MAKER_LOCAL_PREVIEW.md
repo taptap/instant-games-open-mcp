@@ -24,10 +24,13 @@ Runtime 按本机安装并由所有 Maker 项目共用，安装记录和新下�
 升级前已经安装在项目哈希目录中的有效 Runtime 会自动登记为本机 Runtime，不重复下载，
 也不会移动或删除可能仍在使用的旧文件。
 
-控制台服务每次启动时查一次当前平台的 Runtime 发布清单。总览和「构建与测试」显示已安装
-Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止当前项目预览后可点击「更新 Runtime」。
-用户确认后才下载。安装和更新均使用发布清单指定的版本目录，校验归档 SHA-256 后登记。
-清单检查失败时，已有 Runtime 仍可用于预览。
+控制台服务通过共用定时检查器（`PeriodicChecks`）在启动时及每 30 分钟检查一次当前平台的
+桌面与 Web Runtime 发布清单（后台检查不刷新控制台活跃时间，不影响空闲自动退出）。总览和
+「构建与测试」显示已安装 Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止当前项目
+预览后可点击「更新 Runtime」，用户确认后才下载。桌面与 Web Runtime 均使用纯 Node 流式下载，
+采用 60 秒无数据停滞超时 + 30 分钟总上限、实时回报下载进度，并对大包启用 HTTP `Range` 断点
+续传（临时分片保存在 `downloads/`，中断或超时后重试自动续传）；校验归档 SHA-256 并安全解压
+后登记，清单检查失败时已有 Runtime 仍可用于预览。
 
 安装完成和每次启动已登记 Runtime 前，Maker 会补齐 `Data/LuaScripts`、`Data/Fonts`、
 `CoreData` 和 `Res/Fonts`。中文兜底字体放在引擎实际挂载的
@@ -41,7 +44,7 @@ Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止
 
 `production` 项目（`.project/project.json` 含有效 `p_*` 或 `m_*` 引擎项目 ID）可在默认桌面免登录之外，显式启用桌面玩家登录预览：
 
-- 控制台：首次默认桌面免登录；点击「本地预览」右侧下拉箭头可在紧凑弹层中选择「运行位置（本地桌面 / Web 浏览器）」与「玩家身份（免登录 / 玩家登录）」，按项目持久记忆选择并作用于主按钮，运行中也可切换模式或停止。
+- 控制台：首次默认桌面免登录；点击「本地预览」右侧下拉箭头可在紧凑弹层中选择「运行位置（本地桌面 / Web 浏览器）」与「玩家身份」。**当前控制台的「玩家登录」选项已暂时禁用**（历史记住的 `player` 偏好会自动回退为免登录），待后续云存档方案优化后再开放；CLI 入口仍保留。
 - CLI / AI 入口：
   - `taptap-maker preview start --player --target-dir <PROJECT> --json`（或 `--auth player`）：由控制台托管启动，支持 `status` / `refresh` / `logs` / `stop` 与模式切换。
   - `taptap-maker preview run --player --target-dir <PROJECT> --json [--duration-ms 1000..600000]`：前台 Agent 托管，结束自动退出。
@@ -53,6 +56,7 @@ Runtime 的版本，旧包使用其构建号。发现可更新版本时，停止
 单机与多人项目均可通过显式指定启用浏览器 Web Runtime 预览（默认仍为桌面免登录，不把 Web 设为默认）：
 
 - 控制台：在「本地预览」右侧展开弹层，将「运行位置」选为「Web 浏览器」并选择「免登录」或「玩家登录」；首次使用时自动引导安装本机共享 Web Runtime（约 46 MB，保存在 `~/.taptap-maker/web-runtime/`，与桌面 Runtime 同级管理、保留最近 2 版、自动检查版本与外壳更新），总览页「本地 Runtime」卡片可一键切换查看并安装/更新桌面或 Web Runtime。
+- Web 预览启动时，新标签页显示准备状态，Runtime 就绪后自动跳转。如果浏览器拦截自动打开，可在「本地预览」点击「打开 Web 预览」。启动失败或暂时查不到任务状态时，控制台关闭等待页并保留诊断信息。
 - CLI / AI 入口：
   - `taptap-maker preview install --web [--update] --target-dir <PROJECT> --json`：安装或更新本机共享 Web Runtime（多/单线程 WASM + 播放器外壳，Safari 所需的 `UrhoXRuntime.data` 按需单飞懒缓存）。
   - `taptap-maker preview start --web [--player] --target-dir <PROJECT> --json`（或 `--target web --auth guest|player`）：由控制台托管启动并返回 `preview_url`，支持 `status` / `refresh` / `stop` 与桌面/Web 互切。
@@ -80,7 +84,8 @@ taptap-maker preview check --target-dir <PROJECT> --json
 taptap-maker preview stop --target-dir <PROJECT> --json
 ```
 
-安装使用 Python/curl，遵循宿主授权。已有 Runtime 可在 run 或 validate 时传
+桌面 Runtime 安装与更新直接由 Node 原生流式下载（支持 `Range` 断点续传与 60 秒停滞超时），
+不再要求本地预装 Python 或 `curl`；已有 Runtime 也可在 run 或 validate 时传
 `--runtime <绝对可执行文件路径>`。start/refresh 根据项目加载需求选择原目录或自动 prepare；
 单独排查产物可运行 `preview prepare --target-dir <PROJECT> --json`。
 新项目缺少 `.project` 配置时，prepare 仅在受管理副本补齐 project/resources/settings，
@@ -365,12 +370,15 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
   才将状态判定为已失败且可重新启动。status 保持只读，显式 start 在项目操作锁内替换旧会话；
   stop/check 不要求预先执行 status。任一进程仍存活、权限不足或证据缺失时不自动重启。
 
-## 实时 UI 精调与热更新（免重启预览）
+## 实时 UI调整与热更新（免重启预览）
 
 本地交互式预览（桌面准备模式与 Web Runtime）会自动在 `.maker-preview/source/.build/live-dev/` 注入临时预览垫片，**不改动原项目源码或 Git 状态**；无头 `preview validate` 保持纯净不注入。
 
 - **双端零侵入 `F9` 检视**：在原入口执行前自动设置 `UI_INSPECTOR_ENABLED = true` 并挂载内置 `urhox-libs/UI/Core/UIInspector`（默认 `F9` 呼出），支持桌面端与 Web 端原位暂停、点选、拖拽与八向缩放。
-- **Web 端外置三栏 UI 精调工作台**：Web 预览右上角提供悬浮入口「UI 精调」（`Alt+U`），开启后展开左栏实时 UI 层级树（搜索、仅可见、藏纯容器）、中栏 60fps Canvas 透明 SVG 交互层（智能排除全屏遮罩、1.2s 同位点击穿透循环、八向手柄缩放、10px 网格吸附、方向键微调）与右栏属性面板（支持 `SetStyle` + Pin Hook 防帧刷新覆写、单控件/全部还原、保存至 `.maker-preview/live-ui-edits.json` 及一键复制 AI 写回指令）。进入外置编辑态自动互斥禁用 `F9`，退出恢复。
+- **Web 端外置三栏 UI调整工作台**：Web 预览右上角提供悬浮入口「UI调整」（`Alt+U`），开启后展开左栏实时 UI 层级树（搜索、仅可见、藏纯容器）、中栏 60fps Canvas 透明 SVG 交互层（智能排除全屏遮罩、右键选择重叠图层、八向手柄缩放、10px 网格吸附、方向键微调）与右栏属性面板（支持 `SetStyle` + Pin Hook 防帧刷新覆写、单控件/全部还原、保存至 `.maker-preview/live-ui-edits.json` 及一键复制 AI 写回指令）。进入外置编辑态自动互斥禁用 `F9`，退出恢复。
+- **调整后刷新**：工作台的刷新按钮会等当前调整保存成功后再重开预览。直接使用浏览器刷新或关闭标签页时，如果仍有未保存的调整，浏览器会提示确认离开。选择留在页面可继续等待自动保存。
+- 调整时按 **Ctrl+Z**（macOS 为 **⌘Z**）逐步撤销。一次拖动或缩放算一步。拖动中失去焦点会停在当前位置，输入框保留文字撤销。
+- 工作台右上角的刷新按钮会先保存记录，再从源码重新加载游戏。上次调整会在清单中标为「已暂存」，可以继续复制给 AI 或移除。继续编辑会保留之前的记录，多个预览窗口同时保存时会提示冲突。
 - **Web 端代码与 `.ui.json` 自动热加载**：本地 asset server 监听项目 `scripts/**/*.lua` 与 `**/*.ui.json`（仅同源 loopback 访问，拒绝越界/符号链接/忽略目录），经由 Emscripten MEMFS `/tmp/maker-live-*.json` 直接投递至运行中的 Lua 虚拟机：
   - 已 `require` 的 Lua 模块：语法校验通过后原地更新模块表并智能迁移运行时状态 upvalue（同时保留新改常量与样式表），如模块导出 `OnHotReload`/`Rebuild`/`RefreshUI`/`Refresh` 则自动触发界面重绘；语法错误在顶部红条提示行号，不崩溃当前游戏。
   - `.ui.json` 布局文件：按显式 `id` 实时热同步已挂载控件样式。

@@ -46,8 +46,10 @@ button.primary:hover:not(:disabled),button.preview-button:hover:not(:disabled){f
 .preview-mode-radio{display:flex;align-items:flex-start;gap:9px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:transparent;cursor:pointer;transition:background .12s ease,border-color .12s ease}
 .preview-mode-radio:hover{background:var(--soft);border-color:var(--border-strong)}
 .preview-mode-radio.is-selected{background:color-mix(in srgb,var(--primary) 10%,var(--soft));border-color:color-mix(in srgb,var(--primary) 42%,var(--border))}
-.preview-mode-radio.is-disabled{opacity:.58}
+.preview-mode-radio.is-disabled{opacity:.58;cursor:not-allowed}
+.preview-mode-radio.is-disabled:hover{background:transparent;border-color:var(--border)}
 .preview-mode-radio input[type="radio"]{margin:3px 0 0;accent-color:var(--primary);flex:none;cursor:pointer}
+.preview-mode-radio.is-disabled input[type="radio"]{cursor:not-allowed}
 .preview-mode-item-copy{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
 .preview-mode-item-title{font-size:12px;font-weight:600;line-height:1.35;color:var(--text)}
 .preview-mode-item-desc{font-size:11px;color:var(--muted);line-height:1.45;white-space:normal;overflow-wrap:anywhere}

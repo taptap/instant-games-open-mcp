@@ -449,6 +449,116 @@ html.mlui-editing #mlui-workbench {
   border-left: 1px solid var(--mlui-border);
 }
 
+html.mlui-left-hidden #mlui-left,
+html.mlui-right-hidden #mlui-right {
+  visibility: hidden;
+  overflow: hidden;
+  pointer-events: none;
+  border: 0;
+}
+
+.mlui-split-v {
+  position: fixed;
+  top: var(--mlui-top-h);
+  bottom: 0;
+  width: 8px;
+  z-index: 100014;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.mlui-split-v::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background 0.12s ease, width 0.12s ease;
+}
+
+.mlui-split-v:hover::before,
+.mlui-split-v.dragging::before {
+  width: 3px;
+  background: var(--mlui-accent);
+}
+
+#mlui-split-left {
+  left: calc(var(--mlui-left-w) - 4px);
+}
+
+#mlui-split-right {
+  right: calc(var(--mlui-right-w) - 4px);
+}
+
+html.mlui-left-hidden #mlui-split-left {
+  left: 0;
+  width: 6px;
+}
+
+html.mlui-right-hidden #mlui-split-right {
+  right: 0;
+  width: 6px;
+}
+
+.mlui-split-toggle {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--mlui-border);
+  border-radius: 4px;
+  background: var(--mlui-surface-2);
+  color: var(--mlui-muted);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.mlui-split-toggle:hover,
+.mlui-split-toggle:focus-visible {
+  background: var(--mlui-accent);
+  border-color: var(--mlui-accent);
+  color: #06131f;
+  outline: none;
+}
+
+html.mlui-left-hidden #mlui-split-left .mlui-split-toggle {
+  left: 0;
+  transform: translateY(-50%);
+  border-left: none;
+  border-radius: 0 4px 4px 0;
+}
+
+html.mlui-right-hidden #mlui-split-right .mlui-split-toggle {
+  left: auto;
+  right: 0;
+  transform: translateY(-50%);
+  border-right: none;
+  border-radius: 4px 0 0 4px;
+}
+
+html.mlui-resizing,
+html.mlui-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+html.mlui-resizing #mlui-stage-overlay,
+html.mlui-resizing #canvas {
+  pointer-events: none !important;
+}
+
 .mlui-panel-head {
   padding: 8px 10px;
   background: var(--mlui-surface);
@@ -935,6 +1045,7 @@ html.mlui-editing #mlui-workbench {
 
 /* Canvas interactive SVG overlay */
 #mlui-stage-overlay {
+  touch-action: none;
   position: fixed;
   z-index: 100005;
   pointer-events: auto;
@@ -1107,6 +1218,16 @@ html.mlui-editing #mlui-stage-overlay {
   line-height: 1.45;
 }
 
+.mlui-guide-flow {
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 12px;
+  color: #e0f2fe;
+  line-height: 1.55;
+}
+
 .mlui-guide-legend {
   display: flex;
   flex-wrap: wrap;
@@ -1148,6 +1269,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   const TREE_FILE = 'maker-live-tree.json';
   const VIEWPORT_STORAGE_KEY = 'maker_live_viewport_v1';
   const GUIDE_DISMISSED_KEY = 'maker_live_ui_guide_dismissed_v1';
+  const PANEL_LAYOUT_STORAGE_KEY = 'maker_live_ui_panel_layout_v1';
+  const DEFAULT_LEFT_W = 280;
+  const DEFAULT_RIGHT_W = 296;
+  const MIN_PANEL_W = 180;
+  const MIN_STAGE_W = 220;
   let resolvedChannelDir = null;
 
   const HANDLE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -1224,6 +1350,35 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   const initialVp = loadInitialViewportConfig();
 
+  function loadInitialPanelLayout() {
+    const fallback = {
+      leftW: DEFAULT_LEFT_W,
+      rightW: DEFAULT_RIGHT_W,
+      leftVisible: true,
+      rightVisible: true,
+    };
+    try {
+      const raw = localStorage.getItem(PANEL_LAYOUT_STORAGE_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return fallback;
+      const leftW = Number.isFinite(parsed.left) && parsed.left >= MIN_PANEL_W ? Math.round(parsed.left) : DEFAULT_LEFT_W;
+      const rightW = Number.isFinite(parsed.right) && parsed.right >= MIN_PANEL_W ? Math.round(parsed.right) : DEFAULT_RIGHT_W;
+      return {
+        leftW,
+        rightW,
+        leftVisible: parsed.leftVisible !== false,
+        rightVisible: parsed.rightVisible !== false,
+      };
+    } catch {}
+    return fallback;
+  }
+
+  const panelLayout = loadInitialPanelLayout();
+  let leftSplitToggleEl = null;
+  let rightSplitToggleEl = null;
+  let dispatchingPanelResize = false;
+
   const state = {
     editing: false,
     frozen: false,
@@ -1248,11 +1403,15 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     autoCollapsedGroups: new Set(),
     lockedIds: new Set(),
     tempHiddenIds: new Set(),
+    hiddenNvgGroups: new Map(),
     selectedId: null,
     hoveredId: null,
     pendingEdits: new Map(),
+    awaitingRevert: new Map(),
+    undoStack: [],
     nextCmdId: 1,
     lastFlushedCmdId: 0,
+    bridgeAcknowledgesCommands: false,
     commandLog: [],
     eventSeq: 0,
     serverCmdSeq: 0,
@@ -1293,7 +1452,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function getFS() {
-    return window.Module && window.Module.FS ? window.Module.FS : null;
+    // WasmFS exports its JS facade before its native functions are ready. Even readdir can abort startup.
+    return window.Module?.calledRun ? window.Module.FS : null;
   }
 
   function findTreeDirInFS(fs) {
@@ -1343,14 +1503,15 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   function flushCommandsToFS() {
     const fs = getFS();
-    if (!fs || !state.commandLog.length) return false;
-    const latestId = state.commandLog[state.commandLog.length - 1].id;
+    if (!fs || !state.bridgeReady || !state.commandLog.length) return false;
+    const commands = state.bridgeAcknowledgesCommands ? state.commandLog.slice(0, 60) : state.commandLog.slice(-60);
+    const latestId = commands[commands.length - 1].id;
     if (latestId <= state.lastFlushedCmdId) return false;
     const dir = findTreeDirInFS(fs);
     if (dir === null) return false;
     try {
       const cmdPath = dir + '/' + CMD_FILE;
-      const payload = JSON.stringify({ commands: state.commandLog.slice(-60) }) + '\\0';
+      const payload = JSON.stringify({ commands }) + '\\0';
       const bytes = new TextEncoder().encode(payload);
       if (typeof fs.open === 'function' && typeof fs.write === 'function' && typeof fs.close === 'function') {
         const stream = fs.open(cmdPath, 'w');
@@ -1373,7 +1534,9 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   function sendCommand(cmd) {
     const entry = Object.assign({ id: state.nextCmdId++ }, cmd);
     state.commandLog.push(entry);
-    if (state.commandLog.length > 80) state.commandLog.splice(0, state.commandLog.length - 80);
+    if (!state.bridgeAcknowledgesCommands && state.commandLog.length > 80) {
+      state.commandLog.splice(0, state.commandLog.length - 80);
+    }
     flushCommandsToFS();
     return entry.id;
   }
@@ -1415,7 +1578,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   let wireframeBtn;
   let undoAllBtn;
   let copyPromptBtn;
-  let saveEditsBtn;
   let unlockAllBtn;
   let unhideAllBtn;
   const vpSelects = [];
@@ -1478,7 +1640,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     item.appendChild(body);
     if (opts && opts.reloadAction) {
       const reloadBtn = el('button', { className: 'mlui-btn primary', type: 'button' }, '刷新重开');
-      reloadBtn.addEventListener('click', () => window.location.reload());
+      reloadBtn.addEventListener('click', reloadPreview);
       item.appendChild(reloadBtn);
     }
     const closeBtn = el('button', { className: 'mlui-toast-close', type: 'button', title: '关闭' }, '×');
@@ -1493,7 +1655,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function formatPrompt(edits) {
-    if (!edits.length) return '当前没有待应用的 UI 精调修改。';
+    if (!edits.length) return '当前没有待应用的UI调整记录。';
     const lines = [
       '请将以下在 Maker Web 预览中实机微调好的 UI / NanoVG 坐标与尺寸同步回项目源码：',
       '要求：UI 控件优先保持原有 Flex/响应式布局语义；如对应界面使用 .ui.json 则直接更新该 .ui.json；标注为 NanoVG 的项请直接调整对应源码行号的绘制坐标/尺寸。',
@@ -1523,28 +1685,109 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return lines.join('\\n');
   }
 
+  function savedEditKey(edit) {
+    return 'saved:' + JSON.stringify([edit.nodeId, edit.path, edit.type, edit.source?.file, edit.source?.line]);
+  }
+
   function getEditsArray() {
-    return Array.from(state.pendingEdits.values());
+    const combined = new Map();
+    for (const edit of state.pendingEdits.values()) {
+      const key = savedEditKey(edit);
+      const saved = state.pendingEdits.get(key);
+      if (edit.savedOnly && combined.has(key)) continue;
+      combined.set(key, saved && !edit.savedOnly
+        ? { ...edit, before: { ...edit.before, ...saved.before }, after: { ...saved.after, ...edit.after } }
+        : edit);
+    }
+    return Array.from(combined.values());
+  }
+
+  let draftLoaded = false;
+  let draftLoad = null;
+  let draftStamp = null;
+  function loadSavedEdits() {
+    if (draftLoaded) return Promise.resolve();
+    if (!draftLoad) draftLoad = (async () => {
+      const response = await fetch('/ui-live/edits', { cache: 'no-store' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      if (!Array.isArray(data.edits)) throw new Error('无法读取已暂存的UI调整记录');
+      for (const edit of data.edits) {
+        state.pendingEdits.set(savedEditKey(edit), { ...edit, savedOnly: true });
+      }
+      draftStamp = data.savedAt ?? null;
+      draftLoaded = true;
+      updatePendingBadge();
+      renderInspectorEdits();
+    })().finally(() => { draftLoad = null; });
+    return draftLoad;
+  }
+
+  let autoSaveTimer = null;
+  let editRevision = 0;
+  let savedRevision = 0;
+  let saveQueue = Promise.resolve();
+  function warnBeforeLeavingWithEdits(event) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+  function scheduleAutoSaveEdits() {
+    if (savedRevision === editRevision) window.addEventListener('beforeunload', warnBeforeLeavingWithEdits);
+    editRevision++;
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      void saveEditsToServer(true);
+    }, 400);
   }
 
   async function saveEditsToServer(silent) {
-    const edits = getEditsArray();
-    try {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+    const save = saveQueue.then(async () => {
+      await loadSavedEdits();
+      const revision = editRevision;
+      const body = JSON.stringify({ edits: getEditsArray(), baseSavedAt: draftStamp });
       const res = await fetch('/ui-live/edits', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ edits }),
+        body,
       });
+      if (res.status === 409) throw new Error('暂存记录已在其他窗口更改，请先复制本页修改，再重新打开预览');
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
+      draftStamp = data.savedAt;
+      savedRevision = revision;
+      if (savedRevision === editRevision) window.removeEventListener('beforeunload', warnBeforeLeavingWithEdits);
+      return data;
+    });
+    saveQueue = save.catch(() => {});
+    try {
+      const data = await save;
       if (!silent) {
-        showToast('ok', '已保存 ' + data.count + ' 条精调记录到 .maker-preview/live-ui-edits.json');
+        showToast('ok', '已保存 ' + data.count + ' 条UI调整记录到 .maker-preview/live-ui-edits.json');
       }
       return data;
     } catch (err) {
-      if (!silent) showToast('err', '保存修改记录失败：' + (err && err.message ? err.message : String(err)));
+      if (!silent || err?.message?.includes('其他窗口')) showToast('err', '保存修改记录失败：' + (err && err.message ? err.message : String(err)));
       return null;
     }
+  }
+
+  let reloading = false;
+  async function reloadPreview() {
+    if (reloading) return;
+    reloading = true;
+    while (savedRevision !== editRevision) {
+      if (!await saveEditsToServer(true)) {
+        reloading = false;
+        showToast('err', 'UI调整记录保存失败，请再次点击刷新重试');
+        return;
+      }
+    }
+    window.location.reload();
   }
 
   function indexTree(node, parent, depth) {
@@ -1641,6 +1884,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       }
     }
     walkNvg(state.nvgLayerNode, state.tree || null, state.tree ? 1 : 0);
+    for (const id of state.hiddenNvgGroups.keys()) {
+      const group = state.nodeById.get(id);
+      if (group) syncHiddenNvgGroup(group);
+    }
   }
 
   function getCanvas() {
@@ -1739,12 +1986,31 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       state.lockedIds.delete(nodeId);
     } else {
       state.lockedIds.add(nodeId);
-      if (state.selectedId === nodeId) state.selectedId = null;
+      if (isNodeOrAncestorLocked(state.selectedId)) selectNode(null, false);
     }
     updateTreeHeaderTools();
     renderTree();
     renderInspector();
     renderSvgOverlay();
+  }
+
+  function isNvgCallHidden(key) {
+    if (state.tempHiddenIds.has('nvg:' + key)) return true;
+    for (const members of state.hiddenNvgGroups.values()) if (members.has(key)) return true;
+    return false;
+  }
+
+  function syncHiddenNvgGroup(group) {
+    const members = state.hiddenNvgGroups.get(group.id);
+    if (!members) return;
+    const added = [];
+    for (const leaf of collectNvgLeaves(group, [])) {
+      if (leaf.callKey && !members.has(leaf.callKey)) {
+        members.add(leaf.callKey);
+        added.push(leaf.callKey);
+      }
+    }
+    if (added.length) sendCommand({ type: 'nvg.temp_hide_batch', callKeys: added, hidden: true });
   }
 
   function toggleTempHide(nodeId) {
@@ -1754,22 +2020,21 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (nextHidden) state.tempHiddenIds.add(nodeId);
     else state.tempHiddenIds.delete(nodeId);
     if (node.kind === 'nvg-group') {
-      const leaves = collectNvgLeaves(node, []);
-      const callKeys = [];
-      for (let i = 0; i < leaves.length; i++) {
-        if (nextHidden) state.tempHiddenIds.add(leaves[i].id);
-        else state.tempHiddenIds.delete(leaves[i].id);
-        if (leaves[i].callKey) callKeys.push(leaves[i].callKey);
-      }
-      if (callKeys.length) {
-        sendCommand({ type: 'nvg.temp_hide_batch', callKeys, hidden: nextHidden });
+      if (nextHidden) {
+        state.hiddenNvgGroups.set(nodeId, new Set());
+        syncHiddenNvgGroup(node);
+      } else {
+        const keys = state.hiddenNvgGroups.get(nodeId) || [];
+        state.hiddenNvgGroups.delete(nodeId);
+        const callKeys = Array.from(keys).filter(key => !isNvgCallHidden(key));
+        if (callKeys.length) sendCommand({ type: 'nvg.temp_hide_batch', callKeys, hidden: false });
       }
     } else if (node.kind === 'nvg') {
-      sendCommand({ type: 'nvg.temp_hide', callKey: node.callKey, hidden: nextHidden });
+      sendCommand({ type: 'nvg.temp_hide', callKey: node.callKey, hidden: isNvgCallHidden(node.callKey) });
     } else {
       sendCommand({ type: 'ui.temp_hide', nodeId: node.id, hidden: nextHidden });
     }
-    if (nextHidden && state.selectedId === nodeId) state.selectedId = null;
+    if (nextHidden && isNodeOrAncestorHidden(state.selectedId)) selectNode(null, false);
     updateTreeHeaderTools();
     renderTree();
     renderInspector();
@@ -1787,6 +2052,45 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
   }
 
+  function canAdjust(node) {
+    return node && node.kind !== 'nvg-group' && !isNodeOrAncestorLocked(node.id) && !isNodeOrAncestorHidden(node.id);
+  }
+
+  // A second input can arrive before Lua acknowledges the first one. Use the
+  // current edit, or the original values while a revert is still in flight.
+  function uiProps(node) {
+    const reverted = state.awaitingRevert.get(node.id)?.record;
+    return { ...(reverted?.origProps || node.props), ...state.pendingEdits.get(node.id)?.after };
+  }
+
+  function nvgBaseRect(node) {
+    const off = node.offset || {};
+    const scale = node.scale || { x: 1, y: 1 };
+    return {
+      x: node.rect.x - (off.dx || 0) * scale.x,
+      y: node.rect.y - (off.dy || 0) * scale.y,
+      w: node.rect.w - (off.dw || 0) * Math.abs(scale.x),
+      h: node.rect.h - (off.dh || 0) * Math.abs(scale.y),
+    };
+  }
+
+  function geometry(node) {
+    if (node.kind === 'nvg') {
+      const base = nvgBaseRect(node);
+      const scale = node.scale || { x: 1, y: 1 };
+      const off = state.pendingEdits.get(node.id)?.offset || (state.awaitingRevert.has(node.id) ? {} : node.offset) || {};
+      return { left: base.x + (off.dx || 0) * scale.x, top: base.y + (off.dy || 0) * scale.y,
+        width: base.w + (off.dw || 0) * Math.abs(scale.x), height: base.h + (off.dh || 0) * Math.abs(scale.y) };
+    }
+    const props = uiProps(node);
+    const layout = node.props?.$layout || {};
+    const before = state.awaitingRevert.get(node.id)?.record.before || {};
+    const value = (key, fallback) => typeof props[key] === 'number' ? props[key] :
+      (typeof before[key] === 'number' ? before[key] : (fallback || 0));
+    return { left: value('left', layout.x), top: value('top', layout.y),
+      width: value('width', layout.w), height: value('height', layout.h) };
+  }
+
   function recordUiEdit(node, patch) {
     if (!node) return;
     let rec = state.pendingEdits.get(node.id);
@@ -1795,7 +2099,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       const pLayout = parent && parent.props && (parent.props.$layout || parent.props.$screen);
       const before = {};
       const layout = (node.props && node.props.$layout) || {};
-      const srcProps = node.props || {};
+      const srcProps = uiProps(node);
       const origProps = {};
       for (const [k, v] of Object.entries(srcProps)) {
         if (!k.startsWith('$')) origProps[k] = v;
@@ -1804,6 +2108,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       before.top = srcProps.top !== undefined ? srcProps.top : Math.round(layout.y || 0);
       before.width = srcProps.width !== undefined ? srcProps.width : Math.round(layout.w || 0);
       before.height = srcProps.height !== undefined ? srcProps.height : Math.round(layout.h || 0);
+      Object.assign(before, state.awaitingRevert.get(node.id)?.record.before);
       if (srcProps.opacity !== undefined) before.opacity = srcProps.opacity;
       if (srcProps.fontSize !== undefined) before.fontSize = srcProps.fontSize;
       if (srcProps.visible !== undefined) before.visible = srcProps.visible;
@@ -1837,18 +2142,14 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
     Object.assign(rec.after, patch);
     updatePendingBadge();
+    scheduleAutoSaveEdits();
   }
 
   function applyNvgPatch(node, nextOffset, throttle) {
     if (!node || node.kind !== 'nvg') return;
     let rec = state.pendingEdits.get(node.id);
-    const curOff = node.offset || { dx: 0, dy: 0, dw: 0, dh: 0 };
-    const baseRect = {
-      x: Math.round((node.rect.x || 0) - (curOff.dx || 0)),
-      y: Math.round((node.rect.y || 0) - (curOff.dy || 0)),
-      w: Math.round((node.rect.w || 0) - (curOff.dw || 0)),
-      h: Math.round((node.rect.h || 0) - (curOff.dh || 0)),
-    };
+    const baseRect = nvgBaseRect(node);
+    const scale = node.scale || { x: 1, y: 1 };
     if (!rec) {
       rec = {
         nodeId: node.id,
@@ -1863,19 +2164,21 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       };
       state.pendingEdits.set(node.id, rec);
     }
-    const dx = Math.round(nextOffset.dx || 0);
-    const dy = Math.round(nextOffset.dy || 0);
-    const dw = Math.round(nextOffset.dw || 0);
-    const dh = Math.round(nextOffset.dh || 0);
+    const dx = nextOffset.dx || 0;
+    const dy = nextOffset.dy || 0;
+    const dw = nextOffset.dw || 0;
+    const dh = nextOffset.dh || 0;
+    rec.offset = { dx, dy, dw, dh };
     rec.after = {
-      x: baseRect.x + dx,
-      y: baseRect.y + dy,
-      width: Math.max(4, baseRect.w + dw),
-      height: Math.max(4, baseRect.h + dh),
+      x: baseRect.x + dx * scale.x,
+      y: baseRect.y + dy * scale.y,
+      width: baseRect.w + dw * Math.abs(scale.x),
+      height: baseRect.h + dh * Math.abs(scale.y),
       dx,
       dy,
     };
     updatePendingBadge();
+    scheduleAutoSaveEdits();
     const cmd = { type: 'nvg.patch', callKey: node.callKey, dx, dy, dw, dh };
     if (!throttle) {
       sendCommand(cmd);
@@ -1885,40 +2188,54 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     dispatchThrottledCommand(cmd);
   }
 
-  function dispatchThrottledCommand(cmd) {
-    const now = performance.now();
-    if (now - state.lastPatchSentAt >= 36) {
-      state.lastPatchSentAt = now;
-      sendCommand(cmd);
-    } else {
-      state.pendingPatchPayload = cmd;
-      if (!state.pendingPatchTimer) {
-        state.pendingPatchTimer = setTimeout(() => {
-          state.pendingPatchTimer = null;
-          if (state.pendingPatchPayload) {
-            state.lastPatchSentAt = performance.now();
-            sendCommand(state.pendingPatchPayload);
-            state.pendingPatchPayload = null;
-          }
-        }, 36);
-      }
+  function flushPendingPatch() {
+    clearTimeout(state.pendingPatchTimer);
+    state.pendingPatchTimer = null;
+    if (state.pendingPatchPayload) {
+      state.lastPatchSentAt = performance.now();
+      sendCommand(state.pendingPatchPayload);
+      state.pendingPatchPayload = null;
     }
   }
 
+  function dispatchThrottledCommand(cmd) {
+    const now = performance.now();
+    state.pendingPatchPayload = cmd;
+    if (now - state.lastPatchSentAt >= 36) flushPendingPatch();
+    else if (!state.pendingPatchTimer) state.pendingPatchTimer = setTimeout(flushPendingPatch, 36);
+  }
+
+  function rememberEdits(nodeIds) {
+    const step = Array.from(nodeIds, (id) => [id, structuredClone(state.pendingEdits.get(id))]);
+    if (!step.length) return;
+    state.undoStack.push(step);
+    if (state.undoStack.length > 100) state.undoStack.shift();
+  }
+
   function applyPatchToNode(node, patch, throttle) {
-    if (!node) return;
+    if (!canAdjust(node)) return;
+    if (!throttle) onPointerUp();
+    if (node.kind !== 'nvg') {
+      const props = uiProps(node);
+      if (Object.entries(patch).every(([key, value]) => props[key] === value)) return;
+    }
+    if (!throttle || !state.drag?.undoRecorded) {
+      rememberEdits([node.id]);
+      if (throttle && state.drag) state.drag.undoRecorded = true;
+    }
     if (node.kind === 'nvg') {
-      const curOff = node.offset || { dx: 0, dy: 0, dw: 0, dh: 0 };
-      const baseX = (node.rect.x || 0) - (curOff.dx || 0);
-      const baseY = (node.rect.y || 0) - (curOff.dy || 0);
-      const baseW = (node.rect.w || 0) - (curOff.dw || 0);
-      const baseH = (node.rect.h || 0) - (curOff.dh || 0);
-      const nextLeft = patch.left !== undefined ? patch.left : patch.x;
-      const nextTop = patch.top !== undefined ? patch.top : patch.y;
-      const dx = nextLeft !== undefined ? nextLeft - baseX : (curOff.dx || 0);
-      const dy = nextTop !== undefined ? nextTop - baseY : (curOff.dy || 0);
-      const dw = patch.width !== undefined ? patch.width - baseW : (curOff.dw || 0);
-      const dh = patch.height !== undefined ? patch.height - baseH : (curOff.dh || 0);
+      const current = geometry(node);
+      const base = nvgBaseRect(node);
+      const scale = node.scale || { x: 1, y: 1 };
+      const dx = ((patch.left ?? patch.x ?? current.left) - base.x) / scale.x;
+      const dy = ((patch.top ?? patch.y ?? current.top) - base.y) / scale.y;
+      let dw = ((patch.width ?? current.width) - base.w) / Math.abs(scale.x);
+      let dh = ((patch.height ?? current.height) - base.h) / Math.abs(scale.y);
+      if (node.type === 'NVGText') dw = dh = 0;
+      if (node.type === 'NVGCircle') {
+        if (patch.width === undefined && patch.height !== undefined) dw = dh;
+        dh = dw;
+      }
       applyNvgPatch(node, { dx, dy, dw, dh }, throttle);
       return;
     }
@@ -1932,54 +2249,80 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     dispatchThrottledCommand(cmd);
   }
 
-  function revertNode(nodeId) {
-    const rec = state.pendingEdits.get(nodeId);
-    if (!rec) return;
+  function revertRecord(rec) {
+    if (rec.savedOnly) {
+      state.pendingEdits.delete(savedEditKey(rec));
+      return;
+    }
+    let cmdId;
     if (rec.kind === 'nvg') {
-      sendCommand({ type: 'nvg.revert', callKey: rec.callKey });
+      cmdId = sendCommand({ type: 'nvg.revert', callKey: rec.callKey });
     } else {
-      sendCommand({
+      cmdId = sendCommand({
         type: 'ui.revert',
-        nodeId,
+        nodeId: rec.nodeId,
         props: rec.revertProps || rec.before || {},
         removeKeys: Array.isArray(rec.removeKeys) ? rec.removeKeys : [],
       });
     }
-    state.pendingEdits.delete(nodeId);
+    state.awaitingRevert.set(rec.nodeId, { record: rec, cmdId });
+    state.pendingEdits.delete(rec.nodeId);
+  }
+
+  function refreshEdits() {
     updatePendingBadge();
+    scheduleAutoSaveEdits();
     renderTree();
     renderInspector();
+  }
+
+  function undoLastEdit() {
+    onPointerUp();
+    const step = state.undoStack.pop();
+    if (!step) return;
+    for (const [nodeId, previous] of step) {
+      const current = state.pendingEdits.get(nodeId);
+      if (current) revertRecord(current);
+      if (!previous) continue;
+      state.pendingEdits.set(nodeId, previous);
+      if (previous.savedOnly) continue;
+      if (previous.kind === 'nvg') {
+        sendCommand({ type: 'nvg.patch', callKey: previous.callKey, ...previous.offset });
+      } else {
+        sendCommand({ type: 'ui.patch', nodeId, props: previous.after });
+      }
+    }
+    refreshEdits();
+  }
+
+  function revertNode(nodeId) {
+    const rec = state.pendingEdits.get(nodeId);
+    if (!rec) return;
+    onPointerUp();
+    rememberEdits([nodeId]);
+    revertRecord(rec);
+    refreshEdits();
   }
 
   function revertAll() {
-    let hasNvg = false;
-    for (const [nodeId, rec] of state.pendingEdits.entries()) {
-      if (rec.kind === 'nvg') hasNvg = true;
-      else
-        sendCommand({
-          type: 'ui.revert',
-          nodeId,
-          props: rec.revertProps || rec.before || {},
-          removeKeys: Array.isArray(rec.removeKeys) ? rec.removeKeys : [],
-        });
-    }
-    if (hasNvg) sendCommand({ type: 'nvg.revert', all: true });
-    state.pendingEdits.clear();
-    updatePendingBadge();
-    renderTree();
-    renderInspector();
-    showToast('ok', '已还原全部未保存的精调修改');
+    onPointerUp();
+    rememberEdits(state.pendingEdits.keys());
+    for (const rec of state.pendingEdits.values()) revertRecord(rec);
+    refreshEdits();
+    showToast('ok', '已还原全部调整');
   }
 
   function updatePendingBadge() {
-    const n = state.pendingEdits.size;
+    const n = getEditsArray().length;
     if (pillCount) {
       pillCount.textContent = String(n);
       pillCount.style.display = n > 0 ? 'inline-flex' : 'none';
     }
-    if (undoAllBtn) undoAllBtn.disabled = n === 0;
-    if (copyPromptBtn) copyPromptBtn.disabled = n === 0;
-    if (saveEditsBtn) saveEditsBtn.disabled = n === 0;
+    if (undoAllBtn) undoAllBtn.disabled = n === 0 || !draftLoaded;
+    if (copyPromptBtn) {
+      copyPromptBtn.disabled = n === 0;
+      copyPromptBtn.textContent = n > 0 ? '复制给 AI (' + n + ')' : '复制给 AI';
+    }
   }
 
   function closeContextMenu() {
@@ -2030,6 +2373,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   function setEditing(next) {
     const enabled = Boolean(next);
     if (state.editing === enabled) return;
+    if (!enabled) {
+      onPointerUp();
+      closeGuideModal();
+      state.altHeld = false;
+    }
     state.editing = enabled;
     closeContextMenu();
     document.documentElement.classList.toggle('mlui-editing', enabled);
@@ -2037,6 +2385,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (!enabled) {
       state.frozen = false;
       state.tempHiddenIds.clear();
+      state.hiddenNvgGroups.clear();
       if (freezeBtn) {
         freezeBtn.classList.remove('active');
         freezeBtn.textContent = '⏸ 冻结画面';
@@ -2066,6 +2415,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function selectNode(nodeId, scrollIntoView) {
+    if (nodeId !== state.selectedId) onPointerUp();
     state.selectedId = nodeId || null;
     closeContextMenu();
     if (nodeId) {
@@ -2292,7 +2642,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         className: 'mlui-tree-vis',
         title: isSelfTempHidden ? '已临时隐藏（勾选恢复显示）' : '取消勾选可临时隐藏（退出编辑自动恢复）',
       });
-      visChk.checked = !isSelfTempHidden && node.visible !== false;
+      visChk.checked = !isHidden;
+      visChk.disabled = inheritedHidden || (node.visible === false && !isSelfTempHidden);
       visChk.addEventListener('click', (ev) => ev.stopPropagation());
       visChk.addEventListener('change', (ev) => {
         ev.stopPropagation();
@@ -2314,6 +2665,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         },
         isLocked ? '🔒' : '🔓'
       );
+      lockBtn.disabled = inheritedLocked;
       lockBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         toggleLock(node.id);
@@ -2414,12 +2766,15 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         null,
         (edit.kind === 'nvg' ? '[NVG] ' : '') + (edit.type || 'Widget') + (edit.name ? ' · ' + edit.name : '')
       );
-      title.style.cursor = 'pointer';
-      title.addEventListener('click', () => selectNode(edit.nodeId, true));
-      const rev = el('button', { className: 'mlui-btn danger', type: 'button' }, '还原');
+      if (edit.savedOnly) title.append(' · 已暂存');
+      else {
+        title.style.cursor = 'pointer';
+        title.addEventListener('click', () => selectNode(edit.nodeId, true));
+      }
+      const rev = el('button', { className: 'mlui-btn danger', type: 'button' }, edit.savedOnly ? '移除记录' : '还原');
       rev.style.padding = '1px 6px';
       rev.style.fontSize = '10px';
-      rev.addEventListener('click', () => revertNode(edit.nodeId));
+      rev.addEventListener('click', () => revertNode(edit.savedOnly ? savedEditKey(edit) : edit.nodeId));
       head.appendChild(title);
       head.appendChild(rev);
       item.appendChild(head);
@@ -2499,28 +2854,32 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       metaCard.appendChild(kv1);
 
       const kv2 = el('div', { className: 'mlui-kv' });
-      kv2.textContent = '提示：拖拽/改数值可实时预览偏移，点击「复制给 AI 写回」即可定位到该源码行修改。';
+      kv2.textContent = '提示：拖拽/改数值可实时预览效果，点击顶栏「复制给 AI」发给 AI 即可修改对应源码。';
       metaCard.appendChild(kv2);
       inspectorEl.appendChild(metaCard);
 
       const geomCard = el('div', { className: 'mlui-card' });
       geomCard.appendChild(el('div', { className: 'mlui-card-title' }, 'NanoVG 坐标与尺寸（实时偏移）'));
       const grid = el('div', { className: 'mlui-grid2' });
-      const curX = Math.round(node.rect.x || 0);
-      const curY = Math.round(node.rect.y || 0);
-      const curW = Math.round(node.rect.w || 0);
-      const curH = Math.round(node.rect.h || 0);
+      const { left: curX, top: curY, width: curW, height: curH } = geometry(node);
 
       function addNvgNum(label, key, val) {
         const f = el('div', { className: 'mlui-field' });
         f.appendChild(el('label', null, label));
         const input = el('input', { className: 'mlui-input', type: 'number', value: String(val) });
+        input.step = 'any';
+        const size = key === 'width' || key === 'height';
+        if (size) input.min = '4';
+        input.disabled = !canAdjust(node) || (size && node.type === 'NVGText');
         input.addEventListener('change', () => {
-          const num = Number(input.value);
-          if (!Number.isFinite(num)) return;
-          const patch = {};
-          patch[key] = key === 'width' || key === 'height' ? Math.max(4, num) : num;
-          applyPatchToNode(node, patch, false);
+          const live = state.nodeById.get(node.id);
+          if (!live) return;
+          const num = input.valueAsNumber;
+          if (!Number.isFinite(num) || (size && num < 4)) {
+            input.value = String(geometry(live)[key]);
+            return;
+          }
+          applyPatchToNode(live, { [key]: num }, false);
         });
         f.appendChild(input);
         grid.appendChild(f);
@@ -2532,8 +2891,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       geomCard.appendChild(grid);
       inspectorEl.appendChild(geomCard);
     } else {
-      const props = node.props || {};
-      const layout = props.$layout || { x: 0, y: 0, w: 0, h: 0 };
+      const props = uiProps(node);
       const parent = state.parentById.get(node.id);
       const pending = state.pendingEdits.get(node.id);
 
@@ -2582,27 +2940,31 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       const geomCard = el('div', { className: 'mlui-card' });
       geomCard.appendChild(el('div', { className: 'mlui-card-title' }, '坐标与尺寸（逻辑 px · 方向键微调）'));
 
-      const curLeft = Math.round(typeof props.left === 'number' ? props.left : (layout.x || 0));
-      const curTop = Math.round(typeof props.top === 'number' ? props.top : (layout.y || 0));
-      const curWidth = Math.round(typeof props.width === 'number' ? props.width : (layout.w || 0));
-      const curHeight = Math.round(typeof props.height === 'number' ? props.height : (layout.h || 0));
+      const { left: curLeft, top: curTop, width: curWidth, height: curHeight } = geometry(node);
 
       // Quick parent alignment buttons (Figma style)
       const pLayout = parent && parent.props && parent.props.$layout;
       if (pLayout && pLayout.w > 0 && pLayout.h > 0) {
         const alignRow = el('div', { className: 'mlui-align-row' });
         const aligns = [
-          { icon: '⇤', title: '相对父级左对齐', fn: () => ({ position: 'absolute', left: 0, top: curTop }) },
-          { icon: '↔', title: '相对父级水平居中', fn: () => ({ position: 'absolute', left: Math.round((pLayout.w - curWidth) / 2), top: curTop }) },
-          { icon: '⇥', title: '相对父级右对齐', fn: () => ({ position: 'absolute', left: Math.round(pLayout.w - curWidth), top: curTop }) },
-          { icon: '⤒', title: '相对父级顶对齐', fn: () => ({ position: 'absolute', left: curLeft, top: 0 }) },
-          { icon: '↕', title: '相对父级垂直居中', fn: () => ({ position: 'absolute', left: curLeft, top: Math.round((pLayout.h - curHeight) / 2) }) },
-          { icon: '⤓', title: '相对父级底对齐', fn: () => ({ position: 'absolute', left: curLeft, top: Math.round(pLayout.h - curHeight) }) },
+          { icon: '⇤', title: '相对父级左对齐', prop: 'left', fraction: 0 },
+          { icon: '↔', title: '相对父级水平居中', prop: 'left', fraction: 0.5 },
+          { icon: '⇥', title: '相对父级右对齐', prop: 'left', fraction: 1 },
+          { icon: '⤒', title: '相对父级顶对齐', prop: 'top', fraction: 0 },
+          { icon: '↕', title: '相对父级垂直居中', prop: 'top', fraction: 0.5 },
+          { icon: '⤓', title: '相对父级底对齐', prop: 'top', fraction: 1 },
         ];
         aligns.forEach((a) => {
           const b = el('button', { className: 'mlui-align-btn', type: 'button', title: a.title }, a.icon);
+          b.disabled = !canAdjust(node);
           b.addEventListener('click', () => {
-            applyPatchToNode(node, a.fn(), false);
+            const live = state.nodeById.get(node.id);
+            const container = state.parentById.get(node.id);
+            if (!canAdjust(live) || !container) return;
+            const g = geometry(live);
+            const parentGeometry = geometry(container);
+            const free = a.prop === 'left' ? parentGeometry.width - g.width : parentGeometry.height - g.height;
+            applyPatchToNode(live, { position: 'absolute', left: g.left, top: g.top, [a.prop]: Math.round(free * a.fraction) }, false);
             renderInspector();
           });
           alignRow.appendChild(b);
@@ -2611,7 +2973,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       }
 
       const grid = el('div', { className: 'mlui-grid2' });
-      function addNumField(label, key, value, step, minVal) {
+      function addNumField(label, key, value, step, minVal, maxVal) {
         const f = el('div', { className: 'mlui-field' });
         f.appendChild(el('label', null, label));
         const input = el('input', {
@@ -2622,18 +2984,21 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
           'data-prop-key': key,
         });
         if (minVal !== undefined) input.min = String(minVal);
+        if (maxVal !== undefined) input.max = String(maxVal);
+        input.disabled = !canAdjust(node);
         input.addEventListener('change', () => {
-          const num = Number(input.value);
-          if (!Number.isFinite(num)) return;
-          const patch = {};
-          if (key === 'left' || key === 'top') {
-            patch.position = 'absolute';
-            patch.left = key === 'left' ? num : curLeft;
-            patch.top = key === 'top' ? num : curTop;
-          } else {
-            patch[key] = key === 'width' || key === 'height' ? Math.max(4, num) : num;
+          const live = state.nodeById.get(node.id);
+          if (!live) return;
+          const num = input.valueAsNumber;
+          const current = geometry(live);
+          if (!Number.isFinite(num) || num < minVal || num > maxVal) {
+            input.value = String(current[key] ?? uiProps(live)[key] ?? value);
+            return;
           }
-          applyPatchToNode(node, patch, false);
+          const patch = key === 'left' || key === 'top'
+            ? { position: 'absolute', left: current.left, top: current.top, [key]: num }
+            : { [key]: num };
+          applyPatchToNode(live, patch, false);
         });
         f.appendChild(input);
         grid.appendChild(f);
@@ -2643,7 +3008,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       addNumField('Y (top)', 'top', curTop, 1);
       addNumField('W (width)', 'width', curWidth, 1, 4);
       addNumField('H (height)', 'height', curHeight, 1, 4);
-      addNumField('透明度 (opacity)', 'opacity', props.opacity !== undefined ? props.opacity : 1, 0.05, 0);
+      addNumField('透明度 (opacity)', 'opacity', props.opacity !== undefined ? props.opacity : 1, 0.05, 0, 1);
       addNumField('字号 (fontSize)', 'fontSize', props.fontSize !== undefined ? props.fontSize : 16, 1, 6);
       geomCard.appendChild(grid);
 
@@ -2651,7 +3016,8 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         style: { display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px' },
       });
       const visChk = el('input', { type: 'checkbox' });
-      visChk.checked = node.visible !== false;
+      visChk.disabled = !canAdjust(node);
+      visChk.checked = (props.visible ?? node.visible) !== false;
       visChk.addEventListener('change', () => {
         applyPatchToNode(node, { visible: visChk.checked }, false);
       });
@@ -2664,6 +3030,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         const tf = el('div', { className: 'mlui-field' });
         tf.appendChild(el('label', null, '文本 (' + textKey + ')'));
         const tInput = el('input', { className: 'mlui-input', type: 'text', value: props[textKey] });
+        tInput.disabled = !canAdjust(node);
         tInput.addEventListener('change', () => {
           const patch = {};
           patch[textKey] = tInput.value;
@@ -2677,7 +3044,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     const editsCard = el('div', { className: 'mlui-card' });
     editsCard.appendChild(
-      el('div', { className: 'mlui-card-title' }, '待写回修改 (' + state.pendingEdits.size + ')')
+      el('div', { className: 'mlui-card-title' }, '待发给 AI 的修改 (' + getEditsArray().length + ')')
     );
     const listBox = el('div', { id: 'mlui-edits-box', className: 'mlui-edits-list' });
     editsCard.appendChild(listBox);
@@ -2862,7 +3229,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     labelTxt.textContent = dimText;
     svgEl.appendChild(labelTxt);
 
-    if (isNodeOrAncestorLocked(selNode.id) || selNode.kind === 'nvg-group') return;
+    if (!canAdjust(selNode) || selNode.type === 'NVGText') return;
 
     const handleCoords = {
       nw: [sr.x, sr.y], n: [sr.x + sr.w / 2, sr.y], ne: [sr.x + sr.w, sr.y],
@@ -2871,6 +3238,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     };
     for (let i = 0; i < HANDLE_DIRS.length; i++) {
       const dir = HANDLE_DIRS[i];
+      if (selNode.type === 'NVGCircle' && dir !== 'e' && dir !== 's') continue;
       const pt = handleCoords[dir];
       svgEl.appendChild(
         svgElCreate('rect', {
@@ -2981,7 +3349,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function startPointerInteraction(ev) {
-    if (!state.editing) return;
+    if (!state.editing || state.drag || ev.isPrimary === false) return;
     const canvas = getCanvas();
     if (!canvas) return;
     const canvasRect = canvas.getBoundingClientRect();
@@ -3003,20 +3371,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (handleDir && state.selectedId && !isNodeOrAncestorLocked(state.selectedId)) {
       const node = state.nodeById.get(state.selectedId);
       if (node) {
-        const isNvg = node.kind === 'nvg';
-        const layout = isNvg ? node.rect : ((node.props && node.props.$layout) || { x: 0, y: 0, w: 40, h: 40 });
-        state.drag = {
-          mode: 'resize',
-          dir: handleDir,
-          node,
-          startClientX: ev.clientX,
-          startClientY: ev.clientY,
-          startLeft: isNvg ? layout.x : (typeof node.props.left === 'number' ? node.props.left : (layout.x || 0)),
-          startTop: isNvg ? layout.y : (typeof node.props.top === 'number' ? node.props.top : (layout.y || 0)),
-          startW: isNvg ? layout.w : (typeof node.props.width === 'number' ? node.props.width : (layout.w || 40)),
-          startH: isNvg ? layout.h : (typeof node.props.height === 'number' ? node.props.height : (layout.h || 40)),
-          moved: false,
-        };
+        beginDrag(ev, node, 'resize', handleDir);
         ev.preventDefault();
         return;
       }
@@ -3038,20 +3393,19 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (isNodeOrAncestorLocked(chosen.id)) return;
     if (hits[0].shell && !wasSelected) return;
 
-    const isNvg = chosen.kind === 'nvg';
-    const layout = isNvg ? chosen.rect : ((chosen.props && chosen.props.$layout) || { x: 0, y: 0, w: 40, h: 40 });
-    state.drag = {
-      mode: 'move',
-      node: chosen,
-      startClientX: ev.clientX,
-      startClientY: ev.clientY,
-      startLeft: isNvg ? layout.x : (typeof chosen.props.left === 'number' ? chosen.props.left : (layout.x || 0)),
-      startTop: isNvg ? layout.y : (typeof chosen.props.top === 'number' ? chosen.props.top : (layout.y || 0)),
-      startW: isNvg ? layout.w : (typeof chosen.props.width === 'number' ? chosen.props.width : (layout.w || 40)),
-      startH: isNvg ? layout.h : (typeof chosen.props.height === 'number' ? chosen.props.height : (layout.h || 40)),
-      moved: false,
-    };
+    beginDrag(ev, chosen, 'move');
     ev.preventDefault();
+  }
+
+  function beginDrag(ev, node, mode, dir) {
+    if (!canAdjust(node)) return;
+    const g = geometry(node);
+    state.drag = { mode, dir, node, pointerId: ev.pointerId, moved: false,
+      startClientX: ev.clientX, startClientY: ev.clientY,
+      startLeft: g.left, startTop: g.top, startW: g.width, startH: g.height };
+    if (overlayEl.hasPointerCapture && !overlayEl.hasPointerCapture(ev.pointerId)) {
+      try { overlayEl.setPointerCapture(ev.pointerId); } catch {}
+    }
   }
 
   function onPointerMove(ev) {
@@ -3076,6 +3430,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       return;
     }
 
+    if (ev.pointerId !== state.drag.pointerId) return;
     const dxCss = ev.clientX - state.drag.startClientX;
     const dyCss = ev.clientY - state.drag.startClientY;
     if (!state.drag.moved && Math.hypot(dxCss, dyCss) < 4) return;
@@ -3116,17 +3471,20 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       }
       applyPatchToNode(
         state.drag.node,
-        { position: 'absolute', left, top, width, height },
+        state.drag.node.type === 'NVGCircle' ? (d === 's' ? { height } : { width }) : { position: 'absolute', left, top, width, height },
         true
       );
     }
   }
 
-  function onPointerUp() {
-    if (!state.drag) return;
+  function onPointerUp(ev) {
+    if (!state.drag || (ev && ev.pointerId !== state.drag.pointerId)) return;
+    const pointerId = state.drag.pointerId;
     const wasMoved = state.drag.moved;
     state.drag = null;
+    if (overlayEl?.hasPointerCapture?.(pointerId)) overlayEl.releasePointerCapture(pointerId);
     if (wasMoved) {
+      flushPendingPatch();
       renderInspector();
       renderTree();
     }
@@ -3139,12 +3497,17 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         renderSvgOverlay();
       }
     }
+    if (guideBackdropEl?.classList.contains('open')) {
+      if (ev.key === 'Escape') { ev.preventDefault(); closeGuideModal(); }
+      ev.stopPropagation();
+      return;
+    }
     const active = document.activeElement;
     const isInput =
       active &&
-      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
-    if (isInput && document.getElementById('mlui-root')?.contains(active)) {
-      ev.stopPropagation();
+      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable);
+    if (isInput) {
+      if (document.getElementById('mlui-root')?.contains(active)) ev.stopPropagation();
       return;
     }
     if (ev.altKey && (ev.key === 'u' || ev.key === 'U')) {
@@ -3153,12 +3516,14 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       return;
     }
     if (!state.editing) return;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'z') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      undoLastEdit();
+      return;
+    }
     if (ev.key === 'Escape') {
       ev.preventDefault();
-      if (guideBackdropEl && guideBackdropEl.classList.contains('open')) {
-        closeGuideModal();
-        return;
-      }
       if (ctxMenuEl && ctxMenuEl.style.display === 'block') {
         closeContextMenu();
         return;
@@ -3179,14 +3544,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(ev.key) !== -1
     ) {
       const node = state.nodeById.get(state.selectedId);
-      if (!node) return;
+      if (!canAdjust(node) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
       ev.preventDefault();
       ev.stopPropagation();
       const step = ev.shiftKey ? 10 : 1;
-      const isNvg = node.kind === 'nvg';
-      const layout = isNvg ? node.rect : ((node.props && node.props.$layout) || { x: 0, y: 0 });
-      const curLeft = Math.round(isNvg ? layout.x : (typeof node.props.left === 'number' ? node.props.left : (layout.x || 0)));
-      const curTop = Math.round(isNvg ? layout.y : (typeof node.props.top === 'number' ? node.props.top : (layout.y || 0)));
+      const { left: curLeft, top: curTop } = geometry(node);
       let nextLeft = curLeft;
       let nextTop = curTop;
       if (ev.key === 'ArrowLeft') nextLeft -= step;
@@ -3301,6 +3663,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     if (cmd.type === 'ui.revert_all') {
       revertAll();
       state.tempHiddenIds.clear();
+      state.hiddenNvgGroups.clear();
       sendCommand({ type: 'ui.restore_temp_hidden' });
       updateTreeHeaderTools();
       return;
@@ -3331,12 +3694,22 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function pollTreeLoop() {
-    if (state.commandLog.length && getFS()) {
-      flushCommandsToFS();
-    }
     const snap = readTreeFromFS();
-    if (snap) {
+    if (snap && !state.bridgeReady && state.lastTreeRevision === -1) {
+      // Some Web runtimes retain the last tree on disk. Wait for this game's first live update.
+      state.lastTreeRevision = snap.revision;
+    } else if (snap && (state.bridgeReady || snap.revision !== state.lastTreeRevision)) {
       state.bridgeReady = true;
+      if (Number.isSafeInteger(snap.lastCmdId)) {
+        state.bridgeAcknowledgesCommands = true;
+        let consumed = 0;
+        while (consumed < state.commandLog.length && state.commandLog[consumed].id <= snap.lastCmdId) consumed++;
+        if (consumed) state.commandLog.splice(0, consumed);
+        for (const [id, revert] of state.awaitingRevert) {
+          if (revert.cmdId <= snap.lastCmdId) state.awaitingRevert.delete(id);
+        }
+      }
+      flushCommandsToFS();
       handleHotReloadFeedback(snap.hotReloadEvents);
       if (snap.revision !== state.lastTreeRevision) {
         const revChanged = true;
@@ -3368,16 +3741,81 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     setTimeout(pollTreeLoop, state.editing ? 160 : 280);
   }
 
+  const previewTabId =
+    'tab_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+  let leaveBeaconSent = false;
+  function notifyPreviewTabLeave() {
+    if (leaveBeaconSent) return;
+    leaveBeaconSent = true;
+    const leaveUrl = '/ui-live/leave?tabId=' + encodeURIComponent(previewTabId);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon(leaveUrl);
+        return;
+      }
+    } catch {
+      // Fallback to keepalive fetch below.
+    }
+    try {
+      fetch(leaveUrl, { method: 'POST', keepalive: true }).catch(() => {});
+    } catch {
+      // Ignore best-effort leave notification errors during tab unload.
+    }
+  }
+
   let eventsPollActive = false;
+  let consecutivePollFailures = 0;
+  let serverStoppedNotified = false;
+  let stoppedOverlayEl = null;
+  function hideStoppedOverlay() {
+    if (stoppedOverlayEl && stoppedOverlayEl.parentNode) {
+      stoppedOverlayEl.parentNode.removeChild(stoppedOverlayEl);
+    }
+    stoppedOverlayEl = null;
+  }
+  function showStoppedOverlay() {
+    if (stoppedOverlayEl || typeof document === 'undefined' || !document.body) return;
+    const mask = document.createElement('div');
+    mask.id = 'mlui-stopped-overlay';
+    mask.style.cssText =
+      'position:fixed;inset:0;z-index:2147483646;display:flex;align-items:center;justify-content:center;' +
+      'background:rgba(12,15,20,0.82);backdrop-filter:blur(4px);color:#e6edf5;' +
+      'font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+    const card = document.createElement('div');
+    card.style.cssText =
+      'max-width:360px;padding:20px 24px;border-radius:12px;background:#181d26;' +
+      'border:1px solid rgba(255,255,255,0.12);text-align:center;box-shadow:0 12px 32px rgba(0,0,0,0.45);';
+    const title = document.createElement('div');
+    title.textContent = 'Web 预览已停止';
+    title.style.cssText = 'font-size:16px;font-weight:600;margin-bottom:8px;color:#ffffff;';
+    const desc = document.createElement('div');
+    desc.textContent = '本地预览服务已关闭，可直接关闭此标签页，或在控制台重新点击「本地预览」启动。';
+    desc.style.cssText = 'font-size:13px;color:#a8b3c2;';
+    card.appendChild(title);
+    card.appendChild(desc);
+    mask.appendChild(card);
+    document.body.appendChild(mask);
+    stoppedOverlayEl = mask;
+  }
   async function pollFileEventsLoop() {
     if (eventsPollActive) return;
     eventsPollActive = true;
     try {
       const res = await fetch(
-        '/ui-live/events?since=' + state.eventSeq + '&cmdSince=' + state.serverCmdSeq,
+        '/ui-live/events?since=' +
+          state.eventSeq +
+          '&cmdSince=' +
+          state.serverCmdSeq +
+          '&tabId=' +
+          encodeURIComponent(previewTabId),
         { cache: 'no-store' }
       );
       if (res.ok) {
+        consecutivePollFailures = 0;
+        if (serverStoppedNotified) {
+          serverStoppedNotified = false;
+          hideStoppedOverlay();
+        }
         const data = await res.json();
         if (typeof data.seq === 'number' && data.seq > state.eventSeq) {
           state.eventSeq = data.seq;
@@ -3402,10 +3840,20 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         }
       }
     } catch {
-      // Transient fetch error while server restarts; retry quietly.
+      consecutivePollFailures += 1;
+      if (consecutivePollFailures >= 2 && !serverStoppedNotified) {
+        serverStoppedNotified = true;
+        try {
+          window.close();
+        } catch {
+          // Ignore browser restriction if tab was not script-closable.
+        }
+        showStoppedOverlay();
+        showToast('warn', '本地 Web 预览已停止，可直接关闭此标签页', { title: 'Web 预览已停止' });
+      }
     } finally {
       eventsPollActive = false;
-      setTimeout(pollFileEventsLoop, 350);
+      setTimeout(pollFileEventsLoop, serverStoppedNotified ? 2500 : 350);
     }
   }
 
@@ -3527,24 +3975,31 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
   function buildGuideModal() {
     guideBackdropEl = el('div', { id: 'mlui-guide-backdrop' });
-    const modal = el('div', { id: 'mlui-guide-modal', role: 'dialog', 'aria-label': 'UI 精调操作与快捷键指南' });
+    const modal = el('div', { id: 'mlui-guide-modal', role: 'dialog', 'aria-label': 'UI调整操作与快捷键指南' });
 
     const head = el('div', { className: 'mlui-modal-head' });
-    head.appendChild(el('h3', null, 'UI 精调工作台 · Figma 风格操作与快捷键'));
+    head.appendChild(el('h3', null, 'UI调整工作台 · Figma 风格操作与快捷键'));
     const closeX = el('button', { id: 'mlui-guide-close', className: 'mlui-modal-close', type: 'button', title: '关闭' }, '×');
     closeX.addEventListener('click', closeGuideModal);
     head.appendChild(closeX);
     modal.appendChild(head);
 
     const body = el('div', { className: 'mlui-modal-body' });
+    const flow = el(
+      'div',
+      { className: 'mlui-guide-flow' },
+      '使用流程：① 拖拽或改右侧数值（画面实时生效，不会直接改源码）→ ② 点击顶栏「复制给 AI」发给 AI 修改代码 → ③ 代码保存后自动热更新生效。'
+    );
+    body.appendChild(flow);
     const grid = el('div', { className: 'mlui-guide-grid' });
     const tips = [
       { k: '右键画布（推荐）', d: '弹出「选择图层」菜单，列出光标下重叠的所有 UI / NanoVG 图层，悬停高亮、点击精准选中不误拖。' },
       { k: '左键自动穿透透明壳', d: '全屏透明容器（如 rules_group）默认自动穿透，直接选中下方实体按钮/文字；改容器请在左侧树点击。' },
       { k: '⌘ / Ctrl + 左键', d: 'Figma 深度直选（Deep Select）：无视所有编组，直接命中光标下最具体的可见叶子控件。' },
+      { k: '⌘ / Ctrl + Z', d: '撤销上一次调整。一次拖动或缩放算一步，在输入框中按此键可撤销文字输入。' },
       { k: '⌥ / Alt + 悬停', d: '红线间距标尺：选中控件后按住 Alt 悬停其他控件，实时显示水平/垂直精确像素间距。' },
       { k: '🔒 锁定 / 👁 临时隐藏', d: '左侧树每行悬停可锁住遮挡层（画布完全跳过）或临时隐藏弹窗（退出编辑自动恢复，不改源码）。' },
-      { k: 'Shift+O / 方向键', d: 'Shift+O 开关全局轮廓线透视；方向键 1px、Shift+方向键 10px 精调坐标；Alt+U 开关编辑器；Esc 退出。' },
+      { k: 'Shift+O / 方向键', d: 'Shift+O 开关全局轮廓线透视；方向键 1px、Shift+方向键 10px 调整坐标；Alt+U 开关编辑器；Esc 退出。' },
     ];
     tips.forEach((t) => {
       const card = el('div', { className: 'mlui-guide-item' });
@@ -3587,6 +4042,194 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     return guideBackdropEl;
   }
 
+  function persistPanelLayout() {
+    try {
+      localStorage.setItem(
+        PANEL_LAYOUT_STORAGE_KEY,
+        JSON.stringify({
+          left: panelLayout.leftW,
+          right: panelLayout.rightW,
+          leftVisible: panelLayout.leftVisible,
+          rightVisible: panelLayout.rightVisible,
+        })
+      );
+    } catch {}
+  }
+
+  function computeEffectivePanelWidths() {
+    const vw = Math.max(320, window.innerWidth || 1280);
+    const maxTotal = Math.max(240, vw - MIN_STAGE_W);
+    let lw = panelLayout.leftVisible ? Math.max(MIN_PANEL_W, Math.round(panelLayout.leftW)) : 0;
+    let rw = panelLayout.rightVisible ? Math.max(MIN_PANEL_W, Math.round(panelLayout.rightW)) : 0;
+    if (lw + rw > maxTotal) {
+      if (lw > 0 && rw > 0) {
+        const scale = maxTotal / (lw + rw);
+        lw = Math.max(120, Math.floor(lw * scale));
+        rw = Math.max(120, Math.floor(maxTotal - lw));
+      } else if (lw > 0) {
+        lw = Math.max(120, maxTotal);
+      } else if (rw > 0) {
+        rw = Math.max(120, maxTotal);
+      }
+    }
+    return { lw, rw };
+  }
+
+  function updatePanelToggle(kind, visible) {
+    const btn = kind === 'left' ? leftSplitToggleEl : rightSplitToggleEl;
+    if (!btn) return;
+    const name = kind === 'left' ? '左侧树状图' : '右侧属性面板';
+    const label = (visible ? '隐藏' : '显示') + name;
+    btn.textContent = visible ? (kind === 'left' ? '◀' : '▶') : kind === 'left' ? '▶' : '◀';
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    btn.setAttribute('aria-expanded', String(visible));
+  }
+
+  function applyPanelSizes(notifyResize) {
+    const rootEl = document.documentElement;
+    const eff = computeEffectivePanelWidths();
+    rootEl.style.setProperty('--mlui-left-w', eff.lw + 'px');
+    rootEl.style.setProperty('--mlui-right-w', eff.rw + 'px');
+    rootEl.classList.toggle('mlui-left-hidden', !panelLayout.leftVisible);
+    rootEl.classList.toggle('mlui-right-hidden', !panelLayout.rightVisible);
+    updatePanelToggle('left', panelLayout.leftVisible);
+    updatePanelToggle('right', panelLayout.rightVisible);
+    if (state.editing) {
+      if (notifyResize) {
+        dispatchingPanelResize = true;
+        try {
+          window.dispatchEvent(new Event('resize'));
+        } finally {
+          dispatchingPanelResize = false;
+        }
+      }
+      syncOverlayPosition();
+    }
+  }
+
+  function togglePanel(kind) {
+    if (kind === 'left') panelLayout.leftVisible = !panelLayout.leftVisible;
+    else if (kind === 'right') panelLayout.rightVisible = !panelLayout.rightVisible;
+    else return;
+    persistPanelLayout();
+    applyPanelSizes(true);
+  }
+
+  function resetPanelLayout(kind) {
+    if (!kind || kind === 'left') {
+      panelLayout.leftW = DEFAULT_LEFT_W;
+      panelLayout.leftVisible = true;
+    }
+    if (!kind || kind === 'right') {
+      panelLayout.rightW = DEFAULT_RIGHT_W;
+      panelLayout.rightVisible = true;
+    }
+    persistPanelLayout();
+    applyPanelSizes(true);
+  }
+
+  function createPanelSplitter(kind) {
+    const isLeft = kind === 'left';
+    const split = el('div', {
+      id: isLeft ? 'mlui-split-left' : 'mlui-split-right',
+      className: 'mlui-split-v',
+      'data-split': kind,
+      role: 'separator',
+      'aria-orientation': 'vertical',
+      'aria-label': isLeft ? '拖拽调整左侧树状图宽度（双击重置）' : '拖拽调整右侧属性面板宽度（双击重置）',
+      title: '拖拽调整宽度，双击恢复默认',
+    });
+    const toggleBtn = el('button', {
+      type: 'button',
+      className: 'mlui-split-toggle',
+      'data-toggle': kind,
+    });
+    toggleBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      togglePanel(kind);
+    });
+    split.appendChild(toggleBtn);
+    if (isLeft) leftSplitToggleEl = toggleBtn;
+    else rightSplitToggleEl = toggleBtn;
+
+    split.addEventListener('dblclick', (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest('[data-toggle]')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      resetPanelLayout(kind);
+    });
+
+    split.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target && ev.target.closest && ev.target.closest('[data-toggle]')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const pointerId = ev.pointerId;
+      if (typeof split.setPointerCapture === 'function') {
+        try {
+          split.setPointerCapture(pointerId);
+        } catch {}
+      }
+      split.classList.add('dragging');
+      document.documentElement.classList.add('mlui-resizing');
+
+      const startX = ev.clientX;
+      const effStart = computeEffectivePanelWidths();
+      const wasVisible = isLeft ? panelLayout.leftVisible : panelLayout.rightVisible;
+      const startW = wasVisible ? (isLeft ? effStart.lw : effStart.rw) : 0;
+
+      function onMove(mv) {
+        const delta = isLeft ? mv.clientX - startX : startX - mv.clientX;
+        const vw = Math.max(320, window.innerWidth || 1280);
+        const effCur = computeEffectivePanelWidths();
+        const otherW = isLeft ? effCur.rw : effCur.lw;
+        const maxW = Math.max(MIN_PANEL_W, vw - otherW - MIN_STAGE_W);
+        if (!wasVisible) {
+          if (delta < 24) return;
+          if (isLeft) {
+            panelLayout.leftVisible = true;
+            panelLayout.leftW = Math.max(MIN_PANEL_W, Math.min(maxW, Math.round(delta)));
+          } else {
+            panelLayout.rightVisible = true;
+            panelLayout.rightW = Math.max(MIN_PANEL_W, Math.min(maxW, Math.round(delta)));
+          }
+        } else {
+          const nextW = Math.max(MIN_PANEL_W, Math.min(maxW, Math.round(startW + delta)));
+          if (isLeft) panelLayout.leftW = nextW;
+          else panelLayout.rightW = nextW;
+        }
+        applyPanelSizes(false);
+      }
+
+      function finish() {
+        split.classList.remove('dragging');
+        document.documentElement.classList.remove('mlui-resizing');
+        if (typeof split.releasePointerCapture === 'function') {
+          try {
+            if (!split.hasPointerCapture || split.hasPointerCapture(pointerId)) {
+              split.releasePointerCapture(pointerId);
+            }
+          } catch {}
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        window.removeEventListener('blur', finish);
+        persistPanelLayout();
+        applyPanelSizes(true);
+      }
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+      window.addEventListener('blur', finish);
+    });
+
+    return split;
+  }
+
   function mountUI() {
     const root = el('div', { id: 'mlui-root' });
 
@@ -3595,7 +4238,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     const hotTip = '保存 scripts/**/*.lua 或 **/*.ui.json 将自动热加载，无需重启';
     pillDot = el('span', { className: 'mlui-dot', title: hotTip });
     pillLabel = el('span', { className: 'mlui-pill-label', title: hotTip }, '热更新就绪');
-    editBtn = el('button', { id: 'mlui-open-btn', className: 'mlui-btn primary', type: 'button', title: '打开三栏 UI 精调工作台 (Alt+U)' }, 'UI 精调');
+    editBtn = el('button', { id: 'mlui-open-btn', className: 'mlui-btn primary', type: 'button', title: '打开三栏 UI调整工作台 (Alt+U)' }, 'UI调整');
     pillCount = el('span', { className: 'mlui-badge', style: { display: 'none' } }, '0');
     editBtn.appendChild(pillCount);
     editBtn.addEventListener('click', () => setEditing(true));
@@ -3615,7 +4258,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     // Topbar
     const topbar = el('div', { id: 'mlui-topbar' });
     const leftGroup = el('div', { className: 'mlui-topbar-group' });
-    leftGroup.appendChild(el('span', { className: 'mlui-brand' }, 'Maker UI 精调'));
+    leftGroup.appendChild(el('span', { className: 'mlui-brand' }, 'Maker UI调整'));
     const exitBtn = el('button', { className: 'mlui-btn', type: 'button' }, '← 试玩');
     exitBtn.addEventListener('click', () => setEditing(false));
     freezeBtn = el('button', { className: 'mlui-btn', type: 'button' }, '⏸ 冻结');
@@ -3638,23 +4281,31 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     leftGroup.appendChild(wireframeBtn);
 
     const rightGroup = el('div', { className: 'mlui-topbar-group' });
-    undoAllBtn = el('button', { className: 'mlui-btn danger', type: 'button', disabled: 'true' }, '还原');
+    undoAllBtn = el('button', { className: 'mlui-btn danger', type: 'button', disabled: 'true' }, '全部还原');
     undoAllBtn.addEventListener('click', revertAll);
-    saveEditsBtn = el('button', { className: 'mlui-btn', type: 'button', disabled: 'true' }, '保存');
-    saveEditsBtn.addEventListener('click', () => void saveEditsToServer(false));
-    copyPromptBtn = el('button', { className: 'mlui-btn primary', type: 'button', disabled: 'true' }, '复制给 AI');
+    copyPromptBtn = el(
+      'button',
+      {
+        className: 'mlui-btn primary',
+        type: 'button',
+        disabled: 'true',
+        title: '复制UI调整记录发给 AI 修改源码（同时自动暂存供 AI 读取）',
+      },
+      '复制给 AI'
+    );
     copyPromptBtn.addEventListener('click', async () => {
       const prompt = formatPrompt(getEditsArray());
-      await saveEditsToServer(true);
-      try {
-        await navigator.clipboard.writeText(prompt);
-        showToast('ok', '已复制 AI 写回指令到剪贴板，并同步保存至 .maker-preview/live-ui-edits.json');
-      } catch {
-        showToast('warn', '剪贴板不可用，已保存到 .maker-preview/live-ui-edits.json');
-      }
+      const copied = (async () => {
+        try { await navigator.clipboard.writeText(prompt); return true; } catch { return false; }
+      })();
+      const [ok, saved] = await Promise.all([copied, saveEditsToServer(true)]);
+      if (ok && saved) showToast('ok', '已复制并暂存，可粘贴给 AI 修改代码');
+      else if (ok) showToast('warn', '已复制，暂存失败。请粘贴给 AI 或再次点击重试');
+      else if (saved) showToast('warn', '剪贴板不可用，改动已暂存，可让 AI 读取UI调整记录');
+      else showToast('err', '复制和暂存都失败了，改动仍在当前页面，请重试');
     });
     const reloadPageBtn = el('button', { className: 'mlui-btn', type: 'button', title: '重新加载游戏页面' }, '↻');
-    reloadPageBtn.addEventListener('click', () => window.location.reload());
+    reloadPageBtn.addEventListener('click', reloadPreview);
     const helpBtn = el('button', { id: 'mlui-help-btn', className: 'mlui-btn circle', type: 'button', title: '操作指引与快捷键' }, '?');
     helpBtn.addEventListener('click', openGuideModal);
 
@@ -3666,7 +4317,6 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     rightGroup.appendChild(topHotEl);
     rightGroup.appendChild(undoAllBtn);
-    rightGroup.appendChild(saveEditsBtn);
     rightGroup.appendChild(copyPromptBtn);
     rightGroup.appendChild(reloadPageBtn);
     rightGroup.appendChild(helpBtn);
@@ -3691,6 +4341,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     unhideAllBtn = el('button', { className: 'mlui-mini-link', type: 'button', style: { display: 'none' } }, '显隐恢复');
     unhideAllBtn.addEventListener('click', () => {
       state.tempHiddenIds.clear();
+      state.hiddenNvgGroups.clear();
       sendCommand({ type: 'ui.restore_temp_hidden' });
       updateTreeHeaderTools();
       renderTree();
@@ -3731,15 +4382,17 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     treeEl = el('div', { id: 'mlui-tree' });
     leftPanel.appendChild(treeEl);
     wb.appendChild(leftPanel);
+    wb.appendChild(createPanelSplitter('left'));
 
     // Right inspector panel
     const rightPanel = el('div', { id: 'mlui-right' });
     const rightHead = el('div', { className: 'mlui-panel-head' });
-    rightHead.appendChild(el('div', { className: 'mlui-panel-title' }, '属性精调 & 变更清单'));
+    rightHead.appendChild(el('div', { className: 'mlui-panel-title' }, '属性调整 & 变更清单'));
     rightPanel.appendChild(rightHead);
     inspectorEl = el('div', { id: 'mlui-inspector' });
     rightPanel.appendChild(inspectorEl);
     wb.appendChild(rightPanel);
+    wb.appendChild(createPanelSplitter('right'));
 
     // Center SVG overlay + Breadcrumb + Right-click menu
     overlayEl = el('div', { id: 'mlui-stage-overlay' });
@@ -3765,6 +4418,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    overlayEl.addEventListener('lostpointercapture', onPointerUp);
+    window.addEventListener('blur', () => {
+      onPointerUp();
+      state.altHeld = false;
+      renderSvgOverlay();
+    });
     const closeMenuOnOutside = (ev) => {
       if (ctxMenuEl && ctxMenuEl.style.display === 'block' && !ctxMenuEl.contains(ev.target)) {
         closeContextMenu();
@@ -3772,45 +4432,63 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     };
     window.addEventListener('pointerdown', closeMenuOnOutside);
     window.addEventListener('click', closeMenuOnOutside);
-    window.addEventListener('resize', syncOverlayPosition);
+    window.addEventListener('resize', () => {
+      if (!dispatchingPanelResize) applyPanelSizes(false);
+      else syncOverlayPosition();
+    });
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('pagehide', notifyPreviewTabLeave);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void pollFileEventsLoop();
+    });
 
     const canvas = getCanvas();
     if (canvas && typeof ResizeObserver === 'function') {
       new ResizeObserver(syncOverlayPosition).observe(canvas);
     }
 
+    applyPanelSizes(false);
     applyViewportPreset(state.vpPreset, state.vpOrientation, false);
     updatePendingBadge();
     updateTreeHeaderTools();
+    void loadSavedEdits().catch(() => showToast('warn', '暂存记录读取失败，下次保存时会重试'));
     pollTreeLoop();
     pollFileEventsLoop();
   }
 
   window.__MAKER_LIVE_UI__ = {
-    getState: () => ({
-      editing: state.editing,
-      frozen: state.frozen,
-      wireframe: state.wireframe,
-      bridgeReady: state.bridgeReady,
-      nodeCount: state.nodeById.size,
-      nvgCount: state.nvgNodes.length,
-      selectedId: state.selectedId,
-      lockedCount: state.lockedIds.size,
-      tempHiddenCount: state.tempHiddenIds.size,
-      pendingEditsCount: state.pendingEdits.size,
-      eventSeq: state.eventSeq,
-      lastHotStatus: state.lastHotStatus,
-      lastHotReloadAt: state.lastHotReloadAt,
-      lastHotReloadFile: state.lastHotReloadFile,
-      viewportPreset: state.vpPreset,
-      viewportOrientation: state.vpOrientation,
-      guideOpen: Boolean(guideBackdropEl && guideBackdropEl.classList.contains('open')),
-    }),
+    getState: () => {
+      const effPanels = computeEffectivePanelWidths();
+      return {
+        editing: state.editing,
+        frozen: state.frozen,
+        wireframe: state.wireframe,
+        bridgeReady: state.bridgeReady,
+        nodeCount: state.nodeById.size,
+        nvgCount: state.nvgNodes.length,
+        selectedId: state.selectedId,
+        lockedCount: state.lockedIds.size,
+        tempHiddenCount: state.tempHiddenIds.size,
+        pendingEditsCount: getEditsArray().length,
+        eventSeq: state.eventSeq,
+        lastHotStatus: state.lastHotStatus,
+        lastHotReloadAt: state.lastHotReloadAt,
+        lastHotReloadFile: state.lastHotReloadFile,
+        viewportPreset: state.vpPreset,
+        viewportOrientation: state.vpOrientation,
+        guideOpen: Boolean(guideBackdropEl && guideBackdropEl.classList.contains('open')),
+        leftPanelWidth: effPanels.lw,
+        rightPanelWidth: effPanels.rw,
+        leftPanelVisible: panelLayout.leftVisible,
+        rightPanelVisible: panelLayout.rightVisible,
+      };
+    },
     setViewport: (presetId, orientation) => applyViewportPreset(presetId, orientation, true),
     getViewport: () => resolveViewportDims(state.vpPreset, state.vpOrientation),
     setEditing,
+    togglePanel,
+    resetPanelLayout,
     openGuide: openGuideModal,
     closeGuide: closeGuideModal,
     toggleLock,
@@ -3818,7 +4496,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     selectNode,
     applyPatch: (nodeId, props) => {
       const node = state.nodeById.get(nodeId);
-      if (!node) return false;
+      if (!canAdjust(node)) return false;
       applyPatchToNode(node, props, false);
       renderInspector();
       return true;
