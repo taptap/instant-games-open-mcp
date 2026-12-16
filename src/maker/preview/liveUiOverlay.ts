@@ -1727,7 +1727,12 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   let editRevision = 0;
   let savedRevision = 0;
   let saveQueue = Promise.resolve();
+  function warnBeforeLeavingWithEdits(event) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
   function scheduleAutoSaveEdits() {
+    if (savedRevision === editRevision) window.addEventListener('beforeunload', warnBeforeLeavingWithEdits);
     editRevision++;
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(() => {
@@ -1755,6 +1760,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       const data = await res.json();
       draftStamp = data.savedAt;
       savedRevision = revision;
+      if (savedRevision === editRevision) window.removeEventListener('beforeunload', warnBeforeLeavingWithEdits);
       return data;
     });
     saveQueue = save.catch(() => {});

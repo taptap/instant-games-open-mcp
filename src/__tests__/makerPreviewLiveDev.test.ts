@@ -163,7 +163,15 @@ describe('Maker preview live UI & hot reload', () => {
       readFile: () => JSON.stringify(tree),
       writeFile: jest.fn(),
     };
-    const window = { Module: { FS: fs, calledRun: false }, location: { reload: jest.fn() } };
+    const window = Object.assign(new EventTarget(), {
+      Module: { FS: fs, calledRun: false },
+      location: { reload: jest.fn() },
+    });
+    const canLeave = () => {
+      const event = new Event('beforeunload', { cancelable: true });
+      Object.defineProperty(event, 'returnValue', { writable: true, value: '' });
+      return window.dispatchEvent(event);
+    };
     const fetch = jest.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ count: 1, edits: [], savedAt: 'stamp' }),
@@ -197,7 +205,9 @@ describe('Maker preview live UI & hot reload', () => {
     expect(overlay.ui.getNodes()).toHaveLength(1 + children.length);
 
     overlay.ui.setEditing(true);
+    expect(canLeave()).toBe(true);
     overlay.ui.applyPatch('btn', { left: 20 });
+    expect(canLeave()).toBe(false);
     overlay.ui.applyPatch('btn', { width: 40 });
     overlay.onKeyDown({
       key: 'z',
@@ -213,7 +223,9 @@ describe('Maker preview live UI & hot reload', () => {
     fetch.mockResolvedValueOnce({ ok: false, status: 500 });
     await overlay.reloadPreview();
     expect(window.location.reload).not.toHaveBeenCalled();
+    expect(canLeave()).toBe(false);
     await overlay.reloadPreview();
+    expect(canLeave()).toBe(true);
     expect(JSON.parse(fetch.mock.calls.at(-1)?.[1].body).edits[0].after).toEqual({ left: 20 });
     expect(window.location.reload).toHaveBeenCalledTimes(1);
 
@@ -292,7 +304,7 @@ describe('Maker preview live UI & hot reload', () => {
         'return { ui: window.__MAKER_LIVE_UI__, pollTreeLoop, onKeyDown, loadSavedEdits, getEditsArray, revertAll }; if (false)'
       ),
       {
-        window: { Module: { FS: fs, calledRun: true } },
+        window: Object.assign(new EventTarget(), { Module: { FS: fs, calledRun: true } }),
         document,
         fetch,
         structuredClone,

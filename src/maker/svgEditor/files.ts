@@ -3069,6 +3069,9 @@ export class SvgCanvasFiles {
       updatedAt,
       camera,
       nodes,
+      ...(obj.tutorialReferencesRestored === true
+        ? { tutorialReferencesRestored: true as const }
+        : {}),
       ...(pluginVersions
         ? {
             pluginVersions: Object.fromEntries(
@@ -4486,6 +4489,7 @@ export class SvgCanvasFiles {
         updatedAt: new Date().toISOString(),
         camera: input.camera ? normalizeCamera(input.camera) : current.camera,
         nodes: nextNodes,
+        ...(current.tutorialReferencesRestored ? { tutorialReferencesRestored: true } : {}),
         ...(current.pluginVersions ? { pluginVersions: current.pluginVersions } : {}),
         ...(nextItems.length > 0 ? { items: nextItems } : {}),
         ...(nextGroups.length > 0 ? { groups: nextGroups } : {}),
@@ -4533,7 +4537,11 @@ export class SvgCanvasFiles {
     options: {
       shouldApply: (current: SvgCanvasDocument) => boolean;
       images?: ReadonlyMap<string, Buffer>;
-      patch: (current: SvgCanvasDocument) => {
+      patch: (
+        current: SvgCanvasDocument,
+        matchesSvgContent: (node: SvgArtboardNode, hash: string) => boolean
+      ) => {
+        tutorialReferencesRestored?: true;
         nodes: SvgArtboardNode[];
         items?: SvgCanvasItem[];
         removedSvgNodeIds?: string[];
@@ -4547,7 +4555,16 @@ export class SvgCanvasFiles {
         return { canvas: current, applied: false };
       }
 
-      const patched = options.patch(current);
+      const patched = options.patch(current, (node, hash) => {
+        if (node.contentHash !== hash) return false;
+        try {
+          this.readVerifiedSvg(node.svgPath, hash, node.byteSize);
+          return true;
+        } catch {
+          // An unverifiable SVG may contain user edits. Keep its board and file together.
+          return false;
+        }
+      });
       const requestedRemoved = new Set(
         (patched.removedSvgNodeIds ?? []).map((id) => id.toLowerCase())
       );
@@ -4593,7 +4610,7 @@ export class SvgCanvasFiles {
           if (!SAFE_IMAGE_NAME_PATTERN.test(name) || !bytes.length) {
             bundleError('画布图片名称或内容无效。');
           }
-          this.atomicWrite(imagesDir, name, bytes);
+          if (!storedStat(path.join(imagesDir, name))) this.atomicWrite(imagesDir, name, bytes);
         }
       }
 
@@ -4627,6 +4644,8 @@ export class SvgCanvasFiles {
       const updated = this.normalizeDocument(
         {
           ...current,
+          tutorialReferencesRestored:
+            patched.tutorialReferencesRestored ?? current.tutorialReferencesRestored,
           revision: current.revision + 1,
           updatedAt: new Date().toISOString(),
           nodes: nextNodes,

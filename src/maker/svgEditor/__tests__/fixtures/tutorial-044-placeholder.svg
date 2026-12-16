@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" font-family="system-ui, sans-serif">
+<title>AI 制作指南 · 入口</title>
+<rect x="2" y="2" width="316" height="316" rx="19" fill="#141d2c" stroke="#647795" stroke-width="2"/>
+<path d="M3 50H317" stroke="#647795" stroke-opacity=".55"/>
+<circle cx="25" cy="25" r="5" fill="#8ed0fd"/>
+<text x="40" y="31" fill="#f2f7ff" font-size="17" font-weight="700">教程入口</text>
+<rect x="17" y="69" width="286" height="44" rx="8" fill="#202d43"/>
+<text x="30" y="96" fill="#a9b9d3" font-size="15">画布设置</text>
+<rect x="127" y="77" width="149" height="28" rx="6" fill="#254c76" stroke="#8ed0fd"/>
+<text x="141" y="97" fill="#eef5ff" font-size="15">AI 制作指南  ↗</text>
+<path d="M199 112V139" stroke="#8ed0fd" stroke-width="2"/><path d="m194 134 5 6 5-6" stroke="#8ed0fd" fill="none" stroke-width="2"/>
+<rect x="31" y="154" width="258" height="133" rx="11" fill="#202d43"/>
+<text x="48" y="183" fill="#9ed7ff" font-size="18">制作手册</text>
+<text x="48" y="214" fill="#eef5ff" font-size="15">骨骼素体 → 分层绘制</text>
+<text x="48" y="238" fill="#eef5ff" font-size="15">表情与眨眼 → 头身合体</text>
+<text x="48" y="266" fill="#a9b9d3" font-size="13">复制对应步骤的提示词</text>
+</svg>

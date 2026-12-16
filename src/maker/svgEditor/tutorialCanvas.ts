@@ -7,15 +7,39 @@ export const TUTORIAL_CANVAS_TITLE = '教程画布';
  * Placeholder SVG artboard IDs introduced in 0.0.44 when reference WebP bitmaps
  * were temporarily stripped from the built-in tutorial canvas.
  */
-const BROKEN_044_PLACEHOLDER_NODE_IDS = new Set([
-  '584054b2-9cb5-4023-83ce-929e7447a184',
-  '4669c5cb-830a-43e8-9fe4-72ac0e249373',
-  '4c888b60-6175-4f68-bd23-79d54aef78c7',
-  '50e53330-742c-4268-9d37-e06980778387',
-  '29cbd4ba-2f63-4465-9886-0623d1b86920',
-  '5873857c-f601-423b-8320-abd16a08a6bc',
-  'a51fd0fa-b024-4eb2-91ee-f804e6658652',
-  '585b7712-2174-4a5c-8436-f404b3787e4d',
+const LEGACY_PLACEHOLDER_HASHES = new Map([
+  [
+    '584054b2-9cb5-4023-83ce-929e7447a184',
+    '7144c1f0db0118f7cc88a838e1373d4fd602eaedd9bd07da75cfdfaec43ea1fd',
+  ],
+  [
+    '4669c5cb-830a-43e8-9fe4-72ac0e249373',
+    '7e0898520abdbe8b5dce854f7a45e1308b2703d936cfe7187d38fb630e2534d7',
+  ],
+  [
+    '4c888b60-6175-4f68-bd23-79d54aef78c7',
+    '7f039f54142c95c58d43f862c2597e193727ec48efde6b66e9ea57af446a7a4b',
+  ],
+  [
+    '50e53330-742c-4268-9d37-e06980778387',
+    'a337678bc2fd1dccce88c4edac7d9a6326ba693403c9265b3790d86cb6abc0e0',
+  ],
+  [
+    '29cbd4ba-2f63-4465-9886-0623d1b86920',
+    'a4122ca499dd5211db30c3dfbe4f00091a77f262282c840547c7b9e72c270460',
+  ],
+  [
+    '5873857c-f601-423b-8320-abd16a08a6bc',
+    '8ebdf4ee0c0768882caf421bd22504d22f6917b4d9bcef4bfd0af829f4ded038',
+  ],
+  [
+    'a51fd0fa-b024-4eb2-91ee-f804e6658652',
+    '58d8284276a26e0dff728466a8bd00c3d699abaf4bd4d90ea402bbc1a49c9aed',
+  ],
+  [
+    '585b7712-2174-4a5c-8436-f404b3787e4d',
+    '8ca4c147adaa18e840a49cfcda7a5381a2b106388033e7a2664bb5c04127aa03',
+  ],
 ]);
 
 /**
@@ -52,9 +76,8 @@ function isTutorialCanvas(canvas: SvgCanvasDocument): boolean {
  * vector artboards instead of the 7 reference WebP images.
  */
 export function isBroken044TutorialCanvas(canvas: SvgCanvasDocument): boolean {
-  if (!isTutorialCanvas(canvas)) return false;
-  if ((canvas.items ?? []).some((item) => item.type === 'image')) return false;
-  return canvas.nodes.some((node) => BROKEN_044_PLACEHOLDER_NODE_IDS.has(node.id.toLowerCase()));
+  if (canvas.tutorialReferencesRestored || !isTutorialCanvas(canvas)) return false;
+  return canvas.nodes.some((node) => LEGACY_PLACEHOLDER_HASHES.has(node.id.toLowerCase()));
 }
 
 /**
@@ -104,15 +127,20 @@ export async function repairBrokenTutorialCanvasIfNeeded(
     const { canvas: updated } = await store.patchCanvasInPlace(canvas.id, {
       shouldApply: isBroken044TutorialCanvas,
       images,
-      patch: (current) => {
+      patch: (current, matchesSvgContent) => {
+        const existingIds = new Set((current.items ?? []).map((item) => item.id));
+        const missing = (item: SvgCanvasItem) => !existingIds.has(item.id);
         const removedSvgNodeIds = current.nodes
-          .filter((node) => BROKEN_044_PLACEHOLDER_NODE_IDS.has(node.id.toLowerCase()))
+          .filter((node) => {
+            const hash = LEGACY_PLACEHOLDER_HASHES.get(node.id.toLowerCase());
+            return hash !== undefined && matchesSvgContent(node, hash);
+          })
           .map((node) => node.id);
         const removedSet = new Set(removedSvgNodeIds.map((id) => id.toLowerCase()));
         const nextNodes = current.nodes.filter((node) => !removedSet.has(node.id.toLowerCase()));
 
         const insertedAnchors = new Set<string>();
-        const nextItems: SvgCanvasItem[] = [...fallbackImages];
+        const nextItems: SvgCanvasItem[] = fallbackImages.filter(missing);
         for (const item of current.items ?? []) {
           const badText = BROKEN_044_TEXT_OVERRIDES[item.id];
           const goodCopy = goodCopyById.get(item.id);
@@ -135,14 +163,14 @@ export async function repairBrokenTutorialCanvasIfNeeded(
 
           const anchoredImages = imageInsertionsByAnchor.get(item.id);
           if (anchoredImages) {
-            nextItems.push(...anchoredImages);
+            nextItems.push(...anchoredImages.filter(missing));
             insertedAnchors.add(item.id);
           }
         }
         // Append any reference images whose anchor item was deleted by the user.
         for (const [anchorId, anchoredImages] of imageInsertionsByAnchor) {
           if (!insertedAnchors.has(anchorId)) {
-            nextItems.push(...anchoredImages);
+            nextItems.push(...anchoredImages.filter(missing));
           }
         }
 
@@ -150,6 +178,7 @@ export async function repairBrokenTutorialCanvasIfNeeded(
           nodes: nextNodes,
           items: nextItems,
           removedSvgNodeIds,
+          tutorialReferencesRestored: true,
         };
       },
     });
