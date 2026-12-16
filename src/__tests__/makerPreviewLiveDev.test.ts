@@ -301,7 +301,7 @@ describe('Maker preview live UI & hot reload', () => {
     const overlay = runInNewContext(
       LIVE_UI_OVERLAY_JS.replace(
         "if (document.readyState === 'loading')",
-        'return { ui: window.__MAKER_LIVE_UI__, pollTreeLoop, onKeyDown, loadSavedEdits, getEditsArray, revertAll }; if (false)'
+        'return { ui: window.__MAKER_LIVE_UI__, pollTreeLoop, onKeyDown, loadSavedEdits, getEditsArray, revertAll, state, alignSelection, onWindowBlur }; if (false)'
       ),
       {
         window: Object.assign(new EventTarget(), { Module: { FS: fs, calledRun: true } }),
@@ -375,6 +375,73 @@ describe('Maker preview live UI & hot reload', () => {
     expect(
       commands().filter((cmd: { props?: { width?: number } }) => cmd.props?.width === 77)
     ).toEqual([]);
+
+    // A focused button must retain native Space activation. Losing focus cancels measurement.
+    document.activeElement.tagName = 'BUTTON';
+    const preventDefault = jest.fn();
+    overlay.onKeyDown({ key: ' ', preventDefault, stopPropagation: jest.fn() });
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(ui.getState().playing).toBe(false);
+    for (const shiftKey of [false, true]) {
+      const tab = { key: 'Tab', shiftKey, preventDefault: jest.fn(), stopPropagation: jest.fn() };
+      overlay.onKeyDown(tab);
+      expect(tab.preventDefault).not.toHaveBeenCalled();
+      expect(tab.stopPropagation).not.toHaveBeenCalled();
+    }
+    document.activeElement.tagName = 'BODY';
+    key('Alt');
+    expect(overlay.state.altHeld).toBe(true);
+    overlay.onWindowBlur();
+    expect(overlay.state.altHeld).toBe(false);
+
+    tree.root.children.push(
+      { ...child, id: 'second', path: 'id:second', props: { left: 100, top: 120 } },
+      { ...child, id: 'removed', path: 'id:removed' }
+    );
+    tree.revision++;
+    overlay.pollTreeLoop();
+    ui.selectNode('child');
+    for (const id of ['removed', 'child', 'second']) overlay.state.multi.add(id);
+    const drag = { mode: 'move', node: child, pointerId: 7, moved: false };
+    overlay.state.drag = drag;
+    tree.root.children.pop();
+    tree.revision++;
+    overlay.pollTreeLoop();
+    expect(overlay.state.drag).toBe(drag);
+    expect([...overlay.state.multi]).toEqual(['child', 'second']);
+    overlay.state.drag = null;
+    ui.applyPatch('child', { left: 44, top: 60 });
+    ui.applyPatch('second', { top: 150 });
+    overlay.alignSelection(false, 0);
+    expect(overlay.state.pendingEdits.get('second').after).toMatchObject({ left: 44, top: 150 });
+    overlay.alignSelection(true, 0);
+    expect(overlay.state.pendingEdits.get('second').after).toMatchObject({ left: 44, top: 60 });
+    overlay.state.drag = drag;
+    const historySize = overlay.state.undoStack.length;
+    tree.root.children.shift();
+    tree.revision++;
+    overlay.pollTreeLoop();
+    expect(overlay.state.drag).toBeNull();
+    expect(overlay.state.undoStack).toHaveLength(historySize);
+    expect([...overlay.state.multi]).toEqual(['second']);
+    expect(ui.getState().selectedId).toBe('second');
+
+    // A resize can still have a throttled patch when the game removes its target.
+    overlay.state.drag = { mode: 'resize', node: tree.root.children[0], pointerId: 8, moved: true };
+    overlay.state.pendingPatchPayload = {
+      type: 'ui.patch',
+      nodeId: 'second',
+      props: { width: 99 },
+    };
+    overlay.state.pendingPatchTimer = 42;
+    const commandCount = commands().length;
+    tree.root.children.pop();
+    tree.revision++;
+    overlay.pollTreeLoop();
+    expect(overlay.state.drag).toBeNull();
+    expect(overlay.state.pendingPatchTimer).toBeNull();
+    expect(overlay.state.pendingPatchPayload).toBeNull();
+    expect(commands()).toHaveLength(commandCount);
   });
 
   test('formatLiveUiEditsPrompt formats source location, parent size, and before/after diff', () => {
