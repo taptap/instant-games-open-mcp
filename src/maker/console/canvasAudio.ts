@@ -12,7 +12,7 @@ import type {
   CanvasAudioWord,
 } from '../../../packages/maker-canvas/src/contracts.js';
 import { readImageDimensions } from '../canvas/imageDimensions.js';
-import type { MakerCanvasFiles } from '../canvas/files.js';
+import type { AudioProgress, AudioReceipt, AudioScope, MakerCanvasFiles } from '../canvas/files.js';
 import type { MakerTapAuth } from '../types.js';
 import {
   getMakerEndpoints,
@@ -539,7 +539,7 @@ function gatewayError(
     RATE_LIMITED: '当前云端音频任务较忙，请稍后重试。',
     STORE_UNAVAILABLE: '服务端任务存储暂不可用，请稍后重试。',
     OPERATION_CONFLICT: '请求幂等冲突，请重新发起生成。',
-    INTERRUPTED: '音频任务执行超时或服务端重启中断，请重新发起。',
+    INTERRUPTED: '网关等待已超时，请核对原任务和用量。',
     FORBIDDEN: '当前账号无权访问此项目的云端音频能力，请检查登录状态或项目权限。',
     PAYLOAD_TOO_LARGE: '上传或请求的媒体体积超出服务端上限。',
     FILE_NOT_FOUND: '云端音色或素材文件不存在（可能已过期或无权访问）。',
@@ -552,7 +552,9 @@ function gatewayError(
   const suffix = code && !hints[code] ? ` [${code}]` : '';
   const reqId = body.requestId ? ` (requestId: ${body.requestId})` : '';
   const httpStatus = status >= 400 && status < 500 ? status : 502;
-  return new ConsoleError(baseMsg + suffix + reqId, httpStatus);
+  return Object.assign(new ConsoleError(baseMsg + suffix + reqId, httpStatus), {
+    operationNotStarted: body.operationNotStarted === true,
+  });
 }
 
 export async function resolveAudioGatewayContext(
@@ -741,17 +743,66 @@ interface ArkAudioGenResponse {
   error?: { code?: string; message?: string };
 }
 
+function queryAudioJob(ctx: AudioGatewayContext, jobId: string) {
+  return fetchAudioGateway(ctx, ctx.gatewayBaseUrl + '/jobs/' + encodeURIComponent(jobId), {
+    method: 'GET',
+    timeoutMs: 15_000,
+  });
+}
+
+function readAudioJobResult(
+  ctx: AudioGatewayContext,
+  jobId: string,
+  response: Response,
+  body: Record<string, unknown>
+): ArkAudioGenResponse | undefined {
+  if (!response.ok) {
+    throw gatewayError(
+      body as AudioGatewayErrorBody,
+      response.status,
+      '查询音频任务状态失败',
+      ctx.tapAuth
+    );
+  }
+  if (body.jobId !== jobId) throw new ConsoleError('云端回执与原任务不匹配。', 502);
+  const status = typeof body.status === 'string' ? body.status : '';
+  if (status === 'succeeded') {
+    return body as unknown as ArkAudioGenResponse;
+  }
+  if (status === 'failed') {
+    const err = (body.error && typeof body.error === 'object' ? body.error : {}) as {
+      code?: string;
+      message?: string;
+    };
+    throw Object.assign(
+      gatewayError(
+        {
+          code: err.code,
+          message: err.message,
+          requestId: typeof body.requestId === 'string' ? body.requestId : undefined,
+        },
+        502,
+        'Seed Audio 1.5 生成失败',
+        ctx.tapAuth
+      ),
+      // The gateway synthesizes INTERRUPTED for overdue in-flight jobs on GET.
+      { terminalFailure: err.code !== 'INTERRUPTED' && err.code !== 'RESULT_UNCONFIRMED' }
+    );
+  }
+  return undefined;
+}
+
 async function submitAndPollAudioJob(
   ctx: AudioGatewayContext,
   payload: Record<string, unknown>,
   options: {
     pollIntervalMs?: number;
     timeoutMs?: number;
-    progress?: (ids: { operationId: string; jobId?: string }) => void;
+    progress?: (ids: AudioProgress) => void;
   } = {}
 ): Promise<ArkAudioGenResponse> {
   const operationId = randomUUID();
-  options.progress?.({ operationId });
+  options.progress?.({ operationId, scope: { env: ctx.env, projectId: ctx.projectId } });
   const requestBody = JSON.stringify({
     output_format: 'mp3',
     audio_config: { sample_rate: 44100 },
@@ -759,6 +810,7 @@ async function submitAndPollAudioJob(
   });
 
   let jobId = '';
+  let previousAttemptUnconfirmed = false;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const { response, body } = await fetchAudioGateway(ctx, `${ctx.gatewayBaseUrl}/jobs`, {
@@ -782,13 +834,18 @@ async function submitAndPollAudioJob(
         (response.status === 502 || response.status === 503 || response.status === 504) &&
         errBody.operationNotStarted === false;
       if (retryableUnconfirmed && attempt < 2) {
+        previousAttemptUnconfirmed = true;
         await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
         continue;
       }
-      throw gatewayError(errBody, response.status, '提交 Seed Audio 1.5 任务失败', ctx.tapAuth);
+      const decision = previousAttemptUnconfirmed
+        ? { ...errBody, operationNotStarted: false }
+        : errBody;
+      throw gatewayError(decision, response.status, '提交 Seed Audio 1.5 任务失败', ctx.tapAuth);
     } catch (error) {
       if (error instanceof ConsoleError) throw error;
       if (attempt < 2) {
+        previousAttemptUnconfirmed = true;
         await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
         continue;
       }
@@ -807,14 +864,7 @@ async function submitAndPollAudioJob(
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, pollIntervalMs));
     try {
-      const { response, body } = await fetchAudioGateway(
-        ctx,
-        `${ctx.gatewayBaseUrl}/jobs/${encodeURIComponent(jobId)}`,
-        {
-          method: 'GET',
-          timeoutMs: 15_000,
-        }
-      );
+      const { response, body } = await queryAudioJob(ctx, jobId);
       if (response.status >= 500) {
         consecutiveErrors += 1;
         if (consecutiveErrors >= GATEWAY_MAX_CONSECUTIVE_POLL_ERRORS) {
@@ -827,38 +877,9 @@ async function submitAndPollAudioJob(
         }
         continue;
       }
-      if (!response.ok) {
-        throw gatewayError(
-          body as AudioGatewayErrorBody,
-          response.status,
-          '查询音频任务状态失败',
-          ctx.tapAuth
-        );
-      }
       consecutiveErrors = 0;
-      const status = typeof body.status === 'string' ? body.status : '';
-      if (status === 'succeeded') {
-        return body as unknown as ArkAudioGenResponse;
-      }
-      if (status === 'failed') {
-        const err = (body.error && typeof body.error === 'object' ? body.error : {}) as {
-          code?: string;
-          message?: string;
-        };
-        throw Object.assign(
-          gatewayError(
-            {
-              code: err.code,
-              message: err.message,
-              requestId: typeof body.requestId === 'string' ? body.requestId : undefined,
-            },
-            502,
-            'Seed Audio 1.5 生成失败',
-            ctx.tapAuth
-          ),
-          { terminalFailure: true }
-        );
-      }
+      const result = readAudioJobResult(ctx, jobId, response, body);
+      if (result) return result;
     } catch (error) {
       if (error instanceof ConsoleError) throw error;
       consecutiveErrors += 1;
@@ -956,7 +977,7 @@ export class CanvasAudioService {
     private readonly options: {
       pollIntervalMs?: number;
       pollTimeoutMs?: number;
-      progress?: (ids: { operationId: string; jobId?: string }) => void;
+      progress?: (ids: AudioProgress) => void;
     } = {}
   ) {}
 
@@ -1258,11 +1279,38 @@ export class CanvasAudioService {
     };
   }
 
-  async registerVoice(assetPath: string) {
+  async recoverJob(canvasId: string, action: unknown, receipt: AudioReceipt, jobId: string) {
+    const ctx = await resolveAudioGatewayContext(this.files.root);
+    if (
+      receipt.scope &&
+      (receipt.scope.env !== ctx.env || receipt.scope.projectId !== ctx.projectId)
+    )
+      throw new ConsoleError('请切回原环境和项目核对该音频任务。', 409);
+    const { response, body } = await queryAudioJob(ctx, jobId);
+    const result = readAudioJobResult(ctx, jobId, response, body);
+    if (!result) return undefined;
+    if (action === 'separate') return this.importStems(canvasId, result);
+    const draft = receipt.draft;
+    const snapshot = receipt.snapshot as { dialogueText?: string } | undefined;
+    return {
+      ...(await this.materializeSeedAudioResult(
+        canvasId,
+        result,
+        draft?.mode || 'timeline',
+        draft?.prompt || snapshot?.dialogueText || ''
+      )),
+      generatedSnapshot: receipt.snapshot,
+      draft,
+    };
+  }
+
+  async registerVoice(assetPath: string, scope?: AudioScope) {
     const ctx = await resolveAudioGatewayContext(this.files.root);
     const media = await this.files.loadMedia(assetPath);
+    if (scope && (ctx.env !== scope.env || ctx.projectId !== scope.projectId))
+      throw new ConsoleError('项目或环境已切换，请重新定声。', 409);
     const { fileId, status } = await uploadGatewayFile(ctx, media.file, 'voice', media.type);
-    return { fileId, voiceUri: 'file://' + fileId, status };
+    return { env: ctx.env, projectId: ctx.projectId, fileId, voiceUri: 'file://' + fileId, status };
   }
 
   async deleteVoice(fileId: string) {

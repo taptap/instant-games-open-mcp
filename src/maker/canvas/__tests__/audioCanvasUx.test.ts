@@ -316,7 +316,8 @@ describe('Audio canvas minimalist UX invariants and runtime controller behavior'
     };
     const audioAction = jest.fn(async (_cid: string, action: string, body: any) => {
       if (action === 'request-status') return { record: null };
-      if (action === 'register-voice') return { fileId: 'file-v-123' };
+      if (action === 'register-voice')
+        return { fileId: 'file-v-123', env: 'rnd', projectId: 'proj-1' };
       if (action === 'characters')
         return { env: 'rnd', projectId: 'proj-1', revision: 2, characters: [] };
       if (action === 'save-character') {

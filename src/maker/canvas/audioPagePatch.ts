@@ -1692,11 +1692,14 @@ function createCanvasAudioUi(ctx) {
       if (!regResult || !regResult.fileId || current()?.id !== doc.id) throw new Error('未获取到有效音色 fileId');
 
       const charsData = await store.audioAction(doc.id, 'characters');
+      if (!regResult.projectId || regResult.projectId !== charsData.projectId || regResult.env !== charsData.env) {
+        throw new Error('音色注册回执所属环境或项目不匹配，请在原项目取回，或在当前项目重新定声。');
+      }
       const prev = (charsData.characters || []).find(function (c) { return c.id === charId; });
       const binding = {
         kind: 'registered',
-        env: charsData.env || 'prod',
-        projectId: charsData.projectId || '',
+        env: regResult.env,
+        projectId: regResult.projectId,
         fileId: regResult.fileId,
       };
       const recordBody = {
@@ -2290,7 +2293,7 @@ function createCanvasAudioUi(ctx) {
         }
 
         const auditionVoice = auditionVoiceNodeFor(node);
-        if (auditionVoice && (!auditionVoice.voiceInfo || auditionVoice.voiceInfo.source !== 'registered' || auditionVoice.assetPath !== node.assetPath)) {
+        if (auditionVoice) {
           const vName = (auditionVoice.voiceInfo && auditionVoice.voiceInfo.name) || auditionVoice.title || '该角色';
           addItem(
             '设为「' + vName + '」音色',
@@ -2313,7 +2316,7 @@ function createCanvasAudioUi(ctx) {
         }
       }
 
-      if (!busy && (!node.assetPath || info.pendingOperation)) {
+      if (!busy) {
         addItem(
           info.pendingOperation === 'separate' ? '核对分轨任务' : '核对 / 取回音频结果',
           function (live) {

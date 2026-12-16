@@ -16,7 +16,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createReadStream, statSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { CANVAS_JSON_LIMIT, CanvasStoreError } from '../canvas/model.js';
-import { MakerCanvasFiles } from '../canvas/files.js';
+import { MakerCanvasFiles, type AudioProgress } from '../canvas/files.js';
 import { TEMPLATE_ARCHIVE_LIMIT } from '../canvas/templateArchive.js';
 import { readBuiltinTemplateModel } from '../canvas/templateModelPreview.js';
 import type { CanvasAutomationBridge } from '../canvas/automationBridge.js';
@@ -828,7 +828,7 @@ export async function handleCanvasProjectRoute(options: {
       const canvasId = audioRoute[1];
       const action = audioRoute[2].toLowerCase();
       const document = await files.load(canvasId);
-      let progressCallback: ((ids: { operationId: string; jobId?: string }) => void) | undefined;
+      let progressCallback: ((ids: AudioProgress) => void) | undefined;
       const service = new CanvasAudioService(files, { progress: (ids) => progressCallback?.(ids) });
       if (action === 'import') {
         const contentType =
@@ -889,7 +889,13 @@ export async function handleCanvasProjectRoute(options: {
       }
       if (action === 'request-status') {
         send(response, 200, {
-          record: files.readAudioReceipt(canvasId, body.nodeId, body.operation) || null,
+          record:
+            (await files.recoverAudioRequest(
+              canvasId,
+              body.nodeId,
+              body.operation,
+              (record, jobId) => service.recoverJob(canvasId, body.operation, record, jobId)
+            )) || null,
         });
         return true;
       }
@@ -977,7 +983,17 @@ export async function handleCanvasProjectRoute(options: {
             sceneTag: info.sceneTag || '',
           };
         }
-        const run = async (progress?: (ids: { operationId: string; jobId?: string }) => void) => {
+        const draft =
+          action === 'generate'
+            ? {
+                mode: typeof body.mode === 'string' ? body.mode : undefined,
+                prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+                category: typeof body.category === 'string' ? body.category : undefined,
+                targetLanguage:
+                  typeof body.targetLanguage === 'string' ? body.targetLanguage : undefined,
+              }
+            : undefined;
+        const run = async (progress?: (ids: AudioProgress) => void) => {
           progressCallback = progress;
           if (action === 'generate') {
             const result = await service.generate(
@@ -987,12 +1003,7 @@ export async function handleCanvasProjectRoute(options: {
             return {
               ...result,
               generatedSnapshot,
-              draft: {
-                mode: body.mode,
-                prompt: body.prompt,
-                category: body.category,
-                targetLanguage: body.targetLanguage,
-              },
+              draft,
             };
           }
           if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
@@ -1011,7 +1022,8 @@ export async function handleCanvasProjectRoute(options: {
                 action,
                 body.previousId,
                 run,
-                generatedSnapshot
+                generatedSnapshot,
+                draft
               );
         send(response, 200, result);
         return true;
@@ -1031,13 +1043,16 @@ export async function handleCanvasProjectRoute(options: {
           throw new ConsoleError('请保存角色和试音样本后重试。', 409);
         const key = target?.id || assetPath.match(/audio-([a-f0-9-]{36})[.]/i)?.[1];
         if (!key) throw new ConsoleError('缺少定声卡片标识。', 400);
+        const scope = voiceContext(files.root);
         const result = await files.recordAudioRequest(
           canvasId,
           key,
           action,
           body.previousId,
-          () => service.registerVoice(assetPath),
-          { assetPath }
+          () => service.registerVoice(assetPath, scope),
+          { assetPath },
+          undefined,
+          scope
         );
         send(response, 200, result);
         return true;

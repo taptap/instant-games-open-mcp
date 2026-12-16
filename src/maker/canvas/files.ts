@@ -13,7 +13,8 @@ import {
   remapTemplateAssets,
   templateAssetPaths,
 } from './templateArchive.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { isFileIdReferenced, readRegistry, voiceContext } from '../audio/characterRegistry.js';
 import { claimUiSaveLock } from '../uiEditor/saveLock.js';
 import fs from 'node:fs';
 import { validateUiAtlasPlan, validateUiAtlasGroup } from './uiAssetBindings.js';
@@ -246,7 +247,11 @@ function keepThumbhash(
   return { width: info.width, height: info.height, thumbhash: previous.thumbhash };
 }
 
-interface AudioReceipt {
+export type AudioScope = ReturnType<typeof voiceContext>;
+export type AudioProgress = { operationId: string; jobId?: string; scope?: AudioScope };
+export interface AudioReceipt {
+  scope?: AudioScope;
+  draft?: { mode?: string; prompt?: string; category?: string; targetLanguage?: string };
   receiptId?: string;
   operationId?: string;
   jobId?: string;
@@ -1203,10 +1208,76 @@ export class MakerCanvasFiles {
     return '.maker/canvases/' + canvasId + '/audio-requests/' + nodeId + '-' + action + '.json';
   }
 
-  readAudioReceipt(canvasId: string, nodeId: unknown, action: unknown): AudioReceipt | undefined {
-    const relative = this.audioReceiptPath(canvasId, nodeId, action);
+  private voiceReceiptPath(relative: string, scope: AudioScope): string {
+    const key = createHash('sha256')
+      .update(JSON.stringify([scope.env, scope.projectId]))
+      .digest('hex');
+    return relative.slice(0, -5) + '-' + key + '.json';
+  }
+
+  private readReceiptFile(relative: string): AudioReceipt | undefined {
     if (!fs.lstatSync(path.join(this.root, relative), { throwIfNoEntry: false })) return undefined;
     return JSON.parse(fs.readFileSync(this.safeProjectFile(relative), 'utf8')) as AudioReceipt;
+  }
+
+  readAudioReceipt(
+    canvasId: string,
+    nodeId: unknown,
+    action: unknown,
+    scope?: AudioScope
+  ): AudioReceipt | undefined {
+    const relative = this.audioReceiptPath(canvasId, nodeId, action);
+    if (action !== 'register-voice') return this.readReceiptFile(relative);
+    const owner = scope ?? voiceContext(this.root);
+    const scoped = this.readReceiptFile(this.voiceReceiptPath(relative, owner));
+    if (scoped) return scoped;
+    const legacy = this.readReceiptFile(relative);
+    if (!legacy || legacy.status !== 'ready') return legacy;
+    const result = legacy.result as { fileId?: string } | undefined;
+    if (!result?.fileId || !isFileIdReferenced(readRegistry(this.root), owner, result.fileId))
+      return undefined;
+    return { ...legacy, result: { ...result, ...owner } };
+  }
+
+  async recoverAudioRequest(
+    canvasId: string,
+    nodeId: unknown,
+    action: unknown,
+    recover: (record: AudioReceipt, jobId: string) => Promise<object | undefined>
+  ): Promise<AudioReceipt | undefined> {
+    const record = this.readAudioReceipt(canvasId, nodeId, action);
+    if (record?.status !== 'unconfirmed' || !record.jobId || action === 'register-voice')
+      return record;
+    const relative = this.audioReceiptPath(canvasId, nodeId, action);
+    const folder = this.ensureDir(path.dirname(path.join(this.root, relative)));
+    const name = path.basename(relative);
+    const release = await claimUiSaveLock(
+      path.join(folder, name + '.lock'),
+      () => new CanvasStoreError('原请求仍在执行。', 409, 'AUDIO_BUSY')
+    ).catch((error) => {
+      if (error instanceof CanvasStoreError && error.code === 'AUDIO_BUSY') return undefined;
+      throw error;
+    });
+    if (!release) return this.readAudioReceipt(canvasId, nodeId, action);
+    try {
+      const current = this.readAudioReceipt(canvasId, nodeId, action);
+      if (current?.id !== record.id || current.status !== 'unconfirmed' || !current.jobId)
+        return current;
+      try {
+        const result = await recover(current, current.jobId);
+        if (!result) return current;
+        current.status = 'ready';
+        current.result = { ...result, receiptId: current.id };
+      } catch (error) {
+        if (!(error as { terminalFailure?: boolean })?.terminalFailure) throw error;
+        current.status = 'failed';
+        current.error = error instanceof Error ? error.message : String(error);
+      }
+      this.atomicWrite(folder, name, Buffer.from(JSON.stringify(current)));
+      return current;
+    } finally {
+      await release();
+    }
   }
 
   async recordAudioRequest(
@@ -1214,10 +1285,14 @@ export class MakerCanvasFiles {
     nodeId: unknown,
     action: unknown,
     previousId: unknown,
-    run: (progress: (ids: { operationId: string; jobId?: string }) => void) => Promise<object>,
-    snapshot?: object
+    run: (progress: (ids: AudioProgress) => void) => Promise<object>,
+    snapshot?: object,
+    draft?: AudioReceipt['draft'],
+    scope?: AudioScope
   ) {
-    const relative = this.audioReceiptPath(canvasId, nodeId, action);
+    let relative = this.audioReceiptPath(canvasId, nodeId, action);
+    if (action === 'register-voice')
+      relative = this.voiceReceiptPath(relative, scope ?? voiceContext(this.root));
     const folder = this.ensureDir(path.dirname(path.join(this.root, relative)));
     const name = path.basename(relative);
     const release = await claimUiSaveLock(
@@ -1225,7 +1300,7 @@ export class MakerCanvasFiles {
       () => new CanvasStoreError('原请求仍在执行。稍后查看原结果。', 409, 'AUDIO_BUSY')
     );
     try {
-      const previous = this.readAudioReceipt(canvasId, nodeId, action);
+      const previous = this.readAudioReceipt(canvasId, nodeId, action, scope);
       if ((previous?.id || null) !== (previousId || null))
         fail('已有新的请求记录，请先查看原结果。', 409, 'AUDIO_BUSY');
       const id = randomUUID();
@@ -1254,7 +1329,14 @@ export class MakerCanvasFiles {
                   card?.assetPath === prior.relativePath);
         if (!applied) fail('请先取回并保存原请求结果。', 409, 'AUDIO_BUSY');
       }
-      const pending: AudioReceipt = { id, receiptId: id, status: 'unconfirmed', snapshot };
+      const pending: AudioReceipt = {
+        id,
+        receiptId: id,
+        status: 'unconfirmed',
+        snapshot,
+        draft,
+        scope,
+      };
       write(pending);
       let result: object;
       try {
@@ -1264,6 +1346,7 @@ export class MakerCanvasFiles {
         });
       } catch (error) {
         const status = (error as { status?: number })?.status;
+        const notStarted = (error as { operationNotStarted?: boolean })?.operationNotStarted;
         const terminalFailure = Boolean((error as { terminalFailure?: boolean })?.terminalFailure);
         if (terminalFailure) {
           write({
@@ -1271,7 +1354,16 @@ export class MakerCanvasFiles {
             status: 'failed',
             error: error instanceof Error ? error.message : String(error),
           });
-        } else if (!pending.jobId && status && status >= 400 && status < 500 && status !== 408) {
+        } else if (
+          !pending.jobId &&
+          (notStarted === true ||
+            (notStarted === undefined &&
+              !pending.operationId &&
+              status &&
+              status >= 400 &&
+              status < 500 &&
+              status !== 408))
+        ) {
           write({ ...pending, status: 'rejected' });
         }
         throw error;
