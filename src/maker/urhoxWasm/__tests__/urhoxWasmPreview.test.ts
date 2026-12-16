@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { ConsoleProjects } from '../../console/projects.js';
 import { startConsoleServer } from '../../console/server.js';
 import { SvgCanvasFiles } from '../../svgEditor/files.js';
+import { SvgStoreError } from '../../svgEditor/model.js';
 import { MAKER_WASM_MOUNT_BOARDS_MAX } from '../../svgEditor/pluginProtocol.js';
 import { closeCaptureBrowser, configureCaptureBrowserKeepAlive } from '../../svgEditor/render.js';
 import { sanitizeCdnRelPath } from '../cdnProxy.js';
@@ -403,6 +404,15 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
         expect(await failed.json()).toEqual({
           ok: false,
           error: '无法创建 WASM 预览，请检查项目资源及画板配置。',
+        });
+        create.mockRejectedValueOnce(new SvgStoreError(tmpProject, 404, 'BROWSER_NOT_FOUND'));
+        const missingBrowser = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, request);
+        expect(missingBrowser.status).toBe(400);
+        expect(await missingBrowser.json()).toEqual({
+          ok: false,
+          code: 'BROWSER_NOT_FOUND',
+          error:
+            '未找到可用浏览器。请安装 Edge、Chrome 或 Chromium，或设置 TAPTAP_MAKER_SVG_BROWSER 指定浏览器可执行文件。',
         });
       } finally {
         create.mockRestore();

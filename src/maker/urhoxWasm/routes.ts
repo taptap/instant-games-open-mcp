@@ -380,6 +380,8 @@ export async function handleUrhoXWasmRoute(
       if (error instanceof WasmPreviewError) detail = error.publicMessage;
       if (error instanceof SvgStoreError) {
         const boardErrors: Record<string, string> = {
+          BROWSER_NOT_FOUND:
+            '未找到可用浏览器。请安装 Edge、Chrome 或 Chromium，或设置 TAPTAP_MAKER_SVG_BROWSER 指定浏览器可执行文件。',
           STORAGE_LIMIT: '画板资源超过容量限制。画板与 extraFiles 的文本总量不能超过 10 MiB。',
           NO_PARTICLE_SPEC: '画板没有显式的 spec.particle 配置。',
           MISSING_PARTICLE_TEXTURE: '粒子材质缺少贴图源绑定，请检查画板配置。',
