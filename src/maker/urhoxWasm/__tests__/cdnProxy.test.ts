@@ -135,6 +135,33 @@ describe('UrhoX WASM CDN disk cache', () => {
     }
   });
 
+  it('keeps the upstream HTTP status and omits internal exceptions from proxy responses', async () => {
+    const localFetch = global.fetch;
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockRejectedValueOnce(new Error('internal path: ' + workspace));
+    const server = http.createServer((request, response) => {
+      void serveWasmCdnProxy(request, response, 'engine/missing.wasm');
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP server');
+      for (const error of [
+        'Upstream CDN HTTP 503 for engine/missing.wasm',
+        'WASM CDN 资源读取失败，请检查网络后重试。',
+      ]) {
+        const response = await localFetch('http://127.0.0.1:' + address.port);
+        expect(response.status).toBe(502);
+        expect(await response.json()).toEqual({ ok: false, error });
+      }
+    } finally {
+      server.closeIdleConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   async function seedSharedWebRuntime(options: {
     version: string;
     clientHash: string;

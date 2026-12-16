@@ -1,3 +1,4 @@
+import { WasmPreviewError } from './previewError.js';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -113,7 +114,8 @@ async function ensureCacheDirectory(root: string, directory: string): Promise<vo
     await disk.mkdir(current).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
     });
-    if (!(await cacheDirectoryIsSafe(current))) throw new Error('Unsafe WASM CDN cache directory.');
+    if (!(await cacheDirectoryIsSafe(current)))
+      throw new WasmPreviewError('Unsafe WASM CDN cache directory.');
   }
 }
 
@@ -341,7 +343,7 @@ export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
   source: WasmCdnSource;
 }> {
   const safe = sanitizeCdnRelPath(relPath);
-  if (!safe) throw new Error('Invalid WASM CDN path.');
+  if (!safe) throw new WasmPreviewError('Invalid WASM CDN path.');
 
   const shared = await tryReadSharedWebRuntimeAsset(safe);
   if (shared) return shared;
@@ -350,7 +352,8 @@ export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
   const home = path.dirname(path.dirname(configuredRoot));
   const root = path.join(await resolvePathThroughExistingAncestor(home), 'cache', 'urhox-wasm');
   const target = path.resolve(root, safe);
-  if (!target.startsWith(root + path.sep)) throw new Error('Unsafe WASM CDN cache path.');
+  if (!target.startsWith(root + path.sep))
+    throw new WasmPreviewError('Unsafe WASM CDN cache path.');
   const cacheable = !target.toLowerCase().endsWith('.tmp');
   const immutable = isImmutableCdnAsset(safe);
   const cached =
@@ -376,7 +379,7 @@ export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
           signal: controller.signal,
         });
         if (!res.ok) {
-          throw new Error(`Upstream CDN HTTP ${res.status} for ${safe}`);
+          throw new WasmPreviewError(`Upstream CDN HTTP ${res.status} for ${safe}`);
         }
         const buf = Buffer.from(await res.arrayBuffer());
         if (cacheable) await writeCache(root, target, buf).catch(() => {});
@@ -483,7 +486,10 @@ export async function serveWasmCdnProxy(
     response.end(
       JSON.stringify({
         ok: false,
-        error: error instanceof Error ? error.message : String(error),
+        error:
+          error instanceof WasmPreviewError
+            ? error.publicMessage
+            : 'WASM CDN 资源读取失败，请检查网络后重试。',
       })
     );
   }

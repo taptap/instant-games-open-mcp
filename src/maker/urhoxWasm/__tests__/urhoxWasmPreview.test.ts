@@ -394,6 +394,20 @@ describe('UrhoX WASM CDN proxy & dynamic virtual manifest', () => {
       );
       await reject({ extraFiles: [], padding: 'a'.repeat(12 * 1024 * 1024) }, '12 MiB');
 
+      const create = jest
+        .spyOn(sessions, 'create')
+        .mockRejectedValueOnce(new Error('internal path: ' + tmpProject));
+      try {
+        const failed = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, request);
+        expect(failed.status).toBe(400);
+        expect(await failed.json()).toEqual({
+          ok: false,
+          error: '无法创建 WASM 预览，请检查项目资源及画板配置。',
+        });
+      } finally {
+        create.mockRestore();
+      }
+
       const subset = await jsonPost(origin, URHOX_WASM_SESSIONS_PREFIX, {
         ...request,
         entry: 'ui/main.lua',
