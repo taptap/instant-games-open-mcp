@@ -287,3 +287,58 @@ test('serves zero-copy assets mapped via asset-map.json directly from original p
     fs.rmSync(project, { recursive: true, force: true });
   }
 });
+
+test('web preview auto-stop callback fires after last tab leaves unless reloaded within grace period', async () => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-asset-leave-project-'));
+  try {
+    const projectReal = fs.realpathSync(project);
+    fs.writeFileSync(
+      path.join(root, 'dist/latest.json'),
+      JSON.stringify({ version: '1', client: 'abcd', engine: 'cafe' })
+    );
+    for (const name of ['version', 'project', 'engine-cafe'])
+      fs.writeFileSync(path.join(root, 'dist/1', name + '.json'), '{}');
+
+    let closedCount = 0;
+    server = await startPreviewAssetServer(root, undefined, {
+      hostname: '127.0.0.1',
+      port: 0,
+      playerHtml: '<head></head>',
+      authMode: 'guest',
+      projectRoot: projectReal,
+      enableLiveDev: true,
+      clientCloseGraceMs: 80,
+      onAllClientsClosed: () => {
+        closedCount += 1;
+      },
+    });
+    const origin = new URL(server.url).origin;
+
+    // Two tabs connect; closing only tab1 must NOT trigger auto-stop
+    expect((await fetch(origin + '/ui-live/events?since=0&tabId=tab1')).status).toBe(200);
+    expect((await fetch(origin + '/ui-live/events?since=0&tabId=tab2')).status).toBe(200);
+    expect((await fetch(origin + '/ui-live/leave?tabId=tab1', { method: 'POST' })).status).toBe(
+      204
+    );
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    expect(closedCount).toBe(0);
+
+    // Tab2 leaves, then page immediately reloads GET / -> cancels grace timer
+    expect((await fetch(origin + '/ui-live/leave?tabId=tab2', { method: 'POST' })).status).toBe(
+      204
+    );
+    expect((await fetch(origin + '/', { redirect: 'manual' })).status).toBe(302);
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    expect(closedCount).toBe(0);
+
+    // Reloaded tab3 connects and then closes without reload -> triggers auto-stop
+    expect((await fetch(origin + '/ui-live/events?since=0&tabId=tab3')).status).toBe(200);
+    expect((await fetch(origin + '/ui-live/leave?tabId=tab3', { method: 'POST' })).status).toBe(
+      204
+    );
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    expect(closedCount).toBe(1);
+  } finally {
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});

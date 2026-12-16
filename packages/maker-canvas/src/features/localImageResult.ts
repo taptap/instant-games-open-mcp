@@ -1,5 +1,10 @@
 import type { CanvasDocument, CanvasNode } from '../contracts.js';
-import { isCanvasSourceCurrent, snapshotCanvasSource } from '../core/dependencies.js';
+import { fnv1a128 } from '../core/fnv1a128.js';
+import {
+  canvasNodeVersion,
+  isCanvasSourceCurrent,
+  snapshotCanvasSource,
+} from '../core/dependencies.js';
 
 export function applyLocalImageResult(
   document: CanvasDocument,
@@ -58,4 +63,48 @@ export function applyLocalImageResult(
       });
   }
   return target;
+}
+
+/** Keep the task mapping bounded even when the reused target has a long prompt. */
+export function cutoutTargetVersion(
+  document: CanvasDocument,
+  target: CanvasNode,
+  legacy = false
+): string {
+  const inputs = document.edges
+    .filter((edge) => edge.to === target.id && edge.kind !== 'workflow-step')
+    .map((edge) => JSON.stringify([edge.from, edge.kind]))
+    .sort();
+  const serialized = JSON.stringify(
+    [
+      target.id,
+      canvasNodeVersion(target),
+      target.sectionId,
+      Boolean(target.templatePending),
+      target.generation,
+      target.generationDraft,
+      target.referenceInput,
+      target.mergeIcons,
+      inputs,
+    ],
+    (_key, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]])
+          )
+        : value
+  );
+  return legacy ? serialized : 'fnv1a128:' + fnv1a128(serialized);
+}
+
+export function matchesCutoutTargetVersion(
+  document: CanvasDocument,
+  target: CanvasNode,
+  expected: string | undefined
+): boolean {
+  if (!expected) return false;
+  // Versions saved by 0.3.1 contain the serialized target itself.
+  return expected === cutoutTargetVersion(document, target, expected.startsWith('['));
 }

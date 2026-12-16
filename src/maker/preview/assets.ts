@@ -93,6 +93,8 @@ export interface WebPreviewAssetOptions {
   webRuntimeDir?: string;
   enableLiveDev?: boolean;
   screenOrientation?: 'portrait' | 'landscape';
+  onAllClientsClosed?: () => void;
+  clientCloseGraceMs?: number;
 }
 
 // Only the prepared client manifest and its local files are exposed, never source or credentials.
@@ -197,6 +199,35 @@ export async function startPreviewAssetServer(
   let host = '';
   let playerSearch = '';
   let closing: Promise<void> | undefined;
+  const activeClientTabs = new Set<string>();
+  const clientCloseGraceMs = Math.max(0, web?.clientCloseGraceMs ?? 1200);
+  let idleCloseTimer: NodeJS.Timeout | undefined;
+  const cancelIdleClose = (): void => {
+    if (idleCloseTimer) {
+      clearTimeout(idleCloseTimer);
+      idleCloseTimer = undefined;
+    }
+  };
+  const scheduleIdleClose = (): void => {
+    if (!web?.onAllClientsClosed || closing || activeClientTabs.size > 0) return;
+    cancelIdleClose();
+    idleCloseTimer = setTimeout(() => {
+      idleCloseTimer = undefined;
+      if (!closing && activeClientTabs.size === 0) {
+        web.onAllClientsClosed?.();
+      }
+    }, clientCloseGraceMs);
+    idleCloseTimer.unref?.();
+  };
+  const readClientTabId = (rawUrl: string | undefined): string => {
+    try {
+      const parsed = new URL(rawUrl || '/', 'http://localhost');
+      const tabId = parsed.searchParams.get('tabId')?.trim() ?? '';
+      return tabId.length > 0 && tabId.length <= 128 ? tabId : '';
+    } catch {
+      return '';
+    }
+  };
   const serveLocalFile = (
     request: http.IncomingMessage,
     response: http.ServerResponse,
@@ -281,11 +312,12 @@ export async function startPreviewAssetServer(
       return;
     }
     const allowLivePost =
-      Boolean(web && liveDevHub) &&
       request.method === 'POST' &&
-      (pathname === '/ui-live/edits' ||
-        pathname === '/ui-live/snapshot' ||
-        pathname === '/ui-live/cmd');
+      ((Boolean(web) && pathname === '/ui-live/leave') ||
+        (Boolean(web && liveDevHub) &&
+          (pathname === '/ui-live/edits' ||
+            pathname === '/ui-live/snapshot' ||
+            pathname === '/ui-live/cmd')));
     const allowLiveDelete =
       Boolean(web && liveDevHub) && request.method === 'DELETE' && pathname === '/ui-live/edits';
     if (
@@ -360,8 +392,20 @@ export async function startPreviewAssetServer(
           }
         });
       };
+      if (!closing && pathname === '/ui-live/leave') {
+        const tabId = readClientTabId(request.url);
+        if (tabId) activeClientTabs.delete(tabId);
+        if (activeClientTabs.size === 0) scheduleIdleClose();
+        response.writeHead(204).end();
+        return;
+      }
       if (liveDevHub && !closing && pathname === '/ui-live/events') {
         const parsedUrl = new URL(request.url || '/ui-live/events', 'http://localhost');
+        const tabId = readClientTabId(request.url);
+        if (tabId) {
+          if (activeClientTabs.size < 64) activeClientTabs.add(tabId);
+          cancelIdleClose();
+        }
         const since = Number(parsedUrl.searchParams.get('since') || '0');
         const rawCmdSince = parsedUrl.searchParams.get('cmdSince');
         const cmdSince = rawCmdSince === null ? undefined : Number(rawCmdSince);
@@ -396,8 +440,15 @@ export async function startPreviewAssetServer(
         }
         if (request.method === 'POST') {
           readJsonBody(MAX_LIVE_EDITS_BODY_BYTES, (parsed) => {
-            const edits = (parsed as { edits?: unknown } | null)?.edits;
-            sendJson(liveDevHub!.saveEdits(edits));
+            const draft = parsed as { edits?: unknown; baseSavedAt?: unknown } | null;
+            if (
+              draft?.baseSavedAt !== undefined &&
+              draft.baseSavedAt !== (liveDevHub!.readEdits()?.savedAt ?? null)
+            ) {
+              sendJson({ ok: false, error: 'Saved UI edits changed in another session.' }, 409);
+              return;
+            }
+            sendJson(liveDevHub!.saveEdits(draft?.edits));
           });
           return;
         }
@@ -406,6 +457,7 @@ export async function startPreviewAssetServer(
         return;
       }
       if (pathname === '/' && !closing) {
+        cancelIdleClose();
         if (request.url === '/') {
           response.writeHead(302, { Location: '/' + playerSearch }).end();
           return;
@@ -556,6 +608,8 @@ export async function startPreviewAssetServer(
   }
   const close = (): Promise<void> => {
     if (!closing) {
+      cancelIdleClose();
+      activeClientTabs.clear();
       signal?.removeEventListener('abort', onAbort);
       liveDevHub?.close();
       closing = new Promise<void>((resolve) => {

@@ -7,6 +7,130 @@ import {
 } from '../edit.js';
 import { emptyDocument } from '../model.js';
 import { getCanvasPageHtml } from '../page.js';
+import { selectionDeletionIds } from '../../../../packages/maker-canvas/src/core/edit.js';
+
+import {
+  canvasDuplicateNodes,
+  canvasGroupNodes,
+} from '../../../../packages/maker-canvas/src/features/documentCommands.js';
+import { createCanvasTemplateModel } from '../../../../packages/maker-canvas/src/browser/templates.js';
+
+describe('deleteSelected section membership', () => {
+  const card = { x: 10, y: 20, width: 100, height: 80, title: 'card' };
+  const source = {
+    ...card,
+    id: 'source',
+    type: 'image' as const,
+    sectionId: 'ui',
+    assetPath: 'assets/image/design.png',
+  };
+
+  test('deletes both UI result notes and incident edges, leaving the original detached', () => {
+    const doc = emptyDocument();
+    doc.nodes = [
+      source,
+      {
+        ...card,
+        id: 'ui',
+        type: 'section',
+        uiSplit: { name: 'hero', sourcePath: source.assetPath, dismissed: [] },
+      },
+      { ...card, id: 'split', type: 'note', sectionId: 'ui', uiSplitRole: 'split' },
+      { ...card, id: 'composed', type: 'note', sectionId: 'ui', uiSplitRole: 'composed' },
+      { ...source, id: 'mirror', mirror: { source: 'ui-split', name: 'hero', key: 'copy' } },
+      { ...card, id: 'outside', type: 'image' },
+    ];
+    doc.edges = [
+      { id: 'a', from: 'source', to: 'split', kind: 'image-variant' },
+      { id: 'b', from: 'split', to: 'composed', kind: 'image-variant' },
+      { id: 'c', from: 'source', to: 'outside', kind: 'image-variant' },
+    ];
+    expect(selectionDeletionIds(doc, new Set(['ui', 'source']))).toContain('source');
+    const selection = new Set(['ui']);
+    const after = removeNodes(doc, [...selectionDeletionIds(doc, selection)]);
+    expect(after.nodes.map((n) => n.id)).toEqual(['source', 'outside']);
+    expect(after.nodes[0].sectionId).toBeUndefined();
+    expect(after.edges).toEqual([doc.edges[2]]);
+    expect(selection).toEqual(new Set(['ui']));
+    expect(source.sectionId).toBe('ui');
+    expect(removeNodes(doc, ['ui']).nodes).toHaveLength(5);
+  });
+
+  test('keyboard deletion detaches ordinary cards and preserves their wires, unlike explicit group deletion', () => {
+    const doc = emptyDocument();
+    doc.nodes = [
+      { ...card, id: 'plain', type: 'section' },
+      { ...source, sectionId: 'plain' },
+      { ...source, id: 'other', sectionId: 'plain' },
+      {
+        ...card,
+        type: 'section',
+        id: 'ui',
+        uiSplit: { name: 'hero', sourcePath: source.assetPath, dismissed: [] },
+      },
+      { ...card, type: 'note', id: 'user', sectionId: 'ui' },
+      { ...card, type: 'note', id: 'split', sectionId: 'ui', uiSplitRole: 'split' },
+    ];
+    doc.edges = [{ id: 'link', from: 'source', to: 'other', kind: 'image-variant' }];
+    const selected = new Set(['plain', 'ui']);
+    const after = removeNodes(doc, [...selectionDeletionIds(doc, selected)]);
+    expect(after.nodes.map((n) => n.id)).toEqual(['source', 'other', 'user']);
+    expect(after.nodes.every((n) => !n.sectionId)).toBe(true);
+    expect(after.edges).toEqual(doc.edges);
+    expect(removeNodes(doc, [...selectionDeletionIds(doc, selected, true)]).nodes).toEqual([]);
+  });
+
+  test.each(['split', 'composed'] as const)(
+    'protects %s from duplication and membership changes',
+    (uiSplitRole) => {
+      const doc = emptyDocument();
+      doc.nodes = [
+        { ...card, type: 'section', id: 'other' },
+        { ...card, type: 'note', id: 'result', sectionId: 'ui', uiSplitRole },
+      ];
+      const beforeChange = jest.fn();
+      const options = { createId: () => 'copy', beforeChange };
+      expect(canvasDuplicateNodes(doc, ['result'], options).error).toContain('切分结果');
+      expect(canvasGroupNodes(doc, ['result'], options).error).toContain('切分结果');
+      expect(canvasGroupNodes(doc, ['result', 'other'], options).error).toContain('切分结果');
+      createCanvasTemplateModel().updateMembership(doc, ['result']);
+      expect(doc.nodes[1].sectionId).toBe('ui');
+      expect(beforeChange).not.toHaveBeenCalled();
+    }
+  );
+
+  test('expands mixed selections and preserves the sprite source even in a marquee', () => {
+    const doc = emptyDocument();
+    doc.nodes = [
+      {
+        ...card,
+        id: 'sprite',
+        type: 'section',
+        spriteGen: {
+          name: 'bird',
+          type: 'generic',
+          sourceId: 'source',
+          startedAt: 1,
+          dismissed: [],
+        },
+      },
+      { ...source, sectionId: 'sprite' },
+      {
+        ...card,
+        id: 'output',
+        type: 'image',
+        sectionId: 'sprite',
+        mirror: { source: 'sprite-gen', name: 'bird', key: 'ready' },
+      },
+      { ...card, id: 'group', type: 'section' },
+      { ...card, id: 'bundle', type: 'resource-bundle', sectionId: 'group' },
+      { ...card, id: 'note', type: 'note' },
+    ];
+    const ids = selectionDeletionIds(doc, new Set(['sprite', 'source', 'group', 'note']));
+    expect(removeNodes(doc, [...ids]).nodes.map((n) => n.id)).toEqual(['source', 'bundle']);
+    expect(selectionDeletionIds(doc, new Set(['source']))).toEqual(new Set(['source']));
+  });
+});
 
 describe('canvas edit acknowledgements', () => {
   test('does not mark later edits saved and ignores another canvas', () => {

@@ -1,9 +1,14 @@
 import { refreshCanvasMedia } from './mediaVersions.js';
 import { canvasCapabilityReason, type CanvasHostCapabilities } from './capabilities.js';
 import { canvasImageTool } from '../features/imageModels.js';
+import { matchesCutoutTargetVersion } from '../features/localImageResult.js';
 import type { CanvasImageModels } from '../contracts.js';
 declare const document: any;
-import { mergeIconPrompt, configureMergeIcons } from '../features/mergeIcons.js';
+import {
+  mergeIconPrompt,
+  mergeIconNeedsGeneration,
+  configureMergeIcons,
+} from '../features/mergeIcons.js';
 import { editMergeIcons } from '../browser/mergeIconsUi.js';
 import {
   framePairSources,
@@ -139,6 +144,11 @@ export interface CanvasGenerationUiOptions {
   referencesBlocked?(): boolean;
 }
 
+// Keep the submitted prompt stable so existing image-variant receipts can be recognized.
+export function gptCutoutPrompt(): string {
+  return '精确移除输入图片的全部背景，输出带完整干净 Alpha 透明通道的 PNG。严格保留原图主体的全部像素细节、轮廓、姿态、配色、五官、比例与构图，不得重绘、变形、裁切或改变主体外观；发丝、半透明光效与内部镂空边缘过渡自然干净，无任何背景残色或杂边。';
+}
+
 export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOptions): {
   render(
     card: any,
@@ -148,6 +158,12 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     workflow?: CanvasWorkflowEdit
   ): void;
   restore(): Promise<void>;
+  applyCutoutAttempt(
+    attempt: CanvasGenerationAttempt,
+    targetId: string | undefined,
+    source: CanvasNode,
+    targetVersion?: string
+  ): CanvasNode | undefined;
   creditsLabel(node: any): string | undefined;
   imageParameters(node: any): CanvasGenerationDraft['parameters'] | undefined;
   runTemplateVideo(
@@ -2737,7 +2753,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         const target = next.targetNodeId
           ? options.getDocument()?.nodes.find((node: any) => node.id === next.targetNodeId)
           : undefined;
-        applyAttempt(next, true, Boolean(target?.assetPath));
+        if (isCutoutAttempt(next)) recoverCutout(next, true);
+        else applyAttempt(next, true, Boolean(target?.assetPath));
         if (await options.flush()) {
           const result = options
             .getDocument()
@@ -3452,7 +3469,12 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         );
       }
       const flow = documentState.templateFlow;
-      if (flow && [flow.imageId, flow.videoId].includes(attempt.targetNodeId)) continue;
+      if (
+        flow &&
+        [flow.imageId, flow.videoId].includes(attempt.targetNodeId) &&
+        !isCutoutAttempt(attempt)
+      )
+        continue;
       if (
         attempt.kind === 'video' &&
         (attempt.localWaitCanceledAt || stoppedAttempts.has(attempt.id))
@@ -3500,6 +3522,111 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
   }
 
+  function isCutoutAttempt(attempt: any): boolean {
+    return (
+      attempt.kind === 'image' &&
+      attempt.operation === 'variant' &&
+      attempt.cutoutColor === 'transparent' &&
+      attempt.prompt === gptCutoutPrompt()
+    );
+  }
+
+  function imageAttemptApplied(attempt: any, node: CanvasNode | undefined): boolean {
+    return Boolean(
+      node?.generation?.attemptId === attempt.id ||
+        (node &&
+          isCutoutAttempt(attempt) &&
+          node.id === attempt.targetNodeId &&
+          node.id === attempt.sourceImageId &&
+          attempt.resultAssetPath &&
+          node.assetPath === attempt.resultAssetPath)
+    );
+  }
+
+  function applyCutoutResult(
+    attempt: any,
+    source: CanvasNode,
+    persist: boolean,
+    targetVersion: string | undefined
+  ) {
+    const current: CanvasDocument | undefined = options.getDocument();
+    if (
+      !current ||
+      current.id !== attempt.canvasId ||
+      attempt.backfill ||
+      attempt.status !== 'succeeded' ||
+      !attempt.resultAssetPath ||
+      current.deletedGenerationIds?.includes(attempt.id) ||
+      current.supersededImageAttemptIds?.includes(attempt.id)
+    )
+      return;
+    const target = current.nodes.find((node) => node.id === attempt.targetNodeId);
+    if (
+      attempt.targetNodeId &&
+      (target?.type !== 'image' || latestNodeAttempt(target.id)?.id !== attempt.id)
+    )
+      return;
+    if (imageAttemptApplied(attempt, target)) return;
+    if (
+      target &&
+      target.id !== source.id &&
+      (!matchesCutoutTargetVersion(current, target, targetVersion) ||
+        !current.edges.some(
+          (edge) =>
+            edge.kind === 'image-variant' && edge.from === source.id && edge.to === target.id
+        ))
+    )
+      return;
+
+    const title = (source.title + ' · GPT精抠').slice(0, 80);
+    let result: CanvasNode | undefined;
+    if (target?.id === source.id) {
+      if (persist) options.remember();
+      // In-place cutout edits the pixels. The atlas still belongs to its original generation.
+      target.assetPath = attempt.resultAssetPath;
+      target.imageInfo = attempt.resultImageInfo;
+      result = target;
+      void options.loadMedia(attempt.resultAssetPath).then(() => options.render());
+    } else {
+      if (!applyAttempt(attempt, persist, Boolean(target?.assetPath))) return;
+      result = target || current.nodes.find((node) => node.generation?.attemptId === attempt.id);
+      if (!result) return;
+      if (!target) {
+        Object.assign(result, {
+          x: source.x + source.width + 48,
+          y: source.y,
+          width: source.width,
+          height: source.height,
+        });
+      }
+    }
+    result.title = title;
+    invalidateCanvasDependents(current, result.id);
+    if (persist) {
+      options.markDirty();
+      options.render();
+    }
+    return result;
+  }
+
+  function recoverCutout(attempt: any, persist: boolean): boolean {
+    const current: CanvasDocument | undefined = options.getDocument();
+    if (!current || current.id !== attempt.canvasId) return false;
+    const source = current.nodes.find((node) => node.id === attempt.sourceImageId);
+    const sourceSnapshot = attempt.sourceSnapshots?.[0] || attempt.sourceSnapshot;
+    if (
+      source?.type !== 'image' ||
+      !source.assetPath ||
+      source.assetPath !== attempt.sourceImagePath ||
+      (sourceSnapshot
+        ? !isCanvasSourceCurrent(sourceSnapshot, source)
+        : source.assetVersion?.path === source.assetPath) ||
+      (source.mergeIcons && (source.templatePending || mergeIconNeedsGeneration(source)))
+    )
+      return false;
+    return Boolean(applyCutoutResult(attempt, source, persist, attempt.cutoutTargetVersion));
+  }
+
   function recoverImage(attempt: any, list: any[], persist = true): boolean {
     const current = options.getDocument();
     if (
@@ -3509,6 +3636,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       !attempt.resultAssetPath
     )
       return false;
+    if (isCutoutAttempt(attempt)) return recoverCutout(attempt, persist);
     const target = current.nodes.find((node: any) => node.id === attempt.targetNodeId);
     if (!target?.assetPath) return applyAttempt(attempt, persist);
     const applied = target.generation?.attemptId === attempt.id;
@@ -3680,12 +3808,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       Boolean(attempt.localWaitCanceledAt || stoppedAttempts.has(attempt.id));
     if (
       attempt.status === 'succeeded' &&
-      (attempt.kind !== 'image' ||
-        options.getDocument()?.nodes.find((item: any) => item.id === nodeId)?.generation
-          ?.attemptId === attempt.id) &&
-      (!stopped ||
-        options.getDocument()?.nodes.find((item: any) => item.id === nodeId)?.generation
-          ?.attemptId === attempt.id)
+      (attempt.kind !== 'image' || imageAttemptApplied(attempt, target)) &&
+      (!stopped || target?.generation?.attemptId === attempt.id)
     )
       return;
     if (attempt.status === 'failed') {
@@ -3722,6 +3846,12 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   return {
     render,
     restore,
+    applyCutoutAttempt(attempt, targetId, source, targetVersion) {
+      if (attempt.kind !== 'image' || attempt.targetNodeId !== targetId) return;
+      // The caller has just revalidated the source and any explicit replacement target.
+      attempts.set(attempt.id, attempt);
+      return applyCutoutResult(attempt, source, true, targetVersion);
+    },
     imageSizing(nodeId: string) {
       const current = options.getDocument();
       const node = current?.nodes.find((item: CanvasNode) => item.id === nodeId);
@@ -3861,8 +3991,10 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
           } else if (image.status !== 'succeeded') {
             throw new Error(image.error || '原图片任务尚未完成，请稍后查询；不会重新生成。');
           } else if (
-            documentState.nodes.find((node: any) => node.id === nodeId)?.generation?.attemptId !==
-            image.id
+            !imageAttemptApplied(
+              image,
+              documentState.nodes.find((node: CanvasNode) => node.id === nodeId)
+            )
           ) {
             throw new Error('原图片已保存，但卡片或输入已变化，未覆盖当前内容。');
           }

@@ -352,8 +352,6 @@ describe('Maker Web Runtime management', () => {
       global.fetch = makeMockFetch({ version, clientHash });
       const installed = await installWebRuntime(env.project);
       expect(installed.data_cached).toBe(false);
-      const receipt = path.join(webRuntimeDirectory(), 'installation.json');
-      const receiptBefore = fs.readFileSync(receipt);
 
       const upstream = makeMockFetch({ version: '1.42.6', clientHash: 'ffff1111' });
       global.fetch = upstream;
@@ -368,19 +366,27 @@ describe('Maker Web Runtime management', () => {
 
       const stable = await fetchCachedWasmCdnBytes('engine/stable.json');
       expect(JSON.parse(stable.bytes.toString('utf8'))).toMatchObject({
-        version: '1.42.6',
-        client: 'ffff1111',
+        version,
+        client: clientHash,
       });
+      expect(stable.source).toBe('shared-web-runtime');
+      expect(upstream).not.toHaveBeenCalled();
       expect(await fetchCachedWasmCdnBytes('engine/assets/U2-h2ffff.wasm')).toMatchObject({
         bytes: Buffer.from('WASM-1.42.6-ffff1111'),
         cacheHit: false,
+        source: 'proxy-cache',
       });
       expect(await fetchCachedWasmCdnBytes('engine/assets/U6-h6.data')).toMatchObject({
         bytes: Buffer.from('LAZY-DATA-PAYLOAD-1234567890'),
         cacheHit: false,
+        source: 'shared-web-runtime',
       });
-      expect(fs.readFileSync(receipt)).toEqual(receiptBefore);
-      expect(fs.existsSync(path.join(installed.directory!, 'engine', 'assets', 'U6-h6.data'))).toBe(
+      expect(webRuntimeInstallation()).toMatchObject({
+        version,
+        client_hash: clientHash,
+        data_cached: true,
+      });
+      expect(fs.existsSync(path.join(getWasmCdnCacheRoot(), 'engine/assets/U6-h6.data'))).toBe(
         false
       );
     } finally {

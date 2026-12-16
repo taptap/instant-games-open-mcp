@@ -1016,43 +1016,65 @@ export function createSequenceProcessor(options: SequenceProcessorOptions) {
         typeof createImageBitmap === 'function' &&
         typeof document !== 'undefined'
       ) {
+        const check = () => {
+          if (signal.aborted) throw new DOMException('处理已取消。', 'AbortError');
+        };
+        check();
+        let canvas: HTMLCanvasElement | undefined;
         try {
-          const decoded: Array<{
-            canvas: HTMLCanvasElement;
-            ctx: CanvasRenderingContext2D;
-            image: ImageData;
-          }> = [];
-          for (const item of output) {
-            const bmp = await createImageBitmap(item.blob);
-            const c = document.createElement('canvas');
-            c.width = bmp.width;
-            c.height = bmp.height;
-            const ctx = c.getContext('2d', { willReadFrequently: true })!;
-            ctx.drawImage(bmp, 0, 0);
-            bmp.close();
-            decoded.push({ canvas: c, ctx, image: ctx.getImageData(0, 0, c.width, c.height) });
-          }
-          const w0 = decoded[0].canvas.width;
-          const h0 = decoded[0].canvas.height;
-          if (decoded.every((d) => d.canvas.width === w0 && d.canvas.height === h0)) {
-            options.backgroundRemoval.stabilizeSequenceAlpha(
-              decoded.map((d) => d.image.data),
-              w0,
-              h0
-            );
-            for (let i = 1; i < decoded.length - 1; i++) {
-              decoded[i].ctx.putImageData(decoded[i].image, 0, 0);
+          canvas = document.createElement('canvas');
+          // Reuse one canvas and never feed a corrected frame back into the window.
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return output;
+          const smoothed = output.slice();
+          let previous: ImageData | undefined;
+          let current: ImageData | undefined;
+          for (let i = 0; i < output.length; i++) {
+            check();
+            const bitmap = await createImageBitmap(output[i].blob);
+            let next: ImageData;
+            try {
+              check();
+              if (!current) {
+                canvas.width = bitmap.width;
+                canvas.height = bitmap.height;
+              } else if (bitmap.width !== canvas.width || bitmap.height !== canvas.height) {
+                return output;
+              }
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(bitmap, 0, 0);
+              next = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            } finally {
+              bitmap.close();
+            }
+            if (previous && current) {
+              const result = ctx.createImageData(canvas.width, canvas.height);
+              result.data.set(current.data);
+              options.backgroundRemoval.stabilizeSequenceAlpha(
+                [previous.data, result.data, next.data],
+                canvas.width,
+                canvas.height
+              );
+              ctx.putImageData(result, 0, 0);
               const blob = await new Promise<Blob>((resolve, reject) =>
-                decoded[i].canvas.toBlob(
+                canvas!.toBlob(
                   (v) => (v ? resolve(v) : reject(new Error('帧编码失败'))),
                   'image/png'
                 )
               );
-              output[i] = { ...output[i], blob };
+              check();
+              smoothed[i - 1] = { ...output[i - 1], blob };
             }
+            previous = current;
+            current = next;
           }
-        } catch {
-          // Best-effort temporal smoothing; keep per-frame output if canvas encoding is unavailable
+          return smoothed;
+        } catch (error) {
+          check();
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          // Discard all partial corrections on decode/encode failure.
+        } finally {
+          if (canvas) canvas.width = canvas.height = 0;
         }
       }
       return output;

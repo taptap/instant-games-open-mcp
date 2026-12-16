@@ -1,8 +1,14 @@
+import { WasmPreviewError } from './previewError.js';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { findInstalledWebRuntimeEngineAsset } from '../preview/webRuntime.js';
+import {
+  ensureWebRuntimeDataAsset,
+  loadLocalWebRuntimeBundle,
+  WEB_RUNTIME_DATA_FS_PATH,
+  webRuntimeInstallation,
+} from '../preview/webRuntime.js';
 import { getMakerHome } from '../storage.js';
 
 export const OFFICIAL_WASM_CDN_ORIGIN = 'https://tapcode-sce.spark.xd.com';
@@ -108,7 +114,8 @@ async function ensureCacheDirectory(root: string, directory: string): Promise<vo
     await disk.mkdir(current).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
     });
-    if (!(await cacheDirectoryIsSafe(current))) throw new Error('Unsafe WASM CDN cache directory.');
+    if (!(await cacheDirectoryIsSafe(current)))
+      throw new WasmPreviewError('Unsafe WASM CDN cache directory.');
   }
 }
 
@@ -219,36 +226,147 @@ async function writeCache(root: string, target: string, bytes: Buffer): Promise<
 
 const inFlightFetches = new Map<string, Promise<Buffer>>();
 
-export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
+export type WasmCdnSource = 'shared-web-runtime' | 'proxy-cache';
+
+async function readNoFollowFile(filePath: string): Promise<Buffer | null> {
+  const file = await disk
+    .open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+    .catch(() => null);
+  if (!file) return null;
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size === 0) return null;
+    return await file.readFile();
+  } catch {
+    return null;
+  } finally {
+    await file.close().catch(() => {});
+  }
+}
+
+/**
+ * Prefer the shared local Web Runtime installation (`~/.taptap-maker/web-runtime/`)
+ * for official shell and engine assets so UrhoX WASM previews reuse the same
+ * installed engine version and avoid duplicate downloads.
+ */
+async function tryReadSharedWebRuntimeAsset(safe: string): Promise<{
   bytes: Buffer;
   contentType: string;
   cacheHit: boolean;
-}> {
-  const safe = sanitizeCdnRelPath(relPath);
-  if (!safe) throw new Error('Invalid WASM CDN path.');
+  source: WasmCdnSource;
+} | null> {
+  if (!safe.startsWith('web/') && !safe.startsWith('engine/')) return null;
 
-  const engineAsset = /^engine\/assets\/([^/]+)$/.exec(safe);
-  if (engineAsset) {
-    const installed = findInstalledWebRuntimeEngineAsset(engineAsset[1]);
-    if (installed) {
-      const bytes = await readCache(installed.filename, Infinity);
-      if (bytes?.length === installed.size) {
-        return { bytes, contentType: contentTypeForPath(safe), cacheHit: true };
+  const installation = webRuntimeInstallation();
+  if (installation.install_state !== 'ready' || !installation.directory) return null;
+
+  let bundle: ReturnType<typeof loadLocalWebRuntimeBundle>;
+  try {
+    bundle = loadLocalWebRuntimeBundle(installation.directory);
+  } catch {
+    return null;
+  }
+
+  let filePath: string | undefined;
+  let expectedSize: number | undefined;
+  let cacheHit = true;
+
+  if (safe.startsWith('web/')) {
+    filePath = bundle.shellFiles.get(safe.slice('web/'.length));
+  } else if (safe === 'engine/stable.json') {
+    filePath = bundle.stableJsonPath;
+  } else if (safe === 'engine/' + bundle.manifestRoutePath) {
+    filePath = bundle.manifestPath;
+  } else if (safe.startsWith('engine/assets/')) {
+    const assetName = safe.slice('engine/assets/'.length);
+    if (assetName && !assetName.includes('/')) {
+      const entry = bundle.engineAssets.get(assetName);
+      if (entry) {
+        expectedSize = entry.file.size;
+        if (entry.file.fs_path === WEB_RUNTIME_DATA_FS_PATH) {
+          const existing = await disk.lstat(entry.path).catch(() => null);
+          const alreadyCached = Boolean(
+            existing &&
+              !existing.isSymbolicLink() &&
+              existing.isFile() &&
+              existing.size === entry.file.size
+          );
+          if (alreadyCached) {
+            filePath = entry.path;
+          } else {
+            try {
+              filePath = await ensureWebRuntimeDataAsset(bundle.directory, entry.file);
+              cacheHit = false;
+            } catch {
+              return null;
+            }
+          }
+        } else {
+          filePath = entry.path;
+        }
       }
     }
   }
 
+  if (!filePath) return null;
+  const bytes = await readNoFollowFile(filePath);
+  if (!bytes || (expectedSize !== undefined && bytes.length !== expectedSize)) return null;
+  return {
+    bytes,
+    contentType: contentTypeForPath(safe),
+    cacheHit,
+    source: 'shared-web-runtime',
+  };
+}
+
+async function resolvePathThroughExistingAncestor(targetPath: string): Promise<string> {
+  const resolved = path.resolve(targetPath);
+  const missingSegments: string[] = [];
+  let current = resolved;
+  let parent = path.dirname(current);
+  while (current !== parent) {
+    try {
+      const real = await disk.realpath(current);
+      return missingSegments.length ? path.join(real, ...missingSegments.reverse()) : real;
+    } catch {
+      missingSegments.push(path.basename(current));
+      current = parent;
+      parent = path.dirname(current);
+    }
+  }
+  const realRoot = await disk.realpath(current).catch(() => current);
+  return missingSegments.length ? path.join(realRoot, ...missingSegments.reverse()) : realRoot;
+}
+
+export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
+  bytes: Buffer;
+  contentType: string;
+  cacheHit: boolean;
+  source: WasmCdnSource;
+}> {
+  const safe = sanitizeCdnRelPath(relPath);
+  if (!safe) throw new WasmPreviewError('Invalid WASM CDN path.');
+
+  const shared = await tryReadSharedWebRuntimeAsset(safe);
+  if (shared) return shared;
+
   const configuredRoot = path.resolve(getWasmCdnCacheRoot());
   const home = path.dirname(path.dirname(configuredRoot));
-  const root = path.join(await disk.realpath(home).catch(() => home), 'cache', 'urhox-wasm');
+  const root = path.join(await resolvePathThroughExistingAncestor(home), 'cache', 'urhox-wasm');
   const target = path.resolve(root, safe);
-  if (!target.startsWith(root + path.sep)) throw new Error('Unsafe WASM CDN cache path.');
+  if (!target.startsWith(root + path.sep))
+    throw new WasmPreviewError('Unsafe WASM CDN cache path.');
   const cacheable = !target.toLowerCase().endsWith('.tmp');
   const immutable = isImmutableCdnAsset(safe);
   const cached =
     cacheable && (await readCache(target, immutable ? Infinity : DYNAMIC_CACHE_TTL_MS));
   if (cached) {
-    return { bytes: cached, contentType: contentTypeForPath(safe), cacheHit: true };
+    return {
+      bytes: cached,
+      contentType: contentTypeForPath(safe),
+      cacheHit: true,
+      source: 'proxy-cache',
+    };
   }
 
   let pending = inFlightFetches.get(target);
@@ -263,7 +381,7 @@ export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
           signal: controller.signal,
         });
         if (!res.ok) {
-          throw new Error(`Upstream CDN HTTP ${res.status} for ${safe}`);
+          throw new WasmPreviewError(`Upstream CDN HTTP ${res.status} for ${safe}`);
         }
         const buf = Buffer.from(await res.arrayBuffer());
         if (cacheable) await writeCache(root, target, buf).catch(() => {});
@@ -286,6 +404,7 @@ export async function fetchCachedWasmCdnBytes(relPath: string): Promise<{
     bytes,
     contentType: contentTypeForPath(safe),
     cacheHit: false,
+    source: 'proxy-cache',
   };
 }
 
@@ -349,7 +468,7 @@ export async function serveWasmCdnProxy(
     return;
   }
   try {
-    const { bytes, contentType, cacheHit } = await fetchCachedWasmCdnBytes(safe);
+    const { bytes, contentType, cacheHit, source } = await fetchCachedWasmCdnBytes(safe);
     const immutable = isImmutableCdnAsset(safe);
     response.writeHead(200, {
       'Content-Type': contentType,
@@ -357,6 +476,7 @@ export async function serveWasmCdnProxy(
       'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
       'Cross-Origin-Resource-Policy': 'same-origin',
       'X-Maker-Wasm-Cache': cacheHit ? 'hit' : 'miss',
+      'X-Maker-Wasm-Source': source,
       'X-Content-Type-Options': 'nosniff',
     });
     response.end(request.method === 'HEAD' ? undefined : bytes);
@@ -368,7 +488,10 @@ export async function serveWasmCdnProxy(
     response.end(
       JSON.stringify({
         ok: false,
-        error: error instanceof Error ? error.message : String(error),
+        error:
+          error instanceof WasmPreviewError
+            ? error.publicMessage
+            : 'WASM CDN 资源读取失败，请检查网络后重试。',
       })
     );
   }

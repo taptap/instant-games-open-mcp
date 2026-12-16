@@ -1,9 +1,13 @@
 import { imageModelsFixture } from '../__fixtures__/imageModels.js';
 import { createCanvasGenerationUi } from '../generationUi.js';
-import { createCanvasGenerationUiWithHost } from '../../../../packages/maker-canvas/src/browser/generationUi.js';
+import {
+  createCanvasGenerationUiWithHost,
+  gptCutoutPrompt,
+} from '../../../../packages/maker-canvas/src/browser/generationUi.js';
+import { cutoutTargetVersion } from '../../../../packages/maker-canvas/src/features/localImageResult.js';
 import { snapshotCanvasSource } from '../dependencies.js';
 import { canvasNeedsProcessing } from '../templateWorkflow.js';
-import { configureMergeIcons, mergeIconPrompt } from '../mergeIcons.js';
+import { configureMergeIcons, mergeIconNeedsGeneration, mergeIconPrompt } from '../mergeIcons.js';
 import { createCanvasGroupQueue } from '../groupQueue.js';
 import { MakerCanvasFiles } from '../files.js';
 import { createId } from '../model.js';
@@ -472,6 +476,168 @@ function imageRecoveryFixture(legacy = false) {
   options.store.listGeneration.mockResolvedValue([previous, completed] as any);
   return { document, options, target, completed, previous, ui: createCanvasGenerationUi(options) };
 }
+
+function cutoutRecoveryFixture() {
+  const { document, options, ui } = fixture();
+  delete document.templateFlow;
+  const [reference, atlas] = document.nodes;
+  Object.assign(atlas, { type: 'image', title: '二合图标', assetPath: 'atlas.png' });
+  configureMergeIcons(atlas, {
+    stageCount: 3,
+    instructions: '',
+    series: [{ name: '面包', stages: ['圆面包', '一篮', '礼篮'] }],
+  });
+  Object.assign(atlas, {
+    sectionId: 'group',
+    assetVersion: { path: atlas.assetPath, version: 'original' },
+    generation: {
+      prompt: mergeIconPrompt(atlas.mergeIcons),
+      attemptId: 'atlas-generation',
+      sourceImageId: reference.id,
+      operation: 'generate',
+    },
+    sourceSnapshot: snapshotCanvasSource(reference),
+  });
+  const assets = { id: 'assets', type: 'image-assets', sectionId: 'group' };
+  document.nodes.push(assets);
+  document.edges = [
+    { id: 'reference', kind: 'image-variant', from: reference.id, to: atlas.id },
+    { id: 'split', kind: 'image-assets', from: atlas.id, to: assets.id },
+  ];
+  const cutout = {
+    id: 'cutout',
+    canvasId: document.id,
+    kind: 'image',
+    toolName: 'edit_image',
+    status: 'succeeded',
+    operation: 'variant',
+    cutoutColor: 'transparent',
+    prompt: gptCutoutPrompt(),
+    createdAt: '2026-12-15T01:00:00Z',
+    updatedAt: '2026-12-15T01:01:00Z',
+    sourceImageId: atlas.id,
+    sourceImagePath: atlas.assetPath,
+    sourceSnapshots: [snapshotCanvasSource(atlas)],
+    targetNodeId: atlas.id,
+    targetAssetPath: atlas.assetPath,
+    resultAssetPath: 'transparent-atlas.png',
+    resultImageInfo: { width: 1024, height: 512 },
+  } as const;
+  options.store.listGeneration.mockResolvedValue([cutout] as any);
+  return { document, options, ui, atlas, assets, cutout };
+}
+
+test.each(['live', 'restore', 'query'])(
+  'GPT cutout keeps the atlas generation and references after %s',
+  async (entry) => {
+    const { document, options, ui, atlas, assets, cutout } = cutoutRecoveryFixture();
+    const original = structuredClone(atlas);
+    const edges = structuredClone(document.edges);
+    if (entry === 'live') ui.applyCutoutAttempt(cutout as any, atlas.id, atlas);
+    else if (entry === 'query') await ui.queryNode(atlas.id, true);
+    else await ui.restore();
+
+    expect(atlas).toMatchObject({
+      assetPath: cutout.resultAssetPath,
+      imageInfo: cutout.resultImageInfo,
+      generation: original.generation,
+      sourceSnapshot: original.sourceSnapshot,
+    });
+    expect(mergeIconNeedsGeneration(atlas)).toBe(false);
+    expect(document.edges).toEqual(edges);
+    expect(assets).toHaveProperty('templatePending', true);
+    expect(ui.nodeState(atlas.id)).toBeUndefined();
+    options.flush.mockClear();
+    await ui.restore();
+    expect(atlas.title).toBe('二合图标 · GPT精抠');
+    expect(options.flush).not.toHaveBeenCalled();
+    expect(options.store.generateImage).not.toHaveBeenCalled();
+  }
+);
+
+test.each(['new pixels at the same path', 'edited stages', 'newer attempt'])(
+  'GPT cutout recovery leaves the atlas alone after %s',
+  async (change) => {
+    const { options, ui, atlas, cutout } = cutoutRecoveryFixture();
+    if (change === 'new pixels at the same path') atlas.assetVersion.version = 'changed';
+    if (change === 'edited stages') atlas.mergeIcons.series[0].stages[0] = '全麦面包';
+    if (change === 'newer attempt') {
+      options.store.listGeneration.mockResolvedValue([
+        cutout,
+        { ...cutout, id: 'newer', status: 'running', createdAt: '2026-12-15T02:00:00Z' },
+      ] as any);
+    }
+    await ui.restore();
+    expect(atlas.assetPath).toBe('atlas.png');
+    expect(options.flush).not.toHaveBeenCalled();
+  }
+);
+
+test.each(['unchanged', 'prompt', 'model', 'wiring', 'no-version', 'legacy', 'legacy-edit'])(
+  'a completed GPT cutout respects the submitted downstream target after %s',
+  async (change) => {
+    const { document, options, ui, atlas, cutout } = cutoutRecoveryFixture();
+    const target = {
+      id: 'downstream',
+      type: 'image' as const,
+      title: '下游卡',
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 200,
+      assetPath: 'old-target.png',
+      templatePending: true,
+      generationDraft: {
+        operation: 'variant' as const,
+        prompt: change.startsWith('legacy') ? 'old' : '保持图层和边缘'.repeat(700),
+        parameters: { model: 'a' },
+      },
+    };
+    document.nodes.push(target);
+    document.edges.push({
+      id: 'downstream-wire',
+      kind: 'image-variant',
+      from: atlas.id,
+      to: target.id,
+    });
+    const version = cutoutTargetVersion(document, target, change.startsWith('legacy'));
+    if (change === 'unchanged') {
+      expect(new TextEncoder().encode(target.generationDraft.prompt).length).toBeGreaterThan(8192);
+      expect(version).toMatch(/^fnv1a128:[a-f0-9]{32}$/);
+    }
+    const receipt = {
+      ...cutout,
+      targetNodeId: target.id,
+      targetAssetPath: target.assetPath,
+      cutoutTargetVersion: change === 'no-version' ? undefined : version,
+    };
+    options.store.listGeneration.mockResolvedValue([receipt] as any);
+
+    if (change === 'prompt' || change === 'legacy-edit')
+      target.generationDraft.prompt = 'new prompt';
+    if (change === 'model') target.generationDraft.parameters.model = 'new model';
+    if (change === 'wiring') {
+      document.edges.push({ id: 'other-wire', kind: 'image-variant', from: 'head', to: target.id });
+    }
+    target.x += 50;
+    if (change !== 'unchanged' && change !== 'legacy') {
+      const editedDraft = structuredClone(target.generationDraft);
+      expect(
+        ui.applyCutoutAttempt(receipt as any, target.id, atlas, receipt.cutoutTargetVersion)
+      ).toBeUndefined();
+      await ui.restore();
+      expect(target.assetPath).toBe('old-target.png');
+      expect(target.generationDraft).toEqual(editedDraft);
+      expect(options.flush).not.toHaveBeenCalled();
+    } else {
+      await ui.restore();
+      expect(target.assetPath).toBe(cutout.resultAssetPath);
+      expect(target.generationDraft).toBeUndefined();
+      expect(options.flush).toHaveBeenCalledTimes(1);
+    }
+    expect(options.store.generateImage).not.toHaveBeenCalled();
+  }
+);
 
 test.each([
   [1920, 1080, '1024x576'],

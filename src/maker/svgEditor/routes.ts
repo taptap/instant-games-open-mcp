@@ -62,7 +62,10 @@ export function serveSvgParticleRuntime(response: ServerResponse, method: string
 }
 import { getCanvasGuideDocs, getCanvasGuideSummaries } from './pluginSdkDocs.js';
 import { MAX_SVG_BYTES } from './svgInfo.js';
-import { openOrRestoreTutorialCanvas } from './tutorialCanvas.js';
+import {
+  openOrRestoreTutorialCanvas,
+  repairBrokenTutorialCanvasIfNeeded,
+} from './tutorialCanvas.js';
 import {
   configureCaptureBrowserKeepAlive,
   renderArtboardCover,
@@ -727,7 +730,8 @@ async function dispatchSvgEditorRoute(
     if (canvasMatch) {
       const canvasId = decodeURIComponent(canvasMatch[1]);
       if (method === 'GET') {
-        const canvas = await store.get(canvasId);
+        const loaded = await store.get(canvasId);
+        const canvas = await repairBrokenTutorialCanvasIfNeeded(store, loaded);
         writeJson(response, 200, { canvas });
         return true;
       }

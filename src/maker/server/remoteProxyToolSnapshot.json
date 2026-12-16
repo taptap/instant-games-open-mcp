@@ -31,7 +31,7 @@
           },
           "name": {
             "type": "string",
-            "description": "File name for the generated image (without extension, max 100 characters). This will be used in the output filename: {name}_{timestamp}.png. Example: \"小猫\", \"飞龙\", \"金币\""
+            "description": "File name for the generated image (without extension, max 128 characters). This will be used in the output filename: {name}_{timestamp}.png. Example: \"小猫\", \"飞龙\", \"金币\""
           },
           "aspect_ratio": {
             "type": "string",
@@ -53,7 +53,7 @@
           "reference_images": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "List of reference images (up to 14; Image3 at most 3). Each item can be a file path (relative to workspace root) OR a base64 data URL. Takes priority over reference_image. The generated image will incorporate style/content from these references."
+            "description": "List of reference images (up to 14; Image3 at most 3; Seedream at most 10). Each item can be a file path (relative to workspace root) OR a base64 data URL. Takes priority over reference_image. The generated image will incorporate style/content from these references."
           },
           "seed": {
             "type": "number",
@@ -71,9 +71,9 @@
           },
           "model": {
             "type": "string",
-            "enum": ["default", "nanobanana", "gpt", "image3"],
+            "enum": ["default", "nanobanana", "gpt", "image3", "seedream"],
             "default": "default",
-            "description": "Model to use for generation. Pass \"default\" unless the user has explicitly named a backend (e.g. \"use nanobanana\" / \"switch to gpt\" / \"use image3\"). \"default\" uses the conversation tool-config or the GPT image route. \"nanobanana\" uses Nano Banana 2.1 (Gemini). \"gpt\" prefers GPT Image 2.5 Flare (OpenAI), with other models as fallbacks. \"image3\" uses Image3 (Qwen Image 3.0 Pro); Image3 accepts at most 3 input images in total (the source image counts as 1 when editing). Do not guess a concrete backend when the user did not name one."
+            "description": "Model to use for generation. Pass \"default\" unless the user has explicitly named a backend (e.g. \"use nanobanana\" / \"switch to gpt\" / \"use image3\" / \"use seedream\"). \"default\" uses the conversation tool-config or the GPT image route. \"nanobanana\" uses Nano Banana 2.1 (Gemini). \"gpt\" prefers GPT Image 2.5 Flare (OpenAI), with other models as fallbacks. \"image3\" uses Image3 (Qwen Image 3.0 Pro); Image3 accepts at most 3 input images in total (the source image counts as 1 when editing). \"seedream\" uses Doubao Seedream 5.0 flash (Volcengine); Seedream accepts at most 10 input images in total (the source image counts as 1 when editing), generates at most 2K (resolution \"4K\" is treated as \"2K\", \"0.5K\" as \"1K\"), and ignores seed / thinking_level / quality. Do not guess a concrete backend when the user did not name one."
           },
           "quality": {
             "type": "string",
@@ -106,7 +106,7 @@
                 },
                 "name": {
                   "type": "string",
-                  "description": "File name for the generated image (without extension, max 100 characters). This will be used in the output filename: {name}_{timestamp}.png. Example: \"小猫\", \"飞龙\", \"金币\""
+                  "description": "File name for the generated image (without extension, max 128 characters). This will be used in the output filename: {name}_{timestamp}.png. Example: \"小猫\", \"飞龙\", \"金币\""
                 },
                 "aspect_ratio": {
                   "type": "string",
@@ -128,7 +128,7 @@
                 "reference_images": {
                   "type": "array",
                   "items": { "type": "string" },
-                  "description": "List of reference images (up to 14; Image3 at most 3). Each item can be a file path (relative to workspace root) OR a base64 data URL. Takes priority over reference_image. The generated image will incorporate style/content from these references."
+                  "description": "List of reference images (up to 14; Image3 at most 3; Seedream at most 10). Each item can be a file path (relative to workspace root) OR a base64 data URL. Takes priority over reference_image. The generated image will incorporate style/content from these references."
                 },
                 "seed": {
                   "type": "number",
@@ -146,9 +146,9 @@
                 },
                 "model": {
                   "type": "string",
-                  "enum": ["default", "nanobanana", "gpt", "image3"],
+                  "enum": ["default", "nanobanana", "gpt", "image3", "seedream"],
                   "default": "default",
-                  "description": "Model to use for generation. Pass \"default\" unless the user has explicitly named a backend (e.g. \"use nanobanana\" / \"switch to gpt\" / \"use image3\"). \"default\" uses the conversation tool-config or the GPT image route. \"nanobanana\" uses Nano Banana 2.1 (Gemini). \"gpt\" prefers GPT Image 2.5 Flare (OpenAI), with other models as fallbacks. \"image3\" uses Image3 (Qwen Image 3.0 Pro); Image3 accepts at most 3 input images in total (the source image counts as 1 when editing). Do not guess a concrete backend when the user did not name one."
+                  "description": "Model to use for generation. Pass \"default\" unless the user has explicitly named a backend (e.g. \"use nanobanana\" / \"switch to gpt\" / \"use image3\" / \"use seedream\"). \"default\" uses the conversation tool-config or the GPT image route. \"nanobanana\" uses Nano Banana 2.1 (Gemini). \"gpt\" prefers GPT Image 2.5 Flare (OpenAI), with other models as fallbacks. \"image3\" uses Image3 (Qwen Image 3.0 Pro); Image3 accepts at most 3 input images in total (the source image counts as 1 when editing). \"seedream\" uses Doubao Seedream 5.0 flash (Volcengine); Seedream accepts at most 10 input images in total (the source image counts as 1 when editing), generates at most 2K (resolution \"4K\" is treated as \"2K\", \"0.5K\" as \"1K\"), and ignores seed / thinking_level / quality. Do not guess a concrete backend when the user did not name one."
                 },
                 "quality": {
                   "type": "string",
@@ -183,7 +183,7 @@
           },
           "name": {
             "type": "string",
-            "description": "Output filename (without extension, max 100 characters). This will be used in the output filename: edited_{name}_{timestamp}.png"
+            "description": "Output filename (without extension, max 128 characters). Saved as assets/image/edited_{name}_{timestamp}.png; with \"/\" in name, edited_ prefixes the last segment (dir/edited_{base}_{timestamp}.png)."
           },
           "aspect_ratio": {
             "type": "string",
@@ -201,7 +201,7 @@
           "reference_images": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "List of reference images for style/character consistency (up to 13; Image3 at most 2 extra because the original counts as 1, totaling 3). Each item can be a file path (relative to workspace root), remote http/https image URL, OR a base64 data URL. Combined with the original image, total must not exceed 14 (Nano Banana 2.1 limit)."
+            "description": "List of reference images for style/character consistency (up to 13; Image3 at most 2 extra because the original counts as 1, totaling 3; Seedream at most 9 extra, totaling 10). Each item can be a file path (relative to workspace root), remote http/https image URL, OR a base64 data URL. Combined with the original image, total must not exceed 14 (Nano Banana 2.1 limit)."
           },
           "seed": {
             "type": "number",
@@ -219,9 +219,9 @@
           },
           "model": {
             "type": "string",
-            "enum": ["default", "nanobanana", "gpt", "image3"],
+            "enum": ["default", "nanobanana", "gpt", "image3", "seedream"],
             "default": "default",
-            "description": "Model to use for generation. Pass \"default\" unless the user has explicitly named a backend (e.g. \"use nanobanana\" / \"switch to gpt\" / \"use image3\"). \"default\" uses the conversation tool-config or the GPT image route. \"nanobanana\" uses Nano Banana 2.1 (Gemini). \"gpt\" prefers GPT Image 2.5 Flare (OpenAI), with other models as fallbacks. \"image3\" uses Image3 (Qwen Image 3.0 Pro); Image3 accepts at most 3 input images in total (the source image counts as 1 when editing). Do not guess a concrete backend when the user did not name one."
+            "description": "Model to use for generation. Pass \"default\" unless the user has explicitly named a backend (e.g. \"use nanobanana\" / \"switch to gpt\" / \"use image3\" / \"use seedream\"). \"default\" uses the conversation tool-config or the GPT image route. \"nanobanana\" uses Nano Banana 2.1 (Gemini). \"gpt\" prefers GPT Image 2.5 Flare (OpenAI), with other models as fallbacks. \"image3\" uses Image3 (Qwen Image 3.0 Pro); Image3 accepts at most 3 input images in total (the source image counts as 1 when editing). \"seedream\" uses Doubao Seedream 5.0 flash (Volcengine); Seedream accepts at most 10 input images in total (the source image counts as 1 when editing), generates at most 2K (resolution \"4K\" is treated as \"2K\", \"0.5K\" as \"1K\"), and ignores seed / thinking_level / quality. Do not guess a concrete backend when the user did not name one."
           },
           "quality": {
             "type": "string",
@@ -257,7 +257,7 @@
           },
           "step_id": {
             "type": "string",
-            "description": "Current lifecycle step, such as multiview_review or post_process. Required for continue."
+            "description": "Current lifecycle step, such as multiview_review or post_process. Required for continue. For action=\"get_options\" pass one of the option-set steps (text_to_model, image_to_model, multiview_to_model, text_to_image, image_to_multiview, post_process) or \"start\" to get the union available to a start payload; unknown values return an empty option set."
           },
           "payload": {
             "type": "object",
@@ -276,13 +276,16 @@
               "operation": {
                 "type": "string",
                 "enum": ["rig", "texture", "retopology", "convert"],
-                "description": "Required for action=\"post_process\". rig checks bindability internally and adds skeleton when possible. texture regenerates/adjusts materials and texture. retopology reduces/optimizes face count. convert exports another format. Tripo animation retargeting is intentionally not supported."
+                "description": "Required for action=\"post_process\", inside payload: payload.operation (a top-level \"operation\" is accepted as an alias). rig checks bindability internally and adds skeleton when possible. texture regenerates/adjusts materials and texture. retopology reduces/optimizes face count. convert exports another format. Tripo animation retargeting is intentionally not supported."
               },
-              "prompt": { "type": "string" },
+              "prompt": {
+                "type": "string",
+                "description": "Subject description for text input. The 1024-character Tripo limit applies to the composed prompt: the fixed composition suffix takes ~482 characters for subject_type=\"biped\" (~283 otherwise), and the inlined negative prompt another ~128, so keep the subject under ~410 characters for biped and ~600 otherwise."
+              },
               "subject_type": {
                 "type": "string",
                 "enum": ["biped", "quadruped", "scenery", "other"],
-                "description": "Required when starting a text prompt with generation_strategy=\"reviewed\". Describes the type of subject being generated, used to select the appropriate pose/composition prompt:\n- \"biped\": humanoid character standing on two legs (person, warrior, robot, etc.) — A-pose will be enforced\n- \"quadruped\": four-legged animal or creature — neutral standing pose\n- \"scenery\": landscape, terrain, environment, background scene — no pose instructions\n- \"other\": object, vehicle, building, weapon, prop, etc. — no pose instructions"
+                "description": "Required when starting a text prompt with generation_strategy=\"reviewed\". Describes the type of subject being generated, used to select the appropriate pose/composition prompt:\n- \"biped\": humanoid character standing on two legs (person, warrior, robot, etc.) — A-pose will be enforced: arms lowered 45 degrees away from the body, palms toward the thighs, legs straight, feet shoulder-width apart, neutral expression.\n  The enforced pose never rewrites the character design, but a clean A-pose and later rigging both depend on the limb silhouette. Fitted clothing, visible limbs and empty hands rig best; long skirts, wide sleeves, historical robes, capes, hair past the shoulders, held weapons or backpacks can hide the limbs or merge them into the torso.\n  Decide yourself, and never let this block generation:\n  - If the user wants that look and cares about the appearance, generate it and tell them rigging and animation quality may suffer.\n  - If the user cares about rigging and animation, explain the trade-off first and let them choose between adjusting the design and generating as-is.\n  - Never refuse the generation because of this, and never edit the user design on your own.\n- \"quadruped\": four-legged animal or creature — neutral standing pose\n- \"scenery\": landscape, terrain, environment, background scene — no pose instructions\n- \"other\": object, vehicle, building, weapon, prop, etc. — no pose instructions"
               },
               "images": {
                 "type": "object",
@@ -307,7 +310,7 @@
               },
               "options": {
                 "type": "object",
-                "description": "Advanced options. For post_process: input/source_task_id/source_url can override the default current asset input; rig supports rig_type/model/spec and uses the service-controlled output format; texture supports texture_prompt/pbr/texture_quality/texture_alignment/bake; retopology supports face_limit/model/quad/bake; convert requires format and supports face_limit/texture_size/fbx_preset."
+                "description": "Advanced options; call action=\"get_options\" with the matching step_id for the enum values and defaults. For start with a text prompt: image_profile/image_model/image_quality/image_template tune the reviewed front-view image generation, and explicit values override the profile. For post_process: input/source_task_id/source_url can override the default current asset input; rig supports rig_type/model/spec and uses the service-controlled output format; texture supports texture_prompt/pbr/texture_quality/texture_alignment/bake; retopology supports face_limit/model/quad/bake; convert requires format and supports face_limit/texture_size/fbx_preset."
               },
               "confirm": { "type": "boolean" }
             }

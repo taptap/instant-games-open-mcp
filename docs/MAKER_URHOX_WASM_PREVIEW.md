@@ -1,8 +1,8 @@
 # Maker UrhoX WASM 本地预览
 
-Maker 控制台提供独立的 H5 播放器 `/urhox-wasm/player`。播放器加载官方 UrhoX Web WASM，控制台通过 `/api/urhox-wasm/cdn/` 同源反代并缓存引擎、加载器和静态依赖。控制台为每次会话在内存中生成虚拟构建包，包括 `latest.json`、`project.json`、版本清单和资源内容。SVG 验收台可以把同一个播放器嵌入模态视口。相关入口见 [Maker 控制台](MAKER_CONSOLE.md#svg-编辑器) 和 [SVG 编辑器](MAKER_SVG_EDITOR.md)。
+Maker 控制台提供独立的 H5 播放器 `/urhox-wasm/player`。播放器加载官方 UrhoX Web WASM，控制台通过 `/api/urhox-wasm/cdn/` 同源提供引擎、加载器和静态依赖：当本机已安装共享 Web Runtime（`~/.taptap-maker/web-runtime/`）时优先直接复用其中的外壳与引擎文件（含 `UrhoXRuntime.data` 单飞懒缓存），其余依赖或未安装时回退到本地反代缓存（`~/.taptap-maker/cache/urhox-wasm/`）。控制台为每次会话在内存中生成虚拟构建包，包括 `latest.json`、`project.json`、版本清单和资源内容。SVG 验收台可以把同一个播放器嵌入模态视口。相关入口见 [Maker 控制台](MAKER_CONSOLE.md#svg-编辑器) 和 [SVG 编辑器](MAKER_SVG_EDITOR.md)。
 
-SVG 验收台跟随官方 stable 通道。已安装共享 [Web Runtime](MAKER_LOCAL_PREVIEW.md#web-runtime-预览显式指定) 时，验收台直接复用安装清单中名称、内容哈希和大小匹配的引擎资源。缺少匹配资源时继续使用 CDN 缓存，包括尚未下载的 `UrhoXRuntime.data`。打开验收台无需安装 Web Runtime。
+SVG 验收台使用已安装 Web Runtime 的版本清单。读取引擎文件后会核对字节数，长度与清单不符时，通过同源 CDN 代理获取对应资源。
 
 ## 创建会话
 
@@ -93,4 +93,4 @@ Host 与播放器之间的协议为 `maker-wasm-player-v1`。播放器只接受�
 - **多线程未启用或插件 iframe 加载失败**。检查播放器的 `window.crossOriginIsolated` 与 `SharedArrayBuffer`，核对控制台与播放器保持同源。Host 和播放器需要前述 COOP/COEP 响应头，Host 提供的插件资源使用 `Cross-Origin-Embedder-Policy: credentialless` 与 `Cross-Origin-Resource-Policy: cross-origin`，沙盒仍保留原 CSP。
 - **录制模块或日志请求出现噪音**。播放器把官方 `web/libs/mp4-muxer.mjs` 的动态导入、`fetch` 和 XHR 指向同源 CDN 缓存。HTTPS 远程日志上报在本地播放器内得到空响应，浏览器无需访问上报服务。
 - **官方调试脚本被 CSP 拦截**。播放器忽略官方加载器注入的外部 `eruda.min.js` 的加载错误，仍会显示引擎脚本和运行时错误。
-- **Windows 上定位缓存**。默认目录是 `%USERPROFILE%\.taptap-maker\cache\urhox-wasm`。设置 `TAPTAP_MAKER_HOME` 时，缓存位于该目录的 `cache\urhox-wasm` 子目录。 [Maker 环境变量](MAKER_ENVIRONMENT_VARIABLES.md)
+- **Windows 上定位缓存**。已安装本机共享 Web Runtime 时，官方外壳与引擎文件优先复用 `%USERPROFILE%\.taptap-maker\web-runtime`；其余反代缓存默认目录是 `%USERPROFILE%\.taptap-maker\cache\urhox-wasm`。设置 `TAPTAP_MAKER_HOME` 时，分别位于该目录的 `web-runtime` 和 `cache\urhox-wasm` 子目录。 [Maker 环境变量](MAKER_ENVIRONMENT_VARIABLES.md)

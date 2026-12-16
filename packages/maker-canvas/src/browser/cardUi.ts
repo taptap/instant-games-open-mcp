@@ -171,6 +171,12 @@ export const CANVAS_CARD_UI_STYLES = `
 .card:hover > .resize-handle, .card.selected > .resize-handle, .resize-handle:focus-visible { opacity:1; }
 .card.section.canvas-card { background:rgba(32,37,40,.45); border:1px solid #475256; box-shadow:none; overflow:visible; }
 .card.section .canvas-card-header { border-color:#3d474a; background:#1d2225e8; border-radius:8px 8px 0 0; }
+@keyframes ui-split-pulse {50%{opacity:.35}}
+.ui-split-task .canvas-group-state[data-state=loading]:before { animation:ui-split-pulse 1.5s ease-in-out infinite; }
+.ui-split-task .ui-split-count { font-size:11px;color:var(--canvas-muted);white-space:nowrap;margin:0 8px; }
+.card.ui-split-task .ui-split-actions { display:block;top:auto;width:auto;min-height:0;position:absolute;left:24px;right:24px;bottom:8px;padding:0;background:transparent;border:0; }
+.card.ui-split-task .ui-split-actions .group-queue-row { display:flex;justify-content:flex-end; }.ui-split-footer button+button { margin-left:6px; }
+@media(prefers-reduced-motion:reduce){.ui-split-task .canvas-group-state[data-state=loading]:before{animation:none}}
 .canvas-group-state { display:inline-flex; align-items:center; gap:5px; flex:none; font-size:11px; color:#aeb7bb; white-space:nowrap; }
 .canvas-group-state:before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; }
 .canvas-group-state[data-state=ready] { color:#69d49c; }

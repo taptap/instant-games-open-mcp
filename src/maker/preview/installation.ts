@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
-import { checkMakerPythonEnvironmentAsync } from '../system/python.js';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+import yauzl, { type Entry } from 'yauzl';
 import {
   previewDirectory,
   runtimeDirectory,
@@ -10,12 +12,29 @@ import {
 } from './protocol.js';
 import { probeRuntime } from './runtime.js';
 import { ensurePreviewRuntimeResources } from './runtimeResources.js';
-import { PREVIEW_INSTALLER_SOURCE } from './installerSource.js';
-import { runPreviewInstaller } from './installerProcess.js';
 import { trimPreviewCache, UNVERIFIED_CLEANUP_MARKER } from './cache.js';
 import { claimRecoveryMutex } from '../system/recoveryMutex.js';
 import { processPresence } from '../system/processPresence.js';
 import { fetchRuntimeRelease, runtimeBuildVersion } from './runtimeRelease.js';
+import {
+  DEFAULT_MAX_DOWNLOAD_DURATION_MS,
+  DEFAULT_STALL_TIMEOUT_MS,
+  formatBytesMb,
+  sha256File,
+  streamDownloadToFile,
+} from './streamDownload.js';
+
+export interface PreviewInstallProgress {
+  phase: string;
+  message: string;
+  progress?: number;
+  total?: number;
+}
+
+export interface PreviewInstallCallbacks {
+  onOutput?: (text: string) => void;
+  onProgress?: (progress: PreviewInstallProgress) => void;
+}
 
 export type PreviewInstallation = {
   install_state: 'missing' | 'ready';
@@ -231,10 +250,113 @@ function activePreviewRuntimeDirectories(project: string): string[] {
   return protectedDirectories;
 }
 
+function runtimeDownloadsDirectory(): string {
+  return path.join(runtimeDirectory(), 'downloads');
+}
+
+function validateZipEntrySegments(entryPath: string): string[] {
+  if (!entryPath || entryPath.includes('\0') || /^[a-zA-Z]:/.test(entryPath)) {
+    throw new Error(`Unsafe zip entry (path traversal): ${entryPath}`);
+  }
+  const normalized = entryPath.replace(/\\/g, '/');
+  if (normalized.startsWith('/')) {
+    throw new Error(`Unsafe zip entry (path traversal): ${entryPath}`);
+  }
+  const segments = normalized.split('/').filter((segment) => segment.length > 0);
+  if (segments.length === 0 || segments.some((segment) => segment === '.' || segment === '..')) {
+    throw new Error(`Unsafe zip entry (path traversal): ${entryPath}`);
+  }
+  return segments;
+}
+
+function isZipSymlink(entry: Entry): boolean {
+  const unixMode = (entry.externalFileAttributes >>> 16) & 0o170000;
+  return unixMode === 0o120000;
+}
+
+function isZipDirectory(entry: Entry): boolean {
+  if (entry.fileName.endsWith('/') || entry.fileName.endsWith('\\')) return true;
+  const unixMode = (entry.externalFileAttributes >>> 16) & 0o170000;
+  return unixMode === 0o040000;
+}
+
+async function extractRuntimeArchive(
+  archivePath: string,
+  staging: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const resolvedStaging = fs.realpathSync(staging);
+  const zipFile = await yauzl.openPromise(archivePath, {
+    lazyEntries: true,
+    decodeStrings: true,
+    validateEntrySizes: true,
+  });
+  try {
+    for await (const entry of zipFile.eachEntry()) {
+      if (signal?.aborted) throw new Error('CANCELLED');
+      if (entry.isEncrypted() || !entry.canDecodeFileData() || isZipSymlink(entry)) {
+        throw new Error(`Unsupported or unsafe zip entry: ${entry.fileName}`);
+      }
+      const segments = validateZipEntrySegments(entry.fileName);
+      const target = path.resolve(resolvedStaging, ...segments);
+      if (!isInside(resolvedStaging, target)) {
+        throw new Error(`Unsafe zip entry (path traversal): ${entry.fileName}`);
+      }
+      if (isZipDirectory(entry)) {
+        fs.mkdirSync(target, { recursive: true });
+        continue;
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const unixPerm = (entry.externalFileAttributes >>> 16) & 0o777;
+      const mode = unixPerm & 0o111 ? 0o755 : 0o644;
+      const input = await zipFile.openReadStreamPromise(entry);
+      await pipeline(input, fs.createWriteStream(target, { mode }), { signal });
+    }
+  } finally {
+    zipFile.close();
+  }
+}
+
+function postProcessRuntimeExecutable(
+  staging: string,
+  executable: string,
+  platform: 'darwin' | 'win32'
+): void {
+  if (platform === 'darwin') {
+    const stat = fs.statSync(executable);
+    fs.chmodSync(executable, stat.mode | 0o111);
+    try {
+      spawnSync('xattr', ['-dr', 'com.apple.quarantine', executable], {
+        stdio: 'ignore',
+        timeout: 15_000,
+      });
+    } catch {
+      // Best-effort quarantine removal on macOS.
+    }
+    return;
+  }
+  const cmdPath = path.join(staging, 'UrhoXRuntime.cmd');
+  fs.writeFileSync(cmdPath, `@"%~dp0${path.basename(executable)}" %*\r\n`, 'utf8');
+}
+
+function pruneRuntimeDownloads(downloadsDir: string): void {
+  if (!fs.existsSync(downloadsDir)) return;
+  try {
+    for (const entry of fs.readdirSync(downloadsDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.startsWith('UrhoXRuntime-')) {
+        fs.rmSync(path.join(downloadsDir, entry.name), { force: true });
+      }
+    }
+  } catch {
+    // Best-effort download cache cleanup.
+  }
+}
+
 export async function installPreviewRuntime(
   project: string,
   signal?: AbortSignal,
-  update = false
+  update = false,
+  callbacks: PreviewInstallCallbacks = {}
 ): Promise<PreviewInstallation> {
   if (!['darwin', 'win32'].includes(process.platform))
     throw new Error('Local preview installation supports macOS and Windows only.');
@@ -270,38 +392,99 @@ export async function installPreviewRuntime(
         path.join(directory, unresolved.name)
     );
   }
-  const python = await checkMakerPythonEnvironmentAsync(signal);
-  if (!python.ready || !python.python) {
-    throw new Error(
-      'Runtime installation needs Python and curl. Run taptap-maker python setup with host approval, then retry.'
-    );
-  }
+  const emit = (phase: string, message: string, progress?: number, total?: number): void => {
+    callbacks.onProgress?.({
+      phase,
+      message,
+      ...(progress !== undefined ? { progress } : {}),
+      ...(total !== undefined ? { total } : {}),
+    });
+    callbacks.onOutput?.(message + '\n');
+  };
+
+  emit('check', '正在检查最新桌面 Runtime 版本…');
   const release = await fetchRuntimeRelease(signal);
   if (!release) throw new Error('No Runtime release is available for this platform.');
+
+  const platform = process.platform === 'win32' ? 'win32' : 'darwin';
+  const downloadsDir = runtimeDownloadsDirectory();
+  fs.mkdirSync(downloadsDir, { recursive: true, mode: 0o700 });
+  const archiveName = `UrhoXRuntime-${platform}-${release.version}-${release.sha256.slice(0, 12)}.zip`;
+  const archivePath = path.join(downloadsDir, archiveName);
+  const partPath = archivePath + '.part';
+
+  let archiveSha256: string | undefined;
+  if (fs.existsSync(archivePath)) {
+    try {
+      const stat = fs.lstatSync(archivePath);
+      if (stat.isFile() && !stat.isSymbolicLink() && stat.size > 0) {
+        const cachedHash = await sha256File(archivePath);
+        if (cachedHash === release.sha256) {
+          archiveSha256 = cachedHash;
+          emit('download', `复用本地已校验安装包 UrhoXRuntime ${release.version}…`, 100, 100);
+        } else {
+          fs.rmSync(archivePath, { force: true });
+        }
+      }
+    } catch {
+      fs.rmSync(archivePath, { force: true });
+    }
+  }
+
+  if (!archiveSha256) {
+    let lastOutputAt = 0;
+    const download = await streamDownloadToFile(release.url, archivePath, {
+      resumable: true,
+      partPath,
+      stallTimeoutMs: DEFAULT_STALL_TIMEOUT_MS,
+      maxDurationMs: DEFAULT_MAX_DOWNLOAD_DURATION_MS,
+      signal,
+      onProgress: (info) => {
+        const speedMb = (info.bytesPerSecond / (1024 * 1024)).toFixed(1);
+        const prefix = info.resumed ? '断点续传' : '正在下载';
+        const progressText = info.totalBytes
+          ? `${prefix}桌面 Runtime ${release.version}：${formatBytesMb(info.downloadedBytes)} / ${formatBytesMb(info.totalBytes)} (${speedMb} MB/s)`
+          : `${prefix}桌面 Runtime ${release.version}：${formatBytesMb(info.downloadedBytes)} (${speedMb} MB/s)`;
+        callbacks.onProgress?.({
+          phase: 'download',
+          message: progressText,
+          progress: info.downloadedBytes,
+          ...(info.totalBytes !== undefined ? { total: info.totalBytes } : {}),
+        });
+        const now = Date.now();
+        if (
+          now - lastOutputAt >= 2000 ||
+          (info.totalBytes !== undefined && info.downloadedBytes >= info.totalBytes)
+        ) {
+          lastOutputAt = now;
+          callbacks.onOutput?.(progressText + '\n');
+        }
+      },
+    });
+    archiveSha256 = download.sha256;
+    if (archiveSha256 !== release.sha256) {
+      fs.rmSync(archivePath, { force: true });
+      throw new Error(
+        'Runtime installation or executable validation failed; previous installation was preserved. Error: Runtime archive checksum mismatch.'
+      );
+    }
+  }
+
   const staging = path.join(directory, 'runtime-' + randomUUID());
   fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
-  const installer = path.join(staging, 'install-urhox-runtime.py');
-  fs.writeFileSync(installer, PREVIEW_INSTALLER_SOURCE, { mode: 0o600 });
-  const platform = process.platform === 'win32' ? 'win32' : 'darwin';
   try {
-    await runPreviewInstaller(
-      python.python,
-      [installer, '--platform', platform, '--dest', staging, '--url', release.url],
-      {
-        cwd: staging,
-        timeoutMs: 300000,
-        maxBuffer: 1024 * 1024,
-        signal,
-      }
+    emit('extract', `正在解压桌面 Runtime ${release.version}…`);
+    await extractRuntimeArchive(archivePath, staging, signal);
+    const rawExecutable = path.join(
+      staging,
+      platform === 'win32' ? 'UrhoXRuntime.exe' : 'UrhoXRuntime'
     );
-    const executable = fs.realpathSync(
-      path.join(staging, platform === 'win32' ? 'UrhoXRuntime.exe' : 'UrhoXRuntime')
-    );
-    const archive = path.join(staging, 'UrhoXRuntime.zip');
-    const hash = createHash('sha256');
-    for await (const chunk of fs.createReadStream(archive)) hash.update(chunk);
-    const archiveSha256 = hash.digest('hex');
-    if (archiveSha256 !== release.sha256) throw new Error('Runtime archive checksum mismatch.');
+    if (!fs.existsSync(rawExecutable)) {
+      throw new Error('Runtime executable was not found in the extracted archive.');
+    }
+    postProcessRuntimeExecutable(staging, rawExecutable, platform);
+    const executable = fs.realpathSync(rawExecutable);
+    emit('verify', `正在校验桌面 Runtime ${release.version} 可执行文件…`);
     const runtime = await probeRuntime(executable, signal);
     const resources = ensurePreviewRuntimeResources(executable);
     const installation: PreviewInstallation = {
@@ -319,22 +502,14 @@ export async function installPreviewRuntime(
       ...trimPreviewCache(directory, 'runtime-', 2, protectedDirectories),
     ];
     writePrivateJson(path.join(directory, 'installation.json'), installation);
+    pruneRuntimeDownloads(downloadsDir);
+    emit('done', `桌面 Runtime ${release.version} 安装完成。`);
     return installation;
   } catch (error) {
-    const cleanupUnverified = (error as { cleanupVerified?: boolean }).cleanupVerified === false;
-    if (!cleanupUnverified) fs.rmSync(staging, { recursive: true, force: true });
-    else
-      fs.writeFileSync(
-        path.join(staging, UNVERIFIED_CLEANUP_MARKER),
-        'Installer process ownership must be verified before cleanup.\n',
-        { mode: 0o600 }
-      );
+    fs.rmSync(staging, { recursive: true, force: true });
     throw new Error(
       'Runtime installation or executable validation failed; previous installation was preserved. ' +
-        String(error) +
-        (cleanupUnverified
-          ? ' Installer cleanup was not verified; staging was retained at ' + staging
-          : '')
+        String(error)
     );
   }
 }

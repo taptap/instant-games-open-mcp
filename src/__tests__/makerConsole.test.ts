@@ -112,6 +112,11 @@ describe('Maker console project isolation', () => {
         expect(shell.headers.get('cross-origin-embedder-policy')).toBe('credentialless');
         expect(await shell.text()).toBe(html);
       }
+      const pendingPreview = await fetch(server.origin + '/web-preview/pending');
+      expect(pendingPreview.status).toBe(200);
+      expect(pendingPreview.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(pendingPreview.headers.get('cross-origin-embedder-policy')).toBe('credentialless');
+      expect(await pendingPreview.text()).toContain('正在准备 Web Runtime 预览');
       for (const route of [
         '/svg-editor/',
         '/canvas',
@@ -827,7 +832,7 @@ describe('Maker console project isolation', () => {
     const first = registry.add(root);
     expect(registry.add(root).key).toBe(first.key);
     expect(registry.list()).toHaveLength(1);
-    expect(registry.resolve(first.key).path).toBe(fs.realpathSync(root));
+    expect(registry.resolve(first.key).path).toBe(fs.realpathSync.native(root));
   });
 
   test('keeps two checkouts of the same remote app separate', () => {

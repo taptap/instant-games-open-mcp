@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { runInNewContext } from 'node:vm';
 import {
   LIVE_DEV_BRIDGE_FILE,
   LIVE_DEV_BRIDGE_MODULE,
@@ -125,18 +126,255 @@ describe('Maker preview live UI & hot reload', () => {
     expect(LIVE_UI_OVERLAY_CSS).toContain('html.mlui-framed');
     expect(LIVE_UI_OVERLAY_CSS).toContain('#floatingActionButtonContainer');
     expect(LIVE_UI_OVERLAY_CSS).toContain('.mlui-tree-vis');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('.mlui-split-v');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('#mlui-split-left');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('#mlui-split-right');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('.mlui-split-toggle');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('html.mlui-left-hidden');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('html.mlui-right-hidden');
+    expect(LIVE_UI_OVERLAY_CSS).toContain('.mlui-guide-flow');
     expect(LIVE_UI_OVERLAY_JS).toContain('__MAKER_LIVE_UI__');
+    expect(LIVE_UI_OVERLAY_JS).toContain('scheduleAutoSaveEdits');
+    expect(LIVE_UI_OVERLAY_JS).not.toContain('saveEditsBtn');
     expect(LIVE_UI_OVERLAY_JS).toContain('iphone_duo_inner');
     expect(LIVE_UI_OVERLAY_JS).toContain('2K QHD (16:9)');
     expect(LIVE_UI_OVERLAY_JS).toContain('mlui-ctx-menu');
     expect(LIVE_UI_OVERLAY_JS).toContain('mlui-guide-modal');
     expect(LIVE_UI_OVERLAY_JS).toContain('maker_live_ui_guide_dismissed_v1');
+    expect(LIVE_UI_OVERLAY_JS).toContain('maker_live_ui_panel_layout_v1');
+    expect(LIVE_UI_OVERLAY_JS).toContain('createPanelSplitter');
     expect(LIVE_UI_OVERLAY_JS).toContain('mlui-breadcrumb');
     expect(LIVE_UI_OVERLAY_JS).toContain('drawRedlineMeasure');
     expect(LIVE_UI_OVERLAY_JS).toContain('buildNvgLayerTree');
     expect(LIVE_UI_OVERLAY_JS).toContain('toggleLock');
     expect(LIVE_UI_OVERLAY_JS).toContain('toggleTempHide');
     expect(() => new Function(LIVE_UI_OVERLAY_JS)).not.toThrow();
+  });
+
+  test('overlay waits for live WasmFS, undoes one edit and saves the result before reloading', async () => {
+    const children = Array.from({ length: 65 }, (_, i) => ({
+      id: 'child-' + i,
+      props: { left: 0 },
+    }));
+    const tree = { revision: 12, lastCmdId: 0, root: { id: 'btn', props: { left: 10 }, children } };
+    const fs = {
+      readdir: jest.fn(() => ['maker-live-tree.json']),
+      stat: jest.fn(),
+      readFile: () => JSON.stringify(tree),
+      writeFile: jest.fn(),
+    };
+    const window = Object.assign(new EventTarget(), {
+      Module: { FS: fs, calledRun: false },
+      location: { reload: jest.fn() },
+    });
+    const canLeave = () => {
+      const event = new Event('beforeunload', { cancelable: true });
+      Object.defineProperty(event, 'returnValue', { writable: true, value: '' });
+      return window.dispatchEvent(event);
+    };
+    const fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ count: 1, edits: [], savedAt: 'stamp' }),
+    });
+    const overlay = runInNewContext(
+      LIVE_UI_OVERLAY_JS.replace(
+        "if (document.readyState === 'loading')",
+        'return { ui: window.__MAKER_LIVE_UI__, pollTreeLoop, onKeyDown, reloadPreview, revertAll }; if (false)'
+      ),
+      {
+        window,
+        document: {
+          documentElement: { classList: { contains: () => false, toggle: jest.fn() } },
+          getElementById: () => null,
+        },
+        fetch,
+        structuredClone,
+        TextEncoder,
+        setTimeout: jest.fn(),
+        clearTimeout: jest.fn(),
+      }
+    );
+    overlay.pollTreeLoop();
+    expect(fs.readdir).not.toHaveBeenCalled();
+    window.Module.calledRun = true;
+    overlay.pollTreeLoop();
+    overlay.pollTreeLoop();
+    expect(overlay.ui.getNodes()).toHaveLength(0);
+    tree.revision = 1;
+    overlay.pollTreeLoop();
+    expect(overlay.ui.getNodes()).toHaveLength(1 + children.length);
+
+    overlay.ui.setEditing(true);
+    expect(canLeave()).toBe(true);
+    overlay.ui.applyPatch('btn', { left: 20 });
+    expect(canLeave()).toBe(false);
+    overlay.ui.applyPatch('btn', { width: 40 });
+    overlay.onKeyDown({
+      key: 'z',
+      metaKey: true,
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    });
+    const payload = fs.writeFile.mock.calls.at(-1)?.[1];
+    expect(JSON.parse(payload.slice(0, -1)).commands.slice(-2)).toMatchObject([
+      { type: 'ui.revert', props: { left: 10 }, removeKeys: ['width'] },
+      { type: 'ui.patch', props: { left: 20 } },
+    ]);
+    fetch.mockResolvedValueOnce({ ok: false, status: 500 });
+    await overlay.reloadPreview();
+    expect(window.location.reload).not.toHaveBeenCalled();
+    expect(canLeave()).toBe(false);
+    await overlay.reloadPreview();
+    expect(canLeave()).toBe(true);
+    expect(JSON.parse(fetch.mock.calls.at(-1)?.[1].body).edits[0].after).toEqual({ left: 20 });
+    expect(window.location.reload).toHaveBeenCalledTimes(1);
+
+    for (const child of children) overlay.ui.applyPatch(child.id, { left: 42 });
+    // Simulate the Lua frame consuming the command file after a burst of synchronous edits.
+    const consumeCommands = () => {
+      const received = [];
+      for (let frame = 0; frame < 10; frame++) {
+        const raw = fs.writeFile.mock.calls.at(-1)?.[1];
+        const unseen = JSON.parse(raw.slice(0, -1)).commands.filter(
+          (cmd: { id: number }) => cmd.id > tree.lastCmdId
+        );
+        if (!unseen.length) return received;
+        received.push(...unseen);
+        tree.lastCmdId = unseen.at(-1).id;
+        tree.revision++;
+        overlay.pollTreeLoop();
+      }
+      throw new Error('Live UI commands did not drain within 10 frames');
+    };
+    consumeCommands();
+    const editedIds = ['btn', ...children.map((child) => child.id)];
+    overlay.revertAll();
+    expect(consumeCommands().map((c) => c.nodeId)).toEqual(editedIds);
+    overlay.onKeyDown({
+      key: 'z',
+      ctrlKey: true,
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    });
+    expect(consumeCommands().map((c) => c.nodeId)).toEqual(editedIds);
+  });
+
+  test('adjustments compose between snapshots and across a saved draft without replaying old runtime IDs', async () => {
+    const child = { id: 'child', type: 'Panel', path: 'id:child', props: { left: 10, top: 20 } };
+    const nvg = {
+      id: 'nvg:rect',
+      kind: 'nvg',
+      callKey: 'rect',
+      type: 'NVGRect',
+      group: 'draw',
+      rect: { x: 20, y: 40, w: 60, h: 80 },
+      scale: { x: 2, y: 2 },
+    };
+    const tree = {
+      revision: 1,
+      lastCmdId: 0,
+      root: { id: 'root', children: [child] },
+      nvgNodes: [nvg, { ...nvg, id: 'nvg:second', callKey: 'second' }],
+    };
+    const fs = {
+      readdir: () => ['maker-live-tree.json'],
+      readFile: () => JSON.stringify(tree),
+      writeFile: jest.fn(),
+      stat: jest.fn(),
+    };
+    const document = {
+      documentElement: { classList: { contains: () => false, toggle: jest.fn() } },
+      activeElement: { tagName: 'BODY' },
+      getElementById: () => null,
+    };
+    const saved = {
+      nodeId: child.id,
+      type: child.type,
+      path: child.path,
+      before: { width: 40 },
+      after: { width: 77 },
+    };
+    const fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({ edits: [saved], savedAt: 'saved-stamp' }),
+    }));
+    const overlay = runInNewContext(
+      LIVE_UI_OVERLAY_JS.replace(
+        "if (document.readyState === 'loading')",
+        'return { ui: window.__MAKER_LIVE_UI__, pollTreeLoop, onKeyDown, loadSavedEdits, getEditsArray, revertAll }; if (false)'
+      ),
+      {
+        window: Object.assign(new EventTarget(), { Module: { FS: fs, calledRun: true } }),
+        document,
+        fetch,
+        structuredClone,
+        TextEncoder,
+        setTimeout: jest.fn(),
+        clearTimeout: jest.fn(),
+      }
+    );
+    await overlay.loadSavedEdits();
+    overlay.pollTreeLoop();
+    tree.revision++;
+    overlay.pollTreeLoop();
+    expect(fs.writeFile).not.toHaveBeenCalled();
+    const ui = overlay.ui;
+    ui.setEditing(true);
+    ui.selectNode('child');
+    const key = (key: string, modifiers = {}) =>
+      overlay.onKeyDown({
+        key,
+        ...modifiers,
+        preventDefault: jest.fn(),
+        stopPropagation: jest.fn(),
+      });
+    for (let i = 0; i < 5; i++) key('ArrowRight');
+    key('ArrowDown', { shiftKey: true });
+    const edited = () =>
+      overlay.getEditsArray().find((e: LiveUiPendingEdit) => e.nodeId === child.id);
+    expect(edited().after).toMatchObject({ left: 15, top: 30, width: 77 });
+    // A snapshot of the applied move has arrived, but the subsequent reverts are still queued.
+    child.props.left = 15;
+    child.props.top = 30;
+    tree.revision++;
+    overlay.pollTreeLoop();
+    for (let i = 0; i < 6; i++) key('z', { metaKey: true });
+    expect(edited().after).toEqual({ width: 77 });
+    key('ArrowLeft');
+    expect(edited()).toMatchObject({
+      before: { left: 10 },
+      after: { left: 9, top: 20, width: 77 },
+    });
+    document.activeElement.tagName = 'SELECT';
+    key('ArrowLeft');
+    expect(edited().after.left).toBe(9);
+    document.activeElement.tagName = 'BODY';
+    ui.toggleLock('root');
+    expect(ui.applyPatch('child', { left: 0 })).toBe(false);
+    ui.toggleLock('root');
+    ui.selectNode('__nvg_grp__draw');
+    expect(() => key('ArrowRight')).not.toThrow();
+    ui.selectNode(nvg.id);
+    key('ArrowRight');
+    key('ArrowDown', { shiftKey: true });
+    ui.applyPatch(nvg.id, { width: 82 });
+    const commands = () => JSON.parse(fs.writeFile.mock.calls.at(-1)?.[1].slice(0, -1)).commands;
+    expect(commands().at(-1)).toMatchObject({ type: 'nvg.patch', dx: 0.5, dy: 5, dw: 11, dh: 0 });
+    ui.toggleTempHide(nvg.id);
+    ui.toggleTempHide('__nvg_grp__draw');
+    ui.toggleTempHide('__nvg_grp__draw');
+    expect(commands().at(-1)).toMatchObject({
+      type: 'nvg.temp_hide_batch',
+      hidden: false,
+      callKeys: ['second'],
+    });
+    overlay.revertAll();
+    expect(overlay.getEditsArray()).toEqual([]);
+    key('z', { ctrlKey: true });
+    expect(edited().after).toMatchObject({ left: 9, top: 20, width: 77 });
+    expect(
+      commands().filter((cmd: { props?: { width?: number } }) => cmd.props?.width === 77)
+    ).toEqual([]);
   });
 
   test('formatLiveUiEditsPrompt formats source location, parent size, and before/after diff', () => {
@@ -291,6 +529,12 @@ describe('Maker preview live UI & hot reload', () => {
       expect(savedJson.ok).toBe(true);
       expect(savedJson.count).toBe(1);
 
+      const staleWrite = await requestHttp(`${origin}/ui-live/edits`, {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseSavedAt: null, edits: [] }),
+      });
+      expect(staleWrite.status).toBe(409);
       const getEdits = await requestHttp(`${origin}/ui-live/edits`);
       expect(getEdits.status).toBe(200);
       expect(JSON.parse(getEdits.body).edits[0].after).toEqual({ left: 42 });
@@ -635,6 +879,7 @@ describe('Maker preview live UI & hot reload', () => {
         cmd.id = cmdId
         memfs["maker-live-cmd.json"] = cjson.encode({ commands = { cmd } })
         Bridge.Update(0.2)
+        assert(cjson.decode(memfs["maker-live-tree.json"]).lastCmdId == cmdId)
       end
 
       -- 1) Hot reload Player to v2, instantiate p2 AFTER reload #1, then reload to v3

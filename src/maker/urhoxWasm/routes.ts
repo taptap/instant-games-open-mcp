@@ -1,5 +1,7 @@
+import { WasmPreviewError } from './previewError.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SvgAssetSpec } from '../svgEditor/controls.js';
+import { SvgStoreError } from '../svgEditor/model.js';
 import {
   MAKER_WASM_MOUNT_BOARDS_MAX,
   normalizeWasmMountPath,
@@ -48,22 +50,22 @@ function pathList(input: unknown): string[] | undefined {
     input.length > 256 ||
     input.some((item) => typeof item !== 'string')
   ) {
-    throw new Error('资源范围必须是相对路径数组。');
+    throw new WasmPreviewError('资源范围必须是相对路径数组。');
   }
   return input;
 }
 
 function mountBoardList(input: unknown): SvgWasmMountBoard[] {
   if (input === undefined) return [];
-  if (!Array.isArray(input)) throw new Error('mountBoards 必须是数组。');
+  if (!Array.isArray(input)) throw new WasmPreviewError('mountBoards 必须是数组。');
   if (input.length > MAKER_WASM_MOUNT_BOARDS_MAX) {
-    throw new Error(`mountBoards 最多挂载 ${MAKER_WASM_MOUNT_BOARDS_MAX} 张画板。`);
+    throw new WasmPreviewError(`mountBoards 最多挂载 ${MAKER_WASM_MOUNT_BOARDS_MAX} 张画板。`);
   }
 
   const prefixes = new Set<string>();
   return input.map((item: unknown) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw new Error('mountBoards 条目格式无效。');
+      throw new WasmPreviewError('mountBoards 条目格式无效。');
     }
     const {
       nodeId,
@@ -71,18 +73,18 @@ function mountBoardList(input: unknown): SvgWasmMountBoard[] {
       particleDir: rawParticleDir,
     } = item as Record<string, unknown>;
     if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > 64) {
-      throw new Error('mountBoards 缺少有效的 nodeId。');
+      throw new WasmPreviewError('mountBoards 缺少有效的 nodeId。');
     }
     const fsPathPrefix = normalizeWasmMountPath(rawPrefix);
     if (!fsPathPrefix) {
-      throw new Error('mountBoards 缺少有效的 fsPathPrefix。');
+      throw new WasmPreviewError('mountBoards 缺少有效的 fsPathPrefix。');
     }
     const particleDir = normalizeWasmMountPath(rawParticleDir);
     if (rawParticleDir !== undefined && !particleDir) {
-      throw new Error('mountBoards 缺少有效的 particleDir。');
+      throw new WasmPreviewError('mountBoards 缺少有效的 particleDir。');
     }
     if (prefixes.has(fsPathPrefix)) {
-      throw new Error(`重复的画板挂载路径前缀：${fsPathPrefix}`);
+      throw new WasmPreviewError(`重复的画板挂载路径前缀：${fsPathPrefix}`);
     }
     prefixes.add(fsPathPrefix);
     return { nodeId: nodeId.trim(), fsPathPrefix, particleDir };
@@ -106,7 +108,7 @@ function sendJson(
 
 async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
-    throw new Error('请求体必须为 application/json。');
+    throw new WasmPreviewError('请求体必须为 application/json。');
   }
   const chunks: Buffer[] = [];
   let total = 0;
@@ -114,13 +116,18 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > MAX_SESSION_BODY_BYTES) {
-      throw new Error('Request payload exceeds 12 MiB limit.');
+      throw new WasmPreviewError('Request payload exceeds 12 MiB limit.');
     }
     chunks.push(buf);
   }
-  const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new WasmPreviewError('请求体必须为有效的 JSON。');
+  }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Request body must be a JSON object.');
+    throw new WasmPreviewError('Request body must be a JSON object.');
   }
   return parsed as Record<string, unknown>;
 }
@@ -191,7 +198,7 @@ export async function handleUrhoXWasmRoute(
         let title = typeof body.title === 'string' ? body.title : 'SVG 粒子预览';
         if (!svg && typeof body.canvasId === 'string' && typeof body.nodeId === 'string') {
           if (body.projectKey !== undefined && typeof body.projectKey !== 'string') {
-            throw new Error('projectKey 必须是字符串。');
+            throw new WasmPreviewError('projectKey 必须是字符串。');
           }
           const snapshots = await context.readCanvasArtboards?.({
             projectKey: body.projectKey,
@@ -270,7 +277,7 @@ export async function handleUrhoXWasmRoute(
                 typeof value !== 'string' && typeof value !== 'boolean' && !Number.isFinite(value)
             ))
         )
-          throw new Error('params 只接受字符串、有限数值和布尔值。');
+          throw new WasmPreviewError('params 只接受字符串、有限数值和布尔值。');
         const boards = mountBoardList(body.mountBoards);
         const extras = readWasmExtraFiles(body.extraFiles);
         const excludedBoardSpecs = new Set<string>();
@@ -280,9 +287,10 @@ export async function handleUrhoXWasmRoute(
           const { canvasId } = body;
           const { readCanvasArtboards } = context;
           if (typeof canvasId !== 'string' || !canvasId.trim()) {
-            throw new Error('挂载画板时必须提供非空 canvasId。');
+            throw new WasmPreviewError('挂载画板时必须提供非空 canvasId。');
           }
-          if (!readCanvasArtboards) throw new Error('当前控制台不支持读取画板（mountBoards）。');
+          if (!readCanvasArtboards)
+            throw new WasmPreviewError('当前控制台不支持读取画板（mountBoards）。');
           let maxSvgBytes = MAX_WASM_DRAFT_BYTES;
           for (const content of extras.values()) maxSvgBytes -= Buffer.byteLength(content);
           const snapshots = await readCanvasArtboards({
@@ -295,7 +303,8 @@ export async function handleUrhoXWasmRoute(
             const svgPath = `${fsPathPrefix}.svg`;
             const specPath = `${fsPathPrefix}.spec.json`;
             for (const fsPath of [svgPath, specPath]) {
-              if (extras.has(fsPath)) throw new Error(`画板挂载文件与 extraFiles 冲突：${fsPath}`);
+              if (extras.has(fsPath))
+                throw new WasmPreviewError(`画板挂载文件与 extraFiles 冲突：${fsPath}`);
             }
             const loaded = snapshots.get(nodeId.toLowerCase());
             if (!loaded) {
@@ -367,10 +376,21 @@ export async function handleUrhoXWasmRoute(
         mountedBoards: mountedBoards.length > 0 ? mountedBoards : undefined,
       });
     } catch (error) {
-      sendJson(response, 400, {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      let detail = '无法创建 WASM 预览，请检查项目资源及画板配置。';
+      if (error instanceof WasmPreviewError) detail = error.publicMessage;
+      if (error instanceof SvgStoreError) {
+        const boardErrors: Record<string, string> = {
+          BROWSER_NOT_FOUND:
+            '未找到可用浏览器。请安装 Edge、Chrome 或 Chromium，或设置 TAPTAP_MAKER_SVG_BROWSER 指定浏览器可执行文件。',
+          STORAGE_LIMIT: '画板资源超过容量限制。画板与 extraFiles 的文本总量不能超过 10 MiB。',
+          NO_PARTICLE_SPEC: '画板没有显式的 spec.particle 配置。',
+          MISSING_PARTICLE_TEXTURE: '粒子材质缺少贴图源绑定，请检查画板配置。',
+        };
+        detail = boardErrors[error.code] ?? '画板读取或粒子资源准备失败，请检查画板配置。';
+        sendJson(response, 400, { ok: false, error: detail, code: error.code });
+      } else {
+        sendJson(response, 400, { ok: false, error: detail });
+      }
     }
     return true;
   }

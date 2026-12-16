@@ -522,6 +522,8 @@ export interface SvgCanvasDocument {
   updatedAt: string;
   camera: SvgCanvasCamera;
   nodes: SvgArtboardNode[];
+  /** Retain subsequent user edits after the one-time 0.0.44 tutorial repair. */
+  tutorialReferencesRestored?: true;
   /** Server-owned content versions for installed iframe plugins. */
   pluginVersions?: Record<string, string>;
   items?: SvgCanvasItem[];

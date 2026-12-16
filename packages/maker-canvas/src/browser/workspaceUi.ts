@@ -1,6 +1,6 @@
 import type { CanvasWorkspaceState } from './pageHost.js';
 import type { CanvasWheelMode } from './wheel.js';
-import { installWebToolbarDrag } from './webToolbar.js';
+import { installWebToolbarDrag, installWebToolbarIndicator } from './webToolbar.js';
 
 export function createCanvasWorkspace(options: {
   current(): {
@@ -222,6 +222,8 @@ export function createCanvasWorkspace(options: {
       for (const item of [add, more]) if (item.root.open) positionMenu(item);
     },
   });
+  if (document.documentElement.classList.contains('canvas-appearance-web'))
+    installWebToolbarIndicator(actions);
   const bottom = document.createElement('footer');
   bottom.className = 'workspace-bottom';
   const controls = document.createElement('div');

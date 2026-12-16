@@ -49,19 +49,131 @@ function checkExportManifest(root, assets, files, diagnostics) {
         (unlisted.length > 5 ? " …" : "") });
   });
 }
+function isProjectRelativePath(value, suffix) {
+  return typeof value === "string" && value.toLowerCase().endsWith(suffix) &&
+    !/[:\\\0]/.test(value) &&
+    value.split("/").every(part => part !== "" && part !== "." && part !== "..");
+}
+
+function checkExtractionManifest(root, assets, files, diagnostics) {
+  const relative = "docs/.ui-extraction/manifest.json";
+  const report = (code, pointer, message) => {
+    diagnostics.push({ code, severity: "error", file: relative, pointer, message });
+  };
+
+  let manifest;
+  try {
+    const file = fs.realpathSync(path.join(root, relative));
+    if (!inside(root, file)) throw new Error("清单路径越出项目根目录。");
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) {
+      throw new Error("清单须为不超过 4 MiB 的普通文件。");
+    }
+    manifest = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      report("UI_EXTRACTION_MANIFEST_MISSING", "", "未找到 UI 提取清单。");
+    } else {
+      report("UI_EXTRACTION_MANIFEST_READ", "", error.message);
+    }
+    return;
+  }
+
+  if (manifest?.version !== 1 || !Array.isArray(manifest.entries)) {
+    report("UI_EXTRACTION_MANIFEST_SCHEMA", "", "清单须包含 version: 1 和 entries 数组。");
+    return;
+  }
+
+  const ids = new Set();
+  const owners = new Map();
+  const actual = new Set(files.map(file => "assets/" + path.relative(assets, file).split(path.sep).join("/")));
+  const statuses = ["pending", "exported", "reused", "skipped"];
+
+  for (const [index, entry] of manifest.entries.entries()) {
+    const pointer = "/entries/" + index;
+    const schema = (key, message) => report("UI_EXTRACTION_MANIFEST_SCHEMA", pointer + key, message);
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      schema("", "清单条目须为对象。");
+      continue;
+    }
+
+    const { id, sources, status, outputs, reason } = entry;
+    if (typeof id !== "string" || !id.trim() || id !== id.trim()) {
+      schema("/id", "id 须为非空且无首尾空白的字符串。");
+    } else if (ids.has(id)) {
+      report("UI_EXTRACTION_MANIFEST_DUPLICATE", pointer + "/id", "重复的 id：" + id);
+    } else {
+      ids.add(id);
+    }
+
+    if (!Array.isArray(sources) || !sources.length) {
+      schema("/sources", "sources 须为非空数组。");
+    } else {
+      for (const [sourceIndex, source] of sources.entries()) {
+        if (!isProjectRelativePath(source, ".lua")) {
+          schema("/sources/" + sourceIndex, "源码须为项目相对 Lua 路径。");
+        }
+      }
+    }
+
+    if (!statuses.includes(status)) schema("/status", "条目状态无效。");
+    if (status === "pending") {
+      report("UI_EXTRACTION_MANIFEST_PENDING", pointer + "/status", "条目尚未完成提取。");
+    }
+    if (status === "skipped" && (typeof reason !== "string" || !reason.trim())) {
+      schema("/reason", "跳过条目须填写理由。");
+    }
+
+    if (!Array.isArray(outputs)) {
+      schema("/outputs", "outputs 须为数组。");
+      continue;
+    }
+    if ((status === "exported" || status === "reused") && !outputs.length) {
+      schema("/outputs", "已导出或复用的条目须登记至少一个产物。");
+    }
+    if (status === "skipped" && outputs.length) {
+      schema("/outputs", "跳过条目的 outputs 须为空数组。");
+    }
+    for (const [outputIndex, output] of outputs.entries()) {
+      const key = "/outputs/" + outputIndex;
+      if (!isProjectRelativePath(output, ".ui.json") || !output.startsWith("assets/ui/")) {
+        schema(key, "产物须为 assets/ui/ 下的项目相对 .ui.json 路径。");
+        continue;
+      }
+      const previous = owners.get(output);
+      if (previous) {
+        report("UI_EXTRACTION_MANIFEST_DUPLICATE", pointer + key, "产物已登记于 " + previous + "：" + output);
+      } else {
+        owners.set(output, pointer + key);
+      }
+      if ((status === "exported" || status === "reused") && !actual.has(output)) {
+        report("UI_EXTRACTION_MANIFEST_OUTPUT_MISSING", pointer + key, "未扫描到登记的产物：" + output);
+      }
+    }
+  }
+}
+
 function main(argv) {
   if (argv.includes("--help")) {
-    console.log("node check-ui.cjs --project <game-root> [--file assets/ui/page.ui.json] [--format json|text]");
+    console.log("node check-ui.cjs --project <game-root> [--check-manifest | --file assets/ui/page.ui.json] [--format json|text]");
     return 0;
   }
   const args = {};
-  for (let i = 0; i < argv.length; i += 2) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--check-manifest") {
+      args[argv[i]] = true;
+      continue;
+    }
     if (!["--project", "--file", "--format"].includes(argv[i]) || !argv[i + 1] || argv[i + 1].startsWith("--")) {
       throw new Error("Unknown or incomplete argument: " + argv[i]);
     }
     args[argv[i]] = argv[i + 1];
+    i++;
   }
   if (!args["--project"]) throw new Error("--project is required");
+  if (args["--check-manifest"] && args["--file"]) {
+    throw new Error("--check-manifest requires a whole-project check without --file");
+  }
   const format = args["--format"] || "text";
   if (!["json", "text"].includes(format)) throw new Error("--format must be json or text");
   const root = fs.realpathSync(args["--project"]);
@@ -90,7 +202,8 @@ function main(argv) {
   const report = { version: 1, files: files.length, errors: 0, warnings: 0,
     projectConfig,
     diagnostics: scanDiagnostics, skipped: [] };
-  checkExportManifest(root, assets, files, report.diagnostics);
+  if (!args["--file"]) checkExportManifest(root, assets, files, report.diagnostics);
+  if (args["--check-manifest"]) checkExtractionManifest(root, assets, files, report.diagnostics);
   if (projectConfig.error) report.diagnostics.push({ code: "UI_PROJECT_CONFIG_PARSE", severity: "error",
     file: projectConfig.source, pointer: "", message: projectConfig.error });
   else if (projectConfig.missing) report.diagnostics.push({ code: "UI_PROJECT_CONFIG_MISSING", severity: "warning",
@@ -134,6 +247,7 @@ function main(argv) {
     file: "assets", pointer: "", message: "未找到 .ui.json；先确认项目根目录，或使用 lua-ui-to-json 提取。" });
   report.errors = report.diagnostics.filter(d => d.severity === "error").length;
   report.warnings = report.diagnostics.filter(d => d.severity === "warning").length;
+  if (args["--check-manifest"]) skipped.add("Lua route coverage");
   report.skipped = [...skipped];
   if (format === "json") console.log(JSON.stringify(report, null, 2));
   else {

@@ -119,10 +119,17 @@ test('npm package includes both local workflow guides in an isolated package', (
     const game = path.join(root, 'game');
     fs.mkdirSync(path.join(game, 'assets/ui'), { recursive: true });
     const ui = path.join(game, 'assets/ui/page.ui.json');
-    const runCheck = () =>
+    const runCheck = (...options: string[]) =>
       spawnSync(
         process.execPath,
-        [path.join(skill, 'scripts/check-ui.cjs'), '--project', game, '--format', 'json'],
+        [
+          path.join(skill, 'scripts/check-ui.cjs'),
+          '--project',
+          game,
+          '--format',
+          'json',
+          ...options,
+        ],
         { cwd: game, encoding: 'utf8' }
       );
     fs.writeFileSync(ui, JSON.stringify({ type: 'Panel', width: 720, height: 1280 }));
@@ -138,6 +145,72 @@ test('npm package includes both local workflow guides in an isolated package', (
         expect.objectContaining({ code: 'UI_JSON_PARSE', severity: 'error' }),
       ])
     );
+    const checkManifest = () => runCheck('--check-manifest');
+    const manifest = path.join(game, 'docs/.ui-extraction/manifest.json');
+    fs.writeFileSync(ui, JSON.stringify({ type: 'Panel' }));
+    expect(runCheck('--file', 'assets/ui/page.ui.json').status).toBe(0);
+    const missingManifest = checkManifest();
+    expect(missingManifest.status).toBe(1);
+    expect(JSON.parse(missingManifest.stdout).diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'UI_EXTRACTION_MANIFEST_MISSING',
+        file: 'docs/.ui-extraction/manifest.json',
+      })
+    );
+    expect(runCheck('--check-manifest', '--file', 'assets/ui/page.ui.json').status).toBe(2);
+
+    fs.mkdirSync(path.dirname(manifest), { recursive: true });
+    const page = {
+      id: 'page',
+      sources: ['scripts/game.lua', 'scripts/retry.lua'],
+      status: 'reused',
+      outputs: ['assets/ui/page.ui.json'],
+    };
+    const writeManifest = (...entries: object[]) =>
+      fs.writeFileSync(manifest, JSON.stringify({ version: 1, entries }));
+    writeManifest(page);
+    const complete = checkManifest();
+    expect(complete.status).toBe(0);
+    expect(JSON.parse(complete.stdout).skipped).toContain('Lua route coverage');
+
+    writeManifest(
+      page,
+      { ...page, status: 'pending', sources: ['../outside.lua', 'scripts/game.lua:funcName'] },
+      { ...page, id: 'missing', status: 'exported', outputs: ['assets/ui/missing.ui.json'] },
+      { ...page, id: 'toast', status: 'skipped', outputs: [], reason: '   ' }
+    );
+    const incomplete = checkManifest();
+    expect(incomplete.status).toBe(1);
+    expect(JSON.parse(incomplete.stdout).diagnostics).toEqual(
+      expect.arrayContaining(
+        [
+          ['UI_EXTRACTION_MANIFEST_DUPLICATE', '/entries/1/id'],
+          ['UI_EXTRACTION_MANIFEST_DUPLICATE', '/entries/1/outputs/0'],
+          ['UI_EXTRACTION_MANIFEST_SCHEMA', '/entries/1/sources/0'],
+          ['UI_EXTRACTION_MANIFEST_SCHEMA', '/entries/1/sources/1'],
+          ['UI_EXTRACTION_MANIFEST_PENDING', '/entries/1/status'],
+          ['UI_EXTRACTION_MANIFEST_OUTPUT_MISSING', '/entries/2/outputs/0'],
+          ['UI_EXTRACTION_MANIFEST_SCHEMA', '/entries/3/reason'],
+        ].map(([code, pointer]) => expect.objectContaining({ code, pointer, severity: 'error' }))
+      )
+    );
+
+    const otherPage = 'assets/ui/pages/other.ui.json';
+    fs.mkdirSync(path.join(game, 'assets/ui/pages'), { recursive: true });
+    fs.writeFileSync(path.join(game, otherPage), JSON.stringify({ type: 'Panel' }));
+    fs.writeFileSync(
+      path.join(game, 'assets/ui/ui-export-manifest.ui.json'),
+      JSON.stringify({ type: 'Panel', pages: ['ui/pages/other.ui.json'] })
+    );
+    expect(runCheck('--file', 'assets/ui/page.ui.json').status).toBe(0);
+    expect(runCheck().status).toBe(0);
+    fs.unlinkSync(path.join(game, otherPage));
+    const missingLegacyOutput = runCheck();
+    expect(missingLegacyOutput.status).toBe(1);
+    expect(JSON.parse(missingLegacyOutput.stdout).diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'UI_MANIFEST_MISSING_FILE', pointer: '/pages' })
+    );
+
     for (const name of ['MAKER_LOCAL_PREVIEW.md', 'MAKER_CONSOLE.md']) {
       expect(fs.readFileSync(path.join(root, 'packages/maker/docs', name), 'utf8')).toBe(
         fs.readFileSync(path.join(source, 'docs', name), 'utf8')

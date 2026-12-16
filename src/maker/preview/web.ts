@@ -210,6 +210,13 @@ export class WebPreviewRuntime {
         projectRoot: project,
         enableLiveDev: true,
         screenOrientation,
+        onAllClientsClosed: () => {
+          if (this.stopping || !this.running) return;
+          this.logs.append('检测到 Web 预览标签页已全部关闭，自动停止 Web 预览服务。');
+          void this.cleanupResources().then(() => {
+            if (!this.stopping) this.changed('stopped');
+          });
+        },
         ...(game ? { game } : {}),
         ...(directConnectParams ? { directConnectParams } : {}),
         ...(localBundle ? { webRuntimeDir: localBundle.directory } : {}),

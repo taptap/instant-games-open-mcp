@@ -22,6 +22,7 @@
 当前仍沿用 HTML 与 helper `.toString()` 装配，不是重新设计的模块挂载器。
 共享 `browser/page.ts` 持有唯一页面主体与共享 helper；本地 `src/maker/canvas/page.ts`
 通过 `CanvasPageIntegration` 提供可信的 `hostScript` 和可选 `themeScript`。
+生成 HTML 时，本地宿主须指定 `platform: 'local'`，省去 UI 切分工作台脚本和样式。Web 宿主传 `platform: 'web'`，旧版调用省略此项时沿用 Web 产物。运行时仍按宿主能力控制入口，外观不决定载荷。
 `hostScript` 定义 `createCanvasHost(): CanvasPageHost`，只装配宿主适配，不复制页面或控制器。
 共享启动调用该工厂；项目 URL 解析、本地 HTTP Store 和缺项目提示均由本地宿主提供。
 初始化脚本是应用代码，不能直接使用用户输入拼接。所有模板替换先完成，再注入 helper，
@@ -168,6 +169,7 @@ available/reason。平台适用性、服务是否接通与浏览器 API 支持�
 - `startUiSplit({ canvasId, nodeId, name, sourcePath })` 在画布保存切分组后启动切分对话。返回 `Promise<{ chatId?: string }>`，页面将返回的对话 ID 写入组。拒绝时页面显示报错。未提供时隐藏图片卡上的「UI 切分」入口。
 - `downloadUiSplit(name, sourcePath, { canvasId, groupId, title })` 下载已完成组的 UI 资源 ZIP，返回 `Promise<CanvasExportResult>`。拒绝时页面显示报错，未提供时隐藏下载按钮。
 - `openUiSplitEditor(name, sourcePath)` 打开已完成组的 UI 编辑器，返回 `void` 或 `Promise<void>`。失败时页面显示报错，未提供时隐藏打开编辑器的入口。以上切分钩子中的 `name` 是切分名称，`sourcePath` 是源图的项目相对路径，`title` 是画布标题。
+- 仅可写宿主支持预填时设置 `canPrefillSpriteChat: true`，并通过 `openSpriteChat(chatId, prefillPrompt)` 切换会话后预填重切指令，由用户确认发送。只读或不支持预填时隐藏重做入口，仍可单参打开对话。
 - `openSpriteChat(chatId)` 切换到已存在的精灵生成或 UI 切分对话，返回 `void` 或 `Promise<void>`。未提供时组头不显示打开对话按钮。若提供 `startUiSplit` 且会返回 `chatId`，也应提供此钩子，供用户用相同切分名称重开已有对话。
 - `getWheelMode()` 返回 Web 画布的滚轮模式 `'auto' | 'mouse' | 'trackpad'`，缺省为 `'auto'`。`setWheelMode(mode)` 接收用户选中的模式，返回 `void`。未提供 setter 时，本页仍应用选择，宿主不接收变化。
 - `readLogs(canvasId)` 同步返回该画布的 `CanvasLogEntry[]`，未提供时首次进入从空日志开始。`writeLogs(canvasId, entries)` 接收更新后的日志列表，返回 `void`，未提供时日志只保存在当前页面内存中。
@@ -321,6 +323,10 @@ referenceEntryName 返回包内相对路径；映射后同步 Bbox 路径和 bin
 生成 -> 宿主提交并持久化任务 -> 查询/交付
      -> 检查项目、节点、来源仍适用 -> 回填并保存
 ```
+
+GPT 精抠复用下游图片卡时，`generateImage` 输入的 `cutoutTargetVersion` 随任务原样保存，并随
+`listGeneration` 和查询结果返回。该字段是定长摘要。浏览器凭该版本校验目标内容、生成设置和输入连线，并兼容 0.3.1 已保存的原始版本。
+宿主自行回填时也须核对提交时的目标状态。旧记录缺少此字段时，浏览器保留任务结果，跳过对下游卡的恢复写入。
 
 未知任务不盲目重提；下载失败优先恢复原任务交付，不重复付费生成。
 停止本地等待不等于取消远端任务；迟到结果不能覆盖已换项目、已删除或来源已变的对象。

@@ -332,7 +332,8 @@ export interface CanvasPageHost {
   /** @platform web Optional (gated by `CANVAS_FEATURE_PLATFORMS.uiSplit`): opens finished UI split in Web editor. */
   openUiSplitEditor?(name: string, sourcePath: string): Promise<void> | void;
   /** @platform web Optional: 「打开生成对话」 in a sprite/UI-split group header switches to that chat. */
-  openSpriteChat?(chatId: string): Promise<void> | void;
+  canPrefillSpriteChat?: boolean;
+  openSpriteChat?(chatId: string, prefillPrompt?: string): Promise<void> | void;
 
   // ---------------------------------------------------------------------------
   // Local-only host hooks (@platform local)
