@@ -240,6 +240,7 @@ function bootAudioController(options: { doc: any; selected: Set<string>; audioAc
     controller,
     errors,
     audioInstances,
+    world,
     getRememberCount: () => rememberCount,
     createFakeElement,
   };
@@ -450,6 +451,57 @@ describe('Audio canvas minimalist UX invariants and runtime controller behavior'
       loop: true,
       syncOffsetMs: 120,
     });
+  });
+
+  it('drops old edits only when applying a new recording', async () => {
+    const node = {
+      id: 'line',
+      type: 'audio',
+      assetPath: 'old.mp3',
+      audioInfo: { category: 'voice', duration: 5, receiptId: 'old', edit: { trimStart: 3 } },
+    };
+    const doc = { id: 'doc', nodes: [node], edges: [] };
+    const audioAction = jest.fn(async () => ({
+      record: { id: 'new', status: 'ready', result: { relativePath: 'new.mp3', duration: 2 } },
+    }));
+    const { controller } = bootAudioController({ doc, selected: new Set(), audioAction });
+    const apply = () =>
+      controller.audioCommand('audio-apply-result', { nodeId: node.id, receiptId: 'new' });
+    await apply();
+    expect(node.audioInfo.edit).toBeUndefined();
+    node.audioInfo.edit = { trimStart: 0.3 };
+    await apply();
+    expect(node.audioInfo.edit).toEqual({ trimStart: 0.3 });
+  });
+
+  it.each([-400, 400])('previews saved speed and signed sync offset %i', async (syncOffsetMs) => {
+    const nodes = [
+      { id: 'clip', type: 'video-source', assetPath: 'clip.mp4' },
+      {
+        id: 'line',
+        type: 'audio',
+        assetPath: 'line.mp3',
+        audioInfo: { duration: 5, edit: { speed: 1.25, syncOffsetMs } },
+      },
+    ];
+    const selected = new Set(['clip', 'line']);
+    const { controller, world, audioInstances } = bootAudioController({
+      doc: { id: 'doc', nodes, edges: [] },
+      selected,
+      audioAction: jest.fn(),
+    });
+    const video = { isConnected: true, play: async () => {}, pause: jest.fn() };
+    const menu = createFakeElement('div');
+    controller.handleSelection(nodes, menu, createFakeElement('div'));
+    world.querySelector = () => ({ querySelector: () => video });
+    menu
+      .querySelectorAll('button')
+      .find((button: any) => button.textContent === '音画同播')
+      .click();
+    await Promise.resolve();
+    expect(audioInstances[0].playbackRate).toBe(1.25);
+    expect(audioInstances[0].muted).toBe(syncOffsetMs > 0);
+    expect(audioInstances[0].currentTime).toBeCloseTo(syncOffsetMs < 0 ? 0.5 : 0);
   });
 
   it('throws from audio-apply-result when receipt is unconfirmed or failed instead of false-succeeding', async () => {

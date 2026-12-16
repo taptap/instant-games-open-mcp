@@ -691,11 +691,9 @@ Bbox 预排模板与普通游戏 UI 模板的就绪生图分支全部并发，�
 
 波形分析和裁切使用本机 `ffprobe` 与 `ffmpeg`。Windows 可运行 `winget install --id Gyan.FFmpeg -e`，或安装 FFmpeg 后将其 bin 目录加入 PATH。重启启动工作台的应用，确认 `ffprobe -version` 和 `ffmpeg -version` 可用，再在原卡重新分析。缺少工具时仍可导入原文件，未编辑的 MP3、WAV 和 OGG 可以原样导出。
 
-在「设置 → 模型设置 → 豆包音频」点击「配置 API」，填写名称、方舟 Base URL 和 API Key。保存后下一次生成、配声或分轨直接使用本机配置。编辑时密钥留空可保留原值，更换地址需重新填写密钥。配置仅保存在 Maker 用户目录。
+使用云端音频前，请登录 Maker 并绑定当前项目。控制台使用项目所在环境的 Maker 音频网关，不需要在本机配置方舟密钥。
 
-「检测连接」可检查已保存的连接，也可在编辑时检测当前填写的地址和密钥。检测只读取模型目录，显示是否查到 Seed Audio 1.5。实际生成权限和额度以生成请求为准。
-
-未保存音频连接时，控制台使用方舟官方接口，从 `ARK_AUDIO_API_KEY` 或 `VOLC_DOUBAO_AUDIO_API_KEY` 读取凭证。可选的语义分段服务使用 `MAKER_AUDIO_LLM_BASE_URL` 和 `MAKER_AUDIO_LLM_API_KEY`，模型可由 `MAKER_AUDIO_LLM_MODEL` 指定。
+视频配声和翻配只接受公网 HTTPS 视频。提交前会检查当前网关的支持情况。若网关尚未升级或状态未知，保留草稿，不提交、不扣费。升级后可在原卡重试；角色配音、图生音频和分轨不依赖此视频能力。
 
 ## 素材刷新与导出
 

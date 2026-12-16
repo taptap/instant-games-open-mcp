@@ -770,7 +770,15 @@ function createCanvasAudioUi(ctx) {
       entry.fadeOut = typeof edit.fadeOut === 'number' ? edit.fadeOut : 0;
 
       const cur = Number.isFinite(entry.audio.currentTime) ? entry.audio.currentTime : 0;
-      if (entry.end > entry.start && (cur >= entry.end - 0.03 || cur < entry.start - 0.08)) {
+      if (session.videoEl && entry.syncOffset) {
+        const elapsed = session.videoEl.currentTime - entry.syncOffset;
+        const position = Math.max(0, elapsed) * entry.audio.playbackRate;
+        const target = entry.start + (entry.end > entry.start ? position % (entry.end - entry.start) : position);
+        entry.audio.muted = elapsed < 0;
+        if (elapsed >= 0 && Math.abs(cur - target) > 0.08) {
+          try { entry.audio.currentTime = target; } catch (_) {}
+        }
+      } else if (entry.end > entry.start && (cur >= entry.end - 0.03 || cur < entry.start - 0.08)) {
         try {
           entry.audio.currentTime = entry.start;
           if (entry.audio.paused && session.playing) {
@@ -790,6 +798,8 @@ function createCanvasAudioUi(ctx) {
     audio.crossOrigin = 'anonymous';
     audio.preload = 'auto';
     audio.loop = true;
+    const saved = (node.audioInfo && node.audioInfo.edit) || {};
+    audio.playbackRate = Number.isFinite(saved.speed) ? Math.max(0.5, Math.min(2, saved.speed)) : 1;
     const range = effectiveRangeFor(node);
     const edit = activeEditFor(node);
     const dur = nodeDuration(node);
@@ -962,6 +972,11 @@ function createCanvasAudioUi(ctx) {
     }
 
     const entry = buildAudioEntry(audioNode);
+    const offset = audioNode.audioInfo?.edit?.syncOffsetMs;
+    if (videoEl && Number.isFinite(offset) && offset !== 0) {
+      entry.syncOffset = offset / 1000;
+      entry.audio.muted = true;
+    }
     session.entries = [entry];
     updateWaveView(audioNode.id, entry.start, true);
     const p = entry.audio.play();
@@ -1592,6 +1607,12 @@ function createCanvasAudioUi(ctx) {
       const live = findNode(nodeId);
       if (!live) return false;
       remember();
+      if (live.audioInfo?.receiptId !== record.id) {
+        if (session.entries.some(function (entry) { return entry.nodeId === nodeId; })) stopPlayback();
+        if (uiState.editNodeId === nodeId) cancelTrimEdit();
+        delete uiState.activeSeg[nodeId];
+        if (live.audioInfo) delete live.audioInfo.edit;
+      }
       live.assetPath = res.relativePath;
       live.audioInfo = Object.assign({}, live.audioInfo || { category: 'sfx', duration: 0 }, {
         pendingOperation: undefined,

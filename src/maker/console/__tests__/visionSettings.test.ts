@@ -14,7 +14,11 @@ import {
 } from '../visionSettings.js';
 import { configuredUiVisionModels } from '../canvasRecognition.js';
 import { startConsoleServer } from '../server.js';
-import { CanvasAudioService, validateArtifactUrl } from '../canvasAudio.js';
+import {
+  CanvasAudioService,
+  checkCharacterAudioAvailable,
+  validateArtifactUrl,
+} from '../canvasAudio.js';
 import { MakerCanvasFiles } from '../../canvas/files.js';
 import { saveProjectConfig, saveTapAuth } from '../../storage.js';
 import { ConsoleProjects } from '../projects.js';
@@ -342,7 +346,12 @@ test('CanvasAudioService routes dubbing, polling and voice deletion through the 
   const files = new MakerCanvasFiles(projectRoot);
   const service = new CanvasAudioService(files, { pollIntervalMs: 1, pollTimeoutMs: 5000 });
   const calls: Array<{ url: string; method: string; headers: Headers; body?: unknown }> = [];
+  const capabilities = { enabled: true, protocol: 'audio-v15-v1' };
+  let supportsHttpsVideo: boolean | undefined;
   const mock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (String(url) === 'https://fuping.invalid/mcp/v1/audio-v15/capabilities') {
+      return Response.json({ ...capabilities, supportsHttpsVideo });
+    }
     const headers = new Headers(init?.headers);
     calls.push({ url: String(url), method: init?.method || 'GET', headers, body: init?.body });
     if (calls.length === 1) {
@@ -377,7 +386,22 @@ test('CanvasAudioService routes dubbing, polling and voice deletion through the 
         );
       }
     }
+    expect(mock).not.toHaveBeenCalled();
+    await expect(checkCharacterAudioAvailable(projectRoot)).resolves.toBeUndefined();
+    for (const mode of ['tav2a', 'dubbing'] as const) {
+      for (supportsHttpsVideo of [undefined, false]) {
+        await expect(service.generate('canvas', { mode, videoUrl })).rejects.toMatchObject({
+          operationNotStarted: true,
+          message: expect.stringContaining('暂未开放'),
+        });
+      }
+    }
+    mock.mockRejectedValueOnce(new Error('offline'));
+    await expect(service.generate('canvas', { mode: 'tav2a', videoUrl })).rejects.toMatchObject({
+      operationNotStarted: true,
+    });
     expect(calls).toHaveLength(0);
+    supportsHttpsVideo = true;
     await expect(service.generate('canvas', { mode: 'dubbing', videoUrl })).rejects.toThrow(
       'denied [已隐藏] [UPSTREAM_ERR] (requestId: req-1)'
     );

@@ -944,12 +944,37 @@ async function prepareAudioImageUrl(ctx: AudioGatewayContext, file: string, mime
     );
     return 'data:image/png;base64,' + stdout.toString('base64');
   } catch (error) {
-    if (missingAudioTool(error)) throw new ConsoleError(audioToolHint(['ffmpeg']), 503);
+    if (missingAudioTool(error))
+      throw Object.assign(new ConsoleError(audioToolHint(['ffmpeg']), 503), {
+        operationNotStarted: true,
+      });
     throw new ConsoleError(
       '无法缩放音效参考图。请重新选择图片，或使用短边至少 300 像素的图片。',
       400
     );
   }
+}
+
+async function checkAudioAvailable(gatewayBaseUrl: string, requireHttpsVideo = false) {
+  const response = await fetch(gatewayBaseUrl + '/capabilities', {
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => undefined);
+  const state = response?.ok
+    ? ((await response.json().catch(() => undefined)) as
+        | { enabled?: boolean; protocol?: string; supportsHttpsVideo?: boolean }
+        | undefined)
+    : undefined;
+  if (state?.enabled !== true || state.protocol !== 'audio-v15-v1')
+    throw Object.assign(
+      new ConsoleError('当前环境未开启 Seed Audio 1.5 或状态未知，未提交。草稿已保留。', 503),
+      { operationNotStarted: true }
+    );
+  if (requireHttpsVideo && state.supportsHttpsVideo !== true)
+    throw Object.assign(
+      new ConsoleError('当前网关暂未开放视频配声和翻配，未提交任务。请在网关升级后重试。', 503),
+      { operationNotStarted: true }
+    );
 }
 
 export async function checkCharacterAudioAvailable(root: string) {
@@ -959,17 +984,7 @@ export async function checkCharacterAudioAvailable(root: string) {
     getMakerEndpoints(env).remoteMcpServerUrl,
     env
   ).replace(/\/+$/, '');
-  const response = await fetch(base + '/audio-v15/capabilities', {
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
-  }).catch(() => undefined);
-  const state = response?.ok
-    ? ((await response.json().catch(() => undefined)) as
-        | { enabled?: boolean; protocol?: string }
-        | undefined)
-    : undefined;
-  if (state?.enabled !== true || state.protocol !== 'audio-v15-v1')
-    throw new ConsoleError('当前环境未开启 Seed Audio 1.5 或状态未知，未提交。草稿已保留。', 503);
+  await checkAudioAvailable(base + '/audio-v15');
 }
 export class CanvasAudioService {
   constructor(
@@ -1060,6 +1075,7 @@ export class CanvasAudioService {
     const content: Array<Record<string, unknown>> = [];
 
     if (videoUrl) {
+      await checkAudioAvailable(ctx.gatewayBaseUrl, true);
       content.push({
         type: 'video_url',
         role: input.mode === 'dubbing' ? 'dubbing_video' : 'reference_video',
