@@ -936,10 +936,29 @@ export async function handleCanvasProjectRoute(options: {
         )
           throw new ConsoleError('试音候选不能指定参考音色。', 409);
         let generatedSnapshot: NonNullable<typeof info>['generatedSnapshot'];
-        if (action === 'generate' && (body.characterId !== undefined || info?.characterId)) {
-          const id = info?.characterId;
+        if (
+          action === 'generate' &&
+          (body.characterId !== undefined || info?.characterId || body.linkedVoiceId !== undefined)
+        ) {
+          const linkedVoice =
+            body.linkedVoiceId === undefined
+              ? undefined
+              : document.nodes.find(
+                  (source) =>
+                    source.id === body.linkedVoiceId &&
+                    source.type === 'voice' &&
+                    source.voiceInfo?.source === 'registered' &&
+                    document.edges.some(
+                      (edge) =>
+                        edge.from === source.id && edge.to === node?.id && edge.kind === 'voice-ref'
+                    )
+                );
+          if (body.linkedVoiceId !== undefined && !linkedVoice)
+            throw new ConsoleError('请连接已定声的角色卡后再续配。', 409);
+          const id = info?.characterId || linkedVoice?.voiceInfo?.characterId;
           if (
             !id ||
+            !info ||
             node?.type !== 'audio' ||
             body.characterId !== id ||
             body.voiceRefs !== undefined ||
@@ -967,11 +986,18 @@ export async function handleCanvasProjectRoute(options: {
             !Object.prototype.hasOwnProperty.call(registryData.characters, id) ||
             !character ||
             character.voiceRevision !== body.voiceRevision ||
-            info.voiceRevision !== character.voiceRevision
+            (linkedVoice ? linkedVoice.voiceInfo?.voiceRevision : info.voiceRevision) !==
+              character.voiceRevision
           )
             throw new ConsoleError('角色音色已更新，请重新选择。', 409);
-          if (registryData.primaryRouteByEnv[context.env] !== 'doubao')
+          if (!linkedVoice && registryData.primaryRouteByEnv[context.env] !== 'doubao')
             throw new ConsoleError('当前环境未启用豆包角色配音，请先确认切换主路由。', 409);
+          if (
+            linkedVoice &&
+            (character.binding.kind !== 'registered' ||
+              linkedVoice.voiceInfo?.fileId !== character.binding.fileId)
+          )
+            throw new ConsoleError('角色卡与项目注册音色不一致，请重新选择。', 409);
           body.voiceRefs = [{ uri: resolveVoice(character, context) }];
           await checkCharacterAudioAvailable(files.root);
           body.category = 'voice';

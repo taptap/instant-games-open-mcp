@@ -440,6 +440,7 @@ function createCanvasAudioUi(ctx) {
     editDraft: null,    // { trimStart, trimEnd, gainDb, fadeIn, fadeOut, origEdit }
     retryNodeId: '',    // browser blocked autoplay notice
     registering: {},    // voiceId/charId mutex
+    lineDraft: null,
   };
 
   // Single mutually-exclusive playback session across solo / mix / sync
@@ -1635,6 +1636,51 @@ function createCanvasAudioUi(ctx) {
     }
   }
 
+  function linkedRegisteredVoice(node) {
+    if (!node.audioInfo || node.audioInfo.mode !== 'voice' || node.audioInfo.auditionForVoiceId) return null;
+    const edges = current().edges.filter(function (edge) { return edge.to === node.id && edge.kind === 'voice-ref'; });
+    const voice = edges.length === 1 && findNode(edges[0].from);
+    return voice && voice.type === 'voice' && voice.voiceInfo && voice.voiceInfo.source === 'registered' ? voice : null;
+  }
+
+  async function submitVoiceLine(node, draft) {
+    const doc = current();
+    const voice = linkedRegisteredVoice(node);
+    const prompt = draft.text.trim();
+    if (!prompt || !voice || voice.id !== draft.voiceId || prompt.length > 2000) {
+      setError('请核对角色连线，并填写 1–2000 字台词。');
+      return;
+    }
+    if (uiState.busy[node.id]) return;
+    uiState.busy[node.id] = '正在生成角色台词…';
+    try {
+      const status = await store.audioAction(doc.id, 'request-status', { nodeId: node.id, operation: 'generate' });
+      if (current() !== doc || findNode(node.id) !== node) return;
+      if (status.record && status.record.status === 'unconfirmed') throw new Error('上次请求仍待核对，请先取回原任务。');
+      if (status.record && status.record.status === 'ready' && status.record.id !== node.audioInfo.receiptId)
+        throw new Error('上次生成结果尚未应用，请先取回原任务。');
+      remember();
+      node.audioInfo.prompt = prompt;
+      node.audioInfo.pendingOperation = 'generate';
+      uiState.lineDraft = null;
+      markDirty({ immediate: true });
+      if (!(await ctx.save()) || current()?.id !== doc.id) throw new Error('请先保存台词再续配。');
+      const result = await store.audioAction(doc.id, 'generate', {
+        nodeId: node.id, mode: 'voice', category: 'voice', prompt: prompt,
+        characterId: voice.voiceInfo.characterId, voiceRevision: voice.voiceInfo.voiceRevision,
+        linkedVoiceId: voice.id, previousId: status.record ? status.record.id : null,
+      });
+      if (current()?.id !== doc.id) return;
+      delete uiState.busy[node.id];
+      await runCheckOrApplyGenerate(node.id, result.receiptId);
+    } catch (err) {
+      setError('角色续配：' + (err && err.message ? err.message : String(err)));
+    } finally {
+      delete uiState.busy[node.id];
+      render();
+    }
+  }
+
   function auditionVoiceNodeFor(audioNode) {
     if (!audioNode || audioNode.type !== 'audio' || !audioNode.audioInfo) return null;
     const vid = audioNode.audioInfo.auditionForVoiceId;
@@ -2100,7 +2146,29 @@ function createCanvasAudioUi(ctx) {
     if (chosen.length === 1 && (chosen[0].type === 'audio' || chosen[0].type === 'voice')) {
       const node = chosen[0];
       selectionMenu.hidden = true;
-      if (node.type === 'audio' && uiState.editNodeId === node.id && uiState.editDraft) {
+      const lineDraft = uiState.lineDraft;
+      if (lineDraft && lineDraft.id === node.id) {
+        const panel = document.createElement('div');
+        panel.className = 'selection-panel';
+        const line = document.createElement('div');
+        line.contentEditable = 'plaintext-only';
+        line.setAttribute('role', 'textbox');
+        line.setAttribute('aria-label', '角色台词');
+        line.textContent = lineDraft.text;
+        line.oninput = function () { lineDraft.text = line.textContent; };
+        const submit = document.createElement('button');
+        submit.type = 'button';
+        submit.textContent = '使用已定声音色生成（扣积分）';
+        submit.onclick = function () { void submitVoiceLine(node, lineDraft); };
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.textContent = '取消';
+        cancel.onclick = function () { uiState.lineDraft = null; render(); };
+        panel.append(line, submit, cancel);
+        selectionToolbar.append(panel);
+        selectionToolbar.hidden = false;
+        positionMultiOverlay([node], selectionToolbar, true);
+      } else if (node.type === 'audio' && uiState.editNodeId === node.id && uiState.editDraft) {
         selectionToolbar.hidden = false;
         renderTrimToolbar(node, selectionToolbar);
         positionMultiOverlay([node], selectionToolbar, true);
@@ -2259,6 +2327,16 @@ function createCanvasAudioUi(ctx) {
     if (node.type === 'audio') {
       const info = node.audioInfo || { category: 'sfx', duration: 0 };
       const busy = Boolean(uiState.busy[node.id]);
+      if (!busy && linkedRegisteredVoice(node)) {
+        addItem('编辑台词并续配', function (live) {
+          const voice = linkedRegisteredVoice(live);
+          if (!voice) return;
+          uiState.lineDraft = { id: live.id, voiceId: voice.id, text: live.audioInfo.prompt || '' };
+          ctx.select([live.id]);
+          render();
+        });
+        addedCount++;
+      }
 
       if (node.assetPath && !busy) {
         const dur = nodeDuration(node);
@@ -2604,6 +2682,8 @@ function createCanvasAudioUi(ctx) {
       uiState.canvasId = doc.id;
     }
     const sel = ctx.getSelected ? ctx.getSelected() : new Set();
+
+    if (uiState.lineDraft && (sel.size !== 1 || !sel.has(uiState.lineDraft.id))) uiState.lineDraft = null;
 
     // Commit trim edit if user selected away from the edited card
     if (uiState.editNodeId && !(sel.size === 1 && sel.has(uiState.editNodeId))) {
