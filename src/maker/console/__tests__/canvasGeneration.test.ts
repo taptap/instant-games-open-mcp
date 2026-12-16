@@ -1,3 +1,4 @@
+import { cutoutTargetVersion } from '../../../../packages/maker-canvas/src/features/localImageResult.js';
 import * as imageModelDiscovery from '../canvasImageModels.js';
 import { imageModelsFixture } from '../../canvas/__fixtures__/imageModels.js';
 import { execFileSync } from 'node:child_process';
@@ -96,6 +97,60 @@ describe('CanvasGenerationService', () => {
 
   const customPng =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+
+  test('persists the submitted cutout target version and rejects stale submissions', async () => {
+    useCustomApi();
+    const files = new MakerCanvasFiles(root);
+    let doc = await files.create('cutout', 'empty');
+    const asset = await files.importImage(Buffer.from(customPng, 'base64'));
+    const source: CanvasNode = {
+      id: createId(),
+      type: 'image',
+      title: 'source',
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+      assetPath: asset.relativePath,
+    };
+    const target: CanvasNode = {
+      id: createId(),
+      type: 'image',
+      title: 'target',
+      x: 200,
+      y: 0,
+      width: 100,
+      height: 100,
+      generationDraft: { operation: 'variant', prompt: 'old prompt', sourceImageId: source.id },
+    };
+    doc.nodes = [source, target];
+    doc.edges = [{ id: createId(), from: source.id, to: target.id, kind: 'image-variant' }];
+    const version = cutoutTargetVersion(doc, target);
+    doc = await files.save(doc.id, doc, doc.revision);
+    const request = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ data: [{ b64_json: customPng }] })));
+    const service = new CanvasGenerationService(root, {} as any);
+    const options = {
+      canvasId: doc.id,
+      prompt: 'cutout',
+      cutoutColor: 'transparent' as const,
+      operation: 'variant' as const,
+      sourceImageId: source.id,
+      sourceImagePath: asset.relativePath,
+      targetNodeId: target.id,
+      cutoutTargetVersion: version,
+    };
+    const result = await service.generateImage(options);
+    expect(result.status).toBe('succeeded');
+    expect(service.list(doc.id)[0].cutoutTargetVersion).toBe(version);
+    doc.nodes.find((node) => node.id === target.id)!.generationDraft!.prompt = 'new prompt';
+    await files.save(doc.id, doc, doc.revision);
+    await expect(service.generateImage(options)).rejects.toMatchObject({
+      code: 'CANVAS_IMAGE_NOT_SUBMITTED',
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
 
   test.each(['work-image', 'text-free', 'background'] as const)(
     'whole-screen %s requests original pixels and preserves a mismatched returned image',

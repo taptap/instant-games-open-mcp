@@ -1,5 +1,6 @@
 import { canvasImageModels, canvasImageProviderIdentity } from './canvasImageModels.js';
 import { canvasImageTool } from '../../../packages/maker-canvas/src/features/imageModels.js';
+import { cutoutTargetVersion } from '../../../packages/maker-canvas/src/features/localImageResult.js';
 import type { CanvasGenerationAttempt } from '../../../packages/maker-canvas/src/contracts.js';
 export type {
   CanvasGenerationKind,
@@ -157,6 +158,7 @@ export class CanvasGenerationService {
     sourceImageIds?: string[];
     referenceImagePaths?: string[];
     targetNodeId?: string;
+    cutoutTargetVersion?: string;
     /** In-memory PNG of a non-PNG design; used only by the local art-text prelayout. */
     designPng?: Buffer;
   }): Promise<CanvasGenerationAttempt> {
@@ -225,6 +227,11 @@ export class CanvasGenerationService {
         }
       }
       const target = document.nodes.find((node) => node.id === options.targetNodeId);
+      if (
+        options.cutoutTargetVersion !== undefined &&
+        (!target || cutoutTargetVersion(document, target) !== options.cutoutTargetVersion)
+      )
+        throw new ConsoleError('目标图片卡设置已变化，本次未提交精抠。', 409);
       const uiAtlasPlan = target && selectedUiAtlasPlan(document, target);
       const prelayoutSource = sourceImageIds
         .map((id) => document.nodes.find((node) => node.id === id))
@@ -495,8 +502,9 @@ export class CanvasGenerationService {
         const snapshot = snapshotCanvasSource(document.nodes.find((node) => node.id === id));
         return snapshot ? [snapshot] : [];
       });
-      attempt.targetAssetPath =
-        document.nodes.find((node) => node.id === options.targetNodeId)?.assetPath || '';
+      attempt.targetAssetPath = target?.assetPath || '';
+      if (options.cutoutTargetVersion !== undefined)
+        attempt.cutoutTargetVersion = options.cutoutTargetVersion;
       attempt.parameters = {
         model: provider.source === 'custom' ? provider.profile?.model : model,
         ...(quality ? { quality } : {}),
@@ -915,6 +923,7 @@ export class CanvasGenerationService {
         sourceImageIds: previous.sourceImageIds,
         referenceImagePaths: previous.referenceImagePaths,
         targetNodeId: previous.targetNodeId,
+        cutoutTargetVersion: previous.cutoutTargetVersion,
         ...previous.parameters,
       });
     }

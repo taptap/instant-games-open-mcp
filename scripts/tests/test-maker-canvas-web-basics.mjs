@@ -221,6 +221,7 @@ function testHostScript() {
           defaultModel: 'host-default',
           models: [
             { id: 'host-default', label: '宿主默认' },
+            ...(config.gpt ? [{ id: 'gpt-test', label: 'GPT' }] : []),
             { id: 'host-second', label: '宿主模型二', maxReferenceImages: 4 },
           ],
         };
@@ -255,6 +256,7 @@ function testHostScript() {
           status: 'failed',
           prompt: input.prompt,
           operation: input.operation,
+          cutoutColor: input.cutoutColor,
           targetNodeId: input.targetNodeId,
           sourceImageId: input.sourceImageId,
           sourceImageIds: input.sourceImageIds,
@@ -271,7 +273,35 @@ function testHostScript() {
           createdAt: now(),
           updatedAt: now(),
         };
-        if (config.skippedImage) {
+        if (config.gpt === 'central') {
+          attempt.status = 'succeeded';
+          attempt.taskId = 'central-task';
+          window.__deliverCutout = async () => {
+            const editor = window.__canvasEditor;
+            const incoming = copy(editor.current());
+            const source = incoming.nodes.find((node) => node.id === input.sourceImageId);
+            const result = {
+              ...source,
+              id: 'central-result',
+              x: source.x + source.width + 48,
+              assetPath: await addMedia('#477', 80, 60),
+              generation: {
+                attemptId: attempt.id,
+                prompt: input.prompt,
+                operation: input.operation,
+              },
+            };
+            incoming.nodes.push(result);
+            incoming.edges.push({
+              id: 'central-edge',
+              from: source.id,
+              to: result.id,
+              kind: 'image-variant',
+            });
+            return editor.applyExternalDocument(incoming, { saved: true });
+          };
+          delete attempt.error;
+        } else if (config.skippedImage) {
           attempt.status = 'succeeded';
           attempt.backfill = 'skipped';
           delete attempt.error;
@@ -4748,6 +4778,172 @@ try {
       await page.close();
     }
   );
+  await check('Web 连线特效：普通渲染启动、连续拖动跟随并复用、完成清理', async () => {
+    const sourcePath = 'assets/image/design.png';
+    const { page, errors, editor, settle, card, importImage, blank } = await webPage({
+      features: { ...webFeatures, uiSplit: true, sections: true },
+      seedMedia: { [sourcePath]: '#234' },
+      uiSplitProgress: {
+        version: 1,
+        name: 'inventory',
+        phase: 'review',
+        revision: 1,
+        design: { path: sourcePath, width: 120, height: 120, sha256: 'a'.repeat(64) },
+        artifacts: [],
+      },
+      seedDocuments: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: '测试',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 1 },
+          edges: [],
+          nodes: [
+            {
+              id: 'split',
+              type: 'section',
+              x: 1050,
+              y: 400,
+              width: 380,
+              height: 520,
+              uiSplit: {
+                name: 'inventory',
+                sourceId: 'src',
+                sourcePath,
+                role: 'split',
+                dismissed: [],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    await page.locator('.ui-split-result').waitFor();
+    const source = await importImage('参考图');
+    const slot = (await editor('add-node', { type: 'image' })).selectedIds[0];
+    await editor('connect', { from: source.id, to: slot });
+    await editor('update-nodes', {
+      nodes: [
+        { id: source.id, x: 180, y: 170 },
+        { id: slot, x: 680, y: 170 },
+      ],
+    });
+    await settle();
+    await blank();
+    await card(slot).click({ position: { x: 80, y: 80 } });
+    const panel = page.locator('#selection-toolbar .generation-panel');
+    await panel.locator('textarea.generation-prompt').fill('生成变体');
+    await page.evaluate(() => {
+      window.__canvasHold = new Promise((resolve) => (window.__canvasRelease = resolve));
+    });
+    await panel.locator('.generation-action-primary').click();
+    await page.waitForFunction(() => window.__canvasCalls.generate.length === 1);
+    const geometry = () =>
+      page.evaluate(() => ({
+        wire: document.querySelector('#wires > .wire[data-from]')?.getAttribute('d'),
+        layers: [...document.querySelectorAll('#wires > .canvas-flow-wire')].map((path) =>
+          path.getAttribute('d')
+        ),
+      }));
+    const before = await geometry();
+    assert.ok(before.wire);
+    assert.deepEqual(before.layers, Array(4).fill(before.wire));
+    const box = await card(source.id).boundingBox();
+    await page.mouse.move(box.x + 80, box.y + 80);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 100, box.y + 90, { steps: 4 });
+    await page.evaluate(() => {
+      window.__firstGlow = document.querySelector('.canvas-flow-wire');
+    });
+    await page.mouse.move(box.x + 160, box.y + 170, { steps: 12 });
+    const during = await geometry();
+    assert.notEqual(during.wire, before.wire);
+    assert.deepEqual(during.layers, Array(4).fill(during.wire));
+    assert.equal(
+      await page.evaluate(() => window.__firstGlow === document.querySelector('.canvas-flow-wire')),
+      true
+    );
+    await page.mouse.up();
+    await page.evaluate(() => window.__canvasRelease());
+    await page.waitForFunction(
+      (id) => window.__canvasEditor.current().nodes.find((node) => node.id === id)?.assetPath,
+      slot
+    );
+    await settle();
+    assert.deepEqual((await geometry()).layers, []);
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await check('Web GPT 精抠：单次变体请求、复用任务恢复、尊重服务端回填', async () => {
+    for (const gpt of ['local', 'central', 'skipped']) {
+      const { page, errors, editor, settle, current, card, blank } = await webPage({
+        features: { ...webFeatures, cutout: true },
+        gpt,
+        skippedImage: gpt === 'skipped',
+      });
+      const assetPath = await page.evaluate(() => window.__canvasAddPainted('subject', 80, 60));
+      await page.evaluate((assetPath) => {
+        window.confirm = () => true;
+        return window.__canvasEditor.importProjectAsset({
+          assetPath,
+          kind: 'image',
+          title: '精抠源',
+        });
+      }, assetPath);
+      const source = (await current()).nodes.find((node) => node.assetPath === assetPath);
+      await editor('update-nodes', { nodes: [{ id: source.id, x: 300, y: 260 }] });
+      await settle();
+      await blank();
+      await card(source.id).click({ position: { x: 100, y: 120 } });
+      await page.locator('#selection-menu').getByRole('button', { name: '调整抠图' }).click();
+      await page.locator('.background-gpt-btn').click();
+      await page.waitForFunction(() => window.__canvasCalls.generate.length === 1);
+      await settle();
+      const [call] = await page.evaluate(() => window.__canvasCalls.generate);
+      assert.equal(call.operation, 'variant');
+      assert.equal(call.model, 'gpt-test');
+      assert.equal(call.cutoutColor, 'transparent');
+      assert.equal(call.aspectRatio, 'source');
+      assert.deepEqual(call.sourceImagePaths, [assetPath]);
+      assert.deepEqual(call.sourceImageIds, [source.id]);
+      assert.deepEqual(call.referenceImagePaths, []);
+      if (gpt === 'local') {
+        const doc = await current();
+        const result = doc.nodes.find((node) => node.generation?.attemptId);
+        assert.equal(result.generation.operation, 'variant');
+        assert.equal(result.generation.cutoutColor, 'transparent');
+        assert.equal(result.generation.sourceImageId, source.id);
+        assert.equal(
+          doc.edges.filter(
+            (edge) =>
+              edge.from === source.id && edge.to === result.id && edge.kind === 'image-variant'
+          ).length,
+          1
+        );
+        assert.equal(await page.evaluate(() => window.__canvasEditor.reload()), true);
+        assert.deepEqual(
+          (await current()).nodes.filter((n) => n.generation?.attemptId).map((n) => n.id),
+          [result.id]
+        );
+      } else {
+        assert.equal((await current()).nodes.length, 1);
+        assert.doesNotMatch(await page.locator('body').innerText(), /GPT 智能精抠失败/);
+        if (gpt === 'skipped') assert.match(await page.locator('body').innerText(), /未写入卡片/);
+        if (gpt === 'central') {
+          assert.equal(await page.evaluate(() => window.__deliverCutout()), true);
+          assert.deepEqual(
+            (await current()).nodes.filter((n) => n.generation?.attemptId).map((n) => n.id),
+            ['central-result']
+          );
+        }
+      }
+      assert.equal(await page.evaluate(() => window.__canvasCalls.generate.length), 1);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  });
+
   await check(
     'Web 调整抠图：工具条箭头与右键只打开去背景参数框，「保存」后像一键抠图新建右侧卡片并选中',
     async () => {

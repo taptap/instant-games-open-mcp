@@ -257,7 +257,7 @@ import { CANVAS_BACKGROUND_DEFAULTS, createBackgroundRemoval } from './backgroun
 import { stableBackgroundColor } from './backgroundRemoval.js';
 import { openBackgroundEditor } from './backgroundUi.js';
 import { createFrameCollection } from '../features/frameCollection.js';
-import { imageEditSources } from './generationUi.js';
+import { gptCutoutPrompt, imageEditSources } from './generationUi.js';
 import { imageAtlasRegions } from '../features/imageAtlas.js';
 import { imageAtlasManifest } from '../features/imageAtlas.js';
 import { imageAtlasInstructions } from '../features/imageAtlas.js';
@@ -302,7 +302,7 @@ import { resolveImageSize } from '../features/imageSizing.js';
 import { canvasOriginalImage, preservesUiDesignPixels } from '../features/imageSizing.js';
 import { imageResultWarning } from '../features/imageSizing.js';
 import { createImageEditing } from './imageEditing.js';
-import { applyLocalImageResult } from '../features/localImageResult.js';
+import { applyLocalImageResult, cutoutTargetVersion } from '../features/localImageResult.js';
 import { createVideoHistoryUi } from './videoHistoryUi.js';
 import { createVideoPrompts } from '../features/videoPrompts.js';
 import { videoTaskTiming } from '../features/videoTaskTiming.js';
@@ -2854,6 +2854,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     videoCardSize.toString(),
     formatBuiltinPrompt.toString(),
     createPromptEditor.toString(),
+    gptCutoutPrompt.toString(),
     createCanvasGenerationUiWithHost.toString(),
     canvasImageTool.toString(),
     imageEditSources.toString(),
@@ -2928,6 +2929,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     renderImageInfo.toString(),
     createImageEditing.toString(),
     applyLocalImageResult.toString(),
+    cutoutTargetVersion.toString(),
     createVideoHistoryUi.toString(),
     createVideoPrompts.toString(),
     videoTaskTiming.toString(),
@@ -4408,6 +4410,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  async function runGptCutout(node, targetId) {',
       '    if (!documentState || !node || !node.assetPath) { setError("请选择已有图片。"); return; }',
       '    if (!store.generateImage) { setError("当前环境暂不支持 GPT 智能精抠。"); return; }',
+      '    if (canvasCutoutBusy.has(node.id)) return;',
       '    const current = documentState;',
       '    const sourceId = node.id; const sourcePath = node.assetPath;',
       '    const live = canvasCutoutSource(node, targetId);',
@@ -4422,38 +4425,48 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '      if (discovered && discovered.provider && discovered.provider.source === "maker" && !gptChoice) {',
       '        throw new Error("当前 Maker MCP 未开放 GPT 图片模型，暂无法执行 GPT 智能精抠。");',
       '      }',
-      '      const cutoutPrompt = "精确移除输入图片的全部背景，输出带完整干净 Alpha 透明通道的 PNG。严格保留原图主体的全部像素细节、轮廓、姿态、配色、五官、比例与构图，不得重绘、变形、裁切或改变主体外观；发丝、半透明光效与内部镂空边缘过渡自然干净，无任何背景残色或杂边。";',
-      '      canvasLogs.append("正在使用 GPT 智能精抠：" + node.title + "（消耗少量积分）", "info", current.id);',
+      '      canvasLogs.add("正在使用 GPT 智能精抠：" + node.title + "（消耗少量积分）", "info", current.id);',
+      '      if (!(await flush())) throw new Error("请先保存画布，再执行 GPT 智能精抠。");',
+      '      live();',
       '      const attempt = await store.generateImage(current.id, {',
-      '        prompt: cutoutPrompt,',
+      '        prompt: gptCutoutPrompt(),',
       '        cutoutColor: "transparent",',
-      '        operation: "edit",',
+      '        operation: "variant",',
       '        provider: discovered && discovered.provider,',
       '        model: gptChoice ? gptChoice.id : "gpt",',
       '        resolution: "1K",',
       '        aspectRatio: "source",',
-      '        referenceImagePaths: [sourcePath],',
+      '        referenceImagePaths: [],',
       '        sourceImageId: sourceId,',
       '        sourceImagePath: sourcePath,',
       '        sourceImageIds: [sourceId],',
       '        sourceImagePaths: [sourcePath],',
       '        ...(targetId ? { targetNodeId: targetId } : {}),',
+      '        ...(live.targetVersion ? { cutoutTargetVersion: live.targetVersion } : {}),',
       '      });',
-      '      if (!attempt || attempt.status !== "succeeded" || !attempt.resultAssetPath) {',
+      '      if (!documentState || documentState.id !== current.id) return;',
+      '      if (!attempt || attempt.status !== "succeeded") {',
       '        throw new Error((attempt && attempt.error) || "GPT 智能精抠未返回结果，请在任务记录检查后决定是否重试。");',
       '      }',
-      '      await loadMedia(attempt.resultAssetPath);',
-      '      const latestSource = live(); const latestDoc = documentState;',
-      '      remember();',
-      '      const applied = applyLocalImageResult(latestDoc, latestSource, attempt.resultAssetPath, targetId, function () { return crypto.randomUUID(); });',
-      '      applied.title = (latestSource.title + " · GPT精抠").slice(0, 80);',
-      '      invalidateCanvasDependents(latestDoc, applied.id);',
-      '      selected.clear(); selected.add(applied.id); selectionAction = ""; markDirty();',
+      // A central backfill publishes its own card through the document stream, without a local path.
+      '      if (attempt.backfill) {',
+      '        setError(attempt.backfill === "skipped" ? "精抠图片已生成，但未写入卡片，请检查任务记录。" : "精抠图片已生成，暂未确认卡片更新，请勿重复生成。", "warning");',
+      '        return;',
+      '      }',
+      '      if (!attempt.resultAssetPath) {',
+      '        if (!attempt.taskId) throw new Error("未返回图片路径，请检查任务记录。");',
+      '        canvasLogs.add("GPT 智能精抠完成：" + node.title, "info", current.id);',
+      '        return;',
+      '      }',
+      '      const latestSource = live();',
+      '      const applied = generationUi.applyCutoutAttempt(attempt, targetId, latestSource, live.targetVersion);',
+      '      if (!applied) return;',
+      '      selected.clear(); selected.add(applied.id); selectionAction = "";',
       '      if (!(await flush())) {',
       '        setError("GPT 智能精抠结果已生成到画布，但画布保存失败；请先解决保存冲突或点击「保存」重试，无需重新生成。");',
       '        return;',
       '      }',
-      '      canvasLogs.append("GPT 智能精抠完成：" + applied.title, "info", latestDoc.id);',
+      '      canvasLogs.add("GPT 智能精抠完成：" + applied.title, "info", current.id);',
       '    } catch (caught) {',
       '      setError("GPT 智能精抠失败：" + ((caught && caught.message) || "处理出错"));',
       '    } finally {',
@@ -4466,15 +4479,16 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  function canvasCutoutSource(node, targetId) {',
       '    const canvasId = documentState.id; const sourceId = node.id; const sourcePath = node.assetPath;',
       '    const find = function (current, id) { return current && current.id === canvasId ? current.nodes.find(function (entry) { return entry.id === id; }) : undefined; };',
-      '    const targetKey = function (target) { return target ? JSON.stringify([target.assetPath, target.templatePending]) : ""; };',
+      '    const targetKey = function (current, target) { return target && cutoutTargetVersion(current, target); };',
       // A reused template target filled by another writer meanwhile keeps their image.
-      '    const otherTarget = targetId && targetId !== sourceId ? targetId : undefined; const targetBefore = otherTarget ? targetKey(find(documentState, otherTarget)) : "";',
+      '    const otherTarget = targetId && targetId !== sourceId ? targetId : undefined; const targetBefore = otherTarget ? targetKey(documentState, find(documentState, otherTarget)) : undefined;',
       // Same-path overwrites sync a new content version; stage changes mark the card pending.
       '    const sourceKey = function (item) { return JSON.stringify([item.assetPath, item.assetVersion && item.assetVersion.path === item.assetPath ? item.assetVersion.version : "", item.templatePending]); };',
       '    let sourceBefore = sourceKey(node);',
-      '    const live = function () { const current = documentState; const item = find(current, sourceId); if (!item || item.assetPath !== sourcePath || sourceKey(item) !== sourceBefore) throw new Error("来源图片已变化，未创建抠图结果。"); if (item.mergeIcons && (item.templatePending || mergeIconNeedsGeneration(item))) throw new Error("阶段设置或参考已变更，未覆盖图集。"); if (otherTarget && targetKey(find(current, otherTarget)) !== targetBefore) throw new Error("目标图片卡已被更新，未覆盖抠图结果。"); return item; };',
+      '    const live = function () { const current = documentState; const item = find(current, sourceId); if (!item || item.assetPath !== sourcePath || sourceKey(item) !== sourceBefore) throw new Error("来源图片已变化，未创建抠图结果。"); if (item.mergeIcons && (item.templatePending || mergeIconNeedsGeneration(item))) throw new Error("阶段设置或参考已变更，未覆盖图集。"); if (otherTarget && (!targetBefore || targetKey(current, find(current, otherTarget)) !== targetBefore)) throw new Error("目标图片卡已被更新，未覆盖抠图结果。"); return item; };',
       // Called after refreshCanvasMedia, which may record the version of the bytes about to be read.
       '    live.pin = function () { const current = documentState; const item = find(current, sourceId); if (item) sourceBefore = sourceKey(item); return live(); };',
+      '    live.targetVersion = targetBefore;',
       '    return live;',
       '  }',
       '  async function quickCutout(node) {',
@@ -5031,7 +5045,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     '    if (layout(documentState) === savedKey)',
-    '    if (wireUi) wireUi.sync();\n    if (layout(documentState) === savedKey)'
+    '    if (wireUi) wireUi.sync();\n    syncCanvasFlowEffects(board);\n    rememberCanvasStructure();\n    if (layout(documentState) === savedKey)'
   );
   page = replaceCanvasPageText(
     page,
@@ -5313,6 +5327,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '      if (from && to) path.setAttribute("d", canvasWebWire(from, to, view).d);',
       '    });',
       '    if (wireUi) wireUi.sync();',
+      '    syncCanvasFlowEffects(board);',
       '    positionSelectionToolbar();',
       '  }',
       '  var uiSplitFactory;',
@@ -5414,11 +5429,6 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     page,
     '      world.append(card);',
     '      decorateCanvasFlowCard(card, node, overlayState, documentState);\n      world.append(card);'
-  );
-  page = replaceCanvasPageText(
-    page,
-    '    if (wireUi) wireUi.sync();',
-    '    if (wireUi) wireUi.sync();\n    syncCanvasFlowEffects(board);'
   );
   page = replaceCanvasPageText(
     page,
@@ -5530,11 +5540,6 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     page,
     '  async function flush() {\n',
     '  async function flush() {\n    canvasSaveSchedule.cancel();\n'
-  );
-  page = replaceCanvasPageText(
-    page,
-    '    if (wireUi) wireUi.sync();\n',
-    '    rememberCanvasStructure();\n    if (wireUi) wireUi.sync();\n'
   );
   page = replaceCanvasPageText(
     page,
