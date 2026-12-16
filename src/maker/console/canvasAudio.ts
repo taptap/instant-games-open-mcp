@@ -533,7 +533,8 @@ function gatewayError(
     AUDIO_V15_DISABLED: '当前服务端环境未开启豆包 Seed Audio 1.5 云端音频接口。',
     INSUFFICIENT_CREDITS: '积分余额不足，请充值后重试。',
     USER_BLACKLISTED: '账号已受限，无法使用本地开发工具。',
-    UNSUPPORTED_MEDIA_URL: '音色引用不可用，请核对环境、项目和原样本，确认后重新注册。',
+    UNSUPPORTED_MEDIA_URL:
+      '音频网关拒绝了素材链接 [UNSUPPORTED_MEDIA_URL]。视频配声或翻配请核对公网 HTTPS 链接及网关版本；音色引用请核对所属项目和环境。',
     VOICE_SLOT_LIMIT_EXCEEDED: '当前项目角色音色槽位已满，请先回收不再使用的音色后再试。',
     RATE_LIMITED: '当前云端音频任务较忙，请稍后重试。',
     STORE_UNAVAILABLE: '服务端任务存储暂不可用，请稍后重试。',
