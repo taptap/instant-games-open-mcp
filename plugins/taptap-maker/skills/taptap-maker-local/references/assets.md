@@ -35,7 +35,9 @@ supports it. Follow the selected tool schema when one of these tools is used.
 - Use `text_to_music` for game music with Suno.
 - Use `text_to_sound_effect` for one sound effect with Doubao Seed Audio.
 - Use `batch_sound_effects` for multiple sound effects with Doubao Seed Audio.
-- Use `text_to_dialogue` for final character dialogue with ElevenLabs Eleven v3.
+- First run canvas audio-characters --target-dir PATH --q NAME. Stop on ambiguity or an unavailable binding. Use canvas audio commands when the project route is doubao.
+- On the doubao route, use audio-create-draft on a connected canvas, then audio-generate only after explicit paid approval. Recover the receipt before retrying.
+- Legacy route only: use `text_to_dialogue` for final character dialogue with ElevenLabs Eleven v3.
 - `text_to_dialogue` reuses confirmed local ElevenLabs voice mappings. After confirmation, pass only `character_name` and `text`.
 - For ElevenLabs auditions, pass a detailed `character_description` and an `audition_line` of at least 100 characters. `candidate_count` is optional and accepts 1 to 3.
 - After `audition_voices_for_character` returns previews, show them to the user and wait
