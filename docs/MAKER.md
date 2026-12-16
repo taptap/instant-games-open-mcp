@@ -1045,6 +1045,7 @@ ElevenLabs，对话使用 Eleven v3 的 `stability` 与表演标签，角色试�
 `candidate_count`（1～3）和至少 100 个字符的 `audition_line`；`text_to_music` 固定使用 Suno。
 `AUDIO_PROVIDER` 不再切换这些公开工具的 Provider。历史豆包角色 mapping 会保留，但角色对白、
 试听和确认只复用 ElevenLabs mapping；未选中的试听候选是临时资源，仅返回试听 URL，不作为项目资产保存。
+本地画布通过 `canvas audio-characters` 查询项目当前的配音路由。`doubao` 路由使用画布音频命令和 `.project/doubao-voices.json`。`legacy` 路由沿用 ElevenLabs 代理，已在豆包档案中登记的角色由画布处理。
 `query_video_task` 用于按远端指引刷新视频任务状态、释放已完成任务额度并拿到最终视频结果。
 `edit_image` 和 `create_video_task` 调用前会基于映射优先把本地新生成素材路径改写为远端 URL；如果没有远端 URL
 但能解析到本地文件，`generate_image` / `batch_generate_images` 的参考图、`edit_image` 的输入图

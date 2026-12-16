@@ -9,20 +9,22 @@ import { snapshotCanvasSource } from './dependencies.js';
 
 export const TEMPLATE_ARCHIVE_LIMIT = 128 * 1024 * 1024;
 const MAX_FILES = 2000;
-const MEDIA = /^media\/[a-f0-9]{64}\.(png|jpg|webp|mp4|mov|webm)$/;
+const MEDIA = /^media\/[a-f0-9]{64}\.(png|jpg|webp|mp4|mov|webm|mp3|wav|ogg|m4a)$/;
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const invalid = (message: string): never => {
   throw new CanvasStoreError(message, 400, 'INVALID_TEMPLATE_ARCHIVE');
 };
 
 export function templateAssetPaths(
-  template: Pick<CanvasWorkflowTemplate, 'nodes' | 'workflowOverview'>
+  template: Pick<CanvasWorkflowTemplate, 'nodes' | 'workflowOverview' | 'coverAssetPath'>
 ): string[] {
   return [
     ...new Set([
       ...(template.workflowOverview ? [template.workflowOverview] : []),
+      ...(template.coverAssetPath ? [template.coverAssetPath] : []),
       ...template.nodes.flatMap((node) => [
         ...(node.assetPath ? [node.assetPath] : []),
+        ...(node.voiceInfo?.avatarAssetPath ? [node.voiceInfo.avatarAssetPath] : []),
         ...(node.generation?.referenceImagePaths || []),
         ...(node.uiRecognition?.results || []).flatMap((result) => [
           result.sourcePath,
@@ -42,6 +44,7 @@ export function remapTemplateAssets(
   paths: Map<string, string>
 ): void {
   if (template.workflowOverview) template.workflowOverview = paths.get(template.workflowOverview)!;
+  if (template.coverAssetPath) template.coverAssetPath = paths.get(template.coverAssetPath)!;
   const before = new Map(
     template.nodes.map((node) => [node.id, snapshotCanvasSource(node)?.version])
   );
@@ -51,6 +54,9 @@ export function remapTemplateAssets(
       node.assetPath = paths.get(previous)!;
       if (node.assetVersion?.path === previous)
         node.assetVersion = { ...node.assetVersion, path: node.assetPath };
+    }
+    if (node.voiceInfo?.avatarAssetPath) {
+      node.voiceInfo.avatarAssetPath = paths.get(node.voiceInfo.avatarAssetPath)!;
     }
     for (const result of node.uiRecognition?.results || []) {
       result.sourcePath = paths.get(result.sourcePath)!;
@@ -85,12 +91,50 @@ export function remapTemplateAssets(
   }
 }
 
+function sanitizeVoices(template: CanvasWorkflowTemplate) {
+  const { nodes } = template;
+  const privateSources = new Set(
+    nodes
+      .filter(
+        (node) =>
+          node.type === 'voice' ||
+          node.audioInfo?.auditionForVoiceId ||
+          node.audioInfo?.auditionState
+      )
+      .map((node) => node.assetPath)
+      .filter(Boolean)
+  );
+  for (const node of nodes) {
+    if (node.assetPath && privateSources.has(node.assetPath)) {
+      delete node.assetPath;
+      delete node.assetVersion;
+    }
+    if (node.type === 'voice') delete node.voiceInfo;
+    if (node.audioInfo) {
+      const info = node.audioInfo;
+      delete info.characterName;
+      delete info.characterId;
+      delete info.voiceRevision;
+      delete info.generatedSnapshot;
+      delete info.auditionForVoiceId;
+      delete info.auditionState;
+      delete info.auditionSlot;
+      delete info.auditionDescription;
+      delete info.receiptId;
+      delete info.pendingOperation;
+    }
+  }
+  if (templateAssetPaths(template).some((source) => privateSources.has(source)))
+    invalid('模板含私有音色引用，请先移除。');
+  return template;
+}
 export async function exportTemplateArchive(
   template: CanvasWorkflowTemplate,
   readMedia: (
     relative: string
   ) => { file: string; type: string } | Promise<{ file: string; type: string }>
 ): Promise<Buffer> {
+  template = sanitizeVoices(structuredClone(template));
   const assets: Record<string, string> = {};
   const entries = new Map<string, Buffer>();
   let total = 0;
@@ -201,6 +245,10 @@ export async function readTemplateArchive(bytes: Buffer): Promise<{
       used.add(name as string);
     }
     if (used.size !== entries.size) invalid('模板 ZIP 含未声明的文件。');
+    const declared = new Set(templateAssetPaths(manifest.template));
+    if ([...assets.keys()].some((source) => !declared.has(source))) invalid('模板含无关素材');
+    const retained = new Set(templateAssetPaths(sanitizeVoices(manifest.template)));
+    for (const source of assets.keys()) if (!retained.has(source)) assets.delete(source);
     return { template: manifest.template, assets };
   } catch (error) {
     if (error instanceof CanvasStoreError) throw error;

@@ -47,6 +47,7 @@ export function createCanvasAutomationUiWithHost(options: {
   changed(): void;
   render(): void;
   save(): Promise<boolean>;
+  audioCommand?(action: string, input: Record<string, unknown>): Promise<Record<string, unknown>>;
   beginDocumentCommand?(commit: CanvasDocumentCommit, action: CanvasCommand['action']): () => void;
   select(ids: string[]): void;
   selected(): string[];
@@ -260,6 +261,24 @@ export function createCanvasAutomationUiWithHost(options: {
     if (command.action !== 'query' && expectedRevision !== current.revision)
       throw invalid('revision 已过期，请重新 inspect，不会覆盖人工修改。');
     options.clearError();
+    if (
+      command.action === 'audio-create-draft' ||
+      command.action === 'audio-create-audition-set' ||
+      command.action === 'audio-apply-result'
+    ) {
+      if (!options.audioCommand) throw invalid('本页面未启用角色音频');
+      running = true;
+      options.busyChanged(true);
+      try {
+        const result = await options.audioCommand(command.action, input);
+        if (options.current()?.id !== command.canvasId || !(await options.save()))
+          throw new Error('请检查当前页面并保存台词卡');
+        return { ...result, canvasId: current.id, revision: current.revision };
+      } finally {
+        running = false;
+        options.busyChanged(false);
+      }
+    }
     if (command.action === 'save' || command.action === 'recognize-ui') {
       const target = command.action === 'recognize-ui' ? node(input.id, current) : undefined;
       if (target && (!target.uiRecognition || !options.recognizeUi))

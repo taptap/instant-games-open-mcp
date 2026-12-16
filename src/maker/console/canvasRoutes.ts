@@ -1,3 +1,12 @@
+import {
+  queryCharacters,
+  readRegistry,
+  resolveVoice,
+  updateRegistry,
+  voiceContext,
+  isFileIdReferenced,
+  withRegistryLock,
+} from '../audio/characterRegistry.js';
 import { readCanvasMedia } from './canvasMedia.js';
 import { canvasImagePreview } from './canvasImagePreview.js';
 import { canvasImageModels } from './canvasImageModels.js';
@@ -14,6 +23,11 @@ import type { ConsoleProjects } from './projects.js';
 import { CanvasGenerationService } from './canvasGeneration.js';
 import { CanvasModelService } from './canvasModels.js';
 import { CanvasRecognitionService } from './canvasRecognition.js';
+import {
+  checkCharacterAudioAvailable,
+  CanvasAudioService,
+  SEED_AUDIO_PRESET_VOICES,
+} from './canvasAudio.js';
 import type { MakerRemoteProxyManager } from '../server/remoteProxyManager.js';
 import {
   formatMakerPythonEnvironmentStatus,
@@ -88,10 +102,65 @@ export async function handleCanvasProjectRoute(options: {
   automation?: CanvasAutomationBridge;
 }): Promise<boolean> {
   const { request, response, method, suffix, searchParams, key, registry } = options;
-  if (!suffix || (!suffix.startsWith('canvases') && suffix !== 'canvas-media')) return false;
+  if (
+    !suffix ||
+    (!suffix.startsWith('canvases') &&
+      suffix !== 'canvas-media' &&
+      !suffix.startsWith('audio-characters'))
+  )
+    return false;
   const project = registry.resolve(key);
   const files = new MakerCanvasFiles(project.path);
   try {
+    const characters = suffix.match(/^(?:canvases\/)?audio-characters(?:\/([a-zA-Z0-9_-]+))?$/);
+    if (characters) {
+      const id = characters[1];
+      try {
+        if (!id && method === 'GET') {
+          send(
+            response,
+            200,
+            queryCharacters(
+              files.root,
+              searchParams.get('q') || '',
+              searchParams.get('withLines') === 'true'
+            )
+          );
+          return true;
+        }
+        const body = JSON.parse((await readBytes(request, 65536)).toString('utf8') || '{}');
+        if (
+          method === 'POST' &&
+          id === 'primary-route' &&
+          ['doubao', 'legacy'].includes(body.route)
+        )
+          send(
+            response,
+            200,
+            await updateRegistry(files.root, body.revision, { route: body.route })
+          );
+        else if (
+          id &&
+          ((method === 'PUT' && body.record && typeof body.record === 'object') ||
+            method === 'DELETE')
+        )
+          send(
+            response,
+            200,
+            await updateRegistry(files.root, body.revision, {
+              id,
+              record: method === 'PUT' ? body.record : undefined,
+            })
+          );
+        else throw new ConsoleError('角色请求无效', 400);
+      } catch (error) {
+        throw new ConsoleError(
+          error instanceof Error ? error.message : '角色操作失败',
+          (error as { status?: number }).status || 400
+        );
+      }
+      return true;
+    }
     if (suffix === 'canvases/media-version' && method === 'GET') {
       const media = await files.loadMedia(searchParams.get('path') || '');
       const { version } = await readCanvasMedia(media.file);
@@ -295,6 +364,49 @@ export async function handleCanvasProjectRoute(options: {
         'X-Content-Type-Options': 'nosniff',
       });
       response.end(result.bytes);
+      return true;
+    }
+    const previewMedia = suffix.match(/^canvases\/templates\/([0-9a-f-]{36})\/preview-media$/i);
+    if (previewMedia && method === 'GET') {
+      const result = await files.readTemplatePreviewMedia(
+        previewMedia[1],
+        Number(searchParams.get('revision')),
+        searchParams.get('node') || '',
+        searchParams.get('field') || undefined
+      );
+      const size = result.bytes ? result.bytes.length : statSync(result.file!).size;
+      response.setHeader('Content-Type', result.type);
+      response.setHeader('X-Content-Type-Options', 'nosniff');
+      response.setHeader('Accept-Ranges', 'bytes');
+      const range = request.headers.range;
+      if (range) {
+        const match = /^bytes=([0-9]*)-([0-9]*)$/.exec(range);
+        const start = match?.[1] ? Number(match[1]) : Math.max(0, size - Number(match?.[2]));
+        const end = match?.[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+        if (
+          !match ||
+          (!match[1] && !match[2]) ||
+          !Number.isSafeInteger(start) ||
+          !Number.isSafeInteger(end) ||
+          start < 0 ||
+          start >= size ||
+          end < start
+        ) {
+          response.writeHead(416, { 'Content-Range': 'bytes */' + size });
+          response.end();
+          return true;
+        }
+        response.writeHead(206, {
+          'Content-Range': 'bytes ' + start + '-' + end + '/' + size,
+          'Content-Length': end - start + 1,
+        });
+        if (result.bytes) response.end(result.bytes.subarray(start, end + 1));
+        else await pipeline(createReadStream(result.file!, { start, end }), response);
+      } else {
+        response.writeHead(200, { 'Content-Length': size });
+        if (result.bytes) response.end(result.bytes);
+        else await pipeline(createReadStream(result.file!), response);
+      }
       return true;
     }
     const templateModel = suffix.match(/^canvases\/templates\/([0-9a-f-]{36})\/model-preview$/i);
@@ -706,6 +818,238 @@ export async function handleCanvasProjectRoute(options: {
       );
       send(response, 201, saved);
       return true;
+    }
+    const audioRoute = suffix.match(
+      /^canvases\/([0-9a-f-]{36})\/audio\/(import|probe|analyze-segments|apply-edit|generate|separate|register-voice|delete-voice|preset-voices|export|request-status)$/i
+    );
+    if (audioRoute && method === 'POST') {
+      const canvasId = audioRoute[1];
+      const action = audioRoute[2].toLowerCase();
+      const document = await files.load(canvasId);
+      let progressCallback: ((ids: { operationId: string; jobId?: string }) => void) | undefined;
+      const service = new CanvasAudioService(files, { progress: (ids) => progressCallback?.(ids) });
+      if (action === 'import') {
+        const contentType =
+          typeof request.headers['content-type'] === 'string'
+            ? request.headers['content-type']
+            : 'audio/mpeg';
+        const saved = await service.importAudioBytes(
+          canvasId,
+          await readBytes(request, 50 * 1024 * 1024),
+          contentType
+        );
+        send(response, 201, saved);
+        return true;
+      }
+      if (action === 'preset-voices') {
+        send(response, 200, { presets: SEED_AUDIO_PRESET_VOICES });
+        return true;
+      }
+      const body = JSON.parse(
+        (await readBytes(request, 2 * 1024 * 1024)).toString('utf8') || '{}'
+      ) as Record<string, unknown>;
+      if (action === 'probe') {
+        if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
+        send(response, 200, await service.probe(body.assetPath));
+        return true;
+      }
+      if (action === 'analyze-segments') {
+        if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
+        send(
+          response,
+          200,
+          await service.analyzeSegments({
+            assetPath: body.assetPath,
+            title: typeof body.title === 'string' ? body.title : undefined,
+            prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+            srt: typeof body.srt === 'string' ? body.srt : undefined,
+            category: typeof body.category === 'string' ? body.category : undefined,
+            semantic: body.semantic === true,
+          })
+        );
+        return true;
+      }
+      if (action === 'apply-edit') {
+        if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
+        send(
+          response,
+          200,
+          await service.applyEdit(canvasId, {
+            assetPath: body.assetPath,
+            edit: (body.edit as Record<string, unknown>) || {},
+            segments: Array.isArray(body.segments) ? body.segments : undefined,
+            words: Array.isArray(body.words) ? body.words : undefined,
+            srt: typeof body.srt === 'string' ? body.srt : undefined,
+            sourceSrt: typeof body.sourceSrt === 'string' ? body.sourceSrt : undefined,
+          })
+        );
+        return true;
+      }
+      if (action === 'request-status') {
+        send(response, 200, {
+          record: files.readAudioReceipt(canvasId, body.nodeId, body.operation) || null,
+        });
+        return true;
+      }
+      if (action === 'generate' || action === 'separate') {
+        const node = document.nodes.find((candidate) => candidate.id === body.nodeId);
+        const info = node?.audioInfo;
+        if (action === 'generate' && body.nodeId !== undefined && node?.type !== 'audio')
+          throw new ConsoleError('请先在画布保存音频卡。', 409);
+        if (
+          action === 'generate' &&
+          info?.auditionForVoiceId &&
+          info.auditionState === 'candidate' &&
+          body.voiceRefs !== undefined &&
+          (!Array.isArray(body.voiceRefs) || body.voiceRefs.length)
+        )
+          throw new ConsoleError('试音候选不能指定参考音色。', 409);
+        let generatedSnapshot: NonNullable<typeof info>['generatedSnapshot'];
+        if (action === 'generate' && (body.characterId !== undefined || info?.characterId)) {
+          const id = info?.characterId;
+          if (
+            !id ||
+            node?.type !== 'audio' ||
+            body.characterId !== id ||
+            body.voiceRefs !== undefined ||
+            body.mode !== 'voice' ||
+            body.imageAssetPath ||
+            body.videoAssetPath ||
+            typeof body.prompt !== 'string' ||
+            !body.prompt.trim() ||
+            body.prompt !== info.prompt ||
+            !Object.prototype.hasOwnProperty.call(body, 'previousId') ||
+            info.auditionForVoiceId
+          )
+            throw new ConsoleError('角色、台词或来源与已保存卡片不符，请先保存。', 409);
+          const voices = document.edges
+            .filter((edge) => edge.to === node.id)
+            .map((edge) => document.nodes.find((source) => source.id === edge.from))
+            .filter((source) => source?.type === 'voice');
+          if (voices.length > 1 || voices.some((source) => source?.voiceInfo?.characterId !== id))
+            throw new ConsoleError('说话人与音色连线冲突。', 409);
+          const registryData = readRegistry(files.root);
+          const context = voiceContext(files.root);
+          const character = registryData.characters[id];
+          if (
+            !Object.prototype.hasOwnProperty.call(registryData.characters, id) ||
+            !character ||
+            character.voiceRevision !== body.voiceRevision ||
+            info.voiceRevision !== character.voiceRevision
+          )
+            throw new ConsoleError('角色音色已更新，请重新选择。', 409);
+          if (registryData.primaryRouteByEnv[context.env] !== 'doubao')
+            throw new ConsoleError('当前环境未启用豆包角色配音，请先确认切换主路由。', 409);
+          body.voiceRefs = [{ uri: resolveVoice(character, context) }];
+          await checkCharacterAudioAvailable(files.root);
+          body.category = 'voice';
+          generatedSnapshot = {
+            characterId: id,
+            characterName: character.name,
+            voiceRevision: character.voiceRevision,
+            dialogueText: body.prompt,
+            sceneTag: info.sceneTag || '',
+          };
+        }
+        const run = async (progress?: (ids: { operationId: string; jobId?: string }) => void) => {
+          progressCallback = progress;
+          if (action === 'generate') {
+            const result = await service.generate(
+              canvasId,
+              body as Parameters<CanvasAudioService['generate']>[1]
+            );
+            return {
+              ...result,
+              generatedSnapshot,
+              draft: {
+                mode: body.mode,
+                prompt: body.prompt,
+                category: body.category,
+                targetLanguage: body.targetLanguage,
+              },
+            };
+          }
+          if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少音频路径。');
+          return service.separate(canvasId, {
+            assetPath: body.assetPath,
+            prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+          });
+        };
+        // Legacy programmatic callers submit without a card. Canvas UI always binds a receipt.
+        const result =
+          body.nodeId === undefined
+            ? await run()
+            : await files.recordAudioRequest(
+                canvasId,
+                body.nodeId,
+                action,
+                body.previousId,
+                run,
+                generatedSnapshot
+              );
+        send(response, 200, result);
+        return true;
+      }
+      if (action === 'register-voice') {
+        if (typeof body.assetPath !== 'string') throw new ConsoleError('缺少参考音频路径。');
+        const assetPath = body.assetPath;
+        const target = document.nodes.find(
+          (node) => node.id === body.nodeId && node.type === 'voice'
+        );
+        const source = document.nodes.find(
+          (node) =>
+            node.assetPath === assetPath &&
+            (node.id === target?.id || node.audioInfo?.auditionForVoiceId === target?.id)
+        );
+        if (body.nodeId !== undefined && (!target || !source))
+          throw new ConsoleError('请保存角色和试音样本后重试。', 409);
+        const key = target?.id || assetPath.match(/audio-([a-f0-9-]{36})[.]/i)?.[1];
+        if (!key) throw new ConsoleError('缺少定声卡片标识。', 400);
+        const result = await files.recordAudioRequest(
+          canvasId,
+          key,
+          action,
+          body.previousId,
+          () => service.registerVoice(assetPath),
+          { assetPath }
+        );
+        send(response, 200, result);
+        return true;
+      }
+      if (action === 'delete-voice') {
+        if (typeof body.fileId !== 'string') throw new ConsoleError('缺少音色 fileId。');
+        const fileId = body.fileId;
+        send(
+          response,
+          200,
+          await withRegistryLock(files.root, async (data) => {
+            if (isFileIdReferenced(data, voiceContext(files.root), fileId))
+              throw new ConsoleError('该音色仍被角色引用，不能删除。', 409);
+            return service.deleteVoice(fileId);
+          })
+        );
+        return true;
+      }
+      if (action === 'export') {
+        if (Array.isArray(body.items))
+          for (const item of body.items) {
+            const saved = document.nodes.find(
+              (node) =>
+                node.assetPath === item.assetPath &&
+                node.type === 'audio' &&
+                (!item.nodeId || item.nodeId === node.id)
+            );
+            item.generatedSnapshot = saved?.audioInfo?.generatedSnapshot;
+          }
+        send(
+          response,
+          200,
+          await service.exportToProject(
+            body as Parameters<CanvasAudioService['exportToProject']>[0]
+          )
+        );
+        return true;
+      }
     }
     throw new ConsoleError('Not found.', 404);
   } catch (error) {

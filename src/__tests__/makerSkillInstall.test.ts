@@ -182,7 +182,10 @@ describe('Maker bundled workflow skill documents', () => {
     expect(skillText).toContain('Use `text_to_music` for game music');
     expect(skillText).toContain('Use `text_to_sound_effect` for one sound effect');
     expect(skillText).toContain('Use `batch_sound_effects` for multiple sound effects');
-    expect(skillText).toContain('Use `text_to_dialogue` for final character dialogue');
+    expect(skillText).toContain('canvas audio-characters');
+    expect(skillText).toContain(
+      'Legacy route only: use `text_to_dialogue` for final character dialogue'
+    );
     expect(skillText).toContain(
       '`text_to_dialogue` reuses confirmed local ElevenLabs voice mappings. After confirmation, pass only `character_name` and `text`'
     );

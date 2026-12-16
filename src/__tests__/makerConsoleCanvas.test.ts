@@ -121,7 +121,7 @@ describe('Maker console canvas', () => {
     expect(script).toContain('function createCanvasHost()');
     expect(script).toContain('return createLocalCanvasHost(projectKey)');
     expect(html).not.toContain('id="import-audio"');
-    expect(html).not.toContain('createCanvasAudioUi(');
+    expect(script).toContain("canvasFeatureEnabled(host, 'audio') ? createCanvasAudioUi(");
     expect(script).toContain(createLocalCanvasHost.toString());
     expect(script).toContain('const host = createCanvasHost()');
     expect(script).toContain('const store = host.store');
@@ -356,7 +356,7 @@ describe('Maker console canvas', () => {
     else expect(setError).not.toHaveBeenCalled();
   });
 
-  test('absent audio card routes preserve saved audio and voice nodes', async () => {
+  test('local audio routes expose preset voices and preserve saved audio and voice nodes', async () => {
     const root = makeProject(directory, 'audio');
     const key = registry.add(root).key;
     const files = new MakerCanvasFiles(root);
@@ -390,13 +390,12 @@ describe('Maker console canvas', () => {
     });
     try {
       const url = server.origin + '/api/projects/' + key + '/canvases/' + canvas.id;
-      for (const action of ['import', 'generate', 'separate', 'register-voice', 'export']) {
-        const response = await fetch(url + '/audio/' + action, {
-          method: 'POST',
-          headers: { origin: server.origin },
-        });
-        expect(response.status).toBe(404);
-      }
+      const presets = await fetch(url + '/audio/preset-voices', {
+        method: 'POST',
+        headers: { origin: server.origin },
+      });
+      expect(presets.status).toBe(200);
+      expect((await presets.json()).presets.length).toBeGreaterThan(0);
       const loaded = await (await fetch(url)).json();
       const updated = await files.save(canvas.id, { ...loaded, title: '修改标题' }, saved.revision);
       expect(updated.nodes).toEqual(saved.nodes);

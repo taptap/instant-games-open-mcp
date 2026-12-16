@@ -195,6 +195,7 @@ const BOOLEAN_OPTIONS = new Set([
   'dry_run',
   'overwrite',
   'saved',
+  'with_lines',
   'allow_paid',
   'new_version',
   'no_meta',
