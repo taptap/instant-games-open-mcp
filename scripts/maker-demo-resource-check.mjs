@@ -60,7 +60,14 @@ export function checkDemoResources(root, { requireCdn = false } = {}) {
     }
   }
   for (const name of ['presetData', 'assetPresetData', 'modelPresetData', 'templateModelData'])
-    walk(JSON.parse(fs.readFileSync(path.join(root, 'packages/maker-canvas/src/presets', name + '.json'), 'utf8')));
+    walk(
+      JSON.parse(
+        fs.readFileSync(
+          path.join(root, 'packages/maker-canvas/src/presets', name + '.json'),
+          'utf8'
+        )
+      )
+    );
   walk(
     JSON.parse(
       fs.readFileSync(
