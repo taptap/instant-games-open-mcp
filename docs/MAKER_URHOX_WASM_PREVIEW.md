@@ -2,6 +2,8 @@
 
 Maker 控制台提供独立的 H5 播放器 `/urhox-wasm/player`。播放器加载官方 UrhoX Web WASM，控制台通过 `/api/urhox-wasm/cdn/` 同源提供引擎、加载器和静态依赖：当本机已安装共享 Web Runtime（`~/.taptap-maker/web-runtime/`）时优先直接复用其中的外壳与引擎文件（含 `UrhoXRuntime.data` 单飞懒缓存），其余依赖或未安装时回退到本地反代缓存（`~/.taptap-maker/cache/urhox-wasm/`）。控制台为每次会话在内存中生成虚拟构建包，包括 `latest.json`、`project.json`、版本清单和资源内容。SVG 验收台可以把同一个播放器嵌入模态视口。相关入口见 [Maker 控制台](MAKER_CONSOLE.md#svg-编辑器) 和 [SVG 编辑器](MAKER_SVG_EDITOR.md)。
 
+SVG 验收台使用已安装 Web Runtime 的版本清单。读取引擎文件后会核对字节数，长度与清单不符时，通过同源 CDN 代理获取对应资源。
+
 ## 创建会话
 
 向 `POST /api/urhox-wasm/sessions` 发送同源 `application/json` 请求。响应包含 `sessionId`、`gameUrl`、`playerUrl`、`embedPlayerUrl`、`effects`、`entry`，在 `project-entry` 模式下额外返回 `bridgeModule`（默认 `"maker/wasm-bridge"`）及可选的 `mountedBoards` 回执数组。直接打开 `playerUrl` 可单独预览。`minimalChrome: true` 会给 `embedPlayerUrl` 加上 `chrome=0`，隐藏播放器顶部工具栏。

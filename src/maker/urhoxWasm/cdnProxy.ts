@@ -268,6 +268,7 @@ async function tryReadSharedWebRuntimeAsset(safe: string): Promise<{
   }
 
   let filePath: string | undefined;
+  let expectedSize: number | undefined;
   let cacheHit = true;
 
   if (safe.startsWith('web/')) {
@@ -281,6 +282,7 @@ async function tryReadSharedWebRuntimeAsset(safe: string): Promise<{
     if (assetName && !assetName.includes('/')) {
       const entry = bundle.engineAssets.get(assetName);
       if (entry) {
+        expectedSize = entry.file.size;
         if (entry.file.fs_path === WEB_RUNTIME_DATA_FS_PATH) {
           const existing = await disk.lstat(entry.path).catch(() => null);
           const alreadyCached = Boolean(
@@ -308,7 +310,7 @@ async function tryReadSharedWebRuntimeAsset(safe: string): Promise<{
 
   if (!filePath) return null;
   const bytes = await readNoFollowFile(filePath);
-  if (!bytes) return null;
+  if (!bytes || (expectedSize !== undefined && bytes.length !== expectedSize)) return null;
   return {
     bytes,
     contentType: contentTypeForPath(safe),

@@ -378,8 +378,18 @@ describe('UrhoX WASM CDN disk cache', () => {
       source: 'shared-web-runtime',
     });
 
+    const wasmPath = path.join(seededV2.installDir, 'engine', 'assets', seededV2.wasmAsset);
+    await fs.writeFile(wasmPath, Buffer.from('truncated'));
+    const beforeCorruptFallback = upstream.mock.calls.length;
+    expect(await fetchCachedWasmCdnBytes('engine/assets/' + seededV2.wasmAsset)).toMatchObject({
+      bytes: BODY,
+      cacheHit: false,
+      source: 'proxy-cache',
+    });
+    expect(upstream.mock.calls.length).toBe(beforeCorruptFallback + 1);
+
     // If the active shared runtime is corrupted, transparently fall back to proxy cache.
-    await fs.rm(path.join(seededV2.installDir, 'engine', 'assets', seededV2.wasmAsset));
+    await fs.rm(wasmPath);
     await fs.rm(path.join(seededV1.installDir, 'engine', 'assets', seededV1.wasmAsset));
     const beforeCalls = upstream.mock.calls.length;
     expect(await fetchCachedWasmCdnBytes('web/src/index.min.js')).toMatchObject({
