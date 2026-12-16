@@ -389,8 +389,8 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
   - `taptap-maker preview ui apply [--tab ID] [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset] --target-dir <PROJECT> [--json]`：向选定标签页排队下发临时覆盖或视口指令，`persistence: "temporary"` 表明其作用范围。
 
 多个标签页在线时，`tree` 和 `apply` 都要求通过 `--tab` 指定目标，可在浏览器的
-`html[data-maker-live-tab]` 上查看 ID。选中的标签页需要在最近 5 秒内上报 UI 快照。暂停期间
-仍在轮询的页面继续计入在线页数。
+`html[data-maker-live-tab]` 上查看 ID。页面发出离开通知或连续 90 秒未轮询事件时，从在线页中移除。
+暂停期间仍在轮询的页面继续计入在线页数。选中的标签页需要在最近 5 秒内上报 UI 快照。
 
 ### 用户直接描述要改的 UI
 

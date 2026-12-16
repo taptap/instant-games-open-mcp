@@ -19,6 +19,8 @@ import { createLiveDevHub, type LiveDevHub } from './liveDevWatcher.js';
 import { LIVE_UI_OVERLAY_CSS, LIVE_UI_OVERLAY_JS } from './liveUiOverlay.js';
 
 const MAX_LIVE_EDITS_BODY_BYTES = 1024 * 1024;
+// Allow for browsers throttling background tab timers to one poll per minute.
+const CLIENT_POLL_TIMEOUT_MS = 90_000;
 
 function contentTypeForAsset(filename: string): string {
   const lower = filename.toLowerCase();
@@ -199,7 +201,12 @@ export async function startPreviewAssetServer(
   let host = '';
   let playerSearch = '';
   let closing: Promise<void> | undefined;
-  const activeClientTabs = new Set<string>();
+  const lastClientPollByTab = new Map<string, number>();
+  const pruneInactiveClientTabs = (now = performance.now()): void => {
+    for (const [tabId, lastPoll] of lastClientPollByTab) {
+      if (now - lastPoll >= CLIENT_POLL_TIMEOUT_MS) lastClientPollByTab.delete(tabId);
+    }
+  };
   const clientCloseGraceMs = Math.max(0, web?.clientCloseGraceMs ?? 1200);
   let idleCloseTimer: NodeJS.Timeout | undefined;
   const cancelIdleClose = (): void => {
@@ -209,11 +216,11 @@ export async function startPreviewAssetServer(
     }
   };
   const scheduleIdleClose = (): void => {
-    if (!web?.onAllClientsClosed || closing || activeClientTabs.size > 0) return;
+    if (!web?.onAllClientsClosed || closing || lastClientPollByTab.size > 0) return;
     cancelIdleClose();
     idleCloseTimer = setTimeout(() => {
       idleCloseTimer = undefined;
-      if (!closing && activeClientTabs.size === 0) {
+      if (!closing && lastClientPollByTab.size === 0) {
         web.onAllClientsClosed?.();
       }
     }, clientCloseGraceMs);
@@ -393,12 +400,13 @@ export async function startPreviewAssetServer(
         });
       };
       if (!closing && pathname === '/ui-live/leave') {
+        pruneInactiveClientTabs();
         const tabId = readClientTabId(request.url);
         if (tabId) {
-          activeClientTabs.delete(tabId);
+          lastClientPollByTab.delete(tabId);
           liveDevHub?.removeSnapshot(tabId);
         }
-        if (activeClientTabs.size === 0) scheduleIdleClose();
+        scheduleIdleClose();
         response.writeHead(204).end();
         return;
       }
@@ -406,7 +414,10 @@ export async function startPreviewAssetServer(
         const parsedUrl = new URL(request.url || '/ui-live/events', 'http://localhost');
         const tabId = readClientTabId(request.url);
         if (tabId) {
-          if (activeClientTabs.size < 64) activeClientTabs.add(tabId);
+          const now = performance.now();
+          pruneInactiveClientTabs(now);
+          if (lastClientPollByTab.has(tabId) || lastClientPollByTab.size < 64)
+            lastClientPollByTab.set(tabId, now);
           cancelIdleClose();
         }
         const since = Number(parsedUrl.searchParams.get('since') || '0');
@@ -426,9 +437,12 @@ export async function startPreviewAssetServer(
         const tab = query.get('tab');
         const afterFile = query.get('afterFile');
         const snapshots = new Map(liveDevHub.getSnapshots().map((item) => [item.tabId, item]));
-        // Event polling continues even when the runtime stops publishing UI snapshots.
-        const tabs = [...new Set([...activeClientTabs, ...snapshots.keys()])];
-        const snap = tab || tabs.length === 1 ? snapshots.get(tab ?? tabs[0]) : undefined;
+        pruneInactiveClientTabs();
+        const tabs: (string | undefined)[] = [...lastClientPollByTab.keys()];
+        // Preserve the single anonymous snapshot used by clients without tab IDs.
+        if (tabs.length === 0 && snapshots.has(undefined)) tabs.push(undefined);
+        const selectedTab = tab ?? (tabs.length === 1 ? tabs[0] : undefined);
+        const snap = tabs.includes(selectedTab) ? snapshots.get(selectedTab) : undefined;
         sendJson({
           ok: true,
           available: Boolean(snap),
@@ -628,7 +642,7 @@ export async function startPreviewAssetServer(
   const close = (): Promise<void> => {
     if (!closing) {
       cancelIdleClose();
-      activeClientTabs.clear();
+      lastClientPollByTab.clear();
       signal?.removeEventListener('abort', onAbort);
       liveDevHub?.close();
       closing = new Promise<void>((resolve) => {

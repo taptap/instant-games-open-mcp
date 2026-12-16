@@ -651,6 +651,7 @@ describe('Maker preview live UI & hot reload', () => {
     });
 
     afterEach(async () => {
+      jest.useRealTimers();
       jest.restoreAllMocks();
       await server.close();
     });
@@ -676,16 +677,57 @@ describe('Maker preview live UI & hot reload', () => {
       };
     }
 
-    test('requires --tab when two pages poll and only one has a fresh snapshot', async () => {
-      const now = Date.now;
+    test('automatically selects the remaining tab after polling stops without a leave', async () => {
+      jest.useFakeTimers({
+        doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+      });
       await poll(tabA);
       await postSnapshot(tabA);
-      // Advance the expiry check without waiting or touching the browser event poll.
-      const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() + 5100);
-      const snapshotTime = await requestHttp(origin + '/ui-live/snapshot?tab=' + tabA);
-      expect(JSON.parse(snapshotTime.body).available).toBe(false);
-      clock.mockRestore();
+      await poll(tabB);
+      await postSnapshot(tabB);
+
+      // The snapshot can expire while the poll is still recent enough to count.
+      jest.advanceTimersByTime(89_999);
+      await poll(tabB);
+      await postSnapshot(tabB);
+      await expect(handlePreviewUiCommand(root, 'tree', {})).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining('--tab'),
+        tabs: [{ tabId: tabA }, expect.objectContaining({ tabId: tabB })],
+      });
+
+      jest.advanceTimersByTime(1);
+      await expect(handlePreviewUiCommand(root, 'tree', {})).resolves.toMatchObject({
+        ok: true,
+        tab_id: tabB,
+      });
+      // A snapshot arriving without a poll does not renew A's heartbeat.
+      await postSnapshot(tabA);
+      await expect(handlePreviewUiCommand(root, 'apply', { reset: true })).resolves.toMatchObject({
+        ok: true,
+        commands_sent: 1,
+      });
+      expect((await poll(tabB)).commands).toEqual([
+        expect.objectContaining({ tabId: tabB, type: 'ui.revert_all' }),
+      ]);
+
+      // A counts again as soon as it resumes polling.
+      expect((await poll(tabA)).commands).toEqual([]);
+      await expect(handlePreviewUiCommand(root, 'apply', { reset: true })).rejects.toThrow('--tab');
+      expect((await poll(tabB)).commands).toHaveLength(1);
+      expect((await poll(tabA)).commands).toEqual([]);
+    });
+
+    test('requires --tab when two pages poll and only one has a fresh snapshot', async () => {
+      jest.useFakeTimers({
+        doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+      });
       await poll(tabA);
+      await postSnapshot(tabA);
+      jest.advanceTimersByTime(60_000);
+      await poll(tabA);
+      // A's initial poll would now have expired, but the later poll keeps A online.
+      jest.advanceTimersByTime(30_000);
       await poll(tabB);
       await postSnapshot(tabB);
 
