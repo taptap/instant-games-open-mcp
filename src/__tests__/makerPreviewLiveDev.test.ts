@@ -951,6 +951,45 @@ describe('Maker preview live UI & hot reload', () => {
       })
       assert(cjson.decode(memfs["maker-live-tree.json"]).hotReloadEvents[4].mode == "requires_restart")
 
+      -- A successful instance must not replay an old authored value while another retries.
+      local retry1 = uiMod.LoadJSON("ui/retry.ui.json").children[1]
+      local retry2 = uiMod.LoadJSON("ui/retry.ui.json").children[1]
+      local function retryReload(text, left, prevText, prevLeft)
+        local function document(title, x)
+          return cjson.encode({ id = "wrap", children = {{ id = "title", props = { text = title, left = x } }} })
+        end
+        sendCmd({
+          type = "ui_json.hotreload",
+          relPath = "assets/ui/retry.ui.json",
+          previousContent = document(prevText, prevLeft),
+          content = document(text, left),
+        })
+        local events = cjson.decode(memfs["maker-live-tree.json"]).hotReloadEvents
+        return events[#events]
+      end
+
+      retry2.__makerPins = { text = "temporary" }
+      local partial = retryReload("saved", 0, "initial", 0)
+      assert(partial.mode == "style_error" and partial.updatedWidgets == 1)
+      assert(retry1.props.text == "saved" and retry2.props.text == "init:ui/retry.ui.json")
+      retry1:SetText("first instance game text")
+      retry2.__makerPins = nil
+
+      local recovered = retryReload("saved", 30, "saved", 0)
+      assert(recovered.ok and recovered.updatedWidgets == 2)
+      assert(retry1.props.left == 30 and retry2.props.left == 30)
+      assert(retry1.props.text == "first instance game text", "retry replayed a previously applied text field")
+      assert(retry2.props.text == "saved", "retry dropped the failed instance's pending text")
+
+      retry2.__makerPins = { text = "temporary" }
+      partial = retryReload("another save", 30, "saved", 30)
+      assert(partial.mode == "style_error" and partial.updatedWidgets == 1)
+      retry2:SetText("second instance game text")
+      local reverted = retryReload("saved", 30, "another save", 30)
+      assert(reverted.ok and reverted.updatedWidgets == 1)
+      assert(retry1.props.text == "saved", "returning to the original source value was not applied")
+      assert(retry2.props.text == "second instance game text")
+
       -- 3) Patch flexBtn adding position="absolute", left=88, top=99, width=160; then revert with removeKeys
       sendCmd({
         type = "ui.patch",

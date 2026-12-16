@@ -1034,22 +1034,27 @@ local function sameJsonValue(a, b)
     return true
 end
 
+local function canApplyUiJsonValue(value)
+    return value ~= nil and type(value) ~= "userdata"
+        and (type(value) ~= "string" or value:sub(1, 1) ~= "$")
+end
+
 -- Validate the shape before touching mounted widgets. Only changed authored styles
 -- are applied, so e.g. a width edit cannot restore unrelated runtime text or visibility.
-local function planUiJsonPatch(before, after, plan, ids)
+local function planUiJsonPatch(before, after, plan, ids, appliedById)
     if type(before) ~= "table" or type(after) ~= "table" then return false end
     local props = type(after.props) == "table" and after.props or after
     local id = after.id or props.id
     if type(id) == "string" and id ~= "" then ids[id] = (ids[id] or 0) + 1 end
-    local style = {}
+    local changes, authored = {}, {}
     local function collect(old, new, nodeFields)
         for k in pairs(old) do if new[k] == nil then return false end end
         for k, v in pairs(new) do
             local nested = nodeFields and (k == "children" or k == "props")
+            if UI_JSON_STYLE_KEYS[k] then authored[k] = v end
             if not nested and not sameJsonValue(old[k], v) then
-                if not UI_JSON_STYLE_KEYS[k] or type(v) == "userdata"
-                    or (type(v) == "string" and v:sub(1, 1) == "$") then return false end
-                style[k] = v
+                if not UI_JSON_STYLE_KEYS[k] or not canApplyUiJsonValue(v) then return false end
+                changes[k] = v
             end
         end
         return true
@@ -1059,19 +1064,49 @@ local function planUiJsonPatch(before, after, plan, ids)
         if type(before.props) ~= "table" or type(after.props) ~= "table"
             or not collect(before.props, after.props, false) then return false end
     end
-    if next(style) then
+    local applied = appliedById[id]
+    if next(changes) or applied then
         if type(id) ~= "string" or id == "" then return false end
-        plan[id] = style
+        -- A partial write cannot make removals or template values safe to apply.
+        for _, propsApplied in pairs(applied or {}) do
+            for key in pairs(propsApplied) do
+                if changes[key] == nil and not canApplyUiJsonValue(authored[key]) then return false end
+            end
+        end
+        plan[id] = { changes = changes, authored = authored }
     end
     local oldKids, newKids = before.children or {}, after.children or {}
     if type(oldKids) ~= "table" or type(newKids) ~= "table" or #oldKids ~= #newKids then return false end
     for i, child in ipairs(newKids) do
-        if not planUiJsonPatch(oldKids[i], child, plan, ids) then return false end
+        if not planUiJsonPatch(oldKids[i], child, plan, ids, appliedById) then return false end
     end
     return true
 end
 
+local function styleForUiJsonInstance(patch, applied)
+    local style = {}
+    for key, value in pairs(patch.changes) do
+        if not sameJsonValue(applied[key], value) then style[key] = value end
+    end
+    for key, value in pairs(applied) do
+        -- A later save may put an already-applied field back to the document baseline.
+        if patch.changes[key] == nil and not sameJsonValue(patch.authored[key], value) then
+            style[key] = patch.authored[key]
+        end
+    end
+    return style
+end
+
+local function copyJsonValue(value)
+    if type(value) ~= "table" then return value end
+    local copy = {}
+    for key, item in pairs(value) do copy[key] = copyJsonValue(item) end
+    return copy
+end
+
 local lastUiJsonContent = {}
+-- Only successful writes are tracked here. Runtime changes to props never advance this baseline.
+local partialUiJsonStyles = {}
 local function hotReloadUiJson(relPath, content, previousContent)
     if not cjson then return end
     local ok, parsed = pcall(cjson.decode, content)
@@ -1084,10 +1119,11 @@ local function hotReloadUiJson(relPath, content, previousContent)
     if targetKey and type(baseline) == "string" then lastUiJsonContent[targetKey] = baseline end
     local okBefore, before
     if type(baseline) == "string" then okBefore, before = pcall(cjson.decode, baseline) end
+    local appliedById = partialUiJsonStyles[targetKey] or {}
     local plan, ids = {}, {}
     local okPlan = okBefore and type(before) == "table"
         and sameJsonValue(before.root and before.params, parsed.root and parsed.params)
-        and planUiJsonPatch(before.root or before, parsed.root or parsed, plan, ids)
+        and planUiJsonPatch(before.root or before, parsed.root or parsed, plan, ids, appliedById)
     if okPlan then
         for id in pairs(plan) do if ids[id] ~= 1 then okPlan = false; break end end
     end
@@ -1103,26 +1139,41 @@ local function hotReloadUiJson(relPath, content, previousContent)
     local byId = {}
     indexWidgetsByExplicitId(root, byId, targetKey)
     local updated, missing, failed = {}, {}, {}
-    for id, style in pairs(plan) do
+    for id, patch in pairs(plan) do
         local targets = byId[id]
         if not targets then missing[#missing + 1] = id end
+        local appliedByWidget = appliedById[id] or setmetatable({}, { __mode = "k" })
         for _, widget in ipairs(targets or {}) do
-            local pins = rawget(widget, "__makerPins") or {}
-            local blocked = false
-            for key in pairs(style) do if pins[key] ~= nil then blocked = true; break end end
-            if blocked then
-                failed[#failed + 1] = { id = id, error = "temporary_override" }
-            else
-                local okStyle, err = pcall(function() widget:SetStyle(style) end)
-                if okStyle then
-                    updated[#updated + 1] = widgetId(widget)
+            local applied = appliedByWidget[widget] or {}
+            local style = styleForUiJsonInstance(patch, applied)
+            if next(style) then
+                local pins = rawget(widget, "__makerPins") or {}
+                local blocked = false
+                for key in pairs(style) do if pins[key] ~= nil then blocked = true; break end end
+                if blocked then
+                    failed[#failed + 1] = { id = id, error = "temporary_override" }
                 else
-                    failed[#failed + 1] = { id = id, error = tostring(err) }
+                    local okStyle, err = pcall(function() widget:SetStyle(copyJsonValue(style)) end)
+                    if okStyle then
+                        for key, value in pairs(style) do applied[key] = value end
+                        appliedByWidget[widget] = applied
+                        appliedById[id] = appliedByWidget
+                        updated[#updated + 1] = widgetId(widget)
+                    else
+                        failed[#failed + 1] = { id = id, error = tostring(err) }
+                    end
                 end
             end
         end
     end
-    if #missing == 0 and #failed == 0 and targetKey then lastUiJsonContent[targetKey] = content end
+    if targetKey then
+        if #missing == 0 and #failed == 0 then
+            lastUiJsonContent[targetKey] = content
+            partialUiJsonStyles[targetKey] = nil
+        else
+            partialUiJsonStyles[targetKey] = appliedById
+        end
+    end
     pushHotReloadEvent({
         ok = #failed == 0 and #missing == 0 and #updated > 0,
         kind = "ui_json",
