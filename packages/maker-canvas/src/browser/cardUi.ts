@@ -39,6 +39,14 @@ export function decorateCanvasCard(
   const heading = document.createElement('div');
   heading.className = 'canvas-card-heading';
   title.className = 'canvas-card-title';
+  // Older copies of the built-in audition template embedded the sample choice in their title.
+  if (node.audioInfo?.auditionSlot === 'B' && title.textContent === '② 盲选试音 B（已选中）')
+    title.textContent = '② 盲选试音 B';
+  if (
+    node.type === 'voice' &&
+    title.textContent === '③ 固定角色音色 · 影刃游侠·莉娅（由试音 B 定声）'
+  )
+    title.textContent = '③ 固定角色音色 · 影刃游侠·莉娅';
   title.title = title.textContent || node.title;
   const metadata = document.createElement('small');
   metadata.className = 'canvas-card-meta';
@@ -69,6 +77,8 @@ export function decorateCanvasCard(
             const parts: string[] = [];
             const speaker = info.generatedSnapshot?.characterName || info.characterName;
             if (info.auditionState === 'candidate') parts.push('盲听试音');
+            else if (info.auditionState === 'selected') parts.push('已选中');
+            else if (info.auditionState === 'rejected') parts.push('未选中');
             else if (speaker) parts.push(speaker);
             else parts.push(catMap[info.category || 'sfx'] || '音频');
             const scene = info.generatedSnapshot?.sceneTag || info.sceneTag;
@@ -103,7 +113,7 @@ export function decorateCanvasCard(
   more.className = 'canvas-card-menu';
   more.textContent = '⋯';
   more.title = '卡片操作';
-  more.setAttribute('aria-label', node.title + '的卡片操作');
+  more.setAttribute('aria-label', title.title + '的卡片操作');
   const modelMenu = card.querySelector<HTMLDetailsElement>('.model-menu');
   if (modelMenu) modelMenu.hidden = true;
   more.addEventListener('pointerdown', (event) => event.stopPropagation());
