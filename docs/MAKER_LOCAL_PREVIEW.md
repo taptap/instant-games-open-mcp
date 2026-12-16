@@ -375,18 +375,43 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
 本地交互式预览（桌面准备模式与 Web Runtime）会自动在 `.maker-preview/source/.build/live-dev/` 注入临时预览垫片，**不改动原项目源码或 Git 状态**；无头 `preview validate` 保持纯净不注入。
 
 - **双端零侵入 `F9` 检视**：在原入口执行前自动设置 `UI_INSPECTOR_ENABLED = true` 并挂载内置 `urhox-libs/UI/Core/UIInspector`（默认 `F9` 呼出），支持桌面端与 Web 端原位暂停、点选、拖拽与八向缩放。
-- **Web 端外置三栏 UI调整工作台**：Web 预览右上角提供悬浮入口「UI调整」（`Alt+U`），开启后展开左栏实时 UI 层级树（搜索、仅可见、藏纯容器）、中栏 60fps Canvas 透明 SVG 交互层（智能排除全屏遮罩、右键选择重叠图层、八向手柄缩放、10px 网格吸附、方向键微调）与右栏属性面板（支持 `SetStyle` + Pin Hook 防帧刷新覆写、单控件/全部还原、保存至 `.maker-preview/live-ui-edits.json` 及一键复制 AI 写回指令）。进入外置编辑态自动互斥禁用 `F9`，退出恢复。
+- **Web 端 UI 精调工作台**。通过悬浮入口或 `Alt+U` 打开，顶栏切换试玩和编辑。按住空格临时试玩，松开回到编辑，`P` 暂停或继续。暂停期间的修改在游戏主循环恢复后生效。左右栏可调宽、收起，画布或页面背景上的 `Tab` 同时收放两栏。工具栏按钮保留 `Tab` 和 `Shift+Tab` 焦点导航。切换编辑模式和拖动侧栏只改变显示尺寸，游戏按完整预览视口排版。外置编辑期间禁用 `F9`，退出恢复。
+  - 用 `Shift+R` 显示标尺，拖出参考线。拖动已有线可调整位置，右键单线或拖出画面删除，双击标尺清空。用 `Shift+G` 切换网格，`Shift+S` 切换吸附。移动与缩放按轴独立吸附。拖动时按住 `Ctrl` 或 `⌘` 强制吸网格，按住 `Shift` 忽略吸附。方向键微调，配合 `Ctrl` 或 `⌘` 移到下一格。
+  - 左栏搜索和筛选图层，右栏调整属性并还原单项或全部覆盖。顶栏保存至 `.maker-preview/live-ui-edits.json`，或复制 AI 写回指令。按 `?` 查看快捷键。
 - **调整后刷新**：工作台的刷新按钮会等当前调整保存成功后再重开预览。直接使用浏览器刷新或关闭标签页时，如果仍有未保存的调整，浏览器会提示确认离开。选择留在页面可继续等待自动保存。
 - 调整时按 **Ctrl+Z**（macOS 为 **⌘Z**）逐步撤销。一次拖动或缩放算一步。拖动中失去焦点会停在当前位置，输入框保留文字撤销。
 - 工作台右上角的刷新按钮会先保存记录，再从源码重新加载游戏。上次调整会在清单中标为「已暂存」，可以继续复制给 AI 或移除。继续编辑会保留之前的记录，多个预览窗口同时保存时会提示冲突。
-- **Web 端代码与 `.ui.json` 自动热加载**：本地 asset server 监听项目 `scripts/**/*.lua` 与 `**/*.ui.json`（仅同源 loopback 访问，拒绝越界/符号链接/忽略目录），经由 Emscripten MEMFS `/tmp/maker-live-*.json` 直接投递至运行中的 Lua 虚拟机：
+- **Web 端代码与 `.ui.json` 自动热加载**：本地 asset server 监听项目 `scripts/**/*.lua` 与 `**/*.ui.json`（仅同源 loopback 访问，拒绝越界/符号链接/忽略目录），经由 Emscripten MEMFS 直接投递至运行中的 Lua 虚拟机：
   - 已 `require` 的 Lua 模块：语法校验通过后原地更新模块表并智能迁移运行时状态 upvalue（同时保留新改常量与样式表），如模块导出 `OnHotReload`/`Rebuild`/`RefreshUI`/`Refresh` 则自动触发界面重绘；语法错误在顶部红条提示行号，不崩溃当前游戏。
-  - `.ui.json` 布局文件：按显式 `id` 实时热同步已挂载控件样式。
+  - `.ui.json` 布局文件：从本轮已准备的文件读取原始样式，按文档内唯一显式 `id` 同步已挂载控件的变更属性。未改动的运行时属性保留，例如游戏过程更新过的文本。删除属性、改层级、参数替换和无匹配控件等情况会返回具体结果。已有临时覆盖可能阻挡修改，预览不会自动清除覆盖。
   - 入口脚本（如 `scripts/main.lua`）或未加载模块、新增贴图/音频/C++ 资源、服务端 `server` 代码需通过顶部「刷新重开」或推送远端构建生效。
 - **轻量 AI 协同 CLI（`preview ui`）**：
   - `taptap-maker preview ui edits [--clear] --target-dir <PROJECT> [--json]`：读取（或清空）用户在浏览器中保存的 `.maker-preview/live-ui-edits.json` 及格式化写回提示。
-  - `taptap-maker preview ui tree [--nvg] [--visible-only] [--filter TEXT] --target-dir <PROJECT> [--json]`：读取运行中 Web 预览的实时 UI/NanoVG 层级树与越界诊断（不含源码修改）。
-  - `taptap-maker preview ui apply [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset] --target-dir <PROJECT> [--json]`：向运行中 Web 预览即时下发坐标/视口/编辑态预览指令。
+  - `taptap-maker preview ui tree [--tab ID] [--nvg] [--visible-only] [--filter TEXT] --target-dir <PROJECT> [--json]`：读取活跃 Web 标签页的游戏 UI 树、可选 NanoVG 样本与越界诊断。NanoVG 仅覆盖采样器支持的绘制调用，`nvg_sampled=false` 表示本轮未取得新样本。
+  - `taptap-maker preview ui apply [--tab ID] [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset] --target-dir <PROJECT> [--json]`：向选定标签页排队下发临时覆盖或视口指令，`persistence: "temporary"` 表明其作用范围。
+
+多个标签页在线时，`tree` 和 `apply` 都要求通过 `--tab` 指定目标，可在浏览器的
+`html[data-maker-live-tab]` 上查看 ID。页面发出离开通知或连续 90 秒未轮询事件时，从在线页中移除。
+暂停期间仍在轮询的页面继续计入在线页数。选中的标签页需要在最近 5 秒内上报 UI 快照。
+
+### 用户直接描述要改的 UI
+
+例如「右下角开始游戏按钮太小，放大 20%，往上移一点」。Agent 用已核实的本地项目执行
+`preview ui tree --visible-only --json`，结合试玩画面中的文字、位置、层级、`props.$screen` 和来源
+确定控件。自绘内容加 `--nvg`，查看绘制矩形和 Lua 调用位置。遇到重复控件或来源不明时，先核实
+候选和目标源码。
+
+静态控件用 `ui inspect` 确认文件和显式 ID，再使用 `ui patch --revision` 原子保存；Lua 则针对
+确认的布局表达式或绘制调用改项目源码。保留响应式单位、锚点和 Flex 约束，避免直接把屏幕坐标
+写成绝对定位。UI 编辑器仍保留未保存的草稿，基线变化时会拒绝覆盖式保存。
+
+保存后执行 `preview ui tree --tab ID --after-file PATH --revision SHA256 --target-dir <PROJECT> --json`，
+`PATH` 使用项目相对路径，SHA-256 使用 `ui patch` 返回的保存版本或 Lua 文件实际的 UTF-8 内容摘要。
+验证使用监听器为该路径记录的最新变更序号，等待目标标签页返回路径、内容哈希和序号均匹配的回执。
+`hot_reload_status` 返回 `applied`、`requires_restart`、`not_applied` 或 `unconfirmed`，详细事件在
+`hot_reload_event`。对照更新前后的实际矩形或文字，并用同一标签页的浏览器截图确认画面。入口 Lua、
+未加载模块、部分已有闭包和未重新挂载的场景可能需要刷新。先告知用户源码已保存及当前画面证据，
+由用户决定何时刷新并丢弃游戏内存状态。
 
 ## 维护约束
 

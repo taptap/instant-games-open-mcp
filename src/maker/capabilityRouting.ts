@@ -8,7 +8,7 @@ function formatMakerCapabilityRoutingIndex(options: { includeFeedback: boolean }
     '- CLI-first for local & canvas workflows: `<cli_entry> ... --target-dir <project> --json` (`--help` for all; no stale PATH/npx).',
     '- 打开制造工作台/打开make mcp控制台: active distribution CLI `console open --target-dir <project> [--page overview|canvas|ui-editor] --json`; no web search; fallback `maker_open_workbench` (`no_open=true`).',
     '- Canvas (UI拆分/图片/视频/动画/角色/道具/3D): CLI `canvas capabilities`, `canvas templates`, `--input-file`; wake `console open --page canvas --wait-canvas --auto` (or `maker_open_workbench`); canvas.md & canvas-video.md.',
-    '- Local preview: CLI-first `preview --target-dir` / `maker_local_preview` (no commit/remote build; --player, --web, preview ui).',
+    '- Local preview: CLI-first `preview --target-dir` / `maker_local_preview` (no commit/remote build; --player, --web, preview ui tree).',
     '  Requested preview iteration only: status, refresh live edits. Never revive stopped sessions.',
     '  run-lua-validate: preview validate via taptap-maker-local (--network for server).',
     '- More CLI: `ui`, `settings`, `project-check`, `doctor`, `image`, `git`, `init`, `login`, `upgrade`.',

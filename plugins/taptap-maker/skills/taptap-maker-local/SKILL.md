@@ -5,11 +5,9 @@ description: Initialize, clone, inspect, preview, sync or submit a TapTap Maker 
 
 # TapTap Maker Local Workflow
 
-Use the existing Maker capability routing index and this entry to select the current workflow.
-Read only the matching reference below, not this entire directory. References are relative to
-this Skill; paths starting with docs/ refer to the active Maker distribution's documentation.
-If an operation changes (for example, preview fails or the user requests a build), load that
-workflow then. Do not preload other Maker or ai-dev-kit Skills just because they are installed.
+Use the Maker routing index. Read only the matching reference below. Paths are relative to
+this Skill except docs/, which refers to the active Maker distribution. When tasks change,
+load the next reference. Do not preload other Maker or ai-dev-kit Skills.
 
 ## Shared Boundaries
 
@@ -55,7 +53,7 @@ workflow then. Do not preload other Maker or ai-dev-kit Skills just because they
 | selected UI motion / LuaTween / 选用交给 AI               | [LuaTween UI Integration](references/ui-motion.md); reuse the selected effect and its Lua library in the user's game.                                                         |
 | canvas / UI拆分 / 图片设计 / 视频设计 / templates / 画布  | [Canvas Capability Guide](references/canvas.md); CLI `canvas templates/capabilities/pages/inspect`; wake canvas via `console open --page canvas --wait-canvas --auto --json`. |
 | canvas video / first-last frames / 首尾帧视频             | [Canvas Video](references/canvas-video.md); inspect mode and blockers before editing references or running.                                                                   |
-| local preview / refresh / stop / preview task iteration   | [Local Window Preview](references/preview.md); CLI preview, never remote build.                                                                                               |
+| local preview / refresh / stop / edit running Web UI      | [Local Window Preview](references/preview.md); CLI preview, never remote build.                                                                                               |
 | runtime tests / screenshot acceptance / run-lua-validate  | [Local Validation](references/validation.md); Maker preview validate adapter and the project's run-lua-validate Skill.                                                        |
 | Windows preview launch failure                            | [Windows Preview Diagnostics](references/preview-windows.md); collect evidence before environment changes.                                                                    |
 | create or push a named Git branch only                    | Use Git for the requested branch. See [Maker Git Workflow Policy](references/git.md).                                                                                         |
