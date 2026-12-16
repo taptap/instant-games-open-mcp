@@ -396,20 +396,46 @@ describe('Maker preview live UI & hot reload', () => {
     overlay.pollTreeLoop();
     ui.selectNode('child');
     for (const id of ['removed', 'child', 'second']) overlay.state.multi.add(id);
+    const drag = { mode: 'move', node: child, pointerId: 7, moved: false };
+    overlay.state.drag = drag;
     tree.root.children.pop();
     tree.revision++;
     overlay.pollTreeLoop();
+    expect(overlay.state.drag).toBe(drag);
     expect([...overlay.state.multi]).toEqual(['child', 'second']);
+    overlay.state.drag = null;
     ui.applyPatch('child', { left: 44, top: 60 });
     ui.applyPatch('second', { top: 150 });
     overlay.alignSelection(false, 0);
     expect(overlay.state.pendingEdits.get('second').after).toMatchObject({ left: 44, top: 150 });
     overlay.alignSelection(true, 0);
     expect(overlay.state.pendingEdits.get('second').after).toMatchObject({ left: 44, top: 60 });
+    overlay.state.drag = drag;
+    const historySize = overlay.state.undoStack.length;
     tree.root.children.shift();
     tree.revision++;
     overlay.pollTreeLoop();
+    expect(overlay.state.drag).toBeNull();
+    expect(overlay.state.undoStack).toHaveLength(historySize);
+    expect([...overlay.state.multi]).toEqual(['second']);
     expect(ui.getState().selectedId).toBe('second');
+
+    // A resize can still have a throttled patch when the game removes its target.
+    overlay.state.drag = { mode: 'resize', node: tree.root.children[0], pointerId: 8, moved: true };
+    overlay.state.pendingPatchPayload = {
+      type: 'ui.patch',
+      nodeId: 'second',
+      props: { width: 99 },
+    };
+    overlay.state.pendingPatchTimer = 42;
+    const commandCount = commands().length;
+    tree.root.children.pop();
+    tree.revision++;
+    overlay.pollTreeLoop();
+    expect(overlay.state.drag).toBeNull();
+    expect(overlay.state.pendingPatchTimer).toBeNull();
+    expect(overlay.state.pendingPatchPayload).toBeNull();
+    expect(commands()).toHaveLength(commandCount);
   });
 
   test('formatLiveUiEditsPrompt formats source location, parent size, and before/after diff', () => {

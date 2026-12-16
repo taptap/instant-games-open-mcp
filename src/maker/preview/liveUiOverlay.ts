@@ -4244,6 +4244,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         if(state.selectedId && !state.nodeById.has(state.selectedId)) {
           state.selectedId=Array.from(state.multi).pop() || null;
         }
+        if (state.drag?.node && !state.nodeById.has(state.drag.node.id)) {
+          // End the gesture without flushing a queued patch to the vanished widget.
+          clearTimeout(state.pendingPatchTimer);
+          state.pendingPatchTimer = null;
+          state.pendingPatchPayload = null;
+          onPointerUp();
+        }
         maybePostSnapshotToServer(snap);
         if (revChanged && state.editing) {
           syncOverlayPosition();
