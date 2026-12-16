@@ -33,6 +33,17 @@ export function canvasNeedsProcessing(
   node: CanvasNode,
   visiting = new Set<string>()
 ): boolean {
+  // Audio cards use their own receipt and busy state. Linked notes are editable inputs,
+  // including notes marked pending by earlier versions of the template importer.
+  if (
+    node.type === 'audio' ||
+    node.type === 'voice' ||
+    (node.type === 'note' &&
+      document.edges.some(
+        (edge) => edge.kind === 'audio-sync' && (edge.from === node.id || edge.to === node.id)
+      ))
+  )
+    return false;
   if (
     node.uiRecognition?.enabled &&
     !node.uiRecognition.optional &&

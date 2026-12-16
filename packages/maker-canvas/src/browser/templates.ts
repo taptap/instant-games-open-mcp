@@ -342,6 +342,14 @@ export function createCanvasTemplateModel(createId: () => string = () => crypto.
         !['model', 'model-views', 'resource-bundle', 'mark', 'audio', 'voice'].includes(
           node.type
         ) &&
+        !(
+          node.type === 'note' &&
+          template.edges.some(
+            (edge) =>
+              edge.kind === 'audio-sync' &&
+              (ids.get(edge.from) === node.id || ids.get(edge.to) === node.id)
+          )
+        ) &&
         !(reuseSampleAssets && node.assetPath) &&
         template.edges.some((edge) => edge.kind !== 'workflow-step' && ids.get(edge.to) === node.id)
       )

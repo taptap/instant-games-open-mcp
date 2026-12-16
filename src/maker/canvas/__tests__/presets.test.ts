@@ -96,6 +96,19 @@ test('new official templates follow UI slicing and can be reused in a fresh proj
   }
 });
 
+test('role audition templates keep their linked notes editable, including previously saved notes', () => {
+  const preset = builtinCanvasTemplates().find((item) => item.name.startsWith('角色选音定声'))!;
+  const instance = model.instantiate(preset, { x: 0, y: 0 });
+  const document = { ...emptyDocument(), nodes: instance.nodes, edges: instance.edges };
+  const note = document.nodes.find((node) => node.type === 'note')!;
+  expect(note.templatePending).toBeUndefined();
+  note.templatePending = true;
+  expect(canvasNeedsProcessing(document, note)).toBe(false);
+  const candidates = document.nodes.filter((node) => node.audioInfo?.auditionForVoiceId);
+  expect(candidates).toHaveLength(3);
+  expect(candidates.every((node) => !canvasNeedsProcessing(document, node))).toBe(true);
+});
+
 test('the art journal opens both skill examples with their native connections and finished media', () => {
   const template = presetByNumber(17);
   for (const builtin of [true, false]) {

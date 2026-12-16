@@ -9,6 +9,7 @@ import type {
   CanvasAudioSegment,
   CanvasAudioWord,
 } from '../../../packages/maker-canvas/src/contracts.js';
+import { readImageDimensions } from '../canvas/imageDimensions.js';
 import type { MakerCanvasFiles } from '../canvas/files.js';
 import type { MakerTapAuth } from '../types.js';
 import {
@@ -859,6 +860,50 @@ async function prepareMediaContentUrl(
   return `data:${normalizeUploadMimeType(mimeType)};base64,${bytes.toString('base64')}`;
 }
 
+async function prepareAudioImageUrl(ctx: AudioGatewayContext, file: string, mime: string) {
+  const dimensions = readImageDimensions(file);
+  if (!dimensions)
+    throw new ConsoleError('无法读取参考图尺寸，请使用 PNG、JPEG 或 WebP 图片。', 400);
+  const { width, height } = dimensions;
+  const ratio = width / height;
+  if (ratio < 0.4 || ratio > 2.5 || Math.max(width, height) > 6000) {
+    throw new ConsoleError('音效参考图宽高比须在 0.4 至 2.5 之间，最长边不能超过 6000 像素。', 400);
+  }
+  const shortest = Math.min(width, height);
+  if (shortest >= 300) return prepareMediaContentUrl(ctx, file, mime);
+
+  // Resize only the request image. The original canvas asset and its version remain authoritative.
+  const size = [width, height].map((side) => Math.round((side * 300) / shortest)).join(':');
+  try {
+    const { stdout } = await execFileAsync(
+      'ffmpeg',
+      [
+        '-v',
+        'error',
+        '-i',
+        file,
+        '-frames:v',
+        '1',
+        '-vf',
+        'scale=' + size,
+        '-c:v',
+        'png',
+        '-f',
+        'image2pipe',
+        'pipe:1',
+      ],
+      { encoding: 'buffer', timeout: 30000, maxBuffer: GATEWAY_MAX_INLINE_MEDIA_BYTES }
+    );
+    return 'data:image/png;base64,' + stdout.toString('base64');
+  } catch (error) {
+    if (missingAudioTool(error)) throw new ConsoleError(audioToolHint(['ffmpeg']), 503);
+    throw new ConsoleError(
+      '无法缩放音效参考图。请重新选择图片，或使用短边至少 300 像素的图片。',
+      400
+    );
+  }
+}
+
 export async function checkCharacterAudioAvailable(root: string) {
   const env = getMakerEnvironment(undefined, root);
   const base = requireMakerEndpoint(
@@ -1001,7 +1046,7 @@ export class CanvasAudioService {
     if (input.mode === 'ti2a') {
       if (!input.imageAssetPath) throw new ConsoleError('看图生音需要连接一张图片卡。', 400);
       const imgMedia = await this.files.loadMedia(input.imageAssetPath);
-      const imageUrl = await prepareMediaContentUrl(ctx, imgMedia.file, imgMedia.type);
+      const imageUrl = await prepareAudioImageUrl(ctx, imgMedia.file, imgMedia.type);
       content.push({
         type: 'image_url',
         role: 'reference_image',
