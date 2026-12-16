@@ -2786,10 +2786,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
   function alignSelection(axis,fraction) {
     const nodes=Array.from(state.multi,id=>state.nodeById.get(id));
-    if(nodes.some(n=>!n || isNodeOrAncestorLocked(n.id)))return;
+    if(nodes.length<2 || !nodes.every(canAdjust))return;
     const list=nodes.map(node=>{
-      const box=node.kind==='nvg'?node.rect:node.props.$layout;
-      return {node, start:box[axis?'y':'x'], size:box[axis?'h':'w'],box};
+      const box=geometry(node);
+      return {node, start:axis?box.top:box.left, size:axis?box.height:box.width,box};
     }).sort((a,b)=>a.start-b.start);
     const min=list[0].start, max=Math.max(...list.map(v=>v.start+v.size));
     const gap=(max-min-list.reduce((sum,v)=>sum+v.size,0))/(list.length-1);
@@ -2797,7 +2797,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     rememberEdits(state.multi);
     for(const {node,size,box} of list){
       const value=Math.round(fraction==null?cursor:min+fraction*(max-min-size));
-      applyNodeChange(node,{position:'absolute',left:axis?box.x:value,top:axis?value:box.y},false);
+      applyNodeChange(node,{position:'absolute',left:axis?box.left:value,top:axis?value:box.top},false);
       cursor+=size+gap;
     }
     refreshEdits();
@@ -3943,6 +3943,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
   }
 
+  function onWindowBlur() {
+    if(state.temporary)setPlaying(false);
+    onPointerUp();
+    state.altHeld=false;
+    renderSvgOverlay();
+  }
+
   function onKeyDown(ev) {
     if (guideBackdropEl?.classList.contains('open')) {
       ev.stopPropagation();
@@ -3971,6 +3978,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       return;
     }
     const active = document.activeElement;
+    if (ev.key === ' ' && active?.tagName === 'BUTTON') return;
     const isInput =
       active &&
       (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable);
@@ -4230,13 +4238,19 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         state.nvgLayerNode = null;
         if (state.tree) indexTree(state.tree, null, 0);
         if (state.nvgNodes.length) indexNvgNodes(state.nvgNodes);
+        for(const id of state.multi) {
+          if(!state.nodeById.has(id))state.multi.delete(id);
+        }
+        if(state.selectedId && !state.nodeById.has(state.selectedId)) {
+          state.selectedId=Array.from(state.multi).pop() || null;
+        }
         maybePostSnapshotToServer(snap);
         if (revChanged && state.editing) {
           syncOverlayPosition();
           const shape=JSON.stringify(Array.from(state.nodeById.values(),n=>[n.id,n.name,n.props?.text,n.props?.title,n.visible,n.tempHidden,n.children?.length,n.rect?.w,n.rect?.h]));
           if(shape!==lastTreeShape){
             lastTreeShape=shape;
-            if(state.selectedId && !state.nodeById.has(state.selectedId)) selectNode(null);
+
             renderTree();renderBreadcrumb();
           }
           if (!state.drag) {
@@ -4244,7 +4258,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
             const editingInspector =
               active && inspectorEl && inspectorEl.contains(active) && active.tagName === 'INPUT';
             const node=state.nodeById.get(state.selectedId);
-            const properties=JSON.stringify([node?.id,node?.props,node?.rect,node?.source,state.pendingEdits.size]);
+            const properties=JSON.stringify([node?.id,node?.props,node?.rect,node?.source,state.pendingEdits.size,state.multi.size]);
             if(!editingInspector && properties!==lastProperties){lastProperties=properties;renderInspector();}
           }
         }
@@ -4767,7 +4781,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     window.addEventListener('resize',measureRuntimeViewport,true);
     window.addEventListener('resize',()=>{closePopup();positionPill();layoutPanels();});
     window.addEventListener('pointerdown',e=>{if(popup && !popup.contains(e.target) && !popupOwner.contains(e.target))closePopup();},true);
-    window.addEventListener('blur',()=>{if(state.temporary)setPlaying(false);onPointerUp();});
+    window.addEventListener('blur',onWindowBlur);
     window.addEventListener('pointermove',onPointerMove);
     window.addEventListener('pointerup',onPointerUp);
     window.addEventListener('pointercancel',onPointerUp);
