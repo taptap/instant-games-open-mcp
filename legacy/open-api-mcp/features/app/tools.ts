@@ -218,7 +218,7 @@ export const appTools: ToolRegistration[] = [
             type: 'string',
             enum: ['game', 'app'],
             description:
-              'Optional application form: "game" (default, game) or "app" (non-game application). Omit for games; cannot be changed via developer tools after creation.',
+              'Optional application form: "game" (default, game) or "app" (non-game application). Omit for games; can still be modified in TapTap Developer Center or via @taptap/cli before the first version is published, and becomes locked once published.',
           },
         },
       },
