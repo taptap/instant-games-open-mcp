@@ -13,6 +13,8 @@ export type LiveDevFileEvent = {
   at: string;
 };
 
+export type LiveDevFileRevision = Pick<LiveDevFileEvent, 'seq' | 'revision'>;
+
 export type LiveUiPendingEdit = {
   nodeId: string;
   path?: string;
@@ -54,13 +56,15 @@ export type LiveDevQueuedCommand = {
 export interface LiveDevHub {
   eventsSince(
     since: number,
-    cmdSince?: number
+    cmdSince?: number,
+    tabId?: string
   ): {
     seq: number;
     events: LiveDevFileEvent[];
     cmdSeq?: number;
     commands?: LiveDevQueuedCommand[];
   };
+  latestFileRevision(relPath: string): LiveDevFileRevision | undefined;
   saveEdits(edits: unknown): {
     ok: true;
     file: string;
@@ -72,6 +76,7 @@ export interface LiveDevHub {
   clearEdits(): { ok: true; file: string; cleared: boolean };
   updateSnapshot(raw: unknown): { ok: true; revision: number; updatedAt: string };
   getSnapshots(): LiveUiSnapshotPayload[];
+  removeSnapshot(tabId: string): void;
   enqueueCommand(raw: unknown): { ok: true; cmdSeq: number; command: LiveDevQueuedCommand };
   pushManualEvent(kind: 'lua' | 'ui_json', relPath: string, content: string): LiveDevFileEvent;
   close(): void;
@@ -202,7 +207,7 @@ export function createLiveDevHub(
   let closed = false;
   const watchers: fs.FSWatcher[] = [];
   const timers = new Map<string, NodeJS.Timeout>();
-  const lastContentByPath = new Map<string, string>();
+  const lastFileByPath = new Map<string, { content: string; event?: LiveDevFileRevision }>();
   const editsFile = path.join(realRoot, '.maker-preview', 'live-ui-edits.json');
 
   // Seed the authored baseline from this round's manifest files before a tab can mount them.
@@ -216,7 +221,7 @@ export function createLiveDevHub(
         stat.size <= MAX_WATCHED_FILE_BYTES &&
         fs.realpathSync(filename) === filename
       )
-        lastContentByPath.set(relative, fs.readFileSync(filename, 'utf8'));
+        lastFileByPath.set(relative, { content: fs.readFileSync(filename, 'utf8') });
     } catch {
       // A missing baseline will require a refresh for this document.
     }
@@ -234,11 +239,11 @@ export function createLiveDevHub(
       relPath,
       revision: createHash('sha256').update(content).digest('hex'),
       content,
-      ...(kind === 'ui_json' ? { previousContent: lastContentByPath.get(relPath) } : {}),
+      ...(kind === 'ui_json' ? { previousContent: lastFileByPath.get(relPath)?.content } : {}),
       at: new Date().toISOString(),
     };
     events.push(ev);
-    lastContentByPath.set(relPath, content);
+    lastFileByPath.set(relPath, { content, event: { seq: ev.seq, revision: ev.revision } });
     if (events.length > MAX_RETAINED_EVENTS) events.shift();
     return ev;
   };
@@ -257,7 +262,7 @@ export function createLiveDevHub(
       const kind = classifyWatchedFile(relPosix);
       if (!kind) return;
       const content = fs.readFileSync(resolved, 'utf8');
-      if (lastContentByPath.get(relPosix) === content) return;
+      if (lastFileByPath.get(relPosix)?.content === content) return;
       recordEvent(kind, relPosix, content);
     } catch {
       // Ignore transient rename/lock errors during editor atomic saves.
@@ -296,7 +301,7 @@ export function createLiveDevHub(
   }
 
   return {
-    eventsSince(since: number, cmdSince?: number) {
+    eventsSince(since, cmdSince, tabId) {
       const safeSince = Number.isFinite(since) && since >= 0 ? since : 0;
       const base = {
         seq,
@@ -307,8 +312,13 @@ export function createLiveDevHub(
       return {
         ...base,
         cmdSeq,
-        commands: commands.filter((cmd) => cmd.seq > safeCmdSince),
+        commands: commands.filter(
+          (cmd) => cmd.seq > safeCmdSince && (!cmd.tabId || !tabId || cmd.tabId === tabId)
+        ),
       };
+    },
+    latestFileRevision(relPath) {
+      return lastFileByPath.get(relPath)?.event;
     },
     saveEdits(rawEdits: unknown) {
       if (!Array.isArray(rawEdits) || rawEdits.length > 200) {
@@ -382,6 +392,9 @@ export function createLiveDevHub(
       for (const [tabId, snapshot] of snapshots)
         if (Date.parse(snapshot.updatedAt) < cutoff) snapshots.delete(tabId);
       return [...snapshots.values()];
+    },
+    removeSnapshot(tabId) {
+      snapshots.delete(tabId);
     },
     enqueueCommand(raw: unknown) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {

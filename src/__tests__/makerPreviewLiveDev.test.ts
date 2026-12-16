@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import {
   LIVE_DEV_BRIDGE_FILE,
@@ -15,11 +16,13 @@ import {
   createLiveDevHub,
   formatLiveUiEditsPrompt,
   readSavedLiveUiEdits,
+  type LiveDevFileEvent,
   type LiveUiPendingEdit,
 } from '../maker/preview/liveDevWatcher.js';
 import { handlePreviewUiCommand } from '../maker/preview/liveUiCli.js';
 import { LIVE_UI_OVERLAY_CSS, LIVE_UI_OVERLAY_JS } from '../maker/preview/liveUiOverlay.js';
 import { startPreviewAssetServer } from '../maker/preview/assets.js';
+import * as previewSession from '../maker/preview/session.js';
 import { injectWebLiveUiOverlay } from '../maker/preview/web.js';
 
 function requestHttp(
@@ -179,7 +182,7 @@ describe('Maker preview live UI & hot reload', () => {
     const overlay = runInNewContext(
       LIVE_UI_OVERLAY_JS.replace(
         "if (document.readyState === 'loading')",
-        'return { ui: window.__MAKER_LIVE_UI__, pollTreeLoop, onKeyDown, reloadPreview, revertAll }; if (false)'
+        'return { ui: window.__MAKER_LIVE_UI__, pollTreeLoop, onKeyDown, reloadPreview, revertAll, pollFileEventsLoop, notifyPreviewTabLeave }; if (false)'
       ),
       {
         window,
@@ -204,6 +207,18 @@ describe('Maker preview live UI & hot reload', () => {
     tree.revision = 1;
     overlay.pollTreeLoop();
     expect(overlay.ui.getNodes()).toHaveLength(1 + children.length);
+    await overlay.pollFileEventsLoop();
+    overlay.notifyPreviewTabLeave();
+    const snapshotRequest = fetch.mock.calls.find(([url]) => url === '/ui-live/snapshot');
+    const tabId = JSON.parse(snapshotRequest?.[1].body).tabId;
+    expect(tabId).toBe('00000000-0000-4000-8000-000000000001');
+    expect(fetch).toHaveBeenCalledWith('/ui-live/events?since=0&cmdSince=0&tabId=' + tabId, {
+      cache: 'no-store',
+    });
+    expect(fetch).toHaveBeenCalledWith('/ui-live/leave?tabId=' + tabId, {
+      method: 'POST',
+      keepalive: true,
+    });
 
     overlay.ui.setEditing(true);
     expect(canLeave()).toBe(true);
@@ -601,6 +616,189 @@ describe('Maker preview live UI & hot reload', () => {
     } finally {
       await server.close();
     }
+  });
+
+  describe('live UI CLI with the asset server', () => {
+    const tabA = '00000000-0000-4000-8000-000000000001';
+    const tabB = '00000000-0000-4000-8000-000000000002';
+    let root: string;
+    let origin: string;
+    let server: Awaited<ReturnType<typeof startPreviewAssetServer>>;
+
+    beforeEach(async () => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-cli-web-'));
+      dirs.push(root);
+      const { source } = createMinimalWebDistProject(root);
+      server = await startPreviewAssetServer(
+        source,
+        undefined,
+        {
+          hostname: '127.0.0.1',
+          port: 0,
+          playerHtml: '<html><head></head><body></body></html>',
+          authMode: 'guest',
+          projectRoot: root,
+          enableLiveDev: true,
+        },
+        root
+      );
+      origin = new URL(server.url).origin;
+      jest.spyOn(previewSession, 'previewStatus').mockResolvedValue({
+        process_alive: true,
+        target: 'web',
+        preview_url: server.url,
+      });
+    });
+
+    afterEach(async () => {
+      jest.restoreAllMocks();
+      await server.close();
+    });
+
+    async function postSnapshot(tabId: string, hotReloadEvents: Record<string, unknown>[] = []) {
+      const response = await requestHttp(origin + '/ui-live/snapshot', {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tabId, revision: 1, hotReloadEvents }),
+      });
+      expect(response.status).toBe(200);
+    }
+
+    async function poll(tabId: string, since = 0) {
+      const response = await requestHttp(
+        origin + '/ui-live/events?cmdSince=0&tabId=' + tabId + '&since=' + since
+      );
+      expect(response.status).toBe(200);
+      return JSON.parse(response.body) as {
+        seq: number;
+        events: LiveDevFileEvent[];
+        commands: Record<string, unknown>[];
+      };
+    }
+
+    test('requires --tab when two pages poll and only one has a fresh snapshot', async () => {
+      const now = Date.now;
+      await poll(tabA);
+      await postSnapshot(tabA);
+      // Advance the expiry check without waiting or touching the browser event poll.
+      const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() + 5100);
+      const snapshotTime = await requestHttp(origin + '/ui-live/snapshot?tab=' + tabA);
+      expect(JSON.parse(snapshotTime.body).available).toBe(false);
+      clock.mockRestore();
+      await poll(tabA);
+      await poll(tabB);
+      await postSnapshot(tabB);
+
+      await expect(handlePreviewUiCommand(root, 'tree', { nvg: true })).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining('--tab'),
+        tabs: expect.arrayContaining([{ tabId: tabA }, expect.objectContaining({ tabId: tabB })]),
+      });
+      await expect(handlePreviewUiCommand(root, 'apply', { reset: true })).rejects.toThrow('--tab');
+      expect((await poll(tabA)).commands).toEqual([]);
+      expect((await poll(tabB)).commands).toEqual([]);
+
+      await expect(
+        handlePreviewUiCommand(root, 'tree', { tab: tabA, nvg: true })
+      ).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining('No fresh UI snapshot'),
+      });
+      await expect(
+        handlePreviewUiCommand(root, 'apply', { tab: tabA, reset: true })
+      ).rejects.toThrow('No fresh UI snapshot');
+      expect((await poll(tabA)).commands).toEqual([]);
+      expect((await poll(tabB)).commands).toEqual([]);
+
+      await expect(handlePreviewUiCommand(root, 'tree', { tab: tabB })).resolves.toMatchObject({
+        ok: true,
+        tab_id: tabB,
+      });
+      await expect(
+        handlePreviewUiCommand(root, 'apply', { tab: tabB, reset: true })
+      ).resolves.toMatchObject({
+        ok: true,
+        commands_sent: 1,
+      });
+      expect((await poll(tabA)).commands).toEqual([]);
+      expect((await poll(tabB)).commands).toEqual([
+        expect.objectContaining({ tabId: tabB, type: 'ui.revert_all' }),
+      ]);
+
+      await postSnapshot(tabA);
+      expect(
+        (await requestHttp(origin + '/ui-live/leave?tabId=' + tabA, { method: 'POST' })).status
+      ).toBe(204);
+      await expect(handlePreviewUiCommand(root, 'tree', {})).resolves.toMatchObject({
+        ok: true,
+        tab_id: tabB,
+      });
+    });
+
+    test.each([
+      ['unconfirmed', undefined, true],
+      ['not_applied', false, false],
+      ['applied', true, true],
+    ] as const)(
+      'verifies an A → B → A save as %s using the file event sequence',
+      async (status, lastOk, changeOtherFile) => {
+        const relPath = 'scripts/hud.lua';
+        await poll(tabA);
+        await poll(tabB);
+        // Allow recursive fs.watch to attach on platforms using FSEvents.
+        await delay(120);
+        const save = async (file: string, content: string, since = 0) => {
+          fs.writeFileSync(path.join(root, file), content);
+          const deadline = Date.now() + 2500;
+          do {
+            const event = (await poll(tabA, since)).events.find((entry) => entry.relPath === file);
+            if (event) {
+              expect(event.content).toBe(content);
+              return event;
+            }
+            await delay(50);
+          } while (Date.now() < deadline);
+          throw new Error('No watcher event for ' + file);
+        };
+        const first = await save(relPath, 'return "a"');
+        const second = await save(relPath, 'return "b"', first.seq);
+        const third = await save(relPath, 'return "a"', second.seq);
+        expect(third.revision).toBe(first.revision);
+        expect(first.seq).toBeLessThan(second.seq);
+        expect(second.seq).toBeLessThan(third.seq);
+        if (changeOtherFile) {
+          const other = await save('scripts/other.lua', 'return {}', third.seq);
+          expect((await poll(tabA)).seq).toBe(other.seq);
+          expect(other.seq).toBeGreaterThan(third.seq);
+        }
+
+        const ack = (event: LiveDevFileEvent, ok: boolean) => ({
+          relPath: event.relPath,
+          revision: event.revision,
+          seq: event.seq,
+          ok,
+        });
+        const receipts = [ack(first, true)];
+        if (lastOk !== undefined) receipts.push(ack(third, lastOk));
+        await postSnapshot(tabB, [ack(third, true)]);
+        await postSnapshot(tabA, receipts);
+        const verification = handlePreviewUiCommand(root, 'tree', {
+          tab: tabA,
+          after_file: relPath,
+          revision: third.revision,
+        });
+        // Keep the selected page publishing the same receipts during the 5 s confirmation window.
+        const heartbeat =
+          lastOk === undefined ? delay(2500).then(() => postSnapshot(tabA, receipts)) : undefined;
+        const [result] = await Promise.all([verification, heartbeat]);
+        expect(result).toMatchObject({
+          ok: true,
+          tab_id: tabA,
+          hot_reload_status: status,
+          hot_reload_event: lastOk === undefined ? null : ack(third, lastOk),
+        });
+      }
+    );
   });
 
   test('handlePreviewUiCommand reads and clears saved edits without requiring active preview', async () => {

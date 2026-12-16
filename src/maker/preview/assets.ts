@@ -394,7 +394,10 @@ export async function startPreviewAssetServer(
       };
       if (!closing && pathname === '/ui-live/leave') {
         const tabId = readClientTabId(request.url);
-        if (tabId) activeClientTabs.delete(tabId);
+        if (tabId) {
+          activeClientTabs.delete(tabId);
+          liveDevHub?.removeSnapshot(tabId);
+        }
         if (activeClientTabs.size === 0) scheduleIdleClose();
         response.writeHead(204).end();
         return;
@@ -409,7 +412,7 @@ export async function startPreviewAssetServer(
         const since = Number(parsedUrl.searchParams.get('since') || '0');
         const rawCmdSince = parsedUrl.searchParams.get('cmdSince');
         const cmdSince = rawCmdSince === null ? undefined : Number(rawCmdSince);
-        sendJson(liveDevHub.eventsSince(since, cmdSince));
+        sendJson(liveDevHub.eventsSince(since, cmdSince, tabId));
         return;
       }
       if (liveDevHub && !closing && pathname === '/ui-live/snapshot') {
@@ -421,17 +424,21 @@ export async function startPreviewAssetServer(
         }
         const query = new URL(request.url || '/', 'http://localhost').searchParams;
         const tab = query.get('tab');
-        const snapshots = liveDevHub.getSnapshots();
-        const snap = tab
-          ? snapshots.find((item) => item.tabId === tab)
-          : snapshots.length === 1
-            ? snapshots[0]
-            : undefined;
+        const afterFile = query.get('afterFile');
+        const snapshots = new Map(liveDevHub.getSnapshots().map((item) => [item.tabId, item]));
+        // Event polling continues even when the runtime stops publishing UI snapshots.
+        const tabs = [...new Set([...activeClientTabs, ...snapshots.keys()])];
+        const snap = tab || tabs.length === 1 ? snapshots.get(tab ?? tabs[0]) : undefined;
         sendJson({
           ok: true,
           available: Boolean(snap),
           ...snap,
-          tabs: snapshots.map(({ tabId, updatedAt, viewport }) => ({ tabId, updatedAt, viewport })),
+          tabs: tabs.map((tabId) => ({
+            tabId,
+            updatedAt: snapshots.get(tabId)?.updatedAt,
+            viewport: snapshots.get(tabId)?.viewport,
+          })),
+          fileRevision: afterFile ? liveDevHub.latestFileRevision(afterFile) : undefined,
         });
         return;
       }

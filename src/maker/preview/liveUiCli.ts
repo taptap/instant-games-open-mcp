@@ -6,6 +6,7 @@ import {
   clearSavedLiveUiEdits,
   liveUiEditsFilePath,
   readSavedLiveUiEdits,
+  type LiveDevFileRevision,
   type LiveUiSnapshotPayload,
 } from './liveDevWatcher.js';
 import { previewStatus } from './session.js';
@@ -30,8 +31,15 @@ type UiTreeNode = {
 
 type SnapshotResponse = Partial<LiveUiSnapshotPayload> & {
   available?: boolean;
-  tabs?: { tabId?: string; updatedAt: string; viewport?: Record<string, unknown> }[];
+  tabs?: { tabId?: string; updatedAt?: string; viewport?: Record<string, unknown> | null }[];
+  fileRevision?: LiveDevFileRevision;
 };
+
+function unavailableSnapshotMessage(snapshot: SnapshotResponse, tabId: string | undefined) {
+  return !tabId && (snapshot.tabs?.length ?? 0) > 1
+    ? 'Several Web tabs are online. Identify the user’s tab and pass --tab <id>.'
+    : 'No fresh UI snapshot from the requested Web preview tab.';
+}
 
 function resolveTreeSources(project: string, root: UiTreeNode | null, nvgNodes: UiTreeNode[]) {
   const checked = new Map<string, string | undefined>();
@@ -323,9 +331,14 @@ export async function handlePreviewUiCommand(
   const tabId = typeof options.tab === 'string' ? options.tab : undefined;
   if (options.tab !== undefined && (!tabId || !/^[a-f0-9-]{36}$/.test(tabId)))
     throw new Error('--tab requires the tab_id returned by preview ui tree.');
-  const snapshotPath = '/ui-live/snapshot' + (tabId ? '?tab=' + tabId : '');
-  const readSnapshot = async (): Promise<SnapshotResponse> => {
-    const response = await requestLoopbackJson(previewUrl, snapshotPath, 'GET');
+  const readSnapshot = async (
+    selectedTab = tabId,
+    afterFile?: string
+  ): Promise<SnapshotResponse> => {
+    const query = new URLSearchParams();
+    if (selectedTab) query.set('tab', selectedTab);
+    if (afterFile) query.set('afterFile', afterFile);
+    const response = await requestLoopbackJson(previewUrl, '/ui-live/snapshot?' + query, 'GET');
     if (response.status !== 200)
       throw new Error(`Failed to fetch live UI snapshot (HTTP ${response.status}).`);
     return response.data;
@@ -349,7 +362,8 @@ export async function handlePreviewUiCommand(
       throw new Error(
         'Reload verification requires --tab, --after-file <project-relative path>, and --revision <saved file SHA-256>.'
       );
-    let snap = await readSnapshot();
+    const verifiedFile = verify ? afterFile : undefined;
+    let snap = await readSnapshot(tabId, verifiedFile);
     if (!snap.available) {
       return {
         ok: false,
@@ -358,41 +372,30 @@ export async function handlePreviewUiCommand(
         preview_url: previewUrl,
         available: false,
         tabs: snap.tabs ?? [],
-        error:
-          !tabId && (snap.tabs?.length ?? 0) > 1
-            ? 'Several Web tabs are reporting. Identify the user’s tab and pass --tab <id>.'
-            : 'No fresh UI snapshot from the requested Web preview tab.',
+        error: unavailableSnapshotMessage(snap, tabId),
         ...(verify ? { hot_reload_status: 'unconfirmed' } : {}),
       };
     }
     const selectedTab = tabId ?? snap.tabId;
-    const readSelectedSnapshot = async () => {
-      if (!selectedTab || tabId) return readSnapshot();
-      const res = await requestLoopbackJson(
-        previewUrl,
-        '/ui-live/snapshot?tab=' + selectedTab,
-        'GET'
-      );
-      if (res.status !== 200)
-        throw new Error(`Failed to fetch live UI snapshot (HTTP ${res.status}).`);
-      return res.data as SnapshotResponse;
-    };
-    const latestFileEvent = () =>
-      snap.hotReloadEvents
+    const readSelectedSnapshot = () => readSnapshot(selectedTab, verifiedFile);
+    const matchingReloadEvent = () => {
+      const fileRevision = snap.fileRevision;
+      if (!verify || !snap.available || snap.tabId !== tabId || fileRevision?.revision !== revision)
+        return;
+      return snap.hotReloadEvents
         ?.slice()
         .reverse()
-        .find((event) => event.relPath === afterFile);
-    let event = verify ? latestFileEvent() : undefined;
+        .find(
+          (event) =>
+            event.relPath === afterFile &&
+            event.revision === revision &&
+            event.seq === fileRevision.seq
+        );
+    };
     const reloadDeadline = Date.now() + 5000;
-    while (
-      verify &&
-      snap.available &&
-      event?.revision !== revision &&
-      Date.now() < reloadDeadline
-    ) {
+    while (verify && snap.available && !matchingReloadEvent() && Date.now() < reloadDeadline) {
       await delay(200, undefined, { signal });
       snap = await readSelectedSnapshot();
-      event = latestFileEvent();
     }
     let nvgSampled = false;
     if (includeNvg && snap.available) {
@@ -415,8 +418,7 @@ export async function handlePreviewUiCommand(
         }
       }
     }
-    event = verify ? latestFileEvent() : undefined;
-    const matchingEvent = event?.revision === revision ? event : undefined;
+    const matchingEvent = matchingReloadEvent();
     const reloadStatus = !matchingEvent
       ? 'unconfirmed'
       : matchingEvent.mode === 'requires_restart'
@@ -509,10 +511,7 @@ export async function handlePreviewUiCommand(
 
   const results: unknown[] = [];
   const snapshot = await readSnapshot();
-  if (!snapshot.available)
-    throw new Error(
-      'No unique, fresh Web preview tab. Inspect with preview ui tree and pass --tab.'
-    );
+  if (!snapshot.available) throw new Error(unavailableSnapshotMessage(snapshot, tabId));
   for (const cmd of commands) {
     const res = await requestLoopbackJson(previewUrl, '/ui-live/cmd', 'POST', {
       ...cmd,

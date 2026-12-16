@@ -3747,13 +3747,11 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     setTimeout(pollTreeLoop, state.editing ? 160 : 280);
   }
 
-  const previewTabId =
-    'tab_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
   let leaveBeaconSent = false;
   function notifyPreviewTabLeave() {
     if (leaveBeaconSent) return;
     leaveBeaconSent = true;
-    const leaveUrl = '/ui-live/leave?tabId=' + encodeURIComponent(previewTabId);
+    const leaveUrl = '/ui-live/leave?tabId=' + encodeURIComponent(liveTabId);
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         navigator.sendBeacon(leaveUrl);
@@ -3813,7 +3811,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
           '&cmdSince=' +
           state.serverCmdSeq +
           '&tabId=' +
-          encodeURIComponent(previewTabId),
+          encodeURIComponent(liveTabId),
         { cache: 'no-store' }
       );
       if (res.ok) {
