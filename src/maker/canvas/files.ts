@@ -262,6 +262,10 @@ export interface AudioReceipt {
   result?: object;
 }
 
+function audioFailureMessage(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : '音频任务失败。';
+}
+
 export class MakerCanvasFiles {
   readonly root: string;
 
@@ -1271,7 +1275,7 @@ export class MakerCanvasFiles {
       } catch (error) {
         if (!(error as { terminalFailure?: boolean })?.terminalFailure) throw error;
         current.status = 'failed';
-        current.error = error instanceof Error ? error.message : String(error);
+        current.error = audioFailureMessage(error);
       }
       this.atomicWrite(folder, name, Buffer.from(JSON.stringify(current)));
       return current;
@@ -1352,7 +1356,7 @@ export class MakerCanvasFiles {
           write({
             ...pending,
             status: 'failed',
-            error: error instanceof Error ? error.message : String(error),
+            error: audioFailureMessage(error),
           });
         } else if (
           !pending.jobId &&

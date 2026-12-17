@@ -138,7 +138,33 @@ test('recovers only the scoped job and distinguishes lookup errors from a termin
   remote.mockResolvedValueOnce(
     Response.json({ jobId, status: 'failed', error: { code: 'UPSTREAM_ERR', message: 'failed' } })
   );
-  expect(await reopen('generate')).toMatchObject({ status: 'failed', jobId });
+  expect(await reopen('generate')).toMatchObject({
+    status: 'failed',
+    jobId,
+    error: 'failed [UPSTREAM_ERR]',
+  });
+});
+
+test.each(['submit', 'recover'])('keeps raw exceptions out of %s receipts', async (phase) => {
+  const failure = { terminalFailure: true, toString: jest.fn(() => 'internal details') };
+  if (phase === 'recover') {
+    await interrupt('generate');
+    const record = await files.recoverAudioRequest(canvasId, nodeId, 'generate', async () => {
+      throw failure;
+    });
+    expect(record).toMatchObject({ status: 'failed', jobId, error: '音频任务失败。' });
+  } else {
+    await expect(
+      files.recordAudioRequest(canvasId, nodeId, 'generate', null, async () => {
+        throw failure;
+      })
+    ).rejects.toBe(failure);
+  }
+  expect(failure.toString).not.toHaveBeenCalled();
+  expect(files.readAudioReceipt(canvasId, nodeId, 'generate')).toMatchObject({
+    status: 'failed',
+    error: '音频任务失败。',
+  });
 });
 
 test.each([
