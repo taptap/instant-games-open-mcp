@@ -17978,6 +17978,259 @@
         "pixelSha256": "d63d56c9d9d5ff269e43a1ea1f729602bd8e90b66c53030eeccc2f3bbdd7ec78"
       },
       "cdn": "https://app-res.tapimg.com/img/2026-12-11/807194868a30bfcfdb8f93555b0dd178.png"
+    },
+    "2f650aacc86e19fa9bcf98aed9840d43ffd35653c1ad0a75f8be0d75910d84ba": {
+      "file": "2f650aacc86e19fa9bcf98aed9840d43ffd35653c1ad0a75f8be0d75910d84ba.mp3",
+      "size": 147003,
+      "sha256": "2f650aacc86e19fa9bcf98aed9840d43ffd35653c1ad0a75f8be0d75910d84ba",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/ca787de75a8d52eab84cd1e3c31320d9.mp3"
+    },
+    "bb4de190d8d1ea19235786ee99239ae223d66b5517475d0541076f925a5c68d0": {
+      "file": "bb4de190d8d1ea19235786ee99239ae223d66b5517475d0541076f925a5c68d0.jpg",
+      "size": 572986,
+      "sha256": "bb4de190d8d1ea19235786ee99239ae223d66b5517475d0541076f925a5c68d0",
+      "type": "image/jpeg",
+      "lossless": {
+        "sourceSize": 605891,
+        "pixelSha256": "5629a710f35060328bca91a577f95c57dc1892ccb1bda891f4c48acca114c9e2"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-14/a5933134c715a109ee6204f902e74846.jpg"
+    },
+    "7918f19f6f9c64de05caf2b2a183620634140065bf68daa11a882a9e08f57841": {
+      "file": "7918f19f6f9c64de05caf2b2a183620634140065bf68daa11a882a9e08f57841.mp3",
+      "size": 103953,
+      "sha256": "7918f19f6f9c64de05caf2b2a183620634140065bf68daa11a882a9e08f57841",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/339b78922b45fc5815e76cc630597528.mp3"
+    },
+    "342f5a1abb46f599a3a2aa53cbb9fbcfd6e149b46b79a5ed0e9317ab25e2877c": {
+      "file": "342f5a1abb46f599a3a2aa53cbb9fbcfd6e149b46b79a5ed0e9317ab25e2877c.mp3",
+      "size": 122762,
+      "sha256": "342f5a1abb46f599a3a2aa53cbb9fbcfd6e149b46b79a5ed0e9317ab25e2877c",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/71b65afbd1a7b25c8acc07effdae37ac.mp3"
+    },
+    "9d1afa8f207812045a431e0a2ad08daadab1a0455995cec181b2470365462d1d": {
+      "file": "9d1afa8f207812045a431e0a2ad08daadab1a0455995cec181b2470365462d1d.mp3",
+      "size": 101864,
+      "sha256": "9d1afa8f207812045a431e0a2ad08daadab1a0455995cec181b2470365462d1d",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/83123557b14be15e8d3d076721ee2241.mp3"
+    },
+    "8bb807f7296760fa2ce66d6911851767eed6a3a07c6fe021645d9b5cfee6c8f0": {
+      "file": "8bb807f7296760fa2ce66d6911851767eed6a3a07c6fe021645d9b5cfee6c8f0.mp3",
+      "size": 67173,
+      "sha256": "8bb807f7296760fa2ce66d6911851767eed6a3a07c6fe021645d9b5cfee6c8f0",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/a9e7134eae6ebf4f2130aa1b7ef4071f.mp3"
+    },
+    "0b96df640a5d7a3837df8b9e9dc864580fd6c1f05201588778494a881460f326": {
+      "file": "0b96df640a5d7a3837df8b9e9dc864580fd6c1f05201588778494a881460f326.mp3",
+      "size": 104789,
+      "sha256": "0b96df640a5d7a3837df8b9e9dc864580fd6c1f05201588778494a881460f326",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/c12bd5908b7dfa1afd649dc34f11f085.mp3"
+    },
+    "658e39fdddaadb1a7da6cb7477f5f7dca098e702c811964392131406c047dd77": {
+      "file": "658e39fdddaadb1a7da6cb7477f5f7dca098e702c811964392131406c047dd77.mp3",
+      "size": 136972,
+      "sha256": "658e39fdddaadb1a7da6cb7477f5f7dca098e702c811964392131406c047dd77",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/7630f0984f1fcbabef17a8bb7b15416c.mp3"
+    },
+    "2843806309176bd6bcd9076ac210567cc00f8d6dce90675e17e192f711f03456": {
+      "file": "2843806309176bd6bcd9076ac210567cc00f8d6dce90675e17e192f711f03456.png",
+      "size": 1029094,
+      "sha256": "2843806309176bd6bcd9076ac210567cc00f8d6dce90675e17e192f711f03456",
+      "type": "image/png",
+      "lossless": {
+        "sourceSize": 1104529,
+        "pixelSha256": "d558fccb3fe56e751939a4306985a62cdf821abc3eeb1e9b782a3054c2d502ff"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-14/47c59d57cdad30589cd5732ea68d96fa.png"
+    },
+    "ea6cde74a7af5ade1f9029b2857e81f171fa6eb2ea68d21c7d701b59aab22527": {
+      "file": "ea6cde74a7af5ade1f9029b2857e81f171fa6eb2ea68d21c7d701b59aab22527.mp3",
+      "size": 267266,
+      "sha256": "ea6cde74a7af5ade1f9029b2857e81f171fa6eb2ea68d21c7d701b59aab22527",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/26d028195172e6179c576b7b43e77ace.mp3"
+    },
+    "a9307059cce8e0f5cc8ac2f0f43facf941d4be9932185e9eade45e7fc76bacac": {
+      "file": "a9307059cce8e0f5cc8ac2f0f43facf941d4be9932185e9eade45e7fc76bacac.mp3",
+      "size": 267376,
+      "sha256": "a9307059cce8e0f5cc8ac2f0f43facf941d4be9932185e9eade45e7fc76bacac",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/10dabceb002dcb1e03bd92935812e479.mp3"
+    },
+    "b097519044a244545df8690ca0afd7ee7d3d203353e9b91229b7894bcd3dea98": {
+      "file": "b097519044a244545df8690ca0afd7ee7d3d203353e9b91229b7894bcd3dea98.mp3",
+      "size": 267376,
+      "sha256": "b097519044a244545df8690ca0afd7ee7d3d203353e9b91229b7894bcd3dea98",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/a407189a3b394f5c8b724a3b30ba586c.mp3"
+    },
+    "3a284e7b4cdf2571ec51c0b3d35ac7af46bc29d2801a389802fcbd1d3ce5248d": {
+      "file": "3a284e7b4cdf2571ec51c0b3d35ac7af46bc29d2801a389802fcbd1d3ce5248d.mp3",
+      "size": 267376,
+      "sha256": "3a284e7b4cdf2571ec51c0b3d35ac7af46bc29d2801a389802fcbd1d3ce5248d",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/b874df85d938ca11be2e1313d5a8dbde.mp3"
+    },
+    "ba1329070e9ba620a2ce553611cb2e1029edd455fd62136bb5e6be1c9da57385": {
+      "file": "ba1329070e9ba620a2ce553611cb2e1029edd455fd62136bb5e6be1c9da57385.mp3",
+      "size": 267376,
+      "sha256": "ba1329070e9ba620a2ce553611cb2e1029edd455fd62136bb5e6be1c9da57385",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/2de18bdd1679ee838ce27f080ec6e7f5.mp3"
+    },
+    "2329dd1ce105e720cd0d552343fef5cf1dc768ae9d9aaa112ac94eb93e9c14e3": {
+      "file": "2329dd1ce105e720cd0d552343fef5cf1dc768ae9d9aaa112ac94eb93e9c14e3.jpg",
+      "size": 57905,
+      "sha256": "2329dd1ce105e720cd0d552343fef5cf1dc768ae9d9aaa112ac94eb93e9c14e3",
+      "type": "image/jpeg",
+      "lossless": {
+        "sourceSize": 57905,
+        "pixelSha256": "4e6c23f6763a7be12f1c016a90310df479d49fccb952012bcd4d95a5fe9fce5c"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-14/7af71a84305647284a8b8e337a956cc6.jpg"
+    },
+    "f0a30cb7c1638f5bab0d5a13b60a3994cb1eae6d5496adb4cb2735077e9872e3": {
+      "file": "f0a30cb7c1638f5bab0d5a13b60a3994cb1eae6d5496adb4cb2735077e9872e3.mp3",
+      "size": 80919,
+      "sha256": "f0a30cb7c1638f5bab0d5a13b60a3994cb1eae6d5496adb4cb2735077e9872e3",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/3cf933464d0a2cc6f61cf3e871754d01.mp3"
+    },
+    "f22fbf3adf587f748ad0318884d73fbefd25fc6329886cfaf6ef7d3729244bef": {
+      "file": "f22fbf3adf587f748ad0318884d73fbefd25fc6329886cfaf6ef7d3729244bef.mp3",
+      "size": 65036,
+      "sha256": "f22fbf3adf587f748ad0318884d73fbefd25fc6329886cfaf6ef7d3729244bef",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/f7bc02e337c6ed477e5a8f5703ba4063.mp3"
+    },
+    "d01f2529252267c7bf3ea2dda96a27de299c648eec653b70dacc9c0604050782": {
+      "file": "d01f2529252267c7bf3ea2dda96a27de299c648eec653b70dacc9c0604050782.mp3",
+      "size": 132746,
+      "sha256": "d01f2529252267c7bf3ea2dda96a27de299c648eec653b70dacc9c0604050782",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/8ffe93832ace448513a3f57f06a1c4c1.mp3"
+    },
+    "bbbf3bf05e958954e70390a2fdbfe07e8bd2a74d2167ffe8964af6b110655041": {
+      "file": "bbbf3bf05e958954e70390a2fdbfe07e8bd2a74d2167ffe8964af6b110655041.png",
+      "size": 665565,
+      "sha256": "bbbf3bf05e958954e70390a2fdbfe07e8bd2a74d2167ffe8964af6b110655041",
+      "type": "image/png",
+      "lossless": {
+        "sourceSize": 994960,
+        "pixelSha256": "472cb2ef855a7bc6c3c778ae406352780d2b533b2cea773b9690e60881add2ea"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-14/2ae654856d83f9a106738d8b56d585a9.png"
+    },
+    "7042826f13d4c66fd8b47a39a152049e3f9616985aa71e8e30208100f56df79d": {
+      "file": "7042826f13d4c66fd8b47a39a152049e3f9616985aa71e8e30208100f56df79d.mp4",
+      "size": 614129,
+      "sha256": "7042826f13d4c66fd8b47a39a152049e3f9616985aa71e8e30208100f56df79d",
+      "type": "video/mp4",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/339fa1170636a7a6ac4eb689b7ab6d41.mp4"
+    },
+    "0ece56d0dc716bf6488fc23866561e46a2191cb8089de461a9623dac93eed0e1": {
+      "file": "0ece56d0dc716bf6488fc23866561e46a2191cb8089de461a9623dac93eed0e1.mp3",
+      "size": 311679,
+      "sha256": "0ece56d0dc716bf6488fc23866561e46a2191cb8089de461a9623dac93eed0e1",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/fc916f93c19310e521a62eed07a1c416.mp3"
+    },
+    "95307e3796856f4c41f73cbdcf4b4ceac1f29afecac053ca64f9160a32f3bc3e": {
+      "file": "95307e3796856f4c41f73cbdcf4b4ceac1f29afecac053ca64f9160a32f3bc3e.png",
+      "size": 969500,
+      "sha256": "95307e3796856f4c41f73cbdcf4b4ceac1f29afecac053ca64f9160a32f3bc3e",
+      "type": "image/png",
+      "lossless": {
+        "sourceSize": 985762,
+        "pixelSha256": "24cc4650507b08329098458c9d52342c247f44a9034f02ee30cb94d93f7b37c3"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-14/46afcfb211ffabd018173d18c3ec6497.png"
+    },
+    "61f01409296dd637bf453fa52c0589ee7c0bb175a19cc0be43b818b7806fcf95": {
+      "file": "61f01409296dd637bf453fa52c0589ee7c0bb175a19cc0be43b818b7806fcf95.mp3",
+      "size": 193815,
+      "sha256": "61f01409296dd637bf453fa52c0589ee7c0bb175a19cc0be43b818b7806fcf95",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/cde696238c8069332031fdf23b3b59d9.mp3"
+    },
+    "921fd704581ba29b7a8953aba406284ef3284a2ebd59254df35a430e5a61feb2": {
+      "file": "921fd704581ba29b7a8953aba406284ef3284a2ebd59254df35a430e5a61feb2.png",
+      "size": 1059086,
+      "sha256": "921fd704581ba29b7a8953aba406284ef3284a2ebd59254df35a430e5a61feb2",
+      "type": "image/png",
+      "lossless": {
+        "sourceSize": 1067500,
+        "pixelSha256": "36fb7a64fa980a963808bb01db2d7717dd79bffcab229e661579de35dabb1ade"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-14/1860287322da3e9a03fd33dc9a130553.png"
+    },
+    "9aa275b8a02912347e96c00b26c178a46af5724060e130f3ffcf53bf895c0a8e": {
+      "file": "9aa275b8a02912347e96c00b26c178a46af5724060e130f3ffcf53bf895c0a8e.mp3",
+      "size": 236029,
+      "sha256": "9aa275b8a02912347e96c00b26c178a46af5724060e130f3ffcf53bf895c0a8e",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/375e47c8789f4288b06e4ab1ca364409.mp3"
+    },
+    "bad515665cfe694a9c77f565112d1d16fd94845bd7ca3a254d27624122db2b35": {
+      "file": "bad515665cfe694a9c77f565112d1d16fd94845bd7ca3a254d27624122db2b35.png",
+      "size": 1169104,
+      "sha256": "bad515665cfe694a9c77f565112d1d16fd94845bd7ca3a254d27624122db2b35",
+      "type": "image/png",
+      "lossless": {
+        "sourceSize": 1176556,
+        "pixelSha256": "8e5033344e3e6a0fef9ee1312cc629b9b3811595bfe39a378ae1d0cbb57b5877"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-14/b38a9b6e6011a1c6f633072f759ef9b2.png"
+    },
+    "fb0fee43658e1315d85e5cc726ebb838638d025c3c47687c7cc8773ab2f188ac": {
+      "file": "fb0fee43658e1315d85e5cc726ebb838638d025c3c47687c7cc8773ab2f188ac.mp3",
+      "size": 455457,
+      "sha256": "fb0fee43658e1315d85e5cc726ebb838638d025c3c47687c7cc8773ab2f188ac",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/349ef70ded52c5da81d3ec3bfb0f2ce2.mp3"
+    },
+    "27ab823911483f035d2ffb540b4a18ba6bb47ae60802d7e50496ae612b66c964": {
+      "file": "27ab823911483f035d2ffb540b4a18ba6bb47ae60802d7e50496ae612b66c964.png",
+      "size": 1018583,
+      "sha256": "27ab823911483f035d2ffb540b4a18ba6bb47ae60802d7e50496ae612b66c964",
+      "type": "image/png",
+      "lossless": {
+        "sourceSize": 1027912,
+        "pixelSha256": "67c140dabd140e2988d3bd55a8d585708194479db9fca30dcccdf5554f4cb75d"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-14/b94da238eeec2e2470ed469c294aba54.png"
+    },
+    "bac6e12da8fec2d44e1efd69c2fd60cf676b8e414ed4d790253f346e52ca747a": {
+      "file": "bac6e12da8fec2d44e1efd69c2fd60cf676b8e414ed4d790253f346e52ca747a.mp3",
+      "size": 255673,
+      "sha256": "bac6e12da8fec2d44e1efd69c2fd60cf676b8e414ed4d790253f346e52ca747a",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/96e0cd865420ed7e3f57e6ca0ac1536b.mp3"
+    },
+    "a799718bfa6f1fbadcdef47c429434d8acd6f5d3b481d3765bc1134933aa5d72": {
+      "file": "a799718bfa6f1fbadcdef47c429434d8acd6f5d3b481d3765bc1134933aa5d72.png",
+      "size": 1127276,
+      "sha256": "a799718bfa6f1fbadcdef47c429434d8acd6f5d3b481d3765bc1134933aa5d72",
+      "type": "image/png",
+      "lossless": {
+        "sourceSize": 1132411,
+        "pixelSha256": "e49f2ba42625dba8105815683e2a59e463bb9683de7c84b143bb14bd91887cbf"
+      },
+      "cdn": "https://app-res.tapimg.com/img/2026-12-14/115c3a2437a429cf2f57abf15cd2583d.png"
+    },
+    "ad85a33816f6a2238df29c2e71f5d3541be6b354da906b121482dae9381995fd": {
+      "file": "ad85a33816f6a2238df29c2e71f5d3541be6b354da906b121482dae9381995fd.mp3",
+      "size": 1012179,
+      "sha256": "ad85a33816f6a2238df29c2e71f5d3541be6b354da906b121482dae9381995fd",
+      "type": "audio/mpeg",
+      "cdn": "https://app-res.tapimg.com/file/2026-12-14/e01e769bdb87df7f92608a9ad5c19ba8.mp3"
     }
   }
 }

@@ -19,6 +19,7 @@ export function createLocalCanvasHost(projectKey: string): CanvasPageHost {
   const store = createBrowserCanvasDocumentStore(projectKey);
   return {
     store,
+    features: { audio: true },
     createCanvasTemplateUi,
     deliverExport: deliverCanvasExport,
     unavailableReason: projectKey ? undefined : '缺少项目标识。',

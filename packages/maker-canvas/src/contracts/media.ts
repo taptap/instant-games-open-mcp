@@ -163,6 +163,23 @@ export interface CanvasAudioEdit {
 }
 
 export interface CanvasAudioInfo {
+  characterName?: string;
+  characterId?: string;
+  voiceRevision?: number;
+  sceneTag?: string;
+  receiptId?: string;
+  pendingOperation?: string;
+  auditionForVoiceId?: string;
+  auditionState?: string;
+  auditionSlot?: string;
+  auditionDescription?: string;
+  generatedSnapshot?: {
+    characterId: string;
+    characterName: string;
+    voiceRevision: number;
+    sceneTag: string;
+    dialogueText: string;
+  };
   category: CanvasAudioCategory;
   duration: number;
   sampleRate?: number;
@@ -180,11 +197,15 @@ export interface CanvasAudioInfo {
   stemType?: 'speaker' | 'sfx' | 'bgm';
   sourceAudioId?: string;
   targetLanguage?: string;
+  probeWarning?: string;
   peaks?: number[];
 }
 
 export interface CanvasVoiceInfo {
+  characterId?: string;
+  voiceRevision?: number;
   name: string;
+  aliases?: string[];
   source: 'preset' | 'registered' | 'sample';
   voiceUri: string;
   description?: string;

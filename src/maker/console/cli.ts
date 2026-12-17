@@ -628,11 +628,12 @@ export async function canvasConsoleConnection(projectPath: string) {
       }
       return response;
     },
-    request: (route: string, body?: unknown) =>
+    request: (route: string, body?: unknown, timeoutMs?: number) =>
       request(
         session,
         '/api/projects/' + encodeURIComponent(project.key) + '/canvases' + route,
-        body
+        body,
+        timeoutMs
       ),
   };
 }

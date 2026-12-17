@@ -75,6 +75,51 @@ async function fixture() {
   return { template, png };
 }
 
+test('ZIP excludes registered samples, auditions and duplicate source paths before reading bytes', async () => {
+  const { template } = await fixture();
+  delete template.workflowOverview;
+  const sample = '.maker/canvases/' + createId() + '/audio/audio-' + createId() + '.mp3';
+  const base = {
+    id: createId(),
+    title: '测试',
+    x: 0,
+    y: 0,
+    width: 360,
+    height: 200,
+    assetPath: sample,
+  };
+  template.nodes = [
+    {
+      ...base,
+      type: 'voice',
+      voiceInfo: {
+        source: 'registered',
+        name: '角色',
+        voiceUri: 'file://private',
+        fileId: 'private',
+      },
+    },
+    {
+      ...base,
+      id: createId(),
+      type: 'audio',
+      audioInfo: { duration: 1, category: 'voice', auditionForVoiceId: base.id },
+    },
+    { ...base, id: createId(), type: 'audio' },
+  ];
+  template.edges = [];
+  const reader = jest.fn(() => {
+    throw new Error('must not read private audio');
+  });
+  const zip = await exportTemplateArchive(template, reader);
+  expect(reader).not.toHaveBeenCalled();
+  expect(zip.includes(Buffer.from('media/'))).toBe(false);
+  const decoded = await readTemplateArchive(zip);
+  expect(decoded.assets.size).toBe(0);
+  expect(JSON.stringify(decoded.template)).not.toContain('private');
+  expect(template.nodes[0].assetPath).toBe(sample);
+});
+
 test('ZIP shares assets across projects, preserves skills and allows identical cutouts without overwriting', async () => {
   const { template, png } = await fixture();
   const zip = await source.exportTemplate(template.id, template.revision);
@@ -195,4 +240,72 @@ test('invalid ZIP, missing media, duplicate files, symlinks and corrupt media ar
   ];
   for (const zip of archives) await expect(target.importTemplate(zip)).rejects.toThrow();
   expect(fs.readdirSync(path.join(root, 'target'))).toEqual([]);
+});
+
+test('ZIP strips voice samples and duplicate paths while preserving unrelated stems and remapping sourceAudioId', async () => {
+  const canvas = await source.create();
+  const mp3 = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'), Buffer.alloc(32, 1)]);
+  const sample = await source.importAudio(canvas.id, mp3, 'audio/mpeg');
+  const stemAudio = await source.importAudio(canvas.id, mp3, 'audio/mpeg');
+  const voiceId = createId();
+  const mainId = createId();
+  const stemId = createId();
+  const saved = await source.saveTemplate({
+    id: createId(),
+    name: '音频母版',
+    revision: 0,
+    platforms: ['local'],
+    nodes: [
+      {
+        id: voiceId,
+        type: 'voice',
+        title: '角色音色',
+        x: 0,
+        y: 0,
+        width: 310,
+        height: 210,
+        assetPath: sample.relativePath,
+        voiceInfo: { name: '主角', source: 'sample', voiceUri: '', description: '干声样本' },
+      },
+      {
+        id: mainId,
+        type: 'audio',
+        title: '双人对手戏',
+        x: 380,
+        y: 0,
+        width: 380,
+        height: 240,
+        assetPath: sample.relativePath,
+        audioInfo: { category: 'scene', duration: 6.5, mode: 'voice' },
+      },
+      {
+        id: stemId,
+        type: 'audio',
+        title: '轨1 · 人声轨',
+        x: 820,
+        y: 0,
+        width: 340,
+        height: 200,
+        assetPath: stemAudio.relativePath,
+        audioInfo: { category: 'stem', stemType: 'speaker', sourceAudioId: mainId, duration: 6.5 },
+      },
+    ],
+    edges: [
+      { id: createId(), from: voiceId, to: mainId, kind: 'voice-ref' },
+      { id: createId(), from: mainId, to: stemId, kind: 'audio-stem' },
+    ],
+  });
+  const zip = await source.exportTemplate(saved.id, saved.revision);
+  const imported = await target.importTemplate(zip);
+  expect(imported.nodes).toHaveLength(3);
+  expect(imported.nodes[0].assetPath).toBeUndefined();
+  expect(imported.nodes[0].voiceInfo).toBeUndefined();
+  expect(imported.nodes[1].assetPath).toBeUndefined();
+  expect(fs.readFileSync(target.readMedia(imported.nodes[2].assetPath!).file)).toEqual(mp3);
+  const instance = createCanvasTemplateModel().instantiate(imported, { x: 40, y: 40 });
+  const instMain = instance.nodes.find((n) => n.title === '双人对手戏')!;
+  const instStem = instance.nodes.find((n) => n.title === '轨1 · 人声轨')!;
+  expect(instStem.audioInfo?.sourceAudioId).toBe(instMain.id);
+  expect(instMain.templatePending).toBeUndefined();
+  expect(instStem.templatePending).toBeUndefined();
 });

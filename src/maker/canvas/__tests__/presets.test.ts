@@ -61,6 +61,11 @@ test('lists portable presets without importing assets or creating a canvas', asy
     '精灵堆叠 · 俯视 45° 伪 3D',
     '精灵堆叠 · 横版 2.5D（车轮分离）',
     '横版 2.5D · 6 层景深、分层雾与光影',
+    '角色选音定声与持续配音 · 设定→3选1→定声→续配',
+    '多角色同轨对手戏与 4 轨分离 · 豆包 1.5 演出混音台',
+    '看图生场景音效包 · 氛围+交互+剧情三件套',
+    '视频配声与出海翻配 · 音画同播工作台',
+    '经典方言配音工坊 · 单人名场面 + 四省穿插飙戏',
   ]);
   expect(templates.every((template) => template.builtin && !('assets' in template))).toBe(true);
   expect(await files.list()).toEqual([]);
@@ -70,14 +75,16 @@ test('lists portable presets without importing assets or creating a canvas', asy
 test('new official templates follow UI slicing and can be reused in a fresh project', async () => {
   const catalog = (await files.listTemplatePage()).presets;
   const additions = catalog.filter((item) => item.isNew);
-  expect(additions).toHaveLength(14);
+  expect(additions).toHaveLength(19);
   expect(catalog[0].id).toBe(presetByNumber(15).id);
   expect(catalog.slice(1, additions.length + 1)).toEqual(additions);
   for (const item of additions) {
     const canvas = await files.create(item.name);
     const template = await files.prepareTemplate(item.id, canvas.id);
     expect(
-      templateCoverNode(template)?.assetPath || templateCoverNode(template, 1)?.assetPath
+      template.coverAssetPath ||
+        templateCoverNode(template)?.assetPath ||
+        templateCoverNode(template, 1)?.assetPath
     ).toMatch(/^maker-demo\//);
     const instance = model.instantiate(template, { x: 0, y: 0 });
     await files.save(
@@ -87,6 +94,19 @@ test('new official templates follow UI slicing and can be reused in a fresh proj
     );
     expect((await files.load(canvas.id)).nodes).toHaveLength(template.nodes.length + 1);
   }
+});
+
+test('role audition templates keep their linked notes editable, including previously saved notes', () => {
+  const preset = builtinCanvasTemplates().find((item) => item.name.startsWith('角色选音定声'))!;
+  const instance = model.instantiate(preset, { x: 0, y: 0 });
+  const document = { ...emptyDocument(), nodes: instance.nodes, edges: instance.edges };
+  const note = document.nodes.find((node) => node.type === 'note')!;
+  expect(note.templatePending).toBeUndefined();
+  note.templatePending = true;
+  expect(canvasNeedsProcessing(document, note)).toBe(false);
+  const candidates = document.nodes.filter((node) => node.audioInfo?.auditionForVoiceId);
+  expect(candidates).toHaveLength(3);
+  expect(candidates.every((node) => !canvasNeedsProcessing(document, node))).toBe(true);
 });
 
 test('the art journal opens both skill examples with their native connections and finished media', () => {

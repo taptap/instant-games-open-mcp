@@ -91,6 +91,9 @@ export function openCanvasTemplatePreview(
       abort.abort();
       observer?.disconnect();
       resize?.disconnect();
+      for (const media of Array.from(dialog.querySelectorAll<HTMLMediaElement>('audio,video'))) {
+        media.pause();
+      }
       for (const url of urls) URL.revokeObjectURL(url);
       dialog.remove();
     },
@@ -100,7 +103,8 @@ export function openCanvasTemplatePreview(
   viewport.addEventListener('pointerdown', (event) => {
     if (
       event.button !== 0 ||
-      (event.target instanceof Element && event.target.closest('button,summary'))
+      (event.target instanceof Element &&
+        event.target.closest('button,summary,audio,video,.template-preview-audio-text'))
     )
       return;
     drag = { x: event.clientX, y: event.clientY, ox: x, oy: y };
@@ -332,6 +336,8 @@ export function openCanvasTemplatePreview(
         animation: '动画图集',
         'video-source': '视频',
         video: '视频',
+        audio: '音频',
+        voice: '角色音色',
         model: '3D 模型',
         'model-views': '多视图',
         'image-assets': 'PNG 资源',
@@ -577,39 +583,172 @@ export function openCanvasTemplatePreview(
               ['sequence', 'animation'].includes(node.type) ? node.frameSetInfo : undefined
             );
           } else if (['video', 'video-source'].includes(node.type)) {
-            const sequence = nodes.find(
-              (source) =>
-                source.type === 'sequence' &&
-                source.sourceVideoId === node.id &&
-                source.assetPath &&
-                source.frameSetInfo?.frames.length
-            );
-            const reference = nodes.find(
-              (source) =>
-                source.type === 'image' &&
-                source.assetPath &&
-                template.edges.some(
-                  (edge) =>
-                    edge.from === source.id &&
-                    edge.to === node.id &&
-                    ['image-to-video', 'frame-first'].includes(edge.kind)
-                )
-            );
-            const source = sequence || reference;
-            if (source && store.getPreviewImage) {
-              const summary = document.createElement('small');
-              summary.textContent = sequence ? '视频 · 抽帧预览' : '视频 · 输入参考图';
-              previewCard.insertBefore(summary, content);
-              loadImage(
-                content,
-                source.id,
-                node.title + '静态预览',
-                undefined,
-                sequence?.frameSetInfo
-              );
+            const mediaSrc =
+              node.assetPath &&
+              (store.previewMediaUrl
+                ? store.previewMediaUrl(template.id, template.revision, node.id)
+                : !template.builtin && store.mediaUrl
+                  ? store.mediaUrl(node.assetPath)
+                  : '');
+            if (mediaSrc) {
+              const video = document.createElement('video');
+              video.controls = true;
+              video.playsInline = true;
+              video.preload = 'metadata';
+              video.src = mediaSrc;
+              video.addEventListener('play', () => {
+                for (const other of Array.from(
+                  dialog.querySelectorAll<HTMLMediaElement>('audio,video')
+                )) {
+                  if (other !== video) other.pause();
+                }
+              });
+              content.replaceChildren(video);
             } else {
-              content.textContent = '暂无视频封面，添加模板后查看或生成视频';
+              const sequence = nodes.find(
+                (source) =>
+                  source.type === 'sequence' &&
+                  source.sourceVideoId === node.id &&
+                  source.assetPath &&
+                  source.frameSetInfo?.frames.length
+              );
+              const reference = nodes.find(
+                (source) =>
+                  source.type === 'image' &&
+                  source.assetPath &&
+                  template.edges.some(
+                    (edge) =>
+                      edge.from === source.id &&
+                      edge.to === node.id &&
+                      ['image-to-video', 'frame-first'].includes(edge.kind)
+                  )
+              );
+              const source = sequence || reference;
+              if (source && store.getPreviewImage) {
+                const summary = document.createElement('small');
+                summary.textContent = sequence ? '视频 · 抽帧预览' : '视频 · 输入参考图';
+                previewCard.insertBefore(summary, content);
+                loadImage(
+                  content,
+                  source.id,
+                  node.title + '静态预览',
+                  undefined,
+                  sequence?.frameSetInfo
+                );
+              } else {
+                content.textContent = '暂无视频封面，添加模板后查看或生成视频';
+              }
             }
+          } else if (node.type === 'audio') {
+            const box = document.createElement('div');
+            box.className = 'template-preview-audio';
+            const info = node.audioInfo;
+            const metaParts = [
+              info?.characterName,
+              info?.sceneTag,
+              typeof info?.duration === 'number' && info.duration > 0
+                ? info.duration.toFixed(1) + 's'
+                : '',
+            ].filter(Boolean);
+            if (metaParts.length) {
+              const meta = document.createElement('div');
+              meta.className = 'template-preview-audio-meta';
+              meta.textContent = metaParts.join(' · ');
+              box.append(meta);
+            }
+            const audioSrc =
+              node.assetPath &&
+              (store.previewMediaUrl
+                ? store.previewMediaUrl(template.id, template.revision, node.id)
+                : !template.builtin && store.mediaUrl
+                  ? store.mediaUrl(node.assetPath)
+                  : '');
+            if (audioSrc) {
+              const audio = document.createElement('audio');
+              audio.controls = true;
+              audio.preload = 'metadata';
+              audio.src = audioSrc;
+              audio.addEventListener('play', () => {
+                for (const other of Array.from(
+                  dialog.querySelectorAll<HTMLMediaElement>('audio,video')
+                )) {
+                  if (other !== audio) other.pause();
+                }
+              });
+              box.append(audio);
+            }
+            const script = (info?.description || info?.prompt || '').trim();
+            if (script) {
+              const text = document.createElement('div');
+              text.className = 'template-preview-audio-text';
+              text.textContent = script;
+              box.append(text);
+            }
+            if (box.childElementCount) content.replaceChildren(box);
+          } else if (node.type === 'voice') {
+            const box = document.createElement('div');
+            box.className = 'template-preview-audio';
+            const vi = node.voiceInfo;
+            const head = document.createElement('div');
+            head.className = 'template-preview-voice-head';
+            const avatar = document.createElement('div');
+            avatar.className = 'template-preview-voice-avatar';
+            const avatarSrc =
+              vi?.avatarAssetPath &&
+              (store.previewMediaUrl
+                ? store.previewMediaUrl(template.id, template.revision, node.id, 'avatar')
+                : !template.builtin && store.mediaUrl
+                  ? store.mediaUrl(vi.avatarAssetPath)
+                  : '');
+            if (avatarSrc) {
+              const img = document.createElement('img');
+              img.alt = vi?.name || node.title;
+              img.src = avatarSrc;
+              avatar.append(img);
+            } else {
+              avatar.textContent = (vi?.name || node.title || '音').slice(0, 1);
+            }
+            const meta = document.createElement('div');
+            meta.className = 'template-preview-audio-meta';
+            meta.textContent = [
+              vi?.source === 'preset' ? '预置音色' : '角色音色',
+              vi?.aliases?.length ? vi.aliases.join(' / ') : '',
+              typeof vi?.sampleDuration === 'number' && vi.sampleDuration > 0
+                ? vi.sampleDuration.toFixed(1) + 's'
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            head.append(avatar, meta);
+            box.append(head);
+            const voiceSrc =
+              node.assetPath &&
+              (store.previewMediaUrl
+                ? store.previewMediaUrl(template.id, template.revision, node.id)
+                : !template.builtin && store.mediaUrl
+                  ? store.mediaUrl(node.assetPath)
+                  : '');
+            if (voiceSrc) {
+              const audio = document.createElement('audio');
+              audio.controls = true;
+              audio.preload = 'metadata';
+              audio.src = voiceSrc;
+              audio.addEventListener('play', () => {
+                for (const other of Array.from(
+                  dialog.querySelectorAll<HTMLMediaElement>('audio,video')
+                )) {
+                  if (other !== audio) other.pause();
+                }
+              });
+              box.append(audio);
+            }
+            if (vi?.description) {
+              const desc = document.createElement('div');
+              desc.className = 'template-preview-audio-text';
+              desc.textContent = vi.description;
+              box.append(desc);
+            }
+            content.replaceChildren(box);
           } else if (['image-assets', 'resource-bundle'].includes(node.type)) {
             const sources =
               node.type === 'image-assets'

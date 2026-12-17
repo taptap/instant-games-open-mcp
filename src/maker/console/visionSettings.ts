@@ -27,9 +27,7 @@ function validateUrl(value: unknown): URL {
     if (typeof value !== 'string') throw new Error();
     url = new URL(value);
   } catch {
-    throw new ConsoleError(
-      'Base URL 无效：请输入完整的 HTTPS 地址，例如 https://api.openai.com/v1。'
-    );
+    throw new ConsoleError('Base URL 无效：请输入完整的 HTTPS 接口地址。');
   }
   if (
     url.username ||
@@ -210,11 +208,13 @@ export function deleteVisionSettings() {
   return visionSettingsForDisplay();
 }
 
-export interface ApiProfile {
-  id: string;
+export interface ApiConnection {
   name: string;
   baseUrl: string;
   apiKey: string;
+}
+export interface ApiProfile extends ApiConnection {
+  id: string;
   model: string;
 }
 export interface ModelSettings {
@@ -223,6 +223,7 @@ export interface ModelSettings {
   vision: { source: VisionSource; profileId?: string };
   generation: { source: 'maker' | 'local' | 'custom'; profileId?: string };
   profiles: ApiProfile[];
+  audio?: ApiConnection;
 }
 function emptyModelSettings(): ModelSettings {
   return {
@@ -243,6 +244,21 @@ function profileText(value: unknown, label: string, limit: number): string {
     throw new ConsoleError(label + ' 无效：请填写有效内容，且不能包含换行。');
   return value.trim();
 }
+function audioBaseUrl(value: unknown): string {
+  const url = validateUrl(value);
+  return url.origin + url.pathname.replace(/\/+$/, '');
+}
+function audioConnection(input: Record<string, unknown>, previous?: ApiConnection): ApiConnection {
+  const baseUrl = audioBaseUrl(input.baseUrl);
+  if (previous && previous.baseUrl !== baseUrl && !input.apiKey)
+    throw new ConsoleError('修改接口地址时必须重新填写 API Key。');
+  return {
+    name: profileText(input.name, '名称', 80),
+    baseUrl,
+    apiKey: profileText(input.apiKey || previous?.apiKey, 'API Key', 4096),
+  };
+}
+
 export function readModelSettings(): ModelSettings {
   if (!fs.existsSync(filename())) return emptyModelSettings();
   try {
@@ -301,6 +317,7 @@ export function readModelSettings(): ModelSettings {
       // Retain existing audio credentials on disk when saving unrelated settings.
       ...(input.audio !== undefined ? { audio: input.audio } : {}),
       generation: input.generation,
+      ...(input.audio !== undefined ? { audio: audioConnection(input.audio) } : {}),
       profiles,
     };
   } catch {

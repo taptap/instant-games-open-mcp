@@ -32,7 +32,9 @@ export function demoResourceIdFromReference(reference: string): string | undefin
 }
 
 export function isDemoResourceReference(reference: string): boolean {
-  return /^maker-demo\/[a-f0-9]{64}\.(?:png|jpg|webp|mp4|mov|webm)$/.test(reference);
+  return /^maker-demo\/[a-f0-9]{64}\.(?:png|jpg|webp|mp4|mov|webm|mp3|wav|ogg|m4a)$/.test(
+    reference
+  );
 }
 
 export function demoResourceInfo(id: string): DemoResource {

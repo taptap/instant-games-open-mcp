@@ -514,7 +514,18 @@ export function createCanvasWorkspace(options: {
     sync();
     try {
       // Let the loading state paint before document decoding or media preparation starts.
-      await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      // Fall back to a short timer when the page is occluded and rAF is paused.
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 50);
+        requestAnimationFrame(() => setTimeout(finish, 0));
+      });
       await action();
     } catch (error) {
       options.error(error instanceof Error ? error.message : '画布切换失败，请重试。');

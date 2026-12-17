@@ -142,7 +142,15 @@ dialog button.canvas-close-icon:hover:not(:disabled) { background:var(--canvas-s
 .template-preview-card>strong { font-size:14px; line-height:20px; flex-shrink:0; }
 .template-preview-content { flex:1; min-height:0; overflow:hidden; white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; color:#adb4c1; }
 .template-preview-content img, .template-preview-content canvas { width:100%; height:100%; object-fit:contain; display:block; }
+.template-preview-content video { width:100%; height:100%; object-fit:contain; display:block; border-radius:6px; background:#0f1217; pointer-events:auto; }
 .template-preview-content iframe { width:100%; height:100%; border:0; pointer-events:auto; }
+.template-preview-audio { display:flex; flex-direction:column; gap:6px; height:100%; min-height:0; }
+.template-preview-audio-meta { font-size:11.5px; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex-shrink:0; }
+.template-preview-audio audio { width:100%; height:34px; flex-shrink:0; pointer-events:auto; }
+.template-preview-audio-text { flex:1; min-height:0; overflow:auto; font-size:12px; line-height:1.45; color:#d2d6de; white-space:pre-line; pointer-events:auto; }
+.template-preview-voice-head { display:flex; align-items:center; gap:8px; min-width:0; flex-shrink:0; }
+.template-preview-voice-avatar { width:34px; height:34px; border-radius:8px; object-fit:cover; flex-shrink:0; background:#141821; border:1px solid #3c4252; display:flex; align-items:center; justify-content:center; font-weight:700; color:#e6b15c; font-size:14px; }
+.template-preview-voice-avatar img { width:100%; height:100%; object-fit:cover; border-radius:7px; }
 .template-preview-assets { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); align-content:start; align-items:start; gap:10px; max-height:520px; overflow-y:auto; overscroll-behavior:contain; pointer-events:auto; touch-action:pan-y; cursor:auto; }
 .template-preview-category { min-width:0; padding:6px; border:1px solid #ffffff12; border-radius:6px; }
 .template-preview-category.large { grid-column:1/-1; }

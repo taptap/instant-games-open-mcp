@@ -307,10 +307,11 @@ async function renderVisionSettings(targetContainer) {
       status.textContent = '';
     };
     const editProfile = (profile,kind) => {
+      const dialogTitle = profile ? '编辑 API' : '新增 API';
       const dialog = node('dialog',undefined,'model-api-dialog');
-      dialog.setAttribute('aria-label',profile ? '编辑 API' : '新增 API');
+      dialog.setAttribute('aria-label',dialogTitle);
       const form = node('form');
-      const title = node('h2',profile ? '编辑 API' : '新增 API');
+      const title = node('h2',dialogTitle);
       const name = node('input'); name.value = profile?.name || ''; name.maxLength = 80; name.required = true; name.placeholder = '例如 GPT';
       const base = node('input'); base.value = profile?.baseUrl || ''; base.type = 'url'; base.required = true; base.placeholder = 'https://api.example.com/v1';
       const key = node('input'); key.type = 'password'; key.autocomplete = 'new-password'; key.maxLength = 4096; key.required = !profile; key.placeholder = profile ? '已保存，留空不修改' : 'API Key';
@@ -336,10 +337,13 @@ async function renderVisionSettings(targetContainer) {
         event.preventDefault(); if(busy) return;
         busy=true; Array.from(form.elements).forEach(item=>item.disabled=true);
         try {
-          await save({action:'save-profile',...(profile ? {id:profile.id} : {}),name:name.value.trim(),baseUrl:base.value.trim(),apiKey:key.value,model:model.value.trim()});
+          const fields = {name:name.value.trim(),baseUrl:base.value.trim(),apiKey:key.value};
+          await save({action:'save-profile',...(profile ? {id:profile.id} : {}),...fields,model:model.value.trim()});
           key.value = '';
-          const saved = profile || settings.profiles.find(item=>item.name===name.value.trim());
-          if(!profile && saved) await save({action:'select',kind,source:'custom',profileId:saved.id});
+          if(!profile) {
+            const saved = settings.profiles.find(item=>item.name===name.value.trim());
+            if(saved) await save({action:'select',kind,source:'custom',profileId:saved.id});
+          }
           dialog.close(); renderChoices();
         } catch(failure) { error.textContent = failure.message; }
         finally { busy=false; Array.from(form.elements).forEach(item=>item.disabled=false); }
