@@ -732,8 +732,7 @@ export async function previewStatus(project: string): Promise<Record<string, unk
         (record.state === 'running' || record.state === 'failed') &&
         sameSupervisorEvidence(evidence, record) &&
         processPresence(record.supervisor_pid) === 'missing' &&
-        runtimePid > 0 &&
-        processPresence(runtimePid) === 'missing');
+        runtimeExitedWithSupervisor(record, evidence, runtimePid));
     if (staleSessionRecovered) {
       evidence = {
         ...evidence,
@@ -794,6 +793,27 @@ export async function previewStatus(project: string): Promise<Record<string, unk
               : ''),
     };
   }
+}
+
+function runtimeExitedWithSupervisor(
+  record: PreviewRecord,
+  evidence: Record<string, unknown>,
+  runtimePid: number
+): boolean {
+  if (record.target === 'web') {
+    // Web serves assets inside the supervisor. Neither file may claim a child PID.
+    return (
+      evidence.target === 'web' &&
+      !record.runtime_launch_pending &&
+      !record.runtime_pid &&
+      (evidence.runtime_pid === undefined || evidence.runtime_pid === 0)
+    );
+  }
+  return (
+    (evidence.target === undefined || evidence.target === 'desktop') &&
+    runtimePid > 0 &&
+    processPresence(runtimePid) === 'missing'
+  );
 }
 
 function sameSupervisorEvidence(evidence: Record<string, unknown>, record: PreviewRecord): boolean {

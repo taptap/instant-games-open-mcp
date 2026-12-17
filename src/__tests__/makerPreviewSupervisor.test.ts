@@ -1070,6 +1070,83 @@ test('an early supervisor exit is not reported as a timeout', async () => {
   expect(readPreviewRecord(project)?.state).toBe('stopped');
 });
 
+function writeUnreachableWebSession(
+  session: Partial<PreviewRecord> = {},
+  result: Record<string, unknown> | null = {}
+): void {
+  record = {
+    ...pendingRecord(),
+    target: 'web',
+    state: 'running',
+    supervisor_pid: 2147483646,
+    runtime_pid: 0,
+    runtime_launch_pending: false,
+    ...session,
+  };
+  writePrivateJson(path.join(previewDirectory(project), 'session.json'), record);
+  if (result) {
+    writePrivateJson(path.join(previewRoundDirectory(record), 'result.json'), {
+      ...record,
+      runtime_pid: undefined,
+      process_alive: true,
+      ...result,
+    });
+  }
+}
+
+test.each(['running', 'failed'] as const)(
+  'recovers a %s Web session after its host exits',
+  async (state) => {
+    writeUnreachableWebSession({ state });
+    expect(await previewStatus(project)).toMatchObject({
+      target: 'web',
+      process_alive: false,
+      supervisor_retired: true,
+      stale_session_recovered: true,
+    });
+    expect(readPreviewRecord(project)).toEqual(record);
+    expect(await callCli('stop')).toMatchObject({ ok: true, process_alive: false });
+    expect(spawn).not.toHaveBeenCalled();
+    // Recovery depends on the previous target, even when switching to desktop.
+    runtime.mode = 'running';
+    expect(await callCli('start')).toMatchObject({ ok: true, target: 'desktop', state: 'running' });
+  }
+);
+
+test.each<[string, Partial<PreviewRecord>, Record<string, unknown> | null]>([
+  ['missing result', {}, null],
+  ['different round', {}, { reload_id: 1 }],
+  ['different supervisor', {}, { supervisor_id: randomUUID() }],
+  ['different target', {}, { target: 'desktop' }],
+  ['missing target', {}, { target: undefined }],
+  ['pending Runtime launch', { runtime_launch_pending: true }, {}],
+  ['unexpected session PID', { runtime_pid: 2147483647 }, {}],
+  ['unexpected result PID', {}, { runtime_pid: 2147483647 }],
+  ['live or reused host PID', { supervisor_pid: process.pid }, {}],
+  ['unknown host PID', { supervisor_pid: 0 }, {}],
+  ['desktop without Runtime PID', { target: 'desktop' }, {}],
+  ['desktop with Web result', { target: 'desktop', runtime_pid: 2147483647 }, { target: 'web' }],
+  ['legacy without target', { target: undefined }, {}],
+])('refuses stale recovery with %s', async (_reason, session, result) => {
+  writeUnreachableWebSession(session, result);
+  expect(await previewStatus(project)).toMatchObject({ process_alive: null });
+  expect(await callCli('start')).toMatchObject({ ok: false });
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+test('Web recovery only probes the host and refuses to restart on permission errors', async () => {
+  writeUnreachableWebSession();
+  const kill = jest.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('denied'), { code: 'EPERM' });
+  });
+  try {
+    expect(await previewStatus(project)).toMatchObject({ process_alive: null });
+    expect(kill.mock.calls).toEqual([[record.supervisor_pid, 0]]);
+  } finally {
+    kill.mockRestore();
+  }
+});
+
 test('recovers an unreachable Windows-style session after both recorded processes are absent', async () => {
   await boot();
   await requestPreview(record, 'stop');
