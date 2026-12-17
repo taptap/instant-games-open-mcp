@@ -309,6 +309,10 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
   需要独立于整个 IDE 时，可由用户在外部终端运行可选的 `console serve`。
 - 两入口在各自 Node 进程内复用 PreviewSession、资源准备和日志代码，不再启动预览 CLI
   或独立 supervisor 子进程。保留兼容字段 `supervisor_pid`，其值现在是持有会话的 Node PID。
+- Web 资产服务由宿主进程直接提供。对于遗留的 `running` 或 `failed` 会话，控制通道不可达时，
+  仅当会话与同轮结果的身份一致、均明确为 Web、没有独立 Runtime PID 或待启动标记，
+  且确认宿主 PID 不存在时，才允许显式重新启动。缺少同轮结果、PID 仍存在或无权查询时保持保护。
+  桌面预览仍需分别确认宿主与 Runtime 退出。状态查询不改写旧记录，也不终止进程。
 - Runtime 明确使用 `shell:false`、`detached:false`；Windows 环境变量使用白名单。
   正常退出等待 Runtime 结束。Windows 强杀清理利用 Node/libuv 对非 detached 子进程的
   Job 管理，并需实机验收；不新增 breakaway、WMI 或按进程名清理的兜底。
