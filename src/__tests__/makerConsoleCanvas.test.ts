@@ -213,6 +213,7 @@ describe('Maker console canvas', () => {
       const generationUi = {
         render: jest.fn(),
         composerViewKey: () => 0,
+        composerSourceKey: () => '',
         isNodeBusy: jest.fn(() => blocked === 'generation'),
         nodeState: jest.fn(() =>
           blocked === 'remote-unknown' ? { status: 'unknown' } : undefined
