@@ -192,7 +192,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   retryChangedImageOnce(nodeId: string): Promise<boolean>;
   nodeState(
     nodeId: string
-  ): { status: string; canQuery: boolean; refreshResult?: boolean } | undefined;
+  ): { status: string; canQuery: boolean; canRetry?: boolean; refreshResult?: boolean } | undefined;
   queueBlockReason(nodeId: string): string | undefined;
   failure(nodeId: string): string | undefined;
   retryableImage(nodeId: string): boolean;
