@@ -43,6 +43,8 @@ export interface CanvasGenerationAttempt {
   backfill?: 'skipped' | 'unconfirmed';
   remoteStatus?: 'pending' | 'succeeded' | 'failed';
   failureStage?: 'submission' | 'remote' | 'query' | 'download';
+  /** Web: Maker rejected the parameters as invalid; resending them fails the same way. */
+  rejectedInput?: boolean;
   localWaitCanceledAt?: string;
   nextQueryAt?: string;
   sourceSnapshot?: CanvasSourceSnapshot;

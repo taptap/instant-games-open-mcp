@@ -297,7 +297,7 @@ import { imageSizeLabel } from '../features/imageInfo.js';
 import { renderImageInfo } from './imageInfo.js';
 import { IMAGE_OUTPUT_RATIOS } from '../features/imageSizing.js';
 import { IMAGE_COMMON_RATIOS } from '../features/imageSizing.js';
-import { imageRatioInfo } from '../features/imageSizing.js';
+import { imageRatioInfo, nearestOutputRatio } from '../features/imageSizing.js';
 import { resolveImageSize } from '../features/imageSizing.js';
 import { canvasOriginalImage, preservesUiDesignPixels } from '../features/imageSizing.js';
 import { imageResultWarning } from '../features/imageSizing.js';
@@ -2924,6 +2924,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     'const IMAGE_OUTPUT_RATIOS = ' + JSON.stringify(IMAGE_OUTPUT_RATIOS) + ';',
     'const IMAGE_COMMON_RATIOS = ' + JSON.stringify(IMAGE_COMMON_RATIOS) + ';',
     imageRatioInfo.toString(),
+    nearestOutputRatio.toString(),
     resolveImageSize.toString(),
     canvasOriginalImage.toString(),
     preservesUiDesignPixels.toString(),

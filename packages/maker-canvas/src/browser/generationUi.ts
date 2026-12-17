@@ -27,6 +27,7 @@ import { selectedUiExtraction } from '../features/uiRecognition.js';
 import { imageAllowsOutpaint } from '../features/imageFeatures.js';
 import {
   IMAGE_OUTPUT_RATIOS,
+  nearestOutputRatio,
   canvasOriginalImage,
   preservesUiDesignPixels,
   imageRatioInfo,
@@ -2821,6 +2822,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       );
     if (
       relevant.status === 'failed' &&
+      !relevant.rejectedInput &&
       (relevant.kind !== 'video' || !relevant.taskId || relevant.remoteStatus === 'failed')
     )
       container.append(
@@ -3019,6 +3021,29 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         });
       });
       fields.append(imageModel, imageResolution, imageRatio);
+      if (options.web) {
+        // Maker only accepts preset ratios, so 跟随原稿 is sent as the nearest one.
+        const ratioHint = document.createElement('small');
+        ratioHint.className = 'generation-ratio-hint';
+        const showRatioHint = () => {
+          const info =
+            imageRatio.value === 'source'
+              ? canvasOriginalImage(options.getDocument(), node)?.imageInfo
+              : undefined;
+          const nearest = info && nearestOutputRatio(info);
+          ratioHint.hidden = !info;
+          ratioHint.textContent = !info
+            ? ''
+            : nearest
+              ? '按 ' + nearest + ' 生成（原图 ' + info.width + '×' + info.height + '）'
+              : '原图 ' + info.width + '×' + info.height + ' 不在支持的比例内，请手动选择比例';
+        };
+        showRatioHint();
+        fields.addEventListener('change', (event: Event) => {
+          if (event.target === imageRatio.querySelector('select')) showRatioHint();
+        });
+        fields.append(ratioHint);
+      }
       if (options.web && !node.mergeIcons && !workflow) {
         let enabled = assetConstraintsEnabled(node, operation);
         const toggleConstraints = () => {
