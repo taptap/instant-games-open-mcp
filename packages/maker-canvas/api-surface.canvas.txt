@@ -286,6 +286,7 @@ mergeIconGrid
 mergeIconNeedsGeneration
 mergeIconPrompt
 metadataVersion
+nearestOutputRatio
 nodeOf
 nodesInMarquee
 optionalMarkPoint

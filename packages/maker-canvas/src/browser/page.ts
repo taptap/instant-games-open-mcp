@@ -297,7 +297,7 @@ import { imageSizeLabel } from '../features/imageInfo.js';
 import { renderImageInfo } from './imageInfo.js';
 import { IMAGE_OUTPUT_RATIOS } from '../features/imageSizing.js';
 import { IMAGE_COMMON_RATIOS } from '../features/imageSizing.js';
-import { imageRatioInfo } from '../features/imageSizing.js';
+import { imageRatioInfo, nearestOutputRatio } from '../features/imageSizing.js';
 import { resolveImageSize } from '../features/imageSizing.js';
 import { canvasOriginalImage, preservesUiDesignPixels } from '../features/imageSizing.js';
 import { imageResultWarning } from '../features/imageSizing.js';
@@ -587,7 +587,7 @@ function applyImageSlotPatches(source: string): string {
   );
   patch(
     'query: generationState && generationState.canQuery && !nodeBusy ? function () { return generationUi.queryNode(node.id); } : undefined });',
-    "query: generationState && generationState.canQuery && !nodeBusy ? function () { return generationUi.queryNode(node.id); } : undefined, retry: node.type === 'image' && generationState && generationState.status === 'failed' && !nodeBusy && !templateWorkflow.isMember(node.id) ? function () { return generationUi.retryImage(node.id); } : undefined });"
+    "query: generationState && generationState.canQuery && !nodeBusy ? function () { return generationUi.queryNode(node.id); } : undefined, retry: node.type === 'image' && generationState && generationState.canRetry && !nodeBusy && !templateWorkflow.isMember(node.id) ? function () { return generationUi.retryImage(node.id); } : undefined });"
   );
   patch(
     '  wireUi = createCanvasWireUi({',
@@ -2938,6 +2938,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     'const IMAGE_OUTPUT_RATIOS = ' + JSON.stringify(IMAGE_OUTPUT_RATIOS) + ';',
     'const IMAGE_COMMON_RATIOS = ' + JSON.stringify(IMAGE_COMMON_RATIOS) + ';',
     imageRatioInfo.toString(),
+    nearestOutputRatio.toString(),
     resolveImageSize.toString(),
     canvasOriginalImage.toString(),
     preservesUiDesignPixels.toString(),
@@ -5209,7 +5210,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     "      if (panelOpen) { const panel = document.createElement('div');",
-    "      const composerExtras = function (target) { return [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(target.id), restricted, adjusting, generationUi.composerViewKey()]; };\n      const composerKey = panelOpen ? canvasComposerKey(documentState, node, composerExtras(node)) : '';\n      const draftModel = previousComposer && previousComposer.querySelector('[data-draft-model]');\n      const sameComposer = previousComposer && previousComposer.dataset.composerKey === composerKey && (!draftModel || draftModel.dataset.draftModel === (node.generationDraft?.parameters?.model || ''));\n      if (panelOpen && previousComposer && (sameComposer || (composerFocus && composerComposing))) { if (!sameComposer) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey; function updateComposerKey(event) { if (!event.target || !event.target.matches || !event.target.matches('select.generation-mode, textarea.generation-prompt') || !documentState) return; const live = documentState.nodes.find(function (item) { return item.id === node.id; }); if (live) panel.dataset.composerKey = canvasComposerKey(documentState, live, composerExtras(live)); } panel.addEventListener('change', updateComposerKey); panel.addEventListener('input', updateComposerKey);"
+    "      const composerExtras = function (target) { return [selectionAction, remoteState && remoteState.status, generationUi.isNodeBusy(target.id), restricted, adjusting, generationUi.composerViewKey(), generationUi.composerSourceKey(target.id)]; };\n      const composerKey = panelOpen ? canvasComposerKey(documentState, node, composerExtras(node)) : '';\n      const draftModel = previousComposer && previousComposer.querySelector('[data-draft-model]');\n      const sameComposer = previousComposer && previousComposer.dataset.composerKey === composerKey && (!draftModel || draftModel.dataset.draftModel === (node.generationDraft?.parameters?.model || ''));\n      if (panelOpen && previousComposer && (sameComposer || (composerFocus && composerComposing))) { if (!sameComposer) composerRenderPending = true; if (previousComposer.parentNode !== selectionToolbar) selectionToolbar.append(previousComposer); positionSelectionToolbar(); return; }\n      if (composerFocus) openComposer.remove();\n      if (panelOpen) { const panel = document.createElement('div'); panel.dataset.composerKey = composerKey; function updateComposerKey(event) { if (!event.target || !event.target.matches || !event.target.matches('select.generation-mode, textarea.generation-prompt') || !documentState) return; const live = documentState.nodes.find(function (item) { return item.id === node.id; }); if (live) panel.dataset.composerKey = canvasComposerKey(documentState, live, composerExtras(live)); } panel.addEventListener('change', updateComposerKey); panel.addEventListener('input', updateComposerKey);"
   );
   page = replaceCanvasPageText(
     page,

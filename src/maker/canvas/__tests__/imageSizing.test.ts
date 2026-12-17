@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   imageRatioInfo,
+  nearestOutputRatio,
   resolveImageSize,
   canvasOriginalImage,
   preservesUiDesignPixels,
@@ -24,6 +25,15 @@ test.each([
   const info = { width: Number(width), height: Number(height) };
   expect(imageRatioInfo(info).common).toBe(expected);
   expect(info).toEqual({ width, height });
+});
+
+test.each([
+  [1920, 1081, '16:9'],
+  [1344, 768, '16:9'],
+  [1024, 1024, '1:1'],
+  [1000, 300, undefined],
+])('maps %ix%i to the nearest Maker Web preset', (width, height, expected) => {
+  expect(nearestOutputRatio({ width: Number(width), height: Number(height) })).toBe(expected);
 });
 
 test('source sizing preserves uncommon and near-preset ratios while fixed presets remain available', () => {

@@ -878,6 +878,7 @@ test.each(['succeeded', 'unknown'])(
 test.each([
   [{ status: 'failed', executionState: 'not_executed' }, true],
   [{ status: 'failed', remoteStatus: 'failed' }, true],
+  [{ status: 'failed', executionState: 'not_executed', rejectedInput: true }, false],
   [{ status: 'unknown', executionState: 'unknown' }, false],
   [{ status: 'failed', remoteStatus: 'succeeded', failureStage: 'download' }, false],
   [{ status: 'succeeded' }, false],
@@ -902,6 +903,47 @@ test.each([
     expect(ui.retryableImage(target.id)).toBe(retryable);
   }
 );
+
+test('rejected image parameters offer no card retry and are never resent', async () => {
+  const { document, options } = fixture();
+  delete document.templateFlow;
+  const target = document.nodes[1];
+  target.type = 'image';
+  target.generation = { prompt: 'draw', sourceImageId: 'head' };
+  document.edges[0].kind = 'image-variant';
+  const failed = { status: 'failed', executionState: 'not_executed' };
+  options.store.generateImage.mockImplementation(async (canvasId, input) => ({
+    ...input,
+    id: 'attempt',
+    kind: 'image',
+    canvasId,
+    ...failed,
+    rejectedInput: true,
+  }));
+  const ui = createCanvasGenerationUi(options);
+  await ui.runTemplateImage(target.id);
+  expect(ui.nodeState(target.id)).toMatchObject({ status: 'failed' });
+  expect(ui.nodeState(target.id)?.canRetry).toBeUndefined();
+  await ui.retryImage(target.id);
+  expect(options.store.generationAction).not.toHaveBeenCalled();
+});
+
+test('the composer source key follows the original image behind an intermediate card', () => {
+  const { document, options } = fixture();
+  document.nodes[1].type = 'image';
+  document.nodes.push({ id: 'current', type: 'image', x: 0, y: 0 });
+  document.edges = [
+    { id: 'a', kind: 'image-variant', from: 'head', to: 'video' },
+    { id: 'b', kind: 'image-variant', from: 'video', to: 'current' },
+  ];
+  delete document.nodes[1].assetPath;
+  document.nodes[0].imageInfo = { width: 1920, height: 1081 };
+  const ui = createCanvasGenerationUi(options);
+  const before = ui.composerSourceKey('current');
+  expect(before).toContain('1920');
+  document.nodes[0].imageInfo = { width: 1080, height: 1920 };
+  expect(ui.composerSourceKey('current')).not.toBe(before);
+});
 
 function fixture(status = 'succeeded') {
   const document: any = {

@@ -27,6 +27,7 @@ import { selectedUiExtraction } from '../features/uiRecognition.js';
 import { imageAllowsOutpaint } from '../features/imageFeatures.js';
 import {
   IMAGE_OUTPUT_RATIOS,
+  nearestOutputRatio,
   canvasOriginalImage,
   preservesUiDesignPixels,
   imageRatioInfo,
@@ -181,6 +182,8 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   hasUnsettledResult(nodeId: string): boolean;
   /** Changes whenever composer-only view state does, so the page rebuilds instead of reusing it. */
   composerViewKey(): number;
+  /** Original image behind a card; the 跟随原稿 hint must rebuild when it changes. */
+  composerSourceKey(nodeId: string): string;
   recoverForRetry(
     nodeId: string,
     force?: boolean,
@@ -189,7 +192,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   retryChangedImageOnce(nodeId: string): Promise<boolean>;
   nodeState(
     nodeId: string
-  ): { status: string; canQuery: boolean; refreshResult?: boolean } | undefined;
+  ): { status: string; canQuery: boolean; canRetry?: boolean; refreshResult?: boolean } | undefined;
   queueBlockReason(nodeId: string): string | undefined;
   failure(nodeId: string): string | undefined;
   retryableImage(nodeId: string): boolean;
@@ -1986,6 +1989,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
           attempt.kind === 'image' &&
           attempt.status === 'failed' &&
           attempt.failureStage !== 'download' &&
+          !attempt.rejectedInput &&
           attempt.remoteStatus !== 'succeeded' &&
           attempt.executionState !== 'unknown' &&
           (attempt.executionState === 'not_executed' || attempt.remoteStatus === 'failed')
@@ -2821,6 +2825,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       );
     if (
       relevant.status === 'failed' &&
+      !relevant.rejectedInput &&
       (relevant.kind !== 'video' || !relevant.taskId || relevant.remoteStatus === 'failed')
     )
       container.append(
@@ -3019,6 +3024,29 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
         });
       });
       fields.append(imageModel, imageResolution, imageRatio);
+      if (options.web) {
+        // Maker only accepts preset ratios, so 跟随原稿 is sent as the nearest one.
+        const ratioHint = document.createElement('small');
+        ratioHint.className = 'generation-ratio-hint';
+        const showRatioHint = () => {
+          const info =
+            imageRatio.value === 'source'
+              ? canvasOriginalImage(options.getDocument(), node)?.imageInfo
+              : undefined;
+          const nearest = info && nearestOutputRatio(info);
+          ratioHint.hidden = !info;
+          ratioHint.textContent = !info
+            ? ''
+            : nearest
+              ? '按 ' + nearest + ' 生成（原图 ' + info.width + '×' + info.height + '）'
+              : '原图 ' + info.width + '×' + info.height + ' 不在支持的比例内，请手动选择比例';
+        };
+        showRatioHint();
+        fields.addEventListener('change', (event: Event) => {
+          if (event.target === imageRatio.querySelector('select')) showRatioHint();
+        });
+        fields.append(ratioHint);
+      }
       if (options.web && !node.mergeIcons && !workflow) {
         let enabled = assetConstraintsEnabled(node, operation);
         const toggleConstraints = () => {
@@ -3782,6 +3810,11 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     if (unsentLocalVideoFailure(latest) || explicitPreExecutionRejection(latest)) return;
     return '卡片结果未确认或已失败，请先在卡片或视频历史中处理，再继续队列。';
   }
+  /** Rejected parameters would fail the same way; the user must change them and send again. */
+  function imageRetryAllowed(attempt: CanvasGenerationAttempt | undefined): boolean {
+    return attempt?.kind === 'image' && attempt.status === 'failed' && !attempt.rejectedInput;
+  }
+
   function nodeState(nodeId: string) {
     if (unconfirmedImages.has(options.getDocument()?.id + ':' + nodeId))
       return { status: 'unknown', canQuery: true };
@@ -3832,6 +3865,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     }
     return {
       status: stopped ? 'canceled' : attempt.status,
+      ...(imageRetryAllowed(attempt) ? { canRetry: true } : {}),
       canQuery:
         (attempt.kind === 'image' &&
           ['running', 'pending', 'unknown', 'succeeded'].includes(attempt.status)) ||
@@ -3935,8 +3969,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     /** Card-level retry for a failed image; same host action as the panel's retry button. */
     retryImage(nodeId: string): Promise<void> {
       const attempt = latestNodeAttempt(nodeId);
-      if (attempt?.kind !== 'image' || attempt.status !== 'failed' || inFlight.has(nodeId))
-        return Promise.resolve();
+      if (!imageRetryAllowed(attempt) || inFlight.has(nodeId)) return Promise.resolve();
       return action(attempt, 'retry');
     },
     nodeState,
@@ -4138,6 +4171,14 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
     },
     composerViewKey() {
       return composerView;
+    },
+    composerSourceKey(nodeId: string) {
+      const doc = options.getDocument();
+      const node = doc?.nodes.find((item: CanvasNode) => item.id === nodeId);
+      const original = doc && node && canvasOriginalImage(doc, node);
+      if (!original) return '';
+      const { width, height } = original.imageInfo || {};
+      return [original.id, original.assetPath, width, height].join(':');
     },
     isNodeBusy(nodeId: string) {
       return (
