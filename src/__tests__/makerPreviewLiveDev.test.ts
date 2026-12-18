@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import {
@@ -21,9 +23,10 @@ import {
 } from '../maker/preview/liveDevWatcher.js';
 import { handlePreviewUiCommand } from '../maker/preview/liveUiCli.js';
 import { LIVE_UI_OVERLAY_CSS, LIVE_UI_OVERLAY_JS } from '../maker/preview/liveUiOverlay.js';
-import { startPreviewAssetServer } from '../maker/preview/assets.js';
+import * as assets from '../maker/preview/assets.js';
+import * as prepare from '../maker/preview/prepare.js';
 import * as previewSession from '../maker/preview/session.js';
-import { injectWebLiveUiOverlay } from '../maker/preview/web.js';
+import { injectWebLiveUiOverlay, WebPreviewRuntime } from '../maker/preview/web.js';
 
 function requestHttp(
   urlStr: string,
@@ -543,7 +546,7 @@ describe('Maker preview live UI & hot reload', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-assets-'));
     dirs.push(root);
     const { source } = createMinimalWebDistProject(root);
-    const server = await startPreviewAssetServer(
+    const server = await assets.startPreviewAssetServer(
       source,
       undefined,
       {
@@ -690,19 +693,28 @@ describe('Maker preview live UI & hot reload', () => {
     const tabB = '00000000-0000-4000-8000-000000000002';
     let root: string;
     let origin: string;
-    let server: Awaited<ReturnType<typeof startPreviewAssetServer>>;
+    let server: Awaited<ReturnType<typeof assets.startPreviewAssetServer>>;
+    const { PNG } = require('pngjs');
 
     beforeEach(async () => {
       root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-cli-web-'));
       dirs.push(root);
       const { source } = createMinimalWebDistProject(root);
-      server = await startPreviewAssetServer(
+      server = await assets.startPreviewAssetServer(
         source,
         undefined,
         {
           hostname: '127.0.0.1',
           port: 0,
-          playerHtml: '<html><head></head><body></body></html>',
+          playerHtml: injectWebLiveUiOverlay(`<html><head></head><body>
+            <canvas id="canvas" width="2" height="1"></canvas>
+            <script>
+              const ctx = document.getElementById('canvas').getContext('2d');
+              ctx.fillStyle = 'red';
+              ctx.fillRect(0, 0, 1, 1);
+              ctx.fillStyle = 'blue';
+              ctx.fillRect(1, 0, 1, 1);
+            </script></body></html>`),
           authMode: 'guest',
           projectRoot: root,
           enableLiveDev: true,
@@ -758,23 +770,108 @@ describe('Maker preview live UI & hot reload', () => {
       });
     }
 
+    async function startRuntime() {
+      jest.spyOn(prepare, 'preparePreviewProject').mockResolvedValue({ source_directory: root });
+      jest.spyOn(assets, 'startPreviewAssetServer').mockResolvedValue(server);
+      const runtime = new WebPreviewRuntime(
+        { protocol_version: 1, project_realpath: root, session_id: 'test', reload_id: 0 },
+        path.join(root, 'evidence'),
+        jest.fn(),
+        async () => '<html></html>'
+      );
+      await runtime.start('guest');
+      return runtime;
+    }
+
+    const browser =
+      process.env.TAPTAP_MAKER_SVG_BROWSER ??
+      path.join(process.env['ProgramFiles(x86)'] ?? '', 'Microsoft/Edge/Application/msedge.exe');
+    const browserTest = fs.existsSync(browser) ? test : test.skip;
+
+    browserTest(
+      'saves and decodes the live game canvas through the browser overlay',
+      async () => {
+        const runtime = await startRuntime();
+        const child = spawn(
+          browser,
+          [
+            '--headless=new',
+            '--no-first-run',
+            '--disable-dev-shm-usage',
+            '--user-data-dir=' + path.join(root, 'profile'),
+            origin,
+          ],
+          { stdio: 'ignore', windowsHide: true }
+        );
+        const closed = once(child, 'close');
+        try {
+          const deadline = Date.now() + 15000;
+          while (Date.now() < deadline && child.exitCode === null) {
+            const snapshot = await requestHttp(origin + '/ui-live/snapshot');
+            if (JSON.parse(snapshot.body).tabs.length) break;
+            await delay(100);
+          }
+          const result = await runtime.screenshot(undefined);
+          const file = String(result.screenshot_path);
+          expect(path.dirname(file)).toBe(runtime.directory);
+          expect(result).toMatchObject({
+            ok: true,
+            artifacts: [{ path: file, width: 2, height: 1 }],
+          });
+          const image = PNG.sync.read(fs.readFileSync(file));
+          expect([...image.data]).toEqual([255, 0, 0, 255, 0, 0, 255, 255]);
+        } finally {
+          child.kill();
+          await closed;
+          await runtime.stop();
+        }
+      },
+      30000
+    );
+
+    test('blank and cancelled Web frames leave no screenshot files', async () => {
+      const runtime = await startRuntime();
+      await poll(tabA);
+      const blank = PNG.sync.write(new PNG({ width: 2, height: 1, fill: true }));
+      const failed = expect(runtime.screenshot(tabA)).rejects.toThrow('black or transparent');
+      const { captureId } = await poll(tabA);
+      expect((await upload(tabA, captureId!, blank)).status).toBe(204);
+      await failed;
+      const controller = new AbortController();
+      const cancelled = expect(runtime.screenshot(tabA, controller.signal)).rejects.toThrow(
+        'CANCELLED'
+      );
+      const pending = await poll(tabA);
+      controller.abort();
+      await cancelled;
+      expect((await upload(tabA, pending.captureId!, blank)).status).toBe(409);
+      expect(fs.readdirSync(runtime.directory)).toEqual(['runtime.log']);
+      await runtime.stop();
+    });
+
     test('captures only the selected live tab, without a UI tree or replayable command', async () => {
-      await expect(server.screenshot(undefined)).rejects.toThrow('No matching');
+      const runtime = await startRuntime();
+      await expect(runtime.screenshot(undefined)).rejects.toThrow('No matching');
       await poll(tabA);
       await poll(tabB);
       await expect(server.screenshot(undefined)).rejects.toThrow('--tab');
-      const capture = server.screenshot(tabB);
+      const capture = runtime.screenshot(tabB);
       await expect(server.screenshot(tabB)).rejects.toThrow('already in progress');
       expect((await poll(tabA)).captureId).toBeUndefined();
       const id = (await poll(tabB)).captureId!;
       expect(id).toBeTruthy();
-      const bytes = Buffer.from([137, 80, 78, 71, 0, 255]);
+      const frame = new PNG({ width: 1, height: 1 });
+      frame.data.set([137, 80, 78, 255]);
+      const bytes = PNG.sync.write(frame);
       expect((await upload(tabA, id, bytes)).status).toBe(409);
       expect((await upload(tabB, id, bytes, 'https://example.com')).status).toBe(403);
       expect((await upload(tabB, id, bytes)).status).toBe(204);
-      await expect(capture).resolves.toEqual({ tabId: tabB, png: bytes });
+      const result = await capture;
+      expect(result).toMatchObject({ ok: true, tab_id: tabB });
+      expect(fs.readFileSync(String(result.screenshot_path))).toEqual(bytes);
       expect((await poll(tabB)).captureId).toBeUndefined();
       expect((await upload(tabB, id, bytes)).status).toBe(409);
+      await runtime.stop();
     });
 
     test('rejects late frames after cancellation and releases pending captures on leave', async () => {
