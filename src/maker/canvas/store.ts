@@ -53,6 +53,18 @@ export function createBrowserCanvasDocumentStore(
         : {}),
     };
   }
+  const KEEP_ALIVE_MAX_BYTES = 60 * 1024;
+  function canUseKeepalive(body: string): boolean {
+    const win = globalThis as { document?: Document; __makerCanvasPageHiding?: boolean };
+    const hiding =
+      win.__makerCanvasPageHiding === true || win.document?.visibilityState === 'hidden';
+    if (!hiding) return false;
+    const bytes =
+      typeof TextEncoder === 'function'
+        ? new TextEncoder().encode(body).byteLength
+        : body.length * 3;
+    return bytes <= KEEP_ALIVE_MAX_BYTES;
+  }
   const base = '/api/projects/' + encodeURIComponent(projectKey);
   const mediaVersions = new Map<string, string>();
   async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -275,12 +287,16 @@ export function createBrowserCanvasDocumentStore(
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ title, template }),
       }),
-    save: (document: CanvasDocument) =>
-      request<CanvasDocument>('/canvases/' + document.id, {
+    save: (document: CanvasDocument) => {
+      const body = JSON.stringify(document);
+      const keepalive = canUseKeepalive(body);
+      return request<CanvasDocument>('/canvases/' + document.id, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(document),
-      }),
+        body,
+        ...(keepalive ? { keepalive: true } : {}),
+      });
+    },
     importImage: async (
       canvasId: string,
       bytes: ArrayBuffer,

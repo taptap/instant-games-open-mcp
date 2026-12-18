@@ -1277,4 +1277,57 @@ describe('Maker canvas files', () => {
     await reject([source], [edge(source.id, source.id)]);
     await reject([source, existing], [edge(source.id, existing.id), edge(source.id, existing.id)]);
   });
+
+  test('load waits for an in-flight save on the same canvas across store instances', async () => {
+    const root = project('maker-canvas-inflight-load-');
+    gitignore(root);
+    const writer = new MakerCanvasFiles(root);
+    const created = await writer.create('并发测试');
+    const noteId = createId();
+    const initial = await writer.save(
+      created.id,
+      {
+        ...created,
+        nodes: [
+          { id: noteId, type: 'note', title: 'A', text: '', x: 10, y: 20, width: 200, height: 150 },
+        ],
+      },
+      created.revision
+    );
+
+    let releaseAssertIgnored!: () => void;
+    const assertIgnoredGate = new Promise<void>((resolve) => {
+      releaseAssertIgnored = resolve;
+    });
+    const originalAssertIgnored = (
+      writer as unknown as { assertIgnored: () => Promise<void> }
+    ).assertIgnored.bind(writer);
+    (writer as unknown as { assertIgnored: () => Promise<void> }).assertIgnored = async () => {
+      await assertIgnoredGate;
+      await originalAssertIgnored();
+    };
+
+    const moved = {
+      ...initial,
+      nodes: [{ ...initial.nodes[0], x: 160, y: 90 }],
+    };
+    const savePromise = writer.save(created.id, moved, initial.revision);
+    // Simulate a reloaded page hitting GET /canvases/:id on a fresh MakerCanvasFiles instance.
+    const reader = new MakerCanvasFiles(root);
+    let loadedDuringSave = false;
+    const loadPromise = reader.load(created.id).then((doc) => {
+      loadedDuringSave = true;
+      return doc;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loadedDuringSave).toBe(false);
+
+    releaseAssertIgnored();
+    const [saved, loaded] = await Promise.all([savePromise, loadPromise]);
+    expect(saved.revision).toBe(initial.revision + 1);
+    expect(loaded.revision).toBe(saved.revision);
+    expect(loaded.nodes[0]).toMatchObject({ x: 160, y: 90 });
+  });
 });
