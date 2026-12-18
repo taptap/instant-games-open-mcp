@@ -86,6 +86,39 @@ export interface CanvasEditorHandle {
   worldToScreen?(point: { x: number; y: number }): { x: number; y: number };
   /** Page client coordinates inside the canvas frame to a canvas (world) point. */
   screenToWorld?(point: { x: number; y: number }): { x: number; y: number };
+  /** Mark cards (e.g. Agent-created empty image slots) with the native generating overlay. */
+  setAgentBusyNodes?(nodeIds: string[]): void;
+  /** Sync native #world markup strokes, badges, and draw mode inside the canvas frame. */
+  setMarkupOverlay?(
+    state: CanvasMarkupOverlayState,
+    callbacks?: CanvasMarkupOverlayCallbacks
+  ): void;
+}
+
+export interface CanvasMarkupOverlayPoint {
+  x: number;
+  y: number;
+}
+
+export interface CanvasMarkupOverlayMark {
+  id: string;
+  kind: 'pin' | 'lasso';
+  points: CanvasMarkupOverlayPoint[];
+  bbox: { x: number; y: number; width: number; height: number };
+  number: number;
+  emphasized?: boolean;
+}
+
+export interface CanvasMarkupOverlayState {
+  active: boolean;
+  marks: CanvasMarkupOverlayMark[];
+  pending?: Omit<CanvasMarkupOverlayMark, 'id' | 'emphasized'> | null;
+}
+
+export interface CanvasMarkupOverlayCallbacks {
+  onStroke?: (stroke: { kind: 'pin' | 'lasso'; points: CanvasMarkupOverlayPoint[] }) => void;
+  onSelect?: (id: string) => void;
+  onPointerStart?: () => void;
 }
 
 /**

@@ -2302,6 +2302,215 @@ function applyWebEditPatches(source: string): string {
   return page;
 }
 /**
+ * Native #world markup layer (0-frame-lag pan/zoom, native toolbar z-order and pan/wheel gestures)
+ * and host-driven Agent busy card overlay (reusing .card-state-overlay.card-state-loading).
+ */
+function applyNativeMarkupAndAgentBusyPatches(source: string): string {
+  let page = source;
+  const patch = (search: string, replacement: string) => {
+    page = replaceCanvasPageText(page, search, replacement);
+  };
+  patch(
+    'canvasCardStatus({ busy: nodeBusy || sequenceUi.isNodeBusy(node.id) || canvasUploadingCards.has(node.id)',
+    'canvasCardStatus({ busy: nodeBusy || sequenceUi.isNodeBusy(node.id) || canvasUploadingCards.has(node.id) || canvasAgentBusyCards.has(node.id)'
+  );
+  patch(
+    'if (templateStatus === "loading" || nodeBusy) card.classList.add("template-loading");',
+    'if (templateStatus === "loading" || nodeBusy || canvasAgentBusyCards.has(node.id)) card.classList.add("template-loading");'
+  );
+  patch(
+    "title: canvasUploadingCards.has(node.id) ? '上传中' : undefined, hint: canvasUploadingCards.has(node.id) ? '上传完成后自动显示' : undefined,",
+    "title: canvasUploadingCards.has(node.id) ? '上传中' : canvasAgentBusyCards.has(node.id) ? '生成中' : undefined, hint: canvasUploadingCards.has(node.id) ? '上传完成后自动显示' : canvasAgentBusyCards.has(node.id) ? '正在生成，请稍候' : undefined,"
+  );
+  patch(
+    "    world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';\n    reportViewport();",
+    "    world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';\n    if (typeof syncMarkupWorldTransform === 'function') syncMarkupWorldTransform(view);\n    reportViewport();"
+  );
+  patch(
+    "    world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';\n    viewportDrawn = { x: view.x, y: view.y, scale: view.scale };",
+    "    world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';\n    if (typeof syncMarkupWorldTransform === 'function') syncMarkupWorldTransform(view);\n    viewportDrawn = { x: view.x, y: view.y, scale: view.scale };"
+  );
+  patch(
+    '  const editorHandle = {\n',
+    [
+      '  var canvasAgentBusyCards = new Set();',
+      '  var markupWorld = document.createElement("div");',
+      '  markupWorld.id = "canvas-markup-world";',
+      '  markupWorld.className = "canvas-markup-world";',
+      '  var markupSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");',
+      '  markupSvg.setAttribute("class", "canvas-markup-svg");',
+      '  markupSvg.setAttribute("aria-hidden", "true");',
+      '  var markupBadges = document.createElement("div");',
+      '  markupBadges.className = "canvas-markup-badges";',
+      '  markupWorld.append(markupSvg, markupBadges);',
+      '  world.after(markupWorld);',
+      '  var markupOverlayState = { active: false, marks: [], pending: null };',
+      '  var markupOverlayCallbacks = null;',
+      '  var markupLiveDrag = null;',
+      '  function syncMarkupWorldTransform(view) {',
+      '    if (!view) return;',
+      '    markupWorld.style.transform = "translate(" + view.x + "px," + view.y + "px) scale(" + view.scale + ")";',
+      '    markupWorld.style.setProperty("--canvas-world-inv", String(1 / (view.scale || 1)));',
+      '  }',
+      '  function markupWorldSvgPath(points) {',
+      '    if (!points || !points.length) return "";',
+      '    if (points.length === 1) return "M " + points[0].x + " " + points[0].y + " l 0.01 0";',
+      '    var d = "M " + points[0].x + " " + points[0].y;',
+      '    for (var i = 1; i < points.length; i++) {',
+      '      var prev = points[i - 1];',
+      '      var cur = points[i];',
+      '      var mx = (prev.x + cur.x) / 2;',
+      '      var my = (prev.y + cur.y) / 2;',
+      '      d += " Q " + prev.x + " " + prev.y + " " + mx + " " + my;',
+      '    }',
+      '    var last = points[points.length - 1];',
+      '    return d + " L " + last.x + " " + last.y;',
+      '  }',
+      '  function appendMarkupPath(parent, d, width) {',
+      '    if (!d) return;',
+      '    var g = document.createElementNS("http://www.w3.org/2000/svg", "g");',
+      '    g.setAttribute("fill", "none");',
+      '    g.setAttribute("stroke-linecap", "round");',
+      '    g.setAttribute("stroke-linejoin", "round");',
+      '    var halo = document.createElementNS("http://www.w3.org/2000/svg", "path");',
+      '    halo.setAttribute("d", d);',
+      '    halo.setAttribute("stroke", "rgba(0,0,0,0.45)");',
+      '    halo.setAttribute("stroke-width", String(width + 2));',
+      '    halo.setAttribute("vector-effect", "non-scaling-stroke");',
+      '    var stroke = document.createElementNS("http://www.w3.org/2000/svg", "path");',
+      '    stroke.setAttribute("d", d);',
+      '    stroke.setAttribute("stroke", "#ffffff");',
+      '    stroke.setAttribute("stroke-width", String(width));',
+      '    stroke.setAttribute("vector-effect", "non-scaling-stroke");',
+      '    g.append(halo, stroke);',
+      '    parent.append(g);',
+      '  }',
+      '  function renderMarkupOverlay() {',
+      '    board.classList.toggle("canvas-markup-active", Boolean(markupOverlayState.active));',
+      '    markupSvg.replaceChildren();',
+      '    markupBadges.replaceChildren();',
+      '    if (!markupOverlayState.active) return;',
+      '    if (documentState && documentState.viewport) syncMarkupWorldTransform(documentState.viewport);',
+      '    var marks = markupOverlayState.marks || [];',
+      '    for (var i = 0; i < marks.length; i++) {',
+      '      var mark = marks[i];',
+      '      if (mark.kind !== "pin" && mark.points && mark.points.length) {',
+      '        var wrap = document.createElementNS("http://www.w3.org/2000/svg", "g");',
+      '        wrap.setAttribute("data-canvas-markup-mark", String(mark.number));',
+      '        appendMarkupPath(wrap, markupWorldSvgPath(mark.points), mark.emphasized ? 4 : 3);',
+      '        markupSvg.append(wrap);',
+      '      }',
+      '      if (mark.bbox) {',
+      '        var badge = document.createElement("button");',
+      '        badge.type = "button";',
+      '        badge.className = "canvas-markup-badge";',
+      '        badge.setAttribute("aria-label", "编辑第 " + String(mark.number) + " 处标注");',
+      '        badge.textContent = String(mark.number);',
+      '        badge.style.left = (mark.bbox.x + mark.bbox.width) + "px";',
+      '        badge.style.top = mark.bbox.y + "px";',
+      '        (function (markId) {',
+      '          badge.addEventListener("pointerdown", function (ev) { ev.stopPropagation(); });',
+      '          badge.addEventListener("click", function (ev) {',
+      '            ev.stopPropagation();',
+      '            if (markupOverlayCallbacks && typeof markupOverlayCallbacks.onSelect === "function") {',
+      '              markupOverlayCallbacks.onSelect(markId);',
+      '            }',
+      '          });',
+      '        })(mark.id);',
+      '        markupBadges.append(badge);',
+      '      }',
+      '    }',
+      '    var pending = markupOverlayState.pending;',
+      '    if (pending && pending.kind !== "pin" && pending.points && pending.points.length) {',
+      '      var pWrap = document.createElementNS("http://www.w3.org/2000/svg", "g");',
+      '      pWrap.setAttribute("data-canvas-markup-mark", String(pending.number));',
+      '      appendMarkupPath(pWrap, markupWorldSvgPath(pending.points), 4);',
+      '      markupSvg.append(pWrap);',
+      '    }',
+      '    if (markupLiveDrag && markupLiveDrag.points.length) {',
+      '      appendMarkupPath(markupSvg, markupWorldSvgPath(markupLiveDrag.points), 3);',
+      '    }',
+      '  }',
+      '  function isMarkupPassThroughTarget(target) {',
+      '    if (!target || !target.closest) return false;',
+      '    return Boolean(target.closest(".web-dock, .canvas-markup-badge, header, .workspace-tabs-row, dialog, .web-context-menu, .web-slot-chooser, input, textarea, [contenteditable=\\"true\\"]"));',
+      '  }',
+      '  board.addEventListener("pointerdown", function (event) {',
+      '    if (!markupOverlayState.active) return;',
+      '    if (isMarkupPassThroughTarget(event.target)) return;',
+      '    if (event.button === 1 || (event.button === 0 && space)) return;',
+      '    if (event.button !== 0) return;',
+      '    event.preventDefault();',
+      '    event.stopPropagation();',
+      '    var pt = worldPoint(event);',
+      '    if (!pt) return;',
+      '    if (markupOverlayCallbacks && typeof markupOverlayCallbacks.onPointerStart === "function") {',
+      '      markupOverlayCallbacks.onPointerStart();',
+      '    }',
+      '    try { board.setPointerCapture(event.pointerId); } catch (_err) {}',
+      '    markupLiveDrag = { pointerId: event.pointerId, points: [pt], startX: event.clientX, startY: event.clientY, maxDistance: 0 };',
+      '    renderMarkupOverlay();',
+      '  }, true);',
+      '  window.addEventListener("pointermove", function (event) {',
+      '    if (!markupLiveDrag || markupLiveDrag.pointerId !== event.pointerId) return;',
+      '    var dist = Math.hypot(event.clientX - markupLiveDrag.startX, event.clientY - markupLiveDrag.startY);',
+      '    if (dist > markupLiveDrag.maxDistance) markupLiveDrag.maxDistance = dist;',
+      '    if (dist < 8) return;',
+      '    var pt = worldPoint(event);',
+      '    if (!pt) return;',
+      '    var last = markupLiveDrag.points[markupLiveDrag.points.length - 1];',
+      '    if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;',
+      '    markupLiveDrag.points.push(pt);',
+      '    renderMarkupOverlay();',
+      '  }, true);',
+      '  function finishMarkupLiveDrag(event, cancelled) {',
+      '    if (!markupLiveDrag || markupLiveDrag.pointerId !== event.pointerId) return;',
+      '    var current = markupLiveDrag;',
+      '    markupLiveDrag = null;',
+      '    renderMarkupOverlay();',
+      '    if (cancelled) return;',
+      '    var endDist = Math.hypot(event.clientX - current.startX, event.clientY - current.startY);',
+      '    var maxDist = Math.max(current.maxDistance, endDist);',
+      '    var kind = maxDist < 8 ? "pin" : "lasso";',
+      '    var finalPoints = kind === "pin" ? [current.points[0]] : current.points.slice();',
+      '    if (markupOverlayCallbacks && typeof markupOverlayCallbacks.onStroke === "function") {',
+      '      markupOverlayCallbacks.onStroke({ kind: kind, points: finalPoints });',
+      '    }',
+      '  }',
+      '  window.addEventListener("pointerup", function (event) { finishMarkupLiveDrag(event, false); }, true);',
+      '  window.addEventListener("pointercancel", function (event) { finishMarkupLiveDrag(event, true); }, true);',
+      '  const editorHandle = {\n',
+      '    setAgentBusyNodes: function (ids) {',
+      '      var next = new Set(Array.isArray(ids) ? ids.filter(function (id) { return typeof id === "string" && id; }) : []);',
+      '      var changed = next.size !== canvasAgentBusyCards.size;',
+      '      if (!changed) { next.forEach(function (id) { if (!canvasAgentBusyCards.has(id)) changed = true; }); }',
+      '      if (!changed) return;',
+      '      canvasAgentBusyCards = next;',
+      '      render();',
+      '    },',
+      '    setMarkupOverlay: function (state, callbacks) {',
+      '      markupOverlayState = state && typeof state === "object" ? state : { active: false, marks: [], pending: null };',
+      '      markupOverlayCallbacks = callbacks || null;',
+      '      if (!markupOverlayState.active) markupLiveDrag = null;',
+      '      renderMarkupOverlay();',
+      '    },\n',
+    ].join('\n')
+  );
+  patch(
+    '</style>',
+    [
+      '.canvas-markup-world { position: absolute; inset: 0; transform-origin: 0 0; pointer-events: none; z-index: 8; }',
+      '.canvas-markup-svg { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }',
+      '.canvas-markup-badges { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }',
+      '.canvas-markup-badge { position: absolute; pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 20px; height: 20px; min-height: 20px; margin: 0; padding: 0; border: 1px solid rgba(0, 0, 0, 0.3); border-radius: 9999px; background: #ffffff; color: #000000; font: 600 11px/1 system-ui, -apple-system, sans-serif; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.18), 0 2px 4px -2px rgba(0, 0, 0, 0.12); cursor: pointer; -webkit-transform: translate(-50%, calc(-100% - 4px)) scale(var(--canvas-world-inv, 1)); transform: translate(-50%, calc(-100% - 4px)) scale(var(--canvas-world-inv, 1)); -webkit-transform-origin: center bottom; transform-origin: center bottom; }',
+      '#board.canvas-markup-active { cursor: crosshair; }',
+      '#board.canvas-markup-active.grabbing { cursor: grabbing; }',
+      '</style>',
+    ].join('\n')
+  );
+  return page;
+}
+/**
  * Web 图生精灵: 「生成精灵」 creates the group and hands off to the host chat; a page-owned sync
  * mirrors sprite-gen's files into read-only cards (features/spriteMirror.ts). Sync edits are not
  * undo steps and never write sprite-gen's trees.
@@ -5591,6 +5800,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = applyFilePickerPatches(page);
   // Must stay last: it patches the final text of the functions above.
   page = applyDocumentHookPatches(page);
+  page = applyNativeMarkupAndAgentBusyPatches(page);
   page = page.replace('/*__HELPERS__*/', () => helperSource);
   return page.replace(
     '<title data-maker-canvas="maker-canvas-page">创作画布</title>',
