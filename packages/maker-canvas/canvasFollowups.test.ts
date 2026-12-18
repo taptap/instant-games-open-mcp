@@ -464,3 +464,83 @@ test('unload save reconciles after reload only when a save was in flight and sti
   assert.equal(state.documentState.revision, 3);
   assert.equal(timers.length, 0);
 });
+
+test('restore only unacknowledged card positions after the in-flight save lands', async () => {
+  const { getCanvasPageHtml } = await import('./src/browser/page.ts');
+  const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
+  const block = html.slice(
+    html.indexOf('  const UNLOAD_SAVE_KEY'),
+    html.indexOf('  function markDirty(options)')
+  );
+  const card = { id: 'image', type: 'image', x: 340, y: 50 };
+  const submitted = { id: 'canvas', revision: 1, nodes: [card] };
+  const latest = { ...submitted, nodes: [{ ...card, x: 395 }] };
+  const loaded = { ...submitted, revision: 2, nodes: [{ ...card }] };
+  let stored = '';
+  const timers: Array<() => void> = [];
+  const host = { readOnly: false };
+  let dirty = false;
+  const controls = runInNewContext(
+    block + '\n({ pendingCanvasMoves, recordUnloadSave, checkUnloadSaveAfterBoot });',
+    {
+      window: {
+        sessionStorage: {
+          setItem: (_key: string, value: string) => {
+            stored = value;
+          },
+          getItem: () => stored,
+          removeItem: () => {
+            stored = '';
+          },
+        },
+      },
+      documentState: loaded,
+      host,
+      dirty: () => dirty,
+      setTimeout: (callback: () => void) => timers.push(callback),
+      clearTimeout() {},
+      async reconcileCanvasFile() {
+        loaded.revision = 2;
+        loaded.nodes[0].x = card.x;
+      },
+      saveConflict: false,
+      peerReason: '',
+      hostEditBlocked: () => false,
+      setStatus() {},
+      setError() {},
+      render() {},
+    }
+  );
+  const moves = controls.pendingCanvasMoves(submitted, latest);
+  const reload = () => {
+    controls.recordUnloadSave(submitted.id, submitted.revision, moves);
+    controls.checkUnloadSaveAfterBoot();
+  };
+  reload();
+  assert.equal(loaded.nodes[0].x, 395);
+  assert.equal(stored, '');
+  loaded.nodes[0].x = 480;
+  reload();
+  assert.equal(loaded.nodes[0].x, 480);
+  loaded.nodes[0].x = card.x;
+  host.readOnly = true;
+  reload();
+  assert.equal(loaded.nodes[0].x, 340);
+  host.readOnly = false;
+  dirty = true;
+  reload();
+  assert.equal(loaded.nodes[0].x, 340);
+  dirty = false;
+  loaded.revision = 3;
+  reload();
+  assert.equal(loaded.nodes[0].x, 340);
+  loaded.revision = 1;
+  loaded.nodes[0].x = 300;
+  reload();
+  assert.equal(timers.length, 1);
+  timers.shift()!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(loaded.nodes[0].x, 395);
+  assert.equal(timers.length, 0);
+});
