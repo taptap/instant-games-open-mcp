@@ -383,3 +383,84 @@ test('host sync requested while hidden resumes both mirrors on visibility', asyn
     ['ui', true],
   ]);
 });
+
+test('unload save reconciles after reload only when a save was in flight and still stale', async () => {
+  const { getCanvasPageHtml } = await import('./src/browser/page.ts');
+  const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
+  const block = html.match(
+    / {2}const UNLOAD_SAVE_KEY = 'maker-canvas:unload-save';[^]*?(?= {2}function markDirty\(options\))/u
+  )?.[0];
+  assert.ok(block);
+  assert.equal((html.match(/void boot\(\)\./gu) ?? []).length, 1);
+  assert.match(html, /checkUnloadSaveAfterBoot\(\);/u);
+
+  const storage = new Map<string, string>();
+  const timers: Array<() => void> = [];
+  let reconcileCalls = 0;
+  let serverRevision = 2;
+  const state = {
+    documentState: { id: 'canvas-1', revision: 2 },
+    dirty: false,
+    saveConflict: false,
+  };
+  const controls = runInNewContext(
+    block + '\n({ recordUnloadSave, checkUnloadSaveAfterBoot, readUnloadSave });',
+    {
+      Date,
+      window: {
+        sessionStorage: {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => storage.set(key, value),
+          removeItem: (key: string) => storage.delete(key),
+        },
+      },
+      setTimeout: (fn: () => void) => {
+        timers.push(fn);
+        return timers.length;
+      },
+      clearTimeout: () => {},
+      get documentState() {
+        return state.documentState;
+      },
+      dirty: () => state.dirty,
+      get saveConflict() {
+        return state.saveConflict;
+      },
+      reconcileCanvasFile: async () => {
+        reconcileCalls += 1;
+        state.documentState.revision = serverRevision;
+      },
+    }
+  );
+
+  // Normal boot without unload marker schedules zero extra fetches.
+  controls.checkUnloadSaveAfterBoot();
+  assert.equal(timers.length, 0);
+
+  // Reload where initial GET already returned the new revision clears marker with zero fetches.
+  controls.recordUnloadSave('canvas-1', 2);
+  state.documentState = { id: 'canvas-1', revision: 3 };
+  controls.checkUnloadSaveAfterBoot();
+  assert.equal(timers.length, 0);
+  assert.equal(controls.readUnloadSave(), null);
+
+  // Reload where initial GET returned stale revision reconciles and stops once updated.
+  controls.recordUnloadSave('canvas-1', 2);
+  state.documentState = { id: 'canvas-1', revision: 2 };
+  serverRevision = 2;
+  controls.checkUnloadSaveAfterBoot();
+  assert.equal(timers.length, 1);
+  timers.shift()!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(reconcileCalls, 1);
+  assert.equal(timers.length, 1);
+
+  serverRevision = 3;
+  timers.shift()!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(reconcileCalls, 2);
+  assert.equal(state.documentState.revision, 3);
+  assert.equal(timers.length, 0);
+});
