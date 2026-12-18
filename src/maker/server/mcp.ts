@@ -39,7 +39,11 @@ import {
   loadPat,
   loadTapAuth,
 } from '../storage.js';
-import { listMakerProjects } from '../cli/projects.js';
+import {
+  getMakerProjectKind,
+  listMakerProjects,
+  requireRegularMakerProject,
+} from '../cli/projects.js';
 import {
   inspectMakerDirectoryGitStatus,
   inspectMakerRemoteSyncStatus,
@@ -774,6 +778,19 @@ export function createRemoteProxyProgressHandler(
   };
 }
 
+const regularProjectTools = new Set([
+  'generate_test_qrcode',
+  'get_ad_config',
+  'add_test_whitelist',
+]);
+
+export async function checkMakerProxyProjectKind(
+  toolName: string,
+  projectRoot: string
+): Promise<void> {
+  if (regularProjectTools.has(toolName)) await requireRegularMakerProject(projectRoot);
+}
+
 export function inspectMakerProxyToolPreflight(
   toolName: 'generate_test_qrcode',
   targetDir: string
@@ -786,11 +803,7 @@ export function inspectMakerProxyToolPreflight(
   toolName: string,
   targetDir: string
 ): MakerProjectHealth | undefined {
-  if (
-    toolName !== 'generate_test_qrcode' &&
-    toolName !== 'get_ad_config' &&
-    toolName !== 'add_test_whitelist'
-  ) {
+  if (!regularProjectTools.has(toolName)) {
     return undefined;
   }
 
@@ -1621,6 +1634,7 @@ export async function startMakerMcpServer(): Promise<void> {
           });
           return result;
         }
+        await checkMakerProxyProjectKind(name, proxyProject.targetDir);
         if (name === 'generate_test_qrcode') {
           const preflight = inspectMakerQrcodeToolPreflight(
             proxyProject.targetDir,
@@ -1903,9 +1917,17 @@ export async function formatStatus(
   const packageUpdateText = detail
     ? formatMakerPackageUpdateStatusForDistribution(packageUpdateStatus, distribution)
     : '';
-  const projectInitialization = identify.projectRoot
-    ? inspectMakerProjectInitialization(identify.projectRoot)
-    : undefined;
+  const projectKind =
+    identify.projectId && projectContext.roots.status !== 'ambiguous'
+      ? await getMakerProjectKind(identify.projectId, identify.projectRoot || targetDir).catch(
+          () => 'unknown'
+        )
+      : undefined;
+  const skipRegularHints = projectKind === 'slice' || projectKind === 'unknown';
+  const projectInitialization =
+    identify.projectRoot && !skipRegularHints
+      ? inspectMakerProjectInitialization(identify.projectRoot)
+      : undefined;
   const projectHealth = identify.projectRoot
     ? inspectMakerProjectHealth(identify.projectRoot, 'status')
     : undefined;
@@ -1944,6 +1966,11 @@ export async function formatStatus(
       'MCP client roots are ambiguous; do not continue Maker operations from the cwd fallback.',
       'Open a single Maker workspace or pass target_dir explicitly before status-dependent actions.',
     ].join('\n');
+  } else if (projectKind === 'slice') {
+    projectSection =
+      '当前绑定的是切片项目。请使用切片插件制作、预览和上传；不要调用常规提交构建、发布、测试二维码、测试白名单或广告位。';
+  } else if (projectKind === 'unknown') {
+    projectSection = '暂时无法确认项目类型。请检查登录和网络后重试，已暂停常规构建和发布相关操作。';
   } else if (identify.projectId) {
     const quotedProjectDir = quoteCliArg(resolvedProjectDir);
     const sessionFlag = options.sessionId ? ` --session-id ${quoteCliArg(options.sessionId)}` : '';
@@ -1969,6 +1996,7 @@ export async function formatStatus(
   const summaryText = [
     'Status summary',
     '',
+    projectKind ? '- project_kind: ' + projectKind : '',
     `- project: ${identify.projectId ? 'bound' : 'unbound'}`,
     `- target_dir: ${targetDir}`,
     `- cli_argv: ${JSON.stringify(cliArgv)}`,
@@ -2002,13 +2030,15 @@ export async function formatStatus(
       isProjectBound: Boolean(identify.projectRoot),
       rootsAmbiguous: projectContext.roots.status === 'ambiguous',
     }),
-    formatMakerSummaryNextAction({
-      git,
-      gitDirectoryStatus,
-      projectInitialization,
-      projectHealth,
-      rootsAmbiguous: projectContext.roots.status === 'ambiguous',
-    }),
+    skipRegularHints
+      ? ''
+      : formatMakerSummaryNextAction({
+          git,
+          gitDirectoryStatus,
+          projectInitialization,
+          projectHealth,
+          rootsAmbiguous: projectContext.roots.status === 'ambiguous',
+        }),
     '',
     projectSection,
   ]
@@ -2041,6 +2071,7 @@ export async function formatStatus(
     `- project_context_source: ${projectContext.source}`,
     `- project_source: ${identify.source}`,
     `- project_id: ${identify.projectId || '(none)'}`,
+    projectKind ? '- project_kind: ' + projectKind : '',
     identify.configPath ? `- config: ${identify.configPath}` : '',
     identify.config?.sce_endpoint ? `- sce_endpoint: ${identify.config.sce_endpoint}` : '',
     '',
@@ -3542,6 +3573,7 @@ export async function buildCurrentDirectory(options: {
   onProgress?: MakerProjectProgressHandler;
 }): Promise<BuildCurrentDirectoryResult> {
   const localChanges = await readMakerProjectLocalChanges(options.targetDir);
+  await requireRegularMakerProject(localChanges.projectRoot);
   if (!options.confirmRemoteBuildWithoutSubmit) {
     const config = loadProjectConfig(localChanges.projectRoot);
     const projectHealth = inspectMakerProjectHealth(localChanges.projectRoot, 'build');

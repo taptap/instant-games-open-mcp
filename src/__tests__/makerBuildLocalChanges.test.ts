@@ -10,6 +10,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import * as makerMcp from '../maker/server/mcp';
+import { getMakerProjectKind, requireRegularMakerProject } from '../maker/cli/projects.js';
+
 import proxySnapshot from '../maker/server/remoteProxyToolSnapshot.json';
 import {
   buildCurrentDirectory,
@@ -63,6 +65,12 @@ import type { MakerRemoteProxyManager } from '../maker/server/remoteProxyManager
 import { inspectMakerQrcodePreflight } from '../maker/qrcodePreflight';
 import { executeQrcodeCommand } from '../maker/cli/qrcode';
 
+jest.mock('../maker/cli/projects.js', () => ({
+  ...jest.requireActual('../maker/cli/projects.js'),
+  getMakerProjectKind: jest.fn(async () => 'regular'),
+  requireRegularMakerProject: jest.fn(async () => undefined),
+}));
+
 describe('maker build local-change guard', () => {
   let tempDir: string;
   const originalMakerHome = process.env.TAPTAP_MAKER_HOME;
@@ -89,6 +97,41 @@ describe('maker build local-change guard', () => {
       user_id: 'user-1',
     });
   });
+
+  it('reports the slice project type without suggesting ordinary publishing', async () => {
+    jest.mocked(getMakerProjectKind).mockResolvedValueOnce('slice');
+    const summary = await formatStatus({ targetDir: tempDir });
+    expect(summary).toContain('project_kind: slice');
+    expect(summary).toContain('切片插件');
+    expect(summary).not.toContain('generate_test_qrcode');
+  });
+
+  it.each(['generate_test_qrcode', 'add_test_whitelist', 'get_ad_config'])(
+    'blocks %s for slices',
+    async (name) => {
+      jest.mocked(requireRegularMakerProject).mockRejectedValueOnce(new Error('切片项目'));
+      await expect(makerMcp.checkMakerProxyProjectKind(name, tempDir)).rejects.toThrow('切片项目');
+    }
+  );
+
+  it.each([false, true])(
+    'blocks slice builds before submit or remote dispatch (skip submit: %s)',
+    async (skip) => {
+      jest.mocked(requireRegularMakerProject).mockRejectedValueOnce(new Error('切片项目'));
+      const submitLocalChanges = jest.fn();
+      const callRemoteBuild = jest.fn();
+      await expect(
+        buildCurrentDirectory({
+          targetDir: tempDir,
+          confirmRemoteBuildWithoutSubmit: skip,
+          submitLocalChanges,
+          callRemoteBuild,
+        })
+      ).rejects.toThrow('切片项目');
+      expect(submitLocalChanges).not.toHaveBeenCalled();
+      expect(callRemoteBuild).not.toHaveBeenCalled();
+    }
+  );
 
   afterEach(() => {
     if (originalMakerHome === undefined) {

@@ -7,10 +7,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { MakerProjectSummary } from '../types.js';
-import { loadPat } from '../storage.js';
+import { loadPat, loadProjectConfig } from '../storage.js';
 import { getUserIdFromMakerJwt, requireMakerJwt } from '../auth/jwt.js';
 import { getManualMakerPat, saveManualMakerPat } from '../auth/pat.js';
-import { getMakerEndpoints, requireMakerEndpoint } from '../config.js';
+import {
+  getMakerApiBaseUrl,
+  getMakerEnvironment,
+  getMakerEndpoints,
+  requireMakerEndpoint,
+} from '../config.js';
 
 export interface CreateMakerProjectOptions {
   name: string;
@@ -107,6 +112,39 @@ export function normalizeProjectsResponse(data: unknown): MakerProjectSummary[] 
       };
     })
     .filter((project) => project.id.length > 0);
+}
+
+export async function getMakerProjectKind(
+  projectId: string,
+  targetDir: string
+): Promise<'slice' | 'regular'> {
+  const pat = getManualMakerPat() || loadPat();
+  if (!pat?.token) throw new Error('无法确认项目类型，请先运行 taptap-maker login。');
+  const apiBase = getMakerApiBaseUrl(getMakerEnvironment(undefined, targetDir));
+  const response = await fetch(apiBase + '/apps', {
+    headers: { Authorization: 'Bearer ' + pat.token, Accept: 'application/json' },
+    signal: AbortSignal.timeout(5000),
+    redirect: 'error',
+  });
+  if (!response.ok)
+    throw new Error(
+      '无法确认 Maker 项目类型，请检查登录和服务版本（HTTP ' + response.status + '）。'
+    );
+  const body = (await response.json()) as { apps?: { id?: unknown; isSlice?: unknown }[] } | null;
+  const matches = Array.isArray(body?.apps) ? body.apps.filter((app) => app?.id === projectId) : [];
+  if (matches.length !== 1 || typeof matches[0].isSlice !== 'boolean')
+    throw new Error('Maker 项目类型响应无效，已停止操作。');
+  return matches[0].isSlice ? 'slice' : 'regular';
+}
+
+export async function requireRegularMakerProject(projectRoot: string): Promise<void> {
+  const projectId = loadProjectConfig(projectRoot)?.project_id;
+  if (!projectId) throw new Error('当前目录未绑定 Maker 项目。');
+  if ((await getMakerProjectKind(projectId, projectRoot)) === 'slice') {
+    throw new Error(
+      '当前是切片项目，请使用切片插件构建、预览和上传。不能使用常规提交构建、发布、测试二维码、测试白名单或广告位。'
+    );
+  }
 }
 
 export async function listMakerProjects(options?: {
