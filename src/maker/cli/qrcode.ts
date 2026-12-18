@@ -9,6 +9,7 @@ import {
 } from '../qrcodePreflight.js';
 import { parseQrcodeInteraction, parseQrcodeRecovery } from '../qrcodeInteraction.js';
 import { pushMakerProject } from '../git/index.js';
+import { requireRegularMakerProject } from './projects.js';
 
 type QrcodeDependencies = {
   access: () => Promise<{ blocked: boolean; message?: string }>;
@@ -38,6 +39,7 @@ export async function executeQrcodeCommand(
     const access = await deps.access();
     if (access.blocked)
       return { ok: false, requiresSync, error: access.message || 'Maker access restricted.' };
+    await requireRegularMakerProject(project);
     const preparation = deps.readiness(project);
     if (preparation.status !== 'ready')
       return { ok: false, requiresSync, preparation, error: preparation.message };

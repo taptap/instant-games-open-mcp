@@ -7,9 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createMakerProject,
+  requireRegularMakerProject,
   ensureMakerProjectBaseDirectories,
   normalizeProjectsResponse,
 } from '../maker/cli/projects';
+import { saveProjectConfig } from '../maker/storage';
 import { formatMakerProjectList } from '../maker/cli/commands';
 import {
   formatAiDialogueDirectoryHint,
@@ -20,10 +22,13 @@ import {
 describe('maker projects response normalization', () => {
   const originalFetch = global.fetch;
   const originalApiBase = process.env.TAPTAP_MAKER_API_BASE;
+  const originalPat = process.env.MAKER_PAT;
   let tempDir: string | undefined;
 
   afterEach(() => {
     global.fetch = originalFetch;
+    if (originalPat === undefined) delete process.env.MAKER_PAT;
+    else process.env.MAKER_PAT = originalPat;
     if (tempDir) {
       fs.rmSync(tempDir, { recursive: true, force: true });
       tempDir = undefined;
@@ -33,6 +38,46 @@ describe('maker projects response normalization', () => {
     } else {
       process.env.TAPTAP_MAKER_API_BASE = originalApiBase;
     }
+  });
+
+  test('checks the bound project ID and rejects slices and ambiguous responses', async () => {
+    process.env.TAPTAP_MAKER_API_BASE = 'https://example.invalid/api/v1';
+    process.env.MAKER_PAT = 'test-only';
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-kind-'));
+    saveProjectConfig(tempDir, { project_id: 'app-1' });
+    const fetchKind = jest
+      .fn()
+      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-1', isSlice: false }] }))
+      .mockResolvedValueOnce(
+        Response.json({
+          apps: [
+            { id: 'app-2', isSlice: false },
+            { id: 'app-1', isSlice: true },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-2', isSlice: false }] }))
+      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-1' }] }))
+      .mockResolvedValueOnce(
+        Response.json({
+          apps: [
+            { id: 'app-1', isSlice: false },
+            { id: 'app-1', isSlice: true },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    global.fetch = fetchKind;
+    await expect(requireRegularMakerProject(tempDir)).resolves.toBeUndefined();
+    expect(fetchKind).toHaveBeenCalledWith(
+      'https://example.invalid/api/v1/apps',
+      expect.objectContaining({ redirect: 'error' })
+    );
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('响应无效');
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('响应无效');
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('响应无效');
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('403');
   });
 
   test('creates base directories for new local Maker projects', () => {

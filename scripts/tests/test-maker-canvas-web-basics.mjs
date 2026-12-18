@@ -46,6 +46,7 @@ function testHostScript() {
     window.__canvasAddMedia = addMedia;
     // Stands in for another writer (e.g. an Agent) changing a canvas file behind the page.
     window.__canvasExternalWrite = (doc) => docs.set(doc.id, copy(doc));
+    window.__canvasReadSaved = (id) => copy(docs.get(id));
     // Seeded canvases stand in for documents saved by an earlier session.
     const seeded = Promise.all(
       Object.entries(config.seedMedia || {}).map(([target, color]) =>
@@ -94,29 +95,13 @@ function testHostScript() {
       attempts.set(attempt.id, attempt);
       return attempt.id;
     };
-    // A short real WebM so video cards and the sequence editor decode actual frames.
+    // Use a seekable clip with a fully painted first frame, independent of recorder timing.
     let videoBytes;
     async function addVideo() {
       if (!videoBytes) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 96;
-        canvas.height = 64;
-        const context = canvas.getContext('2d');
-        const recorder = new MediaRecorder(canvas.captureStream(15), { mimeType: 'video/webm' });
-        const chunks = [];
-        recorder.ondataavailable = (event) => chunks.push(event.data);
-        const done = new Promise((resolve) => (recorder.onstop = resolve));
-        recorder.start();
-        for (let frame = 0; frame < 12; frame += 1) {
-          context.fillStyle = '#00ff00';
-          context.fillRect(0, 0, 96, 64);
-          context.fillStyle = '#c33';
-          context.fillRect(10 + frame * 5, 16, 24, 32);
-          await new Promise((resolve) => setTimeout(resolve, 70));
-        }
-        recorder.stop();
-        await done;
-        videoBytes = new Blob(chunks, { type: 'video/webm' });
+        const response = await fetch('/moving-square.webm');
+        if (!response.ok) throw new Error('Failed to load the WebM test fixture');
+        videoBytes = await response.blob();
       }
       const target = 'assets/video/canvas/' + crypto.randomUUID() + '.webm';
       media.set(target, URL.createObjectURL(videoBytes));
@@ -692,6 +677,9 @@ async function openCanvas(config, legacy) {
   }, config);
   await page.route('http://canvas.test/**', (route) =>
     route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
+  );
+  await page.route('http://canvas.test/moving-square.webm', (route) =>
+    route.fulfill({ path: path.join(repo, 'scripts/tests/fixtures/moving-square.webm') })
   );
   await page.goto('http://canvas.test/');
   await page.waitForFunction(() => window.__canvasEditor);
@@ -3586,31 +3574,50 @@ try {
     assert.ok(box.panel - box.send[2] < 16, '靠右');
     await page.close();
   });
-  await check('Web 图片拖入对话引用，原卡位置不变；画布内仍可移动', async () => {
+  await check('Web 图片拖入对话引用后立即保存原位，画布内移动后立即保存新位置', async () => {
     const { page, errors, current, card, importImage, settle } = await webPage({
       dragToChat: true,
       features: { ...webFeatures, video: true },
       videoStore: true,
     });
     const node = await importImage('引用测试', '#c33', 100, 100);
-    const before = (await current()).nodes.find((item) => item.id === node.id);
+    await settle();
+    const canvasId = (await current()).id;
+    const saved = () => page.evaluate((id) => window.__canvasReadSaved(id), canvasId);
+    const initial = await saved();
+    const before = initial.nodes.find((item) => item.id === node.id);
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    const releaseAndRead = async (revision) => {
+      await page.clock.runFor(1);
+      assert.equal((await saved()).revision, revision, '拖动中不保存');
+      await page.mouse.up();
+      await page.clock.runFor(1);
+      const snapshot = await saved();
+      assert.equal(snapshot.revision, revision + 1, '松手后下一轮立即保存一次');
+      return snapshot;
+    };
+    const pendingView = { ...initial.viewport, x: initial.viewport.x + 20 };
+    await page.evaluate((view) => window.__canvasEditor.setView(view), pendingView);
     const box = await card(node.id).boundingBox();
     await page.mouse.move(box.x + 60, box.y + 70);
     await page.mouse.down();
     await page.mouse.move(50, 400, { steps: 10 });
-    await page.mouse.up();
-    await settle();
+    const dropped = await releaseAndRead(initial.revision);
+    assert.deepEqual(dropped.viewport, pendingView);
+    const after = dropped.nodes.find((item) => item.id === node.id);
     assert.equal(await page.evaluate(() => window.__canvasChat.length), 1);
-    const after = (await current()).nodes.find((item) => item.id === node.id);
     assert.equal(after.x, before.x);
     assert.equal(after.y, before.y);
     const next = await card(node.id).boundingBox();
     await page.mouse.move(next.x + 60, next.y + 70);
     await page.mouse.down();
     await page.mouse.move(next.x + 160, next.y + 170, { steps: 5 });
-    await page.mouse.up();
-    await settle();
-    assert.notEqual((await current()).nodes.find((item) => item.id === node.id).x, before.x);
+    const savedMove = await releaseAndRead(dropped.revision);
+    const moved = savedMove.nodes.find((item) => item.id === node.id);
+    assert.equal(moved.x, before.x + 100 / initial.viewport.scale);
+    assert.equal(moved.y, before.y + 100 / initial.viewport.scale);
+    await page.clock.resume();
     const videoPath = await page.evaluate(() => window.__canvasAddVideo());
     await page.evaluate(
       (assetPath) =>
@@ -6627,7 +6634,7 @@ try {
       '8px'
     );
     assert.ok((await current()).nodes.some((node) => node.type === 'sequence'));
-    // The WebM is a real MediaRecorder clip, so headless Chromium decodes and extracts actual frames.
+    // Chromium decodes a 96x64 WebM with 12 frames of a red square moving on green.
     await dialog.getByRole('button', { name: '开始抽帧' }).click();
     await page
       .waitForFunction(

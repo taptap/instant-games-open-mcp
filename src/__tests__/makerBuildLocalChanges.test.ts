@@ -10,6 +10,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import * as makerMcp from '../maker/server/mcp';
+import { getMakerProjectKind, requireRegularMakerProject } from '../maker/cli/projects.js';
+
 import proxySnapshot from '../maker/server/remoteProxyToolSnapshot.json';
 import {
   buildCurrentDirectory,
@@ -63,6 +65,12 @@ import type { MakerRemoteProxyManager } from '../maker/server/remoteProxyManager
 import { inspectMakerQrcodePreflight } from '../maker/qrcodePreflight';
 import { executeQrcodeCommand } from '../maker/cli/qrcode';
 
+jest.mock('../maker/cli/projects.js', () => ({
+  ...jest.requireActual('../maker/cli/projects.js'),
+  getMakerProjectKind: jest.fn(async () => 'regular'),
+  requireRegularMakerProject: jest.fn(async () => undefined),
+}));
+
 describe('maker build local-change guard', () => {
   let tempDir: string;
   const originalMakerHome = process.env.TAPTAP_MAKER_HOME;
@@ -89,6 +97,86 @@ describe('maker build local-change guard', () => {
       user_id: 'user-1',
     });
   });
+
+  it('keeps repeated status summaries local and checks the project type only in detail mode', async () => {
+    savePat({ token: 'maker-pat' });
+    jest.mocked(getMakerProjectKind).mockClear();
+    jest.mocked(getMakerProjectKind).mockResolvedValueOnce('slice');
+    for (const options of [{}, { detail: false }]) {
+      const summary = await formatStatus({ targetDir: tempDir, ...options });
+      expect(summary).toContain('project_kind: unknown');
+      expect(summary).not.toContain('请检查登录和网络');
+    }
+    expect(getMakerProjectKind).not.toHaveBeenCalled();
+
+    const detail = await formatStatus({ targetDir: tempDir, detail: true, skipRemoteSync: true });
+    expect(getMakerProjectKind).toHaveBeenCalledTimes(1);
+    expect(detail).toContain('project_kind: slice');
+    expect(detail).toContain('切片插件');
+    expect(detail).not.toContain('call generate_test_qrcode');
+    expect(detail).not.toContain('可以继续构建');
+  });
+
+  it('distinguishes failed project type diagnostics from a local summary', async () => {
+    jest.mocked(getMakerProjectKind).mockRejectedValueOnce(new Error('offline'));
+    const detail = await formatStatus({ targetDir: tempDir, detail: true, skipRemoteSync: true });
+    expect(detail).toContain('project_kind: unknown');
+    expect(detail).toContain('已暂停常规构建和发布相关操作');
+    expect(detail).not.toContain('call generate_test_qrcode');
+    expect(detail).not.toContain('可以继续构建');
+  });
+
+  it.each(['regular', 'slice', 'unknown'] as const)(
+    'preserves local configuration diagnostics for %s projects',
+    async (kind) => {
+      fs.mkdirSync(path.join(tempDir, '.project'), { recursive: true });
+      fs.writeFileSync(path.join(tempDir, '.project', 'settings.json'), '{ bad json');
+      if (kind === 'unknown') {
+        jest.mocked(getMakerProjectKind).mockRejectedValueOnce(new Error('offline'));
+      } else {
+        jest.mocked(getMakerProjectKind).mockResolvedValueOnce(kind);
+      }
+
+      const detail = await formatStatus({ targetDir: tempDir, detail: true, skipRemoteSync: true });
+      expect(detail).toContain('project_kind: ' + kind);
+      expect(detail).toContain('invalid_settings_json: .project/settings.json');
+      expect(detail).toContain('settings.json 无法解析为 JSON');
+      if (kind === 'regular') {
+        expect(detail).toContain('- can_build: no');
+      } else {
+        expect(detail).not.toContain('- can_build:');
+        expect(detail).not.toContain('- can_generate_test_qrcode:');
+        expect(detail).not.toContain('可以继续构建');
+      }
+    }
+  );
+
+  it.each(['generate_test_qrcode', 'add_test_whitelist', 'get_ad_config'])(
+    'blocks %s for slices',
+    async (name) => {
+      jest.mocked(requireRegularMakerProject).mockRejectedValueOnce(new Error('切片项目'));
+      await expect(makerMcp.checkMakerProxyProjectKind(name, tempDir)).rejects.toThrow('切片项目');
+    }
+  );
+
+  it.each([false, true])(
+    'blocks slice builds before submit or remote dispatch (skip submit: %s)',
+    async (skip) => {
+      jest.mocked(requireRegularMakerProject).mockRejectedValueOnce(new Error('切片项目'));
+      const submitLocalChanges = jest.fn();
+      const callRemoteBuild = jest.fn();
+      await expect(
+        buildCurrentDirectory({
+          targetDir: tempDir,
+          confirmRemoteBuildWithoutSubmit: skip,
+          submitLocalChanges,
+          callRemoteBuild,
+        })
+      ).rejects.toThrow('切片项目');
+      expect(submitLocalChanges).not.toHaveBeenCalled();
+      expect(callRemoteBuild).not.toHaveBeenCalled();
+    }
+  );
 
   afterEach(() => {
     if (originalMakerHome === undefined) {
