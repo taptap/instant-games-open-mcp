@@ -94,29 +94,13 @@ function testHostScript() {
       attempts.set(attempt.id, attempt);
       return attempt.id;
     };
-    // A short real WebM so video cards and the sequence editor decode actual frames.
+    // Use a seekable clip with a fully painted first frame, independent of recorder timing.
     let videoBytes;
     async function addVideo() {
       if (!videoBytes) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 96;
-        canvas.height = 64;
-        const context = canvas.getContext('2d');
-        const recorder = new MediaRecorder(canvas.captureStream(15), { mimeType: 'video/webm' });
-        const chunks = [];
-        recorder.ondataavailable = (event) => chunks.push(event.data);
-        const done = new Promise((resolve) => (recorder.onstop = resolve));
-        recorder.start();
-        for (let frame = 0; frame < 12; frame += 1) {
-          context.fillStyle = '#00ff00';
-          context.fillRect(0, 0, 96, 64);
-          context.fillStyle = '#c33';
-          context.fillRect(10 + frame * 5, 16, 24, 32);
-          await new Promise((resolve) => setTimeout(resolve, 70));
-        }
-        recorder.stop();
-        await done;
-        videoBytes = new Blob(chunks, { type: 'video/webm' });
+        const response = await fetch('/moving-square.webm');
+        if (!response.ok) throw new Error('Failed to load the WebM test fixture');
+        videoBytes = await response.blob();
       }
       const target = 'assets/video/canvas/' + crypto.randomUUID() + '.webm';
       media.set(target, URL.createObjectURL(videoBytes));
@@ -692,6 +676,9 @@ async function openCanvas(config, legacy) {
   }, config);
   await page.route('http://canvas.test/**', (route) =>
     route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
+  );
+  await page.route('http://canvas.test/moving-square.webm', (route) =>
+    route.fulfill({ path: path.join(repo, 'scripts/tests/fixtures/moving-square.webm') })
   );
   await page.goto('http://canvas.test/');
   await page.waitForFunction(() => window.__canvasEditor);
@@ -6627,7 +6614,7 @@ try {
       '8px'
     );
     assert.ok((await current()).nodes.some((node) => node.type === 'sequence'));
-    // The WebM is a real MediaRecorder clip, so headless Chromium decodes and extracts actual frames.
+    // Chromium decodes a 96x64 WebM with 12 frames of a red square moving on green.
     await dialog.getByRole('button', { name: '开始抽帧' }).click();
     await page
       .waitForFunction(
