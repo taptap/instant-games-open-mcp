@@ -39,7 +39,11 @@ import {
   loadPat,
   loadTapAuth,
 } from '../storage.js';
-import { listMakerProjects } from '../cli/projects.js';
+import {
+  getMakerProjectKind,
+  listMakerProjects,
+  requireRegularMakerProject,
+} from '../cli/projects.js';
 import {
   inspectMakerDirectoryGitStatus,
   inspectMakerRemoteSyncStatus,
@@ -774,6 +778,19 @@ export function createRemoteProxyProgressHandler(
   };
 }
 
+const regularProjectTools = new Set([
+  'generate_test_qrcode',
+  'get_ad_config',
+  'add_test_whitelist',
+]);
+
+export async function checkMakerProxyProjectKind(
+  toolName: string,
+  projectRoot: string
+): Promise<void> {
+  if (regularProjectTools.has(toolName)) await requireRegularMakerProject(projectRoot);
+}
+
 export function inspectMakerProxyToolPreflight(
   toolName: 'generate_test_qrcode',
   targetDir: string
@@ -786,11 +803,7 @@ export function inspectMakerProxyToolPreflight(
   toolName: string,
   targetDir: string
 ): MakerProjectHealth | undefined {
-  if (
-    toolName !== 'generate_test_qrcode' &&
-    toolName !== 'get_ad_config' &&
-    toolName !== 'add_test_whitelist'
-  ) {
+  if (!regularProjectTools.has(toolName)) {
     return undefined;
   }
 
@@ -1621,6 +1634,7 @@ export async function startMakerMcpServer(): Promise<void> {
           });
           return result;
         }
+        await checkMakerProxyProjectKind(name, proxyProject.targetDir);
         if (name === 'generate_test_qrcode') {
           const preflight = inspectMakerQrcodeToolPreflight(
             proxyProject.targetDir,
@@ -1903,16 +1917,28 @@ export async function formatStatus(
   const packageUpdateText = detail
     ? formatMakerPackageUpdateStatusForDistribution(packageUpdateStatus, distribution)
     : '';
-  const projectInitialization = identify.projectRoot
-    ? inspectMakerProjectInitialization(identify.projectRoot)
-    : undefined;
+  const boundProjectId =
+    projectContext.roots.status !== 'ambiguous' ? identify.projectId : undefined;
+  const projectKind =
+    detail && boundProjectId
+      ? await getMakerProjectKind(boundProjectId, identify.projectRoot || targetDir).catch(
+          () => 'unknown'
+        )
+      : undefined;
+  const skipRegularHints = projectKind === 'slice' || projectKind === 'unknown';
+  const projectInitialization =
+    identify.projectRoot && !skipRegularHints
+      ? inspectMakerProjectInitialization(identify.projectRoot)
+      : undefined;
   const projectHealth = identify.projectRoot
     ? inspectMakerProjectHealth(identify.projectRoot, 'status')
     : undefined;
   const projectInitializationText = projectInitialization
     ? formatMakerProjectInitializationStatus(projectInitialization)
     : '';
-  const projectHealthText = projectHealth ? formatMakerProjectHealthStatus(projectHealth) : '';
+  const projectHealthText = projectHealth
+    ? formatMakerProjectHealthStatus(projectHealth, { diagnosticsOnly: skipRegularHints })
+    : '';
   const { inspectWorkbenchStatus } = await import('../console/cli.js');
   const workbenchStatus = await inspectWorkbenchStatus(identify.projectRoot || undefined);
   const cliArgv = resolveRunnableMakerCliArgv();
@@ -1944,11 +1970,18 @@ export async function formatStatus(
       'MCP client roots are ambiguous; do not continue Maker operations from the cwd fallback.',
       'Open a single Maker workspace or pass target_dir explicitly before status-dependent actions.',
     ].join('\n');
+  } else if (projectKind === 'slice') {
+    projectSection =
+      '当前绑定的是切片项目。请使用切片插件制作、预览和上传；不要调用常规提交构建、发布、测试二维码、测试白名单或广告位。';
+  } else if (projectKind === 'unknown') {
+    projectSection = '暂时无法确认项目类型。请检查登录和网络后重试，已暂停常规构建和发布相关操作。';
   } else if (identify.projectId) {
     const quotedProjectDir = quoteCliArg(resolvedProjectDir);
     const sessionFlag = options.sessionId ? ` --session-id ${quoteCliArg(options.sessionId)}` : '';
     projectSection = [
-      '目标目录已绑定 Maker 项目。',
+      detail
+        ? '目标目录已绑定 Maker 项目。'
+        : '目标目录已绑定 Maker 项目。摘要未查询项目类型；常规构建和测试指引仅适用于普通项目，使用 detail=true 确认类型。',
       '本地高频操作与画布操作优先使用上方同版本 `cli_argv`（免 shell 转义）或 `cli_entry`（支持 `--json`），提交构建/远端素材/广告/反馈/二维码/`.meta` 继续走 MCP：',
       `- 打开制造工作台: ${cliEntry} console open --target-dir ${quotedProjectDir} --json`,
       `- 查询画布模板: ${cliEntry} canvas templates --target-dir ${quotedProjectDir} --q "关键词"`,
@@ -1970,6 +2003,7 @@ export async function formatStatus(
   const summaryText = [
     'Status summary',
     '',
+    boundProjectId ? '- project_kind: unknown' : '',
     `- project: ${identify.projectId ? 'bound' : 'unbound'}`,
     `- target_dir: ${targetDir}`,
     `- cli_argv: ${JSON.stringify(cliArgv)}`,
@@ -2003,13 +2037,15 @@ export async function formatStatus(
       isProjectBound: Boolean(identify.projectRoot),
       rootsAmbiguous: projectContext.roots.status === 'ambiguous',
     }),
-    formatMakerSummaryNextAction({
-      git,
-      gitDirectoryStatus,
-      projectInitialization,
-      projectHealth,
-      rootsAmbiguous: projectContext.roots.status === 'ambiguous',
-    }),
+    skipRegularHints
+      ? ''
+      : formatMakerSummaryNextAction({
+          git,
+          gitDirectoryStatus,
+          projectInitialization,
+          projectHealth,
+          rootsAmbiguous: projectContext.roots.status === 'ambiguous',
+        }),
     '',
     projectSection,
   ]
@@ -2042,6 +2078,7 @@ export async function formatStatus(
     `- project_context_source: ${projectContext.source}`,
     `- project_source: ${identify.source}`,
     `- project_id: ${identify.projectId || '(none)'}`,
+    projectKind ? '- project_kind: ' + projectKind : '',
     identify.configPath ? `- config: ${identify.configPath}` : '',
     identify.config?.sce_endpoint ? `- sce_endpoint: ${identify.config.sce_endpoint}` : '',
     '',
@@ -2096,7 +2133,9 @@ export async function formatStatus(
         })
       : '',
     '',
-    formatMakerSkillStatus({ projectRoot: identify.projectRoot || targetDir }),
+    skipRegularHints
+      ? ''
+      : formatMakerSkillStatus({ projectRoot: identify.projectRoot || targetDir }),
     '',
     projectSection,
   ]
@@ -3543,6 +3582,7 @@ export async function buildCurrentDirectory(options: {
   onProgress?: MakerProjectProgressHandler;
 }): Promise<BuildCurrentDirectoryResult> {
   const localChanges = await readMakerProjectLocalChanges(options.targetDir);
+  await requireRegularMakerProject(localChanges.projectRoot);
   if (!options.confirmRemoteBuildWithoutSubmit) {
     const config = loadProjectConfig(localChanges.projectRoot);
     const projectHealth = inspectMakerProjectHealth(localChanges.projectRoot, 'build');

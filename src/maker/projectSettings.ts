@@ -230,7 +230,13 @@ export function inspectMakerProjectHealth(
   );
 }
 
-export function formatMakerProjectHealthStatus(health: MakerProjectHealth): string {
+export function formatMakerProjectHealthStatus(
+  health: MakerProjectHealth,
+  options: { diagnosticsOnly?: boolean } = {}
+): string {
+  if (options.diagnosticsOnly && health.issues.length === 0) {
+    return `- project_health: ${health.status}`;
+  }
   if (health.status === 'ready' && health.issues.length === 0 && health.canGenerateTestQrcode) {
     return '';
   }
@@ -238,11 +244,15 @@ export function formatMakerProjectHealthStatus(health: MakerProjectHealth): stri
   const lines = [
     'Maker project structure',
     '',
-    `- status: ${health.status}`,
+    options.diagnosticsOnly ? `- project_health: ${health.status}` : `- status: ${health.status}`,
     `- evaluated_target_dir: ${health.projectRoot}`,
-    `- can_build: ${health.canBuild ? 'yes' : 'no'}`,
-    `- can_generate_test_qrcode: ${health.canGenerateTestQrcode ? 'yes' : 'no'}`,
   ];
+  if (!options.diagnosticsOnly) {
+    lines.push(
+      `- can_build: ${health.canBuild ? 'yes' : 'no'}`,
+      `- can_generate_test_qrcode: ${health.canGenerateTestQrcode ? 'yes' : 'no'}`
+    );
+  }
   if (health.issues.length > 0) {
     lines.push('- issues:');
     lines.push(
@@ -253,6 +263,9 @@ export function formatMakerProjectHealthStatus(health: MakerProjectHealth): stri
           }`
       )
     );
+  }
+  if (options.diagnosticsOnly) {
+    return lines.join('\n');
   }
   const settingsSection = formatHealthSettingsStatus(health);
   if (settingsSection) {
