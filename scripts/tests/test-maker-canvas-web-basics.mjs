@@ -46,6 +46,7 @@ function testHostScript() {
     window.__canvasAddMedia = addMedia;
     // Stands in for another writer (e.g. an Agent) changing a canvas file behind the page.
     window.__canvasExternalWrite = (doc) => docs.set(doc.id, copy(doc));
+    window.__canvasReadSaved = (id) => copy(docs.get(id));
     // Seeded canvases stand in for documents saved by an earlier session.
     const seeded = Promise.all(
       Object.entries(config.seedMedia || {}).map(([target, color]) =>
@@ -3586,31 +3587,50 @@ try {
     assert.ok(box.panel - box.send[2] < 16, '靠右');
     await page.close();
   });
-  await check('Web 图片拖入对话引用，原卡位置不变；画布内仍可移动', async () => {
+  await check('Web 图片拖入对话引用后立即保存原位，画布内移动后立即保存新位置', async () => {
     const { page, errors, current, card, importImage, settle } = await webPage({
       dragToChat: true,
       features: { ...webFeatures, video: true },
       videoStore: true,
     });
     const node = await importImage('引用测试', '#c33', 100, 100);
-    const before = (await current()).nodes.find((item) => item.id === node.id);
+    await settle();
+    const canvasId = (await current()).id;
+    const saved = () => page.evaluate((id) => window.__canvasReadSaved(id), canvasId);
+    const initial = await saved();
+    const before = initial.nodes.find((item) => item.id === node.id);
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    const releaseAndRead = async (revision) => {
+      await page.clock.runFor(1);
+      assert.equal((await saved()).revision, revision, '拖动中不保存');
+      await page.mouse.up();
+      await page.clock.runFor(1);
+      const snapshot = await saved();
+      assert.equal(snapshot.revision, revision + 1, '松手后下一轮立即保存一次');
+      return snapshot;
+    };
+    const pendingView = { ...initial.viewport, x: initial.viewport.x + 20 };
+    await page.evaluate((view) => window.__canvasEditor.setView(view), pendingView);
     const box = await card(node.id).boundingBox();
     await page.mouse.move(box.x + 60, box.y + 70);
     await page.mouse.down();
     await page.mouse.move(50, 400, { steps: 10 });
-    await page.mouse.up();
-    await settle();
+    const dropped = await releaseAndRead(initial.revision);
+    assert.deepEqual(dropped.viewport, pendingView);
+    const after = dropped.nodes.find((item) => item.id === node.id);
     assert.equal(await page.evaluate(() => window.__canvasChat.length), 1);
-    const after = (await current()).nodes.find((item) => item.id === node.id);
     assert.equal(after.x, before.x);
     assert.equal(after.y, before.y);
     const next = await card(node.id).boundingBox();
     await page.mouse.move(next.x + 60, next.y + 70);
     await page.mouse.down();
     await page.mouse.move(next.x + 160, next.y + 170, { steps: 5 });
-    await page.mouse.up();
-    await settle();
-    assert.notEqual((await current()).nodes.find((item) => item.id === node.id).x, before.x);
+    const savedMove = await releaseAndRead(dropped.revision);
+    const moved = savedMove.nodes.find((item) => item.id === node.id);
+    assert.equal(moved.x, before.x + 100 / initial.viewport.scale);
+    assert.equal(moved.y, before.y + 100 / initial.viewport.scale);
+    await page.clock.resume();
     const videoPath = await page.evaluate(() => window.__canvasAddVideo());
     await page.evaluate(
       (assetPath) =>
