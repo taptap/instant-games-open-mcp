@@ -4127,6 +4127,31 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   let snapshotPostInFlight = false;
   const liveTabId = crypto.randomUUID();
   document.documentElement.dataset.makerLiveTab = liveTabId;
+  let lastCaptureId;
+  function captureGameFrame(id) {
+    if (!id || id === lastCaptureId) return;
+    lastCaptureId = id;
+    const upload = (png) => {
+      fetch('/ui-live/screenshot?tabId=' + encodeURIComponent(liveTabId), {
+        method: 'POST',
+        headers: { 'X-Maker-Capture': id, 'Content-Type': 'image/png' },
+        body: png,
+      }).catch(() => {});
+    };
+    // Read after the game's scheduled draw, before WebGL discards the drawing buffer.
+    requestAnimationFrame(() => {
+      const canvas = getCanvas();
+      if (!canvas || !canvas.width || !canvas.height || canvas.width > 4096 || canvas.height > 4096) {
+        upload(null);
+        return;
+      }
+      try {
+        canvas.toBlob(upload, 'image/png');
+      } catch {
+        upload(null);
+      }
+    });
+  }
   function maybePostSnapshotToServer(snap) {
     if (snapshotPostInFlight || !snap) return;
     const now = Date.now();
@@ -4357,6 +4382,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
           hideStoppedOverlay();
         }
         const data = await res.json();
+        captureGameFrame(data.captureId);
         if (typeof data.seq === 'number' && data.seq > state.eventSeq) {
           state.eventSeq = data.seq;
         }

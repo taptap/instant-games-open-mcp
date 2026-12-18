@@ -137,7 +137,7 @@ export class PreviewSession {
         : {}),
       preparation: isWeb ? this.webRuntime?.preparation : this.runtime?.preparation,
       ready: false,
-      screenshots_supported: false,
+      screenshots_supported: isWeb && this.activeAlive,
       message: isWeb
         ? playerLogin
           ? 'Web Runtime player preview server is ready (production debug cloud save). Open or refresh the preview URL in a browser tab.'
@@ -348,6 +348,7 @@ export class PreviewSession {
       };
     }
     if (action === 'screenshot') {
+      if (this.webRuntime) return this.webRuntime.screenshot(options.tab, signal);
       if (!this.runtime) throw new Error('No active preview.');
       const result = await this.runtime.screenshot(signal);
       this.setState(this.record.state);

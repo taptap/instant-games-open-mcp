@@ -35,7 +35,8 @@ export const MAKER_WORKFLOW_PREFERENCES_PUBLIC_DESCRIPTION = [
 ].join(' ');
 
 export const MAKER_LOCAL_PREVIEW_PUBLIC_DESCRIPTION = [
-  'Manage the local TapTap Maker UrhoX window preview (status, start, refresh, stop, install) for a bound Maker project without committing, pushing, or remotely building.',
+  'Manage local TapTap Maker UrhoX preview for a bound Maker project without committing, pushing, or remotely building.',
+  'For a running Web/WASM preview use action="screenshot" to save a PNG without restarting. If several tabs are open, identify the intended tab with preview ui tree and pass tab. Inspect screenshot_path directly, never dump pixels into text files.',
   'Prefer local preview for everyday gameplay, UI, and script verification when build_preview_preference is local_preview or when the user asks to preview/test locally.',
   'Run action="status" first to inspect Runtime installation and active session state; if install_state is "missing", explain the one-time Runtime download and get host/user approval before calling action="install".',
   'Use action="start" to open a local window, action="refresh" only when an active preview session is already running (note: refresh restarts Runtime and loses in-memory state), and action="stop" to close it.',

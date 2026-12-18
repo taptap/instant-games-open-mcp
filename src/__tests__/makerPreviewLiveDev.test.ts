@@ -30,7 +30,7 @@ function requestHttp(
   options: {
     method?: string;
     headers?: Record<string, string>;
-    body?: string;
+    body?: string | Buffer;
   } = {}
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
@@ -741,8 +741,55 @@ describe('Maker preview live UI & hot reload', () => {
         seq: number;
         events: LiveDevFileEvent[];
         commands: Record<string, unknown>[];
+        captureId?: string;
       };
     }
+
+    function upload(tabId: string, id: string, body: Buffer, from = origin) {
+      return requestHttp(origin + '/ui-live/screenshot?tabId=' + tabId, {
+        method: 'POST',
+        headers: {
+          Origin: from,
+          'X-Maker-Capture': id,
+          'Content-Length': String(body.length),
+          'Content-Type': 'image/png',
+        },
+        body,
+      });
+    }
+
+    test('captures only the selected live tab, without a UI tree or replayable command', async () => {
+      await expect(server.screenshot(undefined)).rejects.toThrow('No matching');
+      await poll(tabA);
+      await poll(tabB);
+      await expect(server.screenshot(undefined)).rejects.toThrow('--tab');
+      const capture = server.screenshot(tabB);
+      await expect(server.screenshot(tabB)).rejects.toThrow('already in progress');
+      expect((await poll(tabA)).captureId).toBeUndefined();
+      const id = (await poll(tabB)).captureId!;
+      expect(id).toBeTruthy();
+      const bytes = Buffer.from([137, 80, 78, 71, 0, 255]);
+      expect((await upload(tabA, id, bytes)).status).toBe(409);
+      expect((await upload(tabB, id, bytes, 'https://example.com')).status).toBe(403);
+      expect((await upload(tabB, id, bytes)).status).toBe(204);
+      await expect(capture).resolves.toEqual({ tabId: tabB, png: bytes });
+      expect((await poll(tabB)).captureId).toBeUndefined();
+      expect((await upload(tabB, id, bytes)).status).toBe(409);
+    });
+
+    test('rejects late frames after cancellation and releases pending captures on leave', async () => {
+      await poll(tabA);
+      const controller = new AbortController();
+      const first = server.screenshot(undefined, controller.signal);
+      const id = (await poll(tabA)).captureId!;
+      controller.abort();
+      await expect(first).rejects.toThrow('CANCELLED');
+      const next = expect(server.screenshot(undefined)).rejects.toThrow('tab closed');
+      expect((await poll(tabA)).captureId).not.toBe(id);
+      expect((await upload(tabA, id, Buffer.from('late'))).status).toBe(409);
+      await requestHttp(origin + '/ui-live/leave?tabId=' + tabA, { method: 'POST' });
+      await next;
+    });
 
     test('automatically selects the remaining tab after polling stops without a leave', async () => {
       jest.useFakeTimers({

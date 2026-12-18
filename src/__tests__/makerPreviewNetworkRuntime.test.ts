@@ -27,6 +27,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(startPreviewAssetServer).mockResolvedValue({
     url: 'http://127.0.0.1:12345/test-token/',
+    screenshot: jest.fn(),
     close: jest.fn().mockResolvedValue(undefined),
   });
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-network-runtime-'));
@@ -104,6 +105,7 @@ test.each(['win32', 'darwin'])(
         const url = `http://127.0.0.1:${12345 + round}/round-${round}/`;
         jest.mocked(startPreviewAssetServer).mockResolvedValue({
           url,
+          screenshot: jest.fn(),
           close: jest.fn().mockResolvedValue(undefined),
         });
         const instance = runtime();

@@ -509,9 +509,15 @@ export const tools = [
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'start', 'refresh', 'stop', 'install'],
+          enum: ['status', 'start', 'refresh', 'stop', 'install', 'screenshot'],
           description:
-            'Local window preview action to run: "status" checks Runtime & session state, "install" installs Runtime after approval, "start" opens the local window, "refresh" restarts an active preview, "stop" closes it.',
+            'Local preview action: "status" checks Runtime and session state, "install" installs Runtime after approval, "start" opens the local window, "refresh" restarts an active preview, "stop" closes it, "screenshot" saves the running Web game canvas as PNG.',
+        },
+        tab: {
+          type: 'string',
+          pattern: '^[a-f0-9-]{36}$',
+          description:
+            'Web screenshot tab ID from preview ui tree. Required when several Web tabs are online.',
         },
         target_dir: {
           type: 'string',
@@ -1404,9 +1410,10 @@ export async function startMakerMcpServer(): Promise<void> {
       if (name === 'maker_local_preview') {
         const args = (request.params.arguments || {}) as {
           action?: string;
+          tab?: string;
           target_dir?: string;
         };
-        const allowedActions = ['status', 'start', 'refresh', 'stop', 'install'];
+        const allowedActions = ['status', 'start', 'refresh', 'stop', 'install', 'screenshot'];
         if (!args.action || !allowedActions.includes(args.action)) {
           throw new McpError(
             ErrorCode.InvalidParams,
@@ -1431,7 +1438,11 @@ export async function startMakerMcpServer(): Promise<void> {
         try {
           previewResult = await executePreviewOperation(
             args.action,
-            { target_dir: context.targetDir, json: true },
+            {
+              target_dir: context.targetDir,
+              json: true,
+              ...(args.tab !== undefined ? { tab: args.tab } : {}),
+            },
             extra.signal,
             undefined,
             undefined,
