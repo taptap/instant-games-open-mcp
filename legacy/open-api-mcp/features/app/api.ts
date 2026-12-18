@@ -12,6 +12,8 @@ import {
 } from '../../core/utils/cache.js';
 import type { ResolvedContext } from '../../core/types/context.js';
 
+export type AppType = 'game' | 'app';
+
 /**
  * Craft/App item in developer list
  */
@@ -23,6 +25,7 @@ export interface CraftItem {
   is_published?: boolean;
   is_level?: boolean;
   app_kind?: 'level' | 'non_level';
+  app_type?: AppType;
 }
 
 /**
@@ -51,6 +54,7 @@ export interface NonLevelItem {
   app_title: string;
   category?: string;
   is_published?: boolean;
+  app_type?: AppType;
 }
 
 /**
@@ -206,6 +210,7 @@ export interface CreateAppResponse {
   app_id: number;
   app_title: string;
   display_app_title: string;
+  app_type?: AppType;
 }
 
 /**
@@ -215,7 +220,8 @@ export async function createAppForDeveloper(
   developer_id: number,
   title?: string,
   genre?: string,
-  ctx?: ResolvedContext
+  ctx?: ResolvedContext,
+  appType?: AppType
 ): Promise<CreateAppResponse> {
   const client = new HttpClient(ctx);
   return await client.post<CreateAppResponse>('/level/v1/create', {
@@ -223,6 +229,7 @@ export async function createAppForDeveloper(
       developer_id,
       title,
       category: genre,
+      ...(appType ? { app_type: appType } : {}),
     },
   });
 }
@@ -557,11 +564,35 @@ export async function ensureAppInfo(
  * @param projectPath - Optional project path for cache storage
  * @returns Selected app information
  */
+export async function fetchNonLevelAppType(
+  developerId: number,
+  appId: number,
+  ctx?: ResolvedContext
+): Promise<AppType | undefined> {
+  try {
+    const client = new HttpClient(ctx);
+    const nonLevelResponse = await client.get<NonLevelListResponse>('/level/v1/non-level-list');
+    for (const dev of nonLevelResponse.list ?? []) {
+      if (developerId !== 0 && dev.developer_id !== developerId) {
+        continue;
+      }
+      const matched = dev.apps?.find((item) => item.app_id === appId);
+      if (matched?.app_type === 'app' || matched?.app_type === 'game') {
+        return matched.app_type;
+      }
+    }
+  } catch {
+    // Non-fatal fallback: keep app selection resilient if non-level-list lookup fails
+  }
+  return undefined;
+}
+
 export async function selectApp(
   developerId: number,
   appId: number,
   projectPath?: string,
-  ctx?: ResolvedContext
+  ctx?: ResolvedContext,
+  appType?: AppType
 ): Promise<AppCacheInfo> {
   try {
     const cacheKey = resolveAppCacheKey(projectPath, ctx);
@@ -578,6 +609,7 @@ export async function selectApp(
       );
     }
 
+    const resolvedDeveloperId = appDetail.developerId || developerId;
     let appInfo: AppCacheInfo | undefined;
     mutateAppCache(cacheKey, (existingCache) => {
       const isSameApp =
@@ -585,11 +617,12 @@ export async function selectApp(
         (existingCache.developer_id === appDetail.developerId ||
           existingCache.developer_id === developerId);
       appInfo = {
-        developer_id: appDetail.developerId || developerId, // Use passed ID if detail has 0
+        developer_id: resolvedDeveloperId, // Use passed ID if detail has 0
         developer_name: appDetail.developerName || existingCache?.developer_name,
         app_id: appDetail.appId,
         app_title: appDetail.appTitle,
         miniapp_id: appDetail.miniappId,
+        app_type: appType ?? (isSameApp ? existingCache?.app_type : undefined),
         level: appDetail.level,
         upload_level: appDetail.uploadLevel,
         ad_config_request_id: isSameApp ? existingCache.ad_config_request_id : undefined,
