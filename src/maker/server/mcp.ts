@@ -1917,9 +1917,11 @@ export async function formatStatus(
   const packageUpdateText = detail
     ? formatMakerPackageUpdateStatusForDistribution(packageUpdateStatus, distribution)
     : '';
+  const boundProjectId =
+    projectContext.roots.status !== 'ambiguous' ? identify.projectId : undefined;
   const projectKind =
-    identify.projectId && projectContext.roots.status !== 'ambiguous'
-      ? await getMakerProjectKind(identify.projectId, identify.projectRoot || targetDir).catch(
+    detail && boundProjectId
+      ? await getMakerProjectKind(boundProjectId, identify.projectRoot || targetDir).catch(
           () => 'unknown'
         )
       : undefined;
@@ -1934,7 +1936,11 @@ export async function formatStatus(
   const projectInitializationText = projectInitialization
     ? formatMakerProjectInitializationStatus(projectInitialization)
     : '';
-  const projectHealthText = projectHealth ? formatMakerProjectHealthStatus(projectHealth) : '';
+  const projectHealthText = !projectHealth
+    ? ''
+    : skipRegularHints
+      ? `- project_health: ${projectHealth.status}`
+      : formatMakerProjectHealthStatus(projectHealth);
   const { inspectWorkbenchStatus } = await import('../console/cli.js');
   const workbenchStatus = await inspectWorkbenchStatus(identify.projectRoot || undefined);
   const cliArgv = resolveRunnableMakerCliArgv();
@@ -1975,7 +1981,9 @@ export async function formatStatus(
     const quotedProjectDir = quoteCliArg(resolvedProjectDir);
     const sessionFlag = options.sessionId ? ` --session-id ${quoteCliArg(options.sessionId)}` : '';
     projectSection = [
-      '目标目录已绑定 Maker 项目。',
+      detail
+        ? '目标目录已绑定 Maker 项目。'
+        : '目标目录已绑定 Maker 项目。摘要未查询项目类型；常规构建和测试指引仅适用于普通项目，使用 detail=true 确认类型。',
       '本地高频操作与画布操作优先使用上方同版本 `cli_argv`（免 shell 转义）或 `cli_entry`（支持 `--json`），提交构建/远端素材/广告/反馈/二维码/`.meta` 继续走 MCP：',
       `- 打开制造工作台: ${cliEntry} console open --target-dir ${quotedProjectDir} --json`,
       `- 查询画布模板: ${cliEntry} canvas templates --target-dir ${quotedProjectDir} --q "关键词"`,
@@ -1996,7 +2004,7 @@ export async function formatStatus(
   const summaryText = [
     'Status summary',
     '',
-    projectKind ? '- project_kind: ' + projectKind : '',
+    boundProjectId ? '- project_kind: unknown' : '',
     `- project: ${identify.projectId ? 'bound' : 'unbound'}`,
     `- target_dir: ${targetDir}`,
     `- cli_argv: ${JSON.stringify(cliArgv)}`,
@@ -2126,7 +2134,9 @@ export async function formatStatus(
         })
       : '',
     '',
-    formatMakerSkillStatus({ projectRoot: identify.projectRoot || targetDir }),
+    skipRegularHints
+      ? ''
+      : formatMakerSkillStatus({ projectRoot: identify.projectRoot || targetDir }),
     '',
     projectSection,
   ]

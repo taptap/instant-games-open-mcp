@@ -98,12 +98,32 @@ describe('maker build local-change guard', () => {
     });
   });
 
-  it('reports the slice project type without suggesting ordinary publishing', async () => {
+  it('keeps repeated status summaries local and checks the project type only in detail mode', async () => {
+    savePat({ token: 'maker-pat' });
+    jest.mocked(getMakerProjectKind).mockClear();
     jest.mocked(getMakerProjectKind).mockResolvedValueOnce('slice');
-    const summary = await formatStatus({ targetDir: tempDir });
-    expect(summary).toContain('project_kind: slice');
-    expect(summary).toContain('切片插件');
-    expect(summary).not.toContain('generate_test_qrcode');
+    for (const options of [{}, { detail: false }]) {
+      const summary = await formatStatus({ targetDir: tempDir, ...options });
+      expect(summary).toContain('project_kind: unknown');
+      expect(summary).not.toContain('请检查登录和网络');
+    }
+    expect(getMakerProjectKind).not.toHaveBeenCalled();
+
+    const detail = await formatStatus({ targetDir: tempDir, detail: true, skipRemoteSync: true });
+    expect(getMakerProjectKind).toHaveBeenCalledTimes(1);
+    expect(detail).toContain('project_kind: slice');
+    expect(detail).toContain('切片插件');
+    expect(detail).not.toContain('call generate_test_qrcode');
+    expect(detail).not.toContain('可以继续构建');
+  });
+
+  it('distinguishes failed project type diagnostics from a local summary', async () => {
+    jest.mocked(getMakerProjectKind).mockRejectedValueOnce(new Error('offline'));
+    const detail = await formatStatus({ targetDir: tempDir, detail: true, skipRemoteSync: true });
+    expect(detail).toContain('project_kind: unknown');
+    expect(detail).toContain('已暂停常规构建和发布相关操作');
+    expect(detail).not.toContain('call generate_test_qrcode');
+    expect(detail).not.toContain('可以继续构建');
   });
 
   it.each(['generate_test_qrcode', 'add_test_whitelist', 'get_ad_config'])(
