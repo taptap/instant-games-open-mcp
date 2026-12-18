@@ -355,6 +355,17 @@ test('Web canvas syncs existing UI splits even when starting new runs is disable
   assert.equal(syncs, 2);
 });
 
+test('canvas schedules an immediate save on move and chat drop without a second boot', async () => {
+  const { getCanvasPageHtml } = await import('./src/browser/page.ts');
+  const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
+  assert.equal(html.match(/void boot\(\)/gu)?.length, 1);
+  assert.match(
+    html,
+    /drag\.kind === 'move' && drag\.moved[^\n]*markDirty\(\{ immediate: true \}\)/u
+  );
+  assert.match(html, /canvasDragToChat\(event, 'drop'\)[^\n]*markDirty\(\{ immediate: true \}\)/u);
+});
+
 test('host sync requested while hidden resumes both mirrors on visibility', async () => {
   const { getCanvasPageHtml } = await import('./src/browser/page.ts');
   const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });

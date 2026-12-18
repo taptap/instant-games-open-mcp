@@ -1167,7 +1167,7 @@ function applyMediaReusePatches(source: string): string {
   );
   patch(
     "  board.addEventListener('pointerup', function (event) {",
-    "  board.addEventListener('pointerup', function (event) {\n    if (drag && drag.kind === 'move' && drag.clickTarget && !drag.previewMoved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 3) { const target = drag.clickTarget; drag = null; target.click(); return; }\n    if (drag && drag.kind === 'move' && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 3 && canvasDragToChat(event, 'drop')) { for (const position of drag.positions) { const node = documentState.nodes.find(function (item) { return item.id === position.id; }); if (node) { node.x = position.x; node.y = position.y; } } if (drag.moved) past.pop(); drag = null; if (board.hasPointerCapture(event.pointerId)) board.releasePointerCapture(event.pointerId); markDirty(); render(); return; }"
+    "  board.addEventListener('pointerup', function (event) {\n    if (drag && drag.kind === 'move' && drag.clickTarget && !drag.previewMoved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 3) { const target = drag.clickTarget; drag = null; target.click(); return; }\n    if (drag && drag.kind === 'move' && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 3 && canvasDragToChat(event, 'drop')) { for (const position of drag.positions) { const node = documentState.nodes.find(function (item) { return item.id === position.id; }); if (node) { node.x = position.x; node.y = position.y; } } if (drag.moved) past.pop(); drag = null; if (board.hasPointerCapture(event.pointerId)) board.releasePointerCapture(event.pointerId); markDirty({ immediate: true }); render(); return; }"
   );
   patch(
     "  board.addEventListener('pointerdown', function (event) {",
@@ -4607,7 +4607,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    if (owner && owner.uiSplit) uiSplitController.openStudio(owner, true);',
       '  }, true);',
       "  board.addEventListener('pointerup', function (event) {",
-      "    if (drag && drag.kind === 'move' && drag.moved) { templateModel.updateMembership(documentState, drag.positions.map(function (item) { return item.id; })); markDirty(); render(); }",
+      "    if (drag && drag.kind === 'move' && drag.moved) { templateModel.updateMembership(documentState, drag.positions.map(function (item) { return item.id; })); markDirty({ immediate: true }); render(); }",
     ].join('\n')
   );
   page = replaceCanvasPageText(
