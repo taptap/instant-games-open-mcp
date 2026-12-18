@@ -23,6 +23,10 @@ CanvasGenerationUiOptions
 CanvasHostCapabilities
 CanvasImageAtlasHost
 CanvasLogLevel
+CanvasMarkupOverlayCallbacks
+CanvasMarkupOverlayMark
+CanvasMarkupOverlayPoint
+CanvasMarkupOverlayState
 CanvasPageFeature
 CanvasPageFeatures
 CanvasPageHost
