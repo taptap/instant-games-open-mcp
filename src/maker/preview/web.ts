@@ -1,4 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { writePrivateFile } from '../system/privateJson.js';
+import { isCompleteValidationPng } from './validationHistory.js';
+import { ValidationScreenshot } from './validationScreenshot.js';
 import {
   classifyPreviewProject,
   requireWebPreviewProject,
@@ -243,6 +247,28 @@ export class WebPreviewRuntime {
       await this.cleanupResources();
       throw error;
     }
+  }
+
+  async screenshot(tab: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    if (!this.assets || !this.running) throw new Error('No active Web preview.');
+    const { tabId, png } = await this.assets.screenshot(tab, signal);
+    if (signal?.aborted || !this.processAlive || this.stopping) throw new Error('CANCELLED');
+    if (!isCompleteValidationPng(png)) throw new Error('Incomplete Web screenshot.');
+    const { width, height, status, reasons } = new ValidationScreenshot(0).assess(png);
+    if (status === 'NOT_READY')
+      throw new Error(
+        'Web screenshot is black or transparent. Wait for a visible game frame and retry.'
+      );
+    const filename = path.join(this.directory, randomUUID() + '.png');
+    writePrivateFile(filename, png);
+    return {
+      ...this.identity,
+      ok: true,
+      tab_id: tabId,
+      screenshot_path: filename,
+      screenshot_assessment: { status, reasons },
+      artifacts: [{ kind: 'screenshot', path: filename, width, height, bytes: png.length }],
+    };
   }
 
   async stop(): Promise<void> {

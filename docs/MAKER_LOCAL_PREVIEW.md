@@ -103,7 +103,7 @@ Runtime，也不运行旧 dist。
 停止或手动关闭后不自动复活。`process_alive=true` 只证明进程存活，`check` 不代表玩法通过。
 停止标记只针对读取并核验过的 session 与 owner；旧会话的停止请求不会取消并发的新预览。
 没有已登记会话时，stop 不创建可影响后续启动的标记；启动前探测由发起任务的取消信号中止。
-常驻窗口的即时截图、输入脚本、Server/云模拟和游戏存档隔离尚不支持，停止也不保证保存游戏。
+桌面常驻窗口的即时截图、输入脚本、Server/云模拟和游戏存档隔离尚不支持，停止也不保证保存游戏。
 `run-lua-validate` 的一次性验证使用下方独立入口。
 
 ## run-lua-validate 本地接入
@@ -212,7 +212,7 @@ both 模式同时延长验证帧数，不改变入口或断言。未显式指定
 
 Agent 根据验收目标决定入口、断言、截图时机和轮数，顺序重复调用同一命令即可；
 不固定“一张图”或限制为几轮，也不新增批量测试框架。每轮重新启动 Runtime，
-不支持对常驻窗口连续抓帧。大量截图应按状态选择代表性画面检查，不把数量当作覆盖率。
+桌面常驻窗口不支持连续抓帧。大量截图应按状态选择代表性画面检查，不把数量当作覆盖率。
 
 CLI 在准备开始前向 stderr 输出 `validation.started`，包含 `run_id`、`evidence_directory`、
 `log_path`、`invocation_path`。可在命令运行中读取该目录的 `run.json` 和日志尾部，
@@ -318,7 +318,7 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
   Job 管理，并需实机验收；不新增 breakaway、WMI 或按进程名清理的兜底。
 - `logs` 合并 stdout/stderr 与本轮 Runtime 公布的 Lua 日志。Lua 文件只允许来自当前
   Runtime 的固定 logs/lua 目录，校验文件身份、拒绝链接、有界增量读取，不扫描其它项目日志。
-- 常驻预览的即时截图、输入注入、游戏断言 JSON 协议仍未实现，必须明确返回不支持或 UNDETERMINED。
+- 桌面常驻预览的即时截图、输入注入、游戏断言 JSON 协议仍未实现，必须明确返回不支持或 UNDETERMINED。
   一次性报告和截图使用 `preview validate`，不能把常驻会话状态当成验证报告。
   游戏加载、画面和业务正确性不能用进程存活代替。
 - 只有显式 `--legacy-wmi` 使用旧后台入口；正常失败不自动重试。先区分创建失败、
@@ -390,6 +390,8 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
   - `.ui.json` 布局文件：从本轮已准备的文件读取原始样式，按文档内唯一显式 `id` 同步已挂载控件的变更属性。未改动的运行时属性保留，例如游戏过程更新过的文本。删除属性、改层级、参数替换和无匹配控件等情况会返回具体结果。已有临时覆盖可能阻挡修改，预览不会自动清除覆盖。
   - 入口脚本（如 `scripts/main.lua`）或未加载模块、新增贴图/音频/C++ 资源、服务端 `server` 代码需通过顶部「刷新重开」或推送远端构建生效。
 - **轻量 AI 协同 CLI（`preview ui`）**：
+  - `taptap-maker preview ui screenshot [--tab ID] --target-dir <PROJECT> --json`（也可用 `preview screenshot` 或 MCP `maker_local_preview(action="screenshot", tab=ID)`）直接截取运行中 Web/WASM 游戏的 Canvas，保留游戏状态。打开 `screenshot_path` 指向的 PNG 检查画面。需要查看 HTML 浮层或工具栏时使用浏览器整页截图。
+  - 仅有一个在线标签页时自动选中。多页时先用 `preview ui tree` 确认目标并传入标签页 ID。每个预览同时处理一个截图请求，等待上限 8 秒。遇到超时、黑屏或透明帧，先将游戏切到前台并确认加载完成。画布宽高各限 4096 像素，PNG 保存在当前会话和重载轮次的证据目录中。
   - `taptap-maker preview ui edits [--clear] --target-dir <PROJECT> [--json]`：读取（或清空）用户在浏览器中保存的 `.maker-preview/live-ui-edits.json` 及格式化写回提示。
   - `taptap-maker preview ui tree [--tab ID] [--nvg] [--visible-only] [--filter TEXT] --target-dir <PROJECT> [--json]`：读取活跃 Web 标签页的游戏 UI 树、可选 NanoVG 样本与越界诊断。NanoVG 仅覆盖采样器支持的绘制调用，`nvg_sampled=false` 表示本轮未取得新样本。
   - `taptap-maker preview ui apply [--tab ID] [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset] --target-dir <PROJECT> [--json]`：向选定标签页排队下发临时覆盖或视口指令，`persistence: "temporary"` 表明其作用范围。
@@ -413,7 +415,7 @@ AI 调试 -> 前台 Node 会话 -> Runtime -> 收集日志 -> 停止本轮游戏
 `PATH` 使用项目相对路径，SHA-256 使用 `ui patch` 返回的保存版本或 Lua 文件实际的 UTF-8 内容摘要。
 验证使用监听器为该路径记录的最新变更序号，等待目标标签页返回路径、内容哈希和序号均匹配的回执。
 `hot_reload_status` 返回 `applied`、`requires_restart`、`not_applied` 或 `unconfirmed`，详细事件在
-`hot_reload_event`。对照更新前后的实际矩形或文字，并用同一标签页的浏览器截图确认画面。入口 Lua、
+`hot_reload_event`。对照更新前后的实际矩形或文字，并用 `preview ui screenshot --tab ID` 确认画面。入口 Lua、
 未加载模块、部分已有闭包和未重新挂载的场景可能需要刷新。先告知用户源码已保存及当前画面证据，
 由用户决定何时刷新并丢弃游戏内存状态。
 

@@ -53,8 +53,12 @@ remote test version; it never builds or uploads server code automatically.
    the same `--target-dir`. Incremental logs use the returned `--session-id`, `--reload-id`,
    `--cursor` and optionally `--limit` (1–500). Reset cursor after a reload. Keep local evidence
    separate from `.maker/logs/runtime/`, which belongs to the remote watcher.
-7. For Web live UI tweaking and hot-reload collaboration, use the 3 lightweight `preview ui`
+7. For Web live UI tweaking and hot-reload collaboration, use the lightweight `preview ui`
    commands with `--target-dir <PROJECT>`:
+   - `taptap-maker preview ui screenshot [--tab ID] --json` or `maker_local_preview(action="screenshot", tab=ID)`:
+     open the PNG at `screenshot_path` to inspect the live Web/WASM game canvas. Select the intended
+     tab when several are open. On timeout or blank frames, bring the game into view and check loading.
+     Use a browser screenshot for HTML overlays. Never transfer pixels through text files.
    - `taptap-maker preview ui edits [--clear]`: read or clear user-saved UI tweaks from
      `.maker-preview/live-ui-edits.json` (works even after preview stops).
    - `taptap-maker preview ui tree [--nvg] [--visible-only] [--filter TEXT]`: inspect the live
@@ -87,7 +91,7 @@ No UI editor, manual selection, draft export, or new binding is needed for a ver
 3. Run `preview ui tree --tab ID --after-file PATH --revision SHA256 --target-dir <PROJECT> --json`
    with the saved revision from `ui patch` or the SHA-256 of the saved UTF-8 Lua file. Add `--nvg`
    for a fresh NanoVG sample. Compare the same widget's or draw call's new geometry/text with the
-   original snapshot and take a screenshot of that same browser tab. An `applied` event reports
+   original snapshot and inspect `preview ui screenshot --tab ID` on that same tab. An `applied` event reports
    that the runtime accepted the change. Actual geometry/text and the screenshot establish whether
    it achieved the request. Report any missing evidence.
 4. For `requires_restart`, `not_applied`, an unconfirmed revision, or unchanged layout, report what

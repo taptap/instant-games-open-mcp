@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream';
 import {
   PLAYER_PREVIEW_GATEWAY,
@@ -81,6 +81,7 @@ export function resolveMappedProjectRoot(
 
 export interface PreviewAssetServer {
   url: string;
+  screenshot(tab: unknown, signal?: AbortSignal): Promise<{ tabId: string; png: Buffer }>;
   close(): Promise<void>;
 }
 
@@ -202,6 +203,16 @@ export async function startPreviewAssetServer(
   let playerSearch = '';
   let closing: Promise<void> | undefined;
   const lastClientPollByTab = new Map<string, number>();
+  // Only the supervisor starts a capture. Keep it out of replayable command history.
+  let capture:
+    | {
+        id: string;
+        tabId: string;
+        resolve: (png: Buffer) => void;
+        reject: (error: Error) => void;
+        upload?: http.IncomingMessage;
+      }
+    | undefined;
   const pruneInactiveClientTabs = (now = performance.now()): void => {
     for (const [tabId, lastPoll] of lastClientPollByTab) {
       if (now - lastPoll >= CLIENT_POLL_TIMEOUT_MS) lastClientPollByTab.delete(tabId);
@@ -324,7 +335,8 @@ export async function startPreviewAssetServer(
         (Boolean(web && liveDevHub) &&
           (pathname === '/ui-live/edits' ||
             pathname === '/ui-live/snapshot' ||
-            pathname === '/ui-live/cmd')));
+            pathname === '/ui-live/cmd' ||
+            pathname === '/ui-live/screenshot')));
     const allowLiveDelete =
       Boolean(web && liveDevHub) && request.method === 'DELETE' && pathname === '/ui-live/edits';
     if (
@@ -369,7 +381,7 @@ export async function startPreviewAssetServer(
         });
         response.end(request.method === 'HEAD' ? undefined : body);
       };
-      const readJsonBody = (maxBytes: number, onParsed: (parsed: unknown) => void): void => {
+      const readBody = (maxBytes: number, onRead: (body: Buffer) => void): void => {
         let bytes = 0;
         const chunks: Buffer[] = [];
         let failed = false;
@@ -387,7 +399,7 @@ export async function startPreviewAssetServer(
         request.on('end', () => {
           if (failed || closing || response.writableEnded) return;
           try {
-            onParsed(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            onRead(Buffer.concat(chunks));
           } catch (error) {
             sendJson(
               {
@@ -399,11 +411,52 @@ export async function startPreviewAssetServer(
           }
         });
       };
+      const readJsonBody = (maxBytes: number, onParsed: (parsed: unknown) => void): void => {
+        readBody(maxBytes, (body) => onParsed(JSON.parse(body.toString('utf8'))));
+      };
+      if (liveDevHub && !closing && pathname === '/ui-live/screenshot') {
+        const pending = capture;
+        if (
+          request.method !== 'POST' ||
+          !pending ||
+          pending.upload ||
+          pending.tabId !== readClientTabId(request.url) ||
+          request.headers['x-maker-capture'] !== pending.id
+        ) {
+          response.writeHead(409).end();
+          return;
+        }
+        const maxBytes = 68 * 1024 * 1024; // 4096 x 4096 RGBA plus PNG overhead
+        const length = Number(request.headers['content-length']);
+        if (
+          request.headers['content-type'] !== 'image/png' ||
+          !Number.isSafeInteger(length) ||
+          length <= 0 ||
+          length > maxBytes
+        ) {
+          pending.reject(
+            new Error(
+              'Web canvas capture failed. Check that the game is visible and at most 4096x4096.'
+            )
+          );
+          response.writeHead(400).end();
+          return;
+        }
+        pending.upload = request;
+        request.on('error', pending.reject);
+        readBody(maxBytes, (png) => {
+          if (pending !== capture) return response.writeHead(409).end();
+          pending.resolve(png);
+          response.writeHead(204).end();
+        });
+        return;
+      }
       if (!closing && pathname === '/ui-live/leave') {
         pruneInactiveClientTabs();
         const tabId = readClientTabId(request.url);
         if (tabId) {
           lastClientPollByTab.delete(tabId);
+          if (capture?.tabId === tabId) capture.reject(new Error('Web preview tab closed.'));
           liveDevHub?.removeSnapshot(tabId);
         }
         scheduleIdleClose();
@@ -423,7 +476,10 @@ export async function startPreviewAssetServer(
         const since = Number(parsedUrl.searchParams.get('since') || '0');
         const rawCmdSince = parsedUrl.searchParams.get('cmdSince');
         const cmdSince = rawCmdSince === null ? undefined : Number(rawCmdSince);
-        sendJson(liveDevHub.eventsSince(since, cmdSince, tabId));
+        sendJson({
+          ...liveDevHub.eventsSince(since, cmdSince, tabId),
+          captureId: capture && capture.tabId === tabId ? capture.id : undefined,
+        });
         return;
       }
       if (liveDevHub && !closing && pathname === '/ui-live/snapshot') {
@@ -639,8 +695,46 @@ export async function startPreviewAssetServer(
     }
     playerSearch = '?' + new URLSearchParams(params).toString();
   }
+  const clearCapture = () => {
+    const upload = capture?.upload;
+    capture = undefined;
+    if (upload && !upload.complete) upload.destroy();
+  };
+  const screenshot: PreviewAssetServer['screenshot'] = async (tab, signal) => {
+    if (!liveDevHub || closing) throw new Error('No active Web preview.');
+    if (capture) throw new Error('A Web screenshot is already in progress.');
+    if (signal?.aborted) throw new Error('CANCELLED');
+    pruneInactiveClientTabs();
+    if (tab === undefined && lastClientPollByTab.size > 1)
+      throw new Error('Several Web tabs are online. Use preview ui tree and pass --tab <id>.');
+    const tabId = tab === undefined ? lastClientPollByTab.keys().next().value : tab;
+    if (
+      typeof tabId !== 'string' ||
+      !/^[a-f0-9-]{36}$/.test(tabId) ||
+      !lastClientPollByTab.has(tabId)
+    )
+      throw new Error('No matching Web preview tab. Open the game and check preview ui tree.');
+    const cancel = () => capture?.reject(new Error('CANCELLED'));
+    const timer = setTimeout(
+      () =>
+        capture?.reject(new Error('TIMEOUT: Bring the Web game tab to the foreground and retry.')),
+      8000
+    );
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const png = await new Promise<Buffer>((resolve, reject) => {
+        capture = { id: randomUUID(), tabId, resolve, reject };
+      });
+      return { tabId, png };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      clearCapture();
+    }
+  };
   const close = (): Promise<void> => {
     if (!closing) {
+      capture?.reject(new Error('CANCELLED: Web preview closed.'));
       cancelIdleClose();
       lastClientPollByTab.clear();
       signal?.removeEventListener('abort', onAbort);
@@ -660,5 +754,5 @@ export async function startPreviewAssetServer(
     await close();
     throw new Error('CANCELLED');
   }
-  return { url: 'http://' + host + prefix, close };
+  return { url: 'http://' + host + prefix, screenshot, close };
 }
