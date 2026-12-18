@@ -37,6 +37,21 @@ export function imageRatioInfo(info: CanvasImageInfo) {
   };
 }
 
+/** Nearest picker preset within tolerance; Maker Web only accepts these ratios. */
+export function nearestOutputRatio(info: CanvasImageInfo, tolerance = 0.05): string | undefined {
+  const { width, height } = info;
+  if (!(width > 0 && height > 0)) return undefined;
+  const target = Math.log(width / height);
+  let best: string | undefined;
+  let distance = Infinity;
+  for (const value of IMAGE_OUTPUT_RATIOS) {
+    const [w, h] = value.split(':').map(Number);
+    const next = Math.abs(target - Math.log(w / h));
+    if (next < distance) [best, distance] = [value, next];
+  }
+  return distance <= Math.log(1 + tolerance) ? best : undefined;
+}
+
 export function resolveImageSize(
   aspectRatio = '1:1',
   resolution = '1K',

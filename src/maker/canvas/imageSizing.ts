@@ -2,6 +2,7 @@ export {
   IMAGE_OUTPUT_RATIOS,
   IMAGE_COMMON_RATIOS,
   imageRatioInfo,
+  nearestOutputRatio,
   resolveImageSize,
   canvasOriginalImage,
   preservesUiDesignPixels,
