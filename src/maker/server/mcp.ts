@@ -1936,11 +1936,9 @@ export async function formatStatus(
   const projectInitializationText = projectInitialization
     ? formatMakerProjectInitializationStatus(projectInitialization)
     : '';
-  const projectHealthText = !projectHealth
-    ? ''
-    : skipRegularHints
-      ? `- project_health: ${projectHealth.status}`
-      : formatMakerProjectHealthStatus(projectHealth);
+  const projectHealthText = projectHealth
+    ? formatMakerProjectHealthStatus(projectHealth, { diagnosticsOnly: skipRegularHints })
+    : '';
   const { inspectWorkbenchStatus } = await import('../console/cli.js');
   const workbenchStatus = await inspectWorkbenchStatus(identify.projectRoot || undefined);
   const cliArgv = resolveRunnableMakerCliArgv();

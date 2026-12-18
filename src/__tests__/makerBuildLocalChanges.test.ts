@@ -126,6 +126,31 @@ describe('maker build local-change guard', () => {
     expect(detail).not.toContain('可以继续构建');
   });
 
+  it.each(['regular', 'slice', 'unknown'] as const)(
+    'preserves local configuration diagnostics for %s projects',
+    async (kind) => {
+      fs.mkdirSync(path.join(tempDir, '.project'), { recursive: true });
+      fs.writeFileSync(path.join(tempDir, '.project', 'settings.json'), '{ bad json');
+      if (kind === 'unknown') {
+        jest.mocked(getMakerProjectKind).mockRejectedValueOnce(new Error('offline'));
+      } else {
+        jest.mocked(getMakerProjectKind).mockResolvedValueOnce(kind);
+      }
+
+      const detail = await formatStatus({ targetDir: tempDir, detail: true, skipRemoteSync: true });
+      expect(detail).toContain('project_kind: ' + kind);
+      expect(detail).toContain('invalid_settings_json: .project/settings.json');
+      expect(detail).toContain('settings.json 无法解析为 JSON');
+      if (kind === 'regular') {
+        expect(detail).toContain('- can_build: no');
+      } else {
+        expect(detail).not.toContain('- can_build:');
+        expect(detail).not.toContain('- can_generate_test_qrcode:');
+        expect(detail).not.toContain('可以继续构建');
+      }
+    }
+  );
+
   it.each(['generate_test_qrcode', 'add_test_whitelist', 'get_ad_config'])(
     'blocks %s for slices',
     async (name) => {
