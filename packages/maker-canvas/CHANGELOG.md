@@ -4,9 +4,11 @@
 
 0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.canvas.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
-## 未发布
+## 0.4.0
 
 - 本地工作台支持音频编辑、角色定声和配音模板。
+- 画布原生 `#world` 新增标注覆盖层（`setMarkupOverlay`）与 Agent 忙碌空槽态（`setAgentBusyNodes`），并公开导出 `CanvasMarkupOverlay*` 相关类型。
+- 卡片拖动结束时立即调度保存；网页版提示跟随原稿实际比例，参数被拒时不再显示重新生成。
 
 ## 0.3.2
 
