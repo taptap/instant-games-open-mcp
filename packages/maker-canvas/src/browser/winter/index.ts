@@ -1054,7 +1054,8 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
         drag?.type === "guest" ||
         event.button !== 0 ||
         !event.isPrimary ||
-        event.composedPath().includes(host)
+        event.composedPath().includes(host) ||
+        readScene().panning
       )
         return;
       if (event.target.closest("button,textarea,input,select,a,[contenteditable]:not([contenteditable=false]),[role=button],.wire-controls,#selection-menu,#selection-toolbar,#template-flow")) return;
@@ -1165,7 +1166,8 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       if (
         entries.some(
           (record) =>
-            record.target.closest?.(".group-queue,.card-state-overlay,.generation-status") ||
+            (!record.target.matches?.("[data-elapsed]") &&
+              record.target.closest?.(".group-queue,.card-state-overlay,.generation-status")) ||
             [...record.addedNodes, ...record.removedNodes].some((item) =>
               item.matches?.(".card-state-overlay,.group-queue,.generation-status,.card"),
             ),

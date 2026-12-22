@@ -423,7 +423,7 @@ function createSnow(canvas) {
     if (!camera) geometryChanged = true;
     dirty = true;
     if (!visible()) return;
-    if (!camera && gesture === "move") {
+    if (!camera) {
       for (const edge of edges) positionStrip(edge.strip, edge.node, view.k);
     }
     activeAt = performance.now();

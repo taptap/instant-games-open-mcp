@@ -132,6 +132,7 @@ function applyHostHookPatches(source: string): string {
       '  var hostCardStateQueued = false;',
       '  var reportedSelection = null; var reportedBusy = null;',
       // persistViewport: false — the file's viewport, used for saves and unsaved checks.
+      '  var winterLayer;',
       '  var reportedViewport = ""; var keptViewport = null;',
       // A pointer drag or resize reports once on release, not on every move.
       "  function hostGesture() { return Boolean(drag && (drag.kind === 'move' || drag.kind === 'resize')); }",
