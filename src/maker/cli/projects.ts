@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { MakerProjectSummary } from '../types.js';
 import { loadJwt, loadPat, loadProjectConfig } from '../storage.js';
-import { getUserIdFromMakerJwt, requireMakerJwt } from '../auth/jwt.js';
+import { getManualMakerJwt, getUserIdFromMakerJwt, requireMakerJwt } from '../auth/jwt.js';
 import { getManualMakerPat, saveManualMakerPat } from '../auth/pat.js';
 import {
   getMakerApiBaseUrl,
@@ -159,7 +159,7 @@ export async function getMakerProjectKind(
     return 'unknown';
   }
   if (!authToken) {
-    const jwt = loadJwt();
+    const jwt = getManualMakerJwt() || loadJwt();
     if (!jwt?.token) return 'unknown';
     authToken = jwt.token;
     const userId = getUserIdFromMakerJwt(jwt);
