@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { MakerProjectSummary } from '../types.js';
-import { loadPat, loadProjectConfig } from '../storage.js';
+import { loadJwt, loadPat, loadProjectConfig } from '../storage.js';
 import { getUserIdFromMakerJwt, requireMakerJwt } from '../auth/jwt.js';
 import { getManualMakerPat, saveManualMakerPat } from '../auth/pat.js';
 import {
@@ -114,32 +114,93 @@ export function normalizeProjectsResponse(data: unknown): MakerProjectSummary[] 
     .filter((project) => project.id.length > 0);
 }
 
+export type MakerProjectKind = 'regular' | 'slice' | 'unknown';
+
+function extractRawProjectList(data: unknown): Record<string, unknown>[] {
+  if (Array.isArray(data)) {
+    return data.filter((item): item is Record<string, unknown> =>
+      Boolean(item && typeof item === 'object')
+    );
+  }
+  if (!data || typeof data !== 'object') {
+    return [];
+  }
+  const body = data as Record<string, unknown>;
+  const list = Array.isArray(body.apps)
+    ? body.apps
+    : Array.isArray(body.data)
+      ? body.data
+      : Array.isArray(body.projects)
+        ? body.projects
+        : [];
+  return list.filter((item): item is Record<string, unknown> =>
+    Boolean(item && typeof item === 'object')
+  );
+}
+
+function extractProjectSliceFlag(item: Record<string, unknown>): boolean | undefined | 'invalid' {
+  if (item.isSlice === true || item.is_slice === true) return true;
+  if (item.isSlice === false || item.is_slice === false) return false;
+  if (item.isSlice == null && item.is_slice == null) return undefined;
+  return 'invalid';
+}
+
 export async function getMakerProjectKind(
   projectId: string,
   targetDir: string
-): Promise<'slice' | 'regular'> {
+): Promise<MakerProjectKind> {
   const pat = getManualMakerPat() || loadPat();
-  if (!pat?.token) throw new Error('无法确认项目类型，请先运行 taptap-maker login。');
-  const apiBase = getMakerApiBaseUrl(getMakerEnvironment(undefined, targetDir));
-  const response = await fetch(apiBase + '/apps', {
-    headers: { Authorization: 'Bearer ' + pat.token, Accept: 'application/json' },
-    signal: AbortSignal.timeout(5000),
-    redirect: 'error',
-  });
-  if (!response.ok)
-    throw new Error(
-      '无法确认 Maker 项目类型，请检查登录和服务版本（HTTP ' + response.status + '）。'
+  let authToken = pat?.token;
+  let url: URL;
+  try {
+    const apiBase = getMakerApiBaseUrl(getMakerEnvironment(undefined, targetDir));
+    url = new URL(`${apiBase}/apps`);
+  } catch {
+    return 'unknown';
+  }
+  if (!authToken) {
+    const jwt = loadJwt();
+    if (!jwt?.token) return 'unknown';
+    authToken = jwt.token;
+    const userId = getUserIdFromMakerJwt(jwt);
+    if (userId) {
+      url.searchParams.set('userId', userId);
+    }
+  }
+
+  try {
+    const response = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${authToken}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error',
+    });
+    if (!response.ok) {
+      return 'unknown';
+    }
+    const body = (await response.json()) as unknown;
+    const matches = extractRawProjectList(body).filter(
+      (app) => String(app.id || app.app_id || app.project_id || '') === projectId
     );
-  const body = (await response.json()) as { apps?: { id?: unknown; isSlice?: unknown }[] } | null;
-  const matches = Array.isArray(body?.apps) ? body.apps.filter((app) => app?.id === projectId) : [];
-  if (matches.length !== 1 || typeof matches[0].isSlice !== 'boolean')
-    throw new Error('Maker 项目类型响应无效，已停止操作。');
-  return matches[0].isSlice ? 'slice' : 'regular';
+    if (matches.length === 0) {
+      return 'unknown';
+    }
+    const flags = matches.map(extractProjectSliceFlag);
+    if (flags.includes(true)) {
+      return 'slice';
+    }
+    if (flags.includes('invalid')) {
+      return 'unknown';
+    }
+    // Missing `isSlice` on older production servers stays compatible as a regular project.
+    return 'regular';
+  } catch {
+    return 'unknown';
+  }
 }
 
 export async function requireRegularMakerProject(projectRoot: string): Promise<void> {
   const projectId = loadProjectConfig(projectRoot)?.project_id;
-  if (!projectId) throw new Error('当前目录未绑定 Maker 项目。');
+  if (!projectId) return;
   if ((await getMakerProjectKind(projectId, projectRoot)) === 'slice') {
     throw new Error(
       '当前是切片项目，请使用切片插件构建、预览和上传。不能使用常规提交构建、发布、测试二维码、测试白名单或广告位。'

@@ -44,13 +44,17 @@ describe('console test QR command', () => {
     })),
   });
 
-  it('rejects slices before publishing choices or submitting code', async () => {
+  it('rejects slices before publishing choices or submitting code without marking requiresSync', async () => {
     const deps = dependencies();
     jest.mocked(requireRegularMakerProject).mockRejectedValueOnce(new Error('切片项目'));
     const result = await executeQrcodeCommand('/project/a', 'portrait', deps, {
       confirmedBuild: true,
     });
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('切片项目') });
+    expect(result).toMatchObject({
+      ok: false,
+      requiresSync: false,
+      error: expect.stringContaining('切片项目'),
+    });
     expect(deps.prepare).not.toHaveBeenCalled();
     expect(deps.submit).not.toHaveBeenCalled();
     expect(deps.call).not.toHaveBeenCalled();
