@@ -46,6 +46,7 @@ import { canvasImageTool } from '../features/imageModels.js';
 import { createCanvasResourceExportWithHost } from './resourceExport.js';
 import { createImageAssetsUiWithHost } from './imageAssetsUi.js';
 import { winterSource } from './winter/index.js';
+import { createWinterPreference } from './winter/preference.js';
 import { createCanvasGenerationUiWithHost } from './generationUi.js';
 import { createUiRecognitionUiWithHost } from './uiRecognitionUi.js';
 import { createCanvasModelUiWithHost } from './model3dUi.js';
@@ -4212,6 +4213,8 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    onGenerated: async function (id, kind) { selectionAction = ""; selected.clear(); selected.add(id); render(); if (kind === "image") await templateWorkflow.headChanged(id); if (kind === "video") await templateWorkflow.videoChanged(id); },',
       '  });',
       '  if (canvasFeatureEnabled(host, "winter")) queueMicrotask(function () {',
+      '    const preference = (' + createWinterPreference.toString() + ')();',
+      '    if (preference.expired) return;',
       winterSource.replace(/^/gm, '    '),
       '    const layer = document.createElement("div");',
       '    layer.id = "maker-winter";',
@@ -4237,7 +4240,11 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '      tasks: () => generationUi?.taskFeedback?.(documentState.id) });',
       '    try {',
       '      board.append(layer);',
-      '      winterLayer = mountWinter(board, scene, layer, listen, observe, cleanup, true);',
+      '      winterLayer = mountWinter(board, scene, layer, listen, observe, cleanup, preference);',
+      '      cleanup(preference.watch(() => {',
+      '        winterLayer.setEnabled(preference.enabled);',
+      '        if (preference.expired) dispose();',
+      '      }));',
       '      listen(window, "pagehide", event => { if (!event.persisted) dispose(); });',
       '    } catch (error) { dispose(); console.warn("雪景初始化失败"); }',
       '  });',

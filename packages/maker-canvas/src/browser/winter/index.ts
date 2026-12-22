@@ -2,7 +2,7 @@ import { snowSource } from './snow.js';
 import { gestureSource } from './gestures.js';
 import { winterMarkup } from './scene.js';
 
-export const winterSource = `function mountWinter(board, readScene, host, listen, observe, cleanup, enabled) {
+export const winterSource = `function mountWinter(board, readScene, host, listen, observe, cleanup, preference) {
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = ${JSON.stringify(winterMarkup)};
   const el = (id) => root.getElementById(id);
@@ -84,7 +84,7 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
 
   ${snowSource}
   const snow = createSnow(el("air"));
-  if (!enabled) snow.enabled = false;
+  if (!preference.enabled) snow.enabled = false;
   let nodes = new Map(),
     canvasId,
     actor = null,
@@ -166,6 +166,11 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     frozen.clear();
   }
   el("switch").onclick = () => {
+    preference.enabled = !snow.enabled;
+    setEnabled(preference.enabled);
+  };
+  function setEnabled(enabled) {
+    if (snow.enabled === enabled) return;
     clearActor();
     clearBalls();
     sequencePresent = false;
@@ -177,11 +182,11 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       nodes.clear();
       canvasId = undefined;
     }
-    snow.enabled = !snow.enabled;
+    snow.enabled = enabled;
     watchBoard();
     syncSwitch();
     refresh();
-  };
+  }
   for (const type of ["pointerdown", "click", "dblclick", "contextmenu", "wheel", "keydown"])
     root.addEventListener(type, (event) => event.stopPropagation());
   snow.onchange = () => {
@@ -1208,6 +1213,7 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
   layout();
   return {
     refresh,
+    setEnabled,
     get enabled() {
       return snow.enabled;
     },

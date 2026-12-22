@@ -1307,6 +1307,7 @@ function startActivityLease() {
   activityTimer = setInterval(() => void sendActivity(true),60000);
 }
 function dispose() {
+  stopWinterWatch?.();
   architecturePreview.suspend();
   setMotionVisible(false);
   offline = true;
