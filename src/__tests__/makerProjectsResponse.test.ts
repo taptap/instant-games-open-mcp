@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createMakerProject,
+  getMakerProjectKind,
   requireRegularMakerProject,
   ensureMakerProjectBaseDirectories,
   normalizeProjectsResponse,
@@ -40,7 +41,7 @@ describe('maker projects response normalization', () => {
     }
   });
 
-  test('checks the bound project ID and rejects slices and ambiguous responses', async () => {
+  test('detects slices, stays compatible when isSlice is absent, and fails open on unknown responses', async () => {
     process.env.TAPTAP_MAKER_API_BASE = 'https://example.invalid/api/v1';
     process.env.MAKER_PAT = 'test-only';
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-kind-'));
@@ -56,8 +57,12 @@ describe('maker projects response normalization', () => {
           ],
         })
       )
-      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-2', isSlice: false }] }))
+      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-1', is_slice: true }] }))
+      .mockResolvedValueOnce(
+        Response.json({ apps: [{ id: 'app-1', isSlice: false, is_slice: true }] })
+      )
       .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-1' }] }))
+      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-2', isSlice: false }] }))
       .mockResolvedValueOnce(
         Response.json({
           apps: [
@@ -66,18 +71,27 @@ describe('maker projects response normalization', () => {
           ],
         })
       )
-      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockRejectedValueOnce(new Error('network down'));
     global.fetch = fetchKind;
+
     await expect(requireRegularMakerProject(tempDir)).resolves.toBeUndefined();
     expect(fetchKind).toHaveBeenCalledWith(
       'https://example.invalid/api/v1/apps',
       expect.objectContaining({ redirect: 'error' })
     );
     await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
-    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('响应无效');
-    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('响应无效');
-    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('响应无效');
-    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('403');
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
+    // Older production servers without `isSlice` remain compatible as regular projects.
+    await expect(getMakerProjectKind('app-1', tempDir)).resolves.toBe('regular');
+    // Missing from list -> unknown, fail-open so regular projects are not falsely blocked.
+    await expect(getMakerProjectKind('app-1', tempDir)).resolves.toBe('unknown');
+    // Conflicting duplicate where any match is slice -> still treated as slice.
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
+    // HTTP error and network error -> unknown, fail-open.
+    await expect(requireRegularMakerProject(tempDir)).resolves.toBeUndefined();
+    await expect(requireRegularMakerProject(tempDir)).resolves.toBeUndefined();
   });
 
   test('creates base directories for new local Maker projects', () => {

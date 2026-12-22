@@ -104,10 +104,20 @@ describe('maker build local-change guard', () => {
     jest.mocked(getMakerProjectKind).mockResolvedValueOnce('slice');
     for (const options of [{}, { detail: false }]) {
       const summary = await formatStatus({ targetDir: tempDir, ...options });
-      expect(summary).toContain('project_kind: unknown');
-      expect(summary).not.toContain('请检查登录和网络');
+      expect(summary).toContain('project_kind: unchecked');
+      expect(summary).toContain('仅普通项目');
+      expect(summary).not.toContain('请检查登录或网络');
+      expect(summary).not.toContain('使用 detail=true 确认类型');
     }
     expect(getMakerProjectKind).not.toHaveBeenCalled();
+
+    fs.mkdirSync(path.join(tempDir, '.project'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, '.project', 'project.json'), JSON.stringify({ name: 'g' }));
+    const missingIdentitySummary = await formatStatus({ targetDir: tempDir });
+    expect(missingIdentitySummary).toContain('仅普通项目');
+    expect(missingIdentitySummary).toContain('切片项目走切片插件');
+    expect(getMakerProjectKind).not.toHaveBeenCalled();
+    fs.rmSync(path.join(tempDir, '.project'), { recursive: true, force: true });
 
     const detail = await formatStatus({ targetDir: tempDir, detail: true, skipRemoteSync: true });
     expect(getMakerProjectKind).toHaveBeenCalledTimes(1);
@@ -117,11 +127,11 @@ describe('maker build local-change guard', () => {
     expect(detail).not.toContain('可以继续构建');
   });
 
-  it('distinguishes failed project type diagnostics from a local summary', async () => {
-    jest.mocked(getMakerProjectKind).mockRejectedValueOnce(new Error('offline'));
+  it('distinguishes unknown project type diagnostics from a local summary', async () => {
+    jest.mocked(getMakerProjectKind).mockResolvedValueOnce('unknown');
     const detail = await formatStatus({ targetDir: tempDir, detail: true, skipRemoteSync: true });
     expect(detail).toContain('project_kind: unknown');
-    expect(detail).toContain('已暂停常规构建和发布相关操作');
+    expect(detail).toContain('暂时无法从远端确认项目类型');
     expect(detail).not.toContain('call generate_test_qrcode');
     expect(detail).not.toContain('可以继续构建');
   });
