@@ -1727,14 +1727,21 @@ function createSnow(canvas) {
     }
     function grabGuest(left, screenY, time) {
       if (hidden || trip || storm || escapeRun || carry || response) return false;
-      const feet = perch ? resolveLanding(perch).feet + perch.lift : surface(position) - 3;
-      const originLanding = perch;
+      const pose = performanceHit;
+      const feet = pose
+        ? pose.feet
+        : perch
+          ? resolveLanding(perch).feet + perch.lift
+          : surface(position) - 3;
+      const originLanding = pose ? null : perch;
+      const origin = pose ? pose.left : position;
+      performanceHit = null;
       perch = null;
       carry = {
         mode: "hold",
-        x: position,
+        x: origin,
         feet,
-        dx: left - position,
+        dx: left - origin,
         dy: height - screenY - feet,
         track: [{ x: left, y: screenY, time }],
         time: 0,
@@ -2668,6 +2675,7 @@ function createSnow(canvas) {
     }
     function placeGuest() {
       if (carry) {
+        performanceHit = null;
         if (hidden) return;
         const column = Math.floor((age / durations[row]) * 8) % 8;
         guest.dataset.duty = carry.mode === "hold" && carry.land ? "cling" : "carry";
@@ -2685,8 +2693,14 @@ function createSnow(canvas) {
           ")";
         return;
       }
-      if (perch && !trip && !escapeRun) return poseOnCard();
-      if (response && react()) return;
+      if (perch && !trip && !escapeRun) {
+        performanceHit = null;
+        return poseOnCard();
+      }
+      if (response && react()) {
+        performanceHit = null;
+        return;
+      }
       if (
         !trip &&
         !hidden &&
