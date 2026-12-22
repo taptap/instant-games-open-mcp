@@ -187,8 +187,16 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     syncSwitch();
     refresh();
   }
-  for (const type of ["pointerdown", "click", "dblclick", "contextmenu", "wheel", "keydown"])
+  for (const type of ["pointerdown", "click", "dblclick", "contextmenu", "wheel"])
     root.addEventListener(type, (event) => event.stopPropagation());
+  root.addEventListener(
+    "keydown",
+    (event) => {
+      event.stopPropagation();
+      if (event.key === "Delete" || event.key === "Backspace") event.preventDefault();
+    },
+    true,
+  );
   snow.onchange = () => {
     if (snow.static) {
       clearActor();

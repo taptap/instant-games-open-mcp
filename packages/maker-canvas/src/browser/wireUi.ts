@@ -401,6 +401,8 @@ export function createCanvasWireUi(options: {
   window.addEventListener(
     'keydown',
     (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('#maker-winter')) return;
       if (moving) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -410,7 +412,6 @@ export function createCanvasWireUi(options: {
         selectedId = '';
         sync();
       }
-      const target = event.target as HTMLElement | null;
       const item = edge();
       if (
         (event.key === 'Delete' || event.key === 'Backspace') &&
