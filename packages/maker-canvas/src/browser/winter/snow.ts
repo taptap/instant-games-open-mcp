@@ -2725,7 +2725,7 @@ function createSnow(canvas) {
       if (above > 90) return;
       if (above <= Math.max(ridge(left, true) + 5, 20)) return "snow";
       if (
-        !trip && !perch && !carry &&
+        !actor && !trip && !perch && !carry &&
         Math.abs(position - left) < size / 2 &&
         above <= surface(position) + size
       )
