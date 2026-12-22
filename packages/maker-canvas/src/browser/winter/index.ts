@@ -2,57 +2,12 @@ import { snowSource } from './snow.js';
 import { gestureSource } from './gestures.js';
 import { winterMarkup } from './scene.js';
 
-export const winterSource = `function mountWinter(board, readScene, host, listen, observe, cleanup, enabled, preview) {
+export const winterSource = `function mountWinter(board, readScene, host, listen, observe, cleanup, enabled) {
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = ${JSON.stringify(winterMarkup)};
   const el = (id) => root.getElementById(id);
   const stage = el("stage");
 
-  const features = {
-    画布操作: { wind: "平移起风", arrival: "新卡探头", freeze: "框选装傻" },
-    工作环境: {
-      smoke: "忙碌烟云",
-      sequence: "进度雪球",
-      parcel: "导出送件",
-      returning: "离开又回来",
-    },
-    任务与连线: {
-      rush: "多任务奔忙",
-      solo: "久等睡着",
-      cheer: "成功欢呼",
-      fail: "失败藏雪",
-      party: "批量烟花",
-      flow: "连线流光",
-      hang: "吊线接力",
-      ice: "暂停结冰",
-      inspect: "过期结霜",
-    },
-    雪景互动: {
-      throw: "轻甩抖雪",
-      storm: "狂晃引雷",
-      rainbow: "白昼彩虹",
-      ride: "上索道",
-      dig: "挖雪填坑",
-      build: "堆雪人",
-    },
-  };
-  const storageKey = "maker-winter:eggs:1";
-  let disabled = [];
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (!preview && Array.isArray(saved)) disabled = saved;
-  } catch {}
-  const flags = Object.create(null);
-  const options = document.createElement("div"),
-    gear = document.createElement("button");
-  options.id = "eggs";
-  options.hidden = true;
-  gear.id = "tune";
-  gear.type = "button";
-  gear.textContent = "彩蛋";
-  gear.setAttribute("aria-expanded", "false");
-  gear.setAttribute("aria-controls", "eggs");
-  el("bar").append(options, gear);
   const parcel = document.createElement("div");
   parcel.id = "parcel";
   parcel.hidden = true;
@@ -61,95 +16,13 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     exporting = false,
     sequencePresent = false;
   const balls = new Map();
-  function panel(open) {
-    options.hidden = !open;
-    gear.setAttribute("aria-expanded", String(open));
-    if (open) el("playbill").hidden = true;
-  }
-  gear.onclick = () => panel(options.hidden);
-  listen(
-    board,
-    "pointerdown",
-    (event) => {
-      if (
-        !options.hidden &&
-        !event.composedPath().includes(options) &&
-        !event.composedPath().includes(gear)
-      )
-        panel(false);
-    },
-    true,
-  );
-  options.onkeydown = (event) => {
-    event.stopPropagation();
-    if (event.key === "Escape") {
-      panel(false);
-      gear.focus();
-    }
-  };
-  options.onwheel = (event) => event.stopPropagation();
-  const hint = document.createElement("small");
-  options.append(hint);
-  for (const [group, entries] of Object.entries(features)) {
-    const title = document.createElement("strong");
-    title.textContent = group;
-    options.append(title);
-    for (const [name, caption] of Object.entries(entries)) {
-      if (preview) {
-        flags[name] = name === preview.name || name === "flow" ||
-          (preview.task && (!preview.single || name === "hang" || name === "solo"));
-        continue;
-      }
-      const row = document.createElement("div"),
-        play = document.createElement("button"),
-        control = document.createElement("input");
-      play.type = "button";
-      play.dataset.show = name;
-      play.textContent = caption;
-      play.setAttribute("aria-label", "试演" + caption);
-      play.onclick = () => startShow(name, caption);
-      control.type = "checkbox";
-      control.setAttribute("aria-label", "启用" + caption);
-      control.name = name;
-      flags[name] = control.checked = !disabled.includes(name);
-      row.append(play, control);
-      options.append(row);
-      control.onchange = () => {
-        flags[name] = control.checked;
-        try {
-          localStorage.setItem(
-            storageKey,
-            JSON.stringify(Object.keys(flags).filter((key) => !flags[key])),
-          );
-        } catch {}
-        if (!flags[name]) {
-          if (name === "sequence") clearBalls();
-          if (name === "parcel") exporting = false;
-          if (
-            name === actor?.mode ||
-            (name === "hang" && actor?.mode === "boost") ||
-            (name === "ice" && actor?.mode === "shiver")
-          ) {
-            clearTimeout(expiry);
-            actor = null;
-            clearDuty(el("guest"));
-          }
-          snow.disable(name);
-        }
-        if (name === "sequence" && flags.sequence) sequencePresent = false;
-        syncButtons();
-        label();
-        refresh();
-      };
-    }
-  }
   function clearBalls() {
     for (const row of balls.values()) row.remove();
     balls.clear();
   }
   function frameProgress(card) {
     const id = card.dataset.id;
-    if (!id || !flags.sequence || snow.static || !snow.enabled || document.hidden) return;
+    if (!id || snow.static || !snow.enabled || document.hidden) return;
     const meter = card.querySelector(".sequence-progress progress");
     let row = balls.get(id);
     if (!meter) {
@@ -187,7 +60,7 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
   if (output)
     observe(
       new MutationObserver((entries) => {
-        if (!flags.parcel || !snow.enabled || snow.static || document.hidden) return;
+        if (!snow.enabled || snow.static || document.hidden) return;
         for (const record of entries) {
           const text = record.addedNodes[0]?.textContent || "";
           if (/^正在汇总素材 |^正在准备序列帧导出包/.test(text)) {
@@ -238,21 +111,14 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     }),
     board,
   );
-  function syncButtons() {
-    hint.textContent = snow.static ? "减弱动态已开启 · 暂停试演" : "点名称试演 · 右侧开关控制日常触发";
-    for (const button of options.querySelectorAll("button")) button.disabled = snow.static;
+  function syncSwitch() {
     stage.classList.toggle("winter", snow.enabled);
     stage.hidden = !snow.enabled;
     el("switch").textContent = snow.enabled ? "❄ 飘雪 · 开" : "❄ 飘雪 · 关";
-    for (const key of ["audition", "ride"]) el(key).disabled = !snow.enabled || snow.static;
+    el("switch").setAttribute("aria-checked", String(snow.enabled));
   }
 
-  let showcase = null,
-
-    expiry,
-    showTimer,
-    performanceStart = 0,
-    episode = null;
+  let expiry;
   let routes = [],
     frost = new Set(),
     oldPhases = new Map(),
@@ -260,10 +126,7 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     initialized = false,
     frozen = new Set(),
     pulses = new Map();
-  const audition = el("audition"),
-    menu = el("playbill"),
-    set = el("rehearsal"),
-    effects = el("signals"),
+  const effects = el("signals"),
     emblem = el("emblem"),
     burst = el("burst");
   const clampUnit = (value) => Math.min(1, Math.max(0, value));
@@ -279,19 +142,9 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
   const marks = new Map();
   const pathsByKey = new Map();
 
-  const trials = ["忙不过来", "等到睡着", "钻进雪里", "冰封接力"];
-  function label() {
-    const caption = showcase ? "结束试演" : "任务剧场";
-    if (audition.textContent !== caption) audition.textContent = caption;
-    audition.disabled = !showcase && (!snow.enabled || snow.static || !!actor);
-    if (audition.disabled) menu.hidden = true;
-    el("ride").disabled = !flags.ride || !snow.enabled || snow.static || !!actor || !!showcase;
-  }
   function clearActor() {
     clearTimeout(expiry);
-    clearTimeout(showTimer);
-    actor = episode = null;
-    set.hidden = menu.hidden = true;
+    actor = null;
     targets.clear();
     pulses.clear();
     seen.clear();
@@ -302,7 +155,6 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     initialized = false;
     clearDuty(el("guest"));
     removeSignals();
-    label();
   }
   function removeSignals() {
     for (const collection of [marks, pathsByKey]) {
@@ -314,7 +166,6 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     frozen.clear();
   }
   el("switch").onclick = () => {
-    closeShow();
     clearActor();
     clearBalls();
     sequencePresent = false;
@@ -328,173 +179,20 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     }
     snow.enabled = !snow.enabled;
     watchBoard();
-    syncButtons();
+    syncSwitch();
     refresh();
   };
-  el("ride").onclick = () => {
-    if (flags.ride && !actor) snow.ride(readScene().selection);
-  };
-  if (!preview) {
-
-    for (const type of ["pointerdown", "click", "dblclick", "contextmenu", "wheel", "keydown"])
-      root.addEventListener(type, (event) => {
-        if (event.type === "keydown" && event.key === "Escape" && showcase) closeShow();
-        event.stopPropagation();
-      });
-  }
-  audition.onclick = () => {
-    panel(false);
-    if (showcase) closeShow();
-
-    else menu.hidden = !menu.hidden;
-  };
-  for (const [index, name] of trials.entries()) {
-    const choice = document.createElement("button");
-    choice.textContent = name;
-    choice.onclick = () => startShow(index);
-    menu.append(choice);
-  }
-  function closeShow() {
-    if (!showcase) return;
-    const current = showcase;
-    showcase = null;
-    for (const dispose of current.disposers) dispose();
-    current.screen.remove();
-    host.style.zIndex = current.previousLayer;
-    label();
-  }
-  function startShow(name, caption = trials[name]) {
-    if (snow.static || document.hidden) return;
-    panel(false);
-    menu.hidden = true;
-    closeShow();
-    const single = typeof name === "string";
-    const task = !single || Object.hasOwn(features.任务与连线, name);
-    const screen = document.createElement("div");
-    screen.id = "showcase";
-    screen.tabIndex = -1;
-    screen.dataset.show = name;
-    screen.classList.toggle("tasks", task);
-    el("bar").before(screen);
-    const disposers = [];
-    showcase = { screen, disposers, previousLayer: host.style.zIndex };
-    host.style.zIndex = "22";
-    screen.focus({ preventScroll: true });
-    const done = () => {
-      if (showcase?.screen !== screen) return;
-      const fade = screen.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 280, fill: "forwards" });
-      fade.onfinish = () => {
-        if (showcase?.screen === screen) closeShow();
-      };
-    };
-    const scene = { doc: { id: "sample", nodes: [], edges: [], viewport: { x: 0, y: 0, scale: 1 } } };
-    const noop = () => {};
-    try {
-      mountWinter(screen, () => scene, screen, noop, noop, (fn) => disposers.push(fn), true,
-        { name, caption, task, single, done });
-      screen.animate([{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "0 0" }],
-        { duration: 260, easing: "ease-out" });
-    } catch (error) {
-      closeShow();
-      throw error;
-    }
-    label();
-  }
-  function rehearsal(now) {
-    const elapsed = (now - performanceStart) / 1000;
-    const scripts = {
-      0: [[0, "一起开工", "rrr"], [7.6, "再检查一遍", "rss"], [9.2, "全部完成", "sss"], [13.5]],
-      1: [
-        [0, "马上就好…", "r--"],
-        [2.8, "再等一会儿", "r--"],
-        [5, "睡着了…", "r--"],
-        [7.6, "有结果啦！", "s--"],
-        [10.3],
-      ],
-      2: [[0, "处理中", "-r-"], [2.9, "没成功…", "-f-"], [6.6]],
-      3: [
-        [0, "等待上游", "rww"],
-        [2.6, "工作流暂停", "ppp"],
-        [5.1, "继续执行", "rww"],
-        [6.8, "上游完成", "srw"],
-        [9.6, "传到下一张", "ssr"],
-        [12.2, "来源发生变化", "ssx"],
-        [15.2],
-      ],
-      rush: [[0, "一起开工", "rrr"], [7.6]],
-      cheer: [[0, "处理中", "-r-"], [1.9, "完成啦！", "-s-"], [4.7]],
-      party: [[0, "最后一张", "ssr"], [2, "全部完成", "sss"], [6.3]],
-      flow: [[0, "传输中", "-r-"], [4.8]],
-      hang: [[0, "等待上游", "rww"], [2.2, "接力", "srw"], [5, "传到下一张", "ssr"], [7.1]],
-      ice: [[0, "等待上游", "rww"], [1.7, "暂停", "ppp"], [4.5, "解冻", "rww"], [6.6]],
-      inspect: [[0, "核对来源", "ssr"], [1.6, "来源更新", "ssx"], [4.9]],
-    };
-    const frames = scripts[episode.index];
-    const step = frames.findLast((frame) => frame[0] <= elapsed);
-    if (!step?.[1]) {
-      preview.done();
-      return null;
-    }
-    clearTimeout(showTimer);
-    showTimer = setTimeout(
-      refresh,
-      Math.max(10, (frames[frames.indexOf(step) + 1][0] - elapsed) * 1000 + 5),
-    );
-    const title = el("scene-title");
-    if (title.textContent !== step[1]) title.textContent = step[1];
-    const width = state.width, left = 0, top = 0;
-    Object.assign(set.style, { width: width + "px", left: left + "px", top: top + "px" });
-    const edges = [],
-      tasks = [],
-      paused = new Set(),
-      stale = new Set(),
-      waiting = new Set();
-    Array.from(step[2]).forEach((flag, index) => {
-      const id = "demo" + index,
-        item = el(id),
-        box = {
-          left: left + width * (0.08 + 0.32 * index),
-          top: top + 122 + (index === 1 ? 31 : 0),
-          width: width * 0.2,
-          height: 62,
-        };
-      cards.set(id, box);
-      item.dataset.status = flag;
-      item.lastElementChild.textContent = {
-        r: "处理中",
-        s: "完成",
-        f: "失败",
-        p: "暂停",
-        w: "等待",
-        x: "待更新",
-        "-": "待机",
-      }[flag];
-      if (index) edges.push({ from: "demo" + (index - 1), to: id });
-      if (flag === "p") paused.add(id);
-      if (flag === "w") waiting.add(id);
-      if (flag === "x") stale.add(id);
-      if ("rsf".includes(flag))
-        tasks.push({ card: id, id, status: { r: "running", s: "succeeded", f: "failed" }[flag] });
-    });
-    return {
-      tasks,
-      edges,
-      paused,
-      stale,
-      waiting,
-      batch: step[2] === "sss" && (episode.index === 0 || episode.index === "party"),
-    };
-  }
+  for (const type of ["pointerdown", "click", "dblclick", "contextmenu", "wheel", "keydown"])
+    root.addEventListener(type, (event) => event.stopPropagation());
   snow.onchange = () => {
     if (snow.static) {
-      closeShow();
       clearActor();
       clearBalls();
       sequencePresent = false;
       working = exporting = false;
     }
-    syncButtons();
-    if (!preview) refresh();
+    syncSwitch();
+    refresh();
   };
   function visibleCard(card) {
     const { k, x, y, width, height } = state;
@@ -588,7 +286,7 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       live = new Set(),
       nextRoutes = [];
     const wirePaths = new Map();
-    if (!episode && (targets.size || data.paused.size || pulses.size || actor?.mode === "boost"))
+    if ((targets.size || data.paused.size || pulses.size || actor?.mode === "boost"))
       for (const path of board.querySelectorAll("#wires path.wire[data-from][data-to]"))
         wirePaths.set(signalId(path.dataset.from, path.dataset.to), path.getAttribute("d"));
     for (const edge of data.edges) {
@@ -596,39 +294,18 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
         to = cards.get(edge.to);
       if (!from || !to) continue;
       const key = signalId(edge.from, edge.to),
-        paused = flags.ice && (data.paused.has(edge.to) || data.paused.has(edge.from));
+        paused = (data.paused.has(edge.to) || data.paused.has(edge.from));
       const moving =
-        flags.flow && (targets.has(edge.from) || targets.has(edge.to) || pulses.has(edge.from));
+        (targets.has(edge.from) || targets.has(edge.to) || pulses.has(edge.from));
       if (
-        !episode &&
         !paused &&
         !moving &&
         actor?.route !== key &&
-        !(flags.hang && data.waiting.has(edge.to)) &&
-        !(flags.rush && targets.size > 1)
+        !(data.waiting.has(edge.to)) &&
+        !(targets.size > 1)
       )
         continue;
-      const start = from.left + from.width,
-        end = to.left,
-        mid = (start + end) / 2;
-      const line = episode
-        ? "M" +
-          start +
-          " " +
-          (from.top + 31) +
-          " C" +
-          mid +
-          " " +
-          (from.top + 31) +
-          " " +
-          mid +
-          " " +
-          (to.top + 31) +
-          " " +
-          end +
-          " " +
-          (to.top + 31)
-        : wirePaths.get(key);
+      const line = wirePaths.get(key);
       if (!line || nextRoutes.length >= 14) continue;
       let route = pathsByKey.get(key);
       if (!route) {
@@ -766,13 +443,9 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
   function watchTasks(scene) {
     if (!snow.enabled || snow.static) return;
     const snapshot = scene.tasks?.() || { pending: [], tasks: [] };
-    if (showcase && (snapshot.pending.length || snapshot.tasks.some((task) => isActive(task.status)) ||
-        board.querySelector('.group-queue[data-phase="running"]'))) closeShow();
     const now = timeNow();
-    if (!episode) cards.clear();
-    const data = episode ? rehearsal(now) : realScene(scene.doc, snapshot);
-    if (!data) return;
-    if (!flags.inspect) data.stale.clear();
+    cards.clear();
+    const data = realScene(scene.doc, snapshot);
     const next = new Map(),
       current = new Map(),
       finished = [];
@@ -853,8 +526,8 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     function play(mode, card, duration, route) {
       if (mode !== "party") burst.hidden = true;
       clearTimeout(expiry);
-      actor = { mode, card, started: now, route: route?.key, from: episode && actor?.last };
-      if (duration && !episode) {
+      actor = { mode, card, started: now, route: route?.key };
+      if (duration) {
         actor.until = now + duration;
         expiry = setTimeout(() => {
           actor = null;
@@ -865,12 +538,10 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       }
       snow.wake();
     }
-    if (flags.fail && missed) play("fail", missed.card, 3300);
+    if (missed) play("fail", missed.card, 3300);
     else if (
-      flags.party &&
       complete &&
       !missed &&
-      (!episode || data.batch) &&
       !data.stale.size &&
       actor?.mode !== "party"
     ) {
@@ -881,15 +552,14 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
         play("party", members.at(-1), 3550);
         actor.members = members.slice(-4);
       }
-    } else if (flags.hang && released) play("boost", released.to, 950, released);
+    } else if (released) play("boost", released.to, 950, released);
     else if (
       actor?.until > now &&
       cards.has(actor.card) &&
       (!actor.route || pathsByKey.has(actor.route))
     ) {
-      label();
       return;
-    } else if (flags.rush && visible.length > 1) {
+    } else if (visible.length > 1) {
       const remaining = new Set(visible),
         ordered = [];
       let focus = visible[0];
@@ -902,10 +572,10 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       }
       if (actor?.mode !== "rush" || !visible.includes(actor.card)) play("rush", ordered[0]);
       actor.members = ordered;
-    } else if (flags.hang && waiting) {
+    } else if (waiting) {
       if (actor?.mode !== "hang" || actor.route !== waiting.key)
         play("hang", waiting.from, 0, waiting);
-    } else if (flags.solo && visible.length) {
+    } else if (visible.length) {
       const card = visible[0];
       if (
         actor?.mode !== "solo" ||
@@ -913,19 +583,18 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
         previous.get(card)?.id !== current.get(card).id
       ) {
         play("solo", card);
-        if (!episode) actor.started = current.get(card).started;
+        actor.started = current.get(card).started;
       }
-    } else if (flags.ice && frozenRoute && actor?.mode === "hang")
+    } else if (frozenRoute && actor?.mode === "hang")
       play("shiver", frozenRoute.from, 1150, frozenRoute);
-    else if (changed.length && (episode || initialized)) play("inspect", changed[0], 2250);
-    else if (flags.cheer && won && (!episode || episode.index !== 3)) play("cheer", won.card, 1600);
+    else if (changed.length && initialized) play("inspect", changed[0], 2250);
+    else if (won) play("cheer", won.card, 1600);
     else if (actor) {
       actor = null;
       clearDuty(el("guest"));
       snow.wake();
     }
     initialized = true;
-    label();
   }
   function metadataVersion(node) {
     if (node.type === "sequence" || node.type === "animation") {
@@ -998,7 +667,6 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     const doc = scene.doc;
     const switched = canvasId !== doc.id;
     if (switched) {
-      closeShow();
       clearBalls();
       working = exporting = false;
       canvasId = doc.id;
@@ -1028,7 +696,7 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
         geometry = true;
       if (item.type === "sequence") hasSequence = true;
       const node = old ?? { id: item.id };
-      if (!old && !switched && flags.arrival) added = node;
+      if (!old && !switched) added = node;
       Object.assign(node, {
         x: item.x,
         y: item.y,
@@ -1047,12 +715,10 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       width: board.clientWidth,
       height: board.clientHeight,
     };
-    if (el("audition").textContent.startsWith("请") && [...nodes.values()].some(visibleCard))
-      el("audition").textContent = "任务试演";
     watchTasks(scene);
     const firstSequence = hasSequence && !sequencePresent;
     sequencePresent = hasSequence;
-    if (flags.sequence && !snow.static && (hasSequence || balls.size)) {
+    if (!snow.static && (hasSequence || balls.size)) {
       for (const [id, row] of balls)
         if (!nodes.has(id)) {
           row.remove();
@@ -1116,7 +782,7 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     const route = pathsByKey.get(actor.route);
     if (mode === "rush") {
       const group = actor.members,
-        period = episode ? 1.9 : Math.max(0.68, 1.42 - group.length * 0.13),
+        period = Math.max(0.68, 1.42 - group.length * 0.13),
         cycle = age / period,
         step = Math.floor(cycle),
         part = cycle - step;
@@ -1129,37 +795,36 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
         into = cards.get(last);
       const way = pathsByKey.get(signalId(first, last)) || pathsByKey.get(signalId(last, first));
       if (!out || !into) return false;
-      const progress = episode ? clampUnit((part - 0.08) / 0.8) : smooth((part - 0.04) / 0.87);
-      const travel = (portion) => episode ? smooth(portion) : portion;
+      const progress = smooth((part - 0.04) / 0.87);
       if (way) {
         const forward = way.from === first;
         const at = (amount) => sample(way, forward ? amount : 1 - amount);
-        const edge = episode ? 0.32 : 0.23;
-        if (progress < edge) between(pin(out), at(0), travel(progress / edge), 16);
-        else if (progress > 1 - edge) between(at(1), pin(into), travel((progress - 1 + edge) / edge), 17);
+        const edge = 0.23;
+        if (progress < edge) between(pin(out), at(0), progress / edge, 16);
+        else if (progress > 1 - edge) between(at(1), pin(into), (progress - 1 + edge) / edge, 17);
         else {
-          const point = at(travel((progress - edge) / (1 - 2 * edge)));
+          const point = at((progress - edge) / (1 - 2 * edge));
           left = point.left;
           top = point.top;
           flip = forward ? 1 : -1;
         }
       } else between(pin(out), pin(into), progress, 34);
-      turn = progress * Math.PI * (episode ? 2 : 4) * (out.left < into.left ? 1 : -1);
-      squash = 1 - (episode ? 0.14 : 0.32) * Math.sin(Math.PI * clampUnit((part - 0.85) / 0.15));
-      if (!episode && part > 0.86 && step % 3 === 1) {
+      turn = progress * Math.PI * (4) * (out.left < into.left ? 1 : -1);
+      squash = 1 - (0.32) * Math.sin(Math.PI * clampUnit((part - 0.85) / 0.15));
+      if (part > 0.86 && step % 3 === 1) {
         symbol = "!";
         left += Math.sin((part - 0.86) * 24) * 9 * flip;
         turn -= 0.32 * flip;
       }
     } else if (mode === "solo") {
-      const patience = episode ? 2.8 : 7,
-        nap = episode ? 5 : 21;
+      const patience = 7,
+        nap = 21;
       const swing = Math.min(box.width * 0.34, 98),
-        span = episode ? smooth(age / patience) : Math.min(age, patience) / 1.55;
-      left += Math.sin(span * Math.PI * (episode ? 2 : 1)) * swing;
+        span = Math.min(age, patience) / 1.55;
+      left += Math.sin(span * Math.PI * (1)) * swing;
       if (age < patience) {
-        turn = episode ? Math.sin(span * Math.PI * 2) * 0.35 : span * 2 * Math.PI;
-        top -= episode ? Math.sin(span * Math.PI * 3) ** 2 * 7 : Math.abs(Math.sin(age * 7)) * 10;
+        turn = span * 2 * Math.PI;
+        top -= Math.abs(Math.sin(age * 7)) * 10;
         pose = "roll";
       } else if (age < nap) {
         row = 1;
@@ -1169,9 +834,8 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       } else {
         pose = "sleep";
         row = 0;
-        const doze = episode ? smooth((age - nap) / 0.55) : 1;
-        turn = -0.22 * doze;
-        squash = 1 - doze * (0.39 - Math.sin(age * 2.1) * 0.055);
+        turn = -0.22;
+        squash = 0.61 + Math.sin(age * 2.1) * 0.055;
         symbol = "z Z";
         top += 2;
       }
@@ -1181,14 +845,6 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       turn = age > 0.5 ? -0.13 : 0;
       hide = smooth((age - 2) / 0.94);
       top += hide * size * scale * 0.78;
-    } else if (mode === "party" && episode) {
-      const seat = pin(cards.get(actor.members[0]));
-      left = actor.from?.left ?? seat.left;
-      top = actor.from?.top ?? seat.top;
-      row = 4;
-      top -= Math.sin(Math.PI * clampUnit((age - 0.25) / 0.78)) * 17;
-      symbol = age < 1.2 ? "✓" : "";
-      fireworks(age, left);
     } else if (mode === "party") {
       const points = actor.members
         .map((id) => cards.get(id))
@@ -1216,41 +872,28 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       turn = Math.sin(age * 3) * 0.17;
       if (age > 0.82) symbol = "⌕";
     } else if (route) {
-      const progress = mode === "boost" ? 0.5 + 0.5 * smooth(age / (episode ? 1.04 : 0.72)) : 0.5;
+      const progress = mode === "boost" ? 0.5 + 0.5 * smooth(age / (0.72)) : 0.5;
       const spot = sample(route, progress);
       row = mode === "boost" ? 4 : 3;
       left = spot.left;
       top = spot.top + size * scale * 0.65;
-      turn = mode === "shiver" ? Math.sin(age * (episode ? 14 : 46)) * 0.11 : Math.sin(age * (episode ? 2.5 : 4)) * 0.3;
+      turn = mode === "shiver" ? Math.sin(age * (46)) * 0.11 : Math.sin(age * (4)) * 0.3;
       if (mode === "boost") {
-        const vault = episode ? smooth((age - 0.84) / 0.68) : smooth((age - 0.48) / 0.4);
+        const vault = smooth((age - 0.48) / 0.4);
         between({ left, top }, pin(box), vault, 15);
-        turn = episode ? -0.32 * (1 - vault) : age < 0.7 ? -0.36 : 0;
+        turn = age < 0.7 ? -0.36 : 0;
       }
       if (mode === "shiver") symbol = "❄";
     } else if (mode === "cheer") {
       row = 4;
       symbol = age < 0.35 ? "!" : "✦";
-      const beat = episode ? age / 1.48 : age;
-      squash = 1 - (episode ? 0.24 : 0.34) * Math.sin(clampUnit(beat / 0.18) * Math.PI);
-      top -= Math.abs(Math.sin(Math.max(0, beat - 0.14) * 6.6)) * Math.max(0, 1 - beat / 1.48) * 34;
-    }
-    if (episode) {
-      const from = actor.from;
-      if (from && age < 0.66) {
-        const blend = smooth(age / 0.66);
-        left = from.left + (left - from.left) * blend;
-        top = from.top + (top - from.top) * blend;
-        if (mode === "boost" && Math.abs(left - from.left) > 1) top -= 10 * Math.sin(blend * Math.PI);
-        turn = from.turn + Math.atan2(Math.sin(turn - from.turn), Math.cos(turn - from.turn)) * blend;
-        squash = from.squash + (squash - from.squash) * blend;
-      }
-      actor.last = { left, top, turn, squash };
+      squash = 1 - (0.34) * Math.sin(clampUnit(age / 0.18) * Math.PI);
+      top -= Math.abs(Math.sin(Math.max(0, age - 0.14) * 6.6)) * Math.max(0, 1 - age / 1.48) * 34;
     }
     if (guest.dataset.duty !== pose) guest.dataset.duty = pose;
     guest.classList.add("away");
     guest.style.backgroundPosition =
-      (-Math.floor(age * (pose === "sleep" ? 2 : episode ? 7 : 11)) % 8) * size + "px " + -row * size + "px";
+      (-Math.floor(age * (pose === "sleep" ? 2 : 11)) % 8) * size + "px " + -row * size + "px";
     guest.style.clipPath = hide ? "inset(0 0 " + hide * 83 + "% 0)" : "";
     guest.style.transform =
       "translate(" +
@@ -1284,18 +927,17 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       return;
     }
     const detailLoss = snow.detailLoss;
-    const width = episode ? state.width : Math.min(state.width, 294);
+    const width = Math.min(state.width, 294);
     if (burst.width !== width || burst.height !== 174) {
       burst.width = width;
       burst.height = 174;
     }
     burst.hidden = false;
-    burst.style.left = (episode ? 0 : Math.max(0, guestLeft - width + 12)) + "px";
-    burst.style.top = (episode ? 0 : state.height - 196) + "px";
+    burst.style.left = (Math.max(0, guestLeft - width + 12)) + "px";
+    burst.style.top = (state.height - 196) + "px";
     const ink = burst.getContext("2d");
     ink.clearRect(0, 0, width, burst.height);
     const day = stage.dataset.theme === "light";
-    const reverse = episode && guestLeft < width / 2;
     const scale = Math.min(1, width / 430);
     const glint = (left, top, arm, color) => {
       const across = Math.round(left), down = Math.round(top);
@@ -1308,9 +950,9 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       const lift = finale ? 0.67 : 0.53;
       const life = finale ? 1.91 : 1.7;
       if (time < 0 || time >= lift + life) return;
-      const left = width * (reverse ? 1 - center : center);
-      const launch = width * (reverse ? 1 - origin : origin);
-      const floor = episode && !finale ? 121 : 152;
+      const left = width * center;
+      const launch = width * origin;
+      const floor = 152;
       const hot = day ? color : "#fff8db";
       for (let step = 12; step >= 0; step--) {
         const travel = (time - step * 0.022) / lift;
@@ -1399,117 +1041,6 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
       guest.classList.remove("away");
     }
   }
-  function playSample() {
-    const { name, caption, task, done } = preview;
-    const width = board.clientWidth, height = board.clientHeight;
-    const light = name === "rainbow" || (name !== "storm" && document.documentElement.dataset.theme === "light");
-    stage.dataset.theme = light ? "light" : "dark";
-    el("bar").style.display = "none";
-    snow.theme(light);
-    snow.resize(width, height);
-    cleanup(() => {
-      clearTimeout(expiry);
-      clearTimeout(showTimer);
-      cancelAnimationFrame(pendingFrame);
-    });
-    const heading = set.querySelector("small");
-    heading.textContent = "❄\u3000" + caption + " · 试演";
-    canvasId = readScene().doc.id;
-    if (task) {
-      performanceStart = timeNow();
-      episode = { index: name === "solo" ? 1 : name === "fail" ? 2 : name };
-      set.hidden = false;
-      layout();
-      return;
-    }
-    const after = (ms, action) => {
-      const timer = setTimeout(action, ms);
-      cleanup(() => clearTimeout(timer));
-    };
-    const duration = { smoke: 5100, sequence: 4800, storm: 5200, rainbow: 10300, ride: 8900, dig: 7000, build: 10900 };
-    after(duration[name] || 3400, done);
-    const scenery = document.createElement("div");
-    scenery.id = "scenery";
-    el("rainbow").after(scenery);
-    stage.append(heading);
-    const view = { x: 0, y: 0, k: 1, width, height };
-    function card(id, x, y, w, text) {
-      const item = document.createElement("div");
-      item.textContent = text;
-      item.style.cssText = "left:" + x + "px;top:" + y + "px;width:" + w + "px";
-      scenery.append(item);
-      nodes.set(id, { id, x, y, w, h: 54 });
-      return item;
-    }
-    const weather = name === "storm" || name === "rainbow";
-    const split = name === "ride" || name === "freeze";
-    const span = Math.round(Math.min(114, width * 0.24));
-    const ground = snow.stats().village.home;
-    if (split) {
-      card("left", 38, 84, span, "01");
-      card("right", width - span - 26, 158, span, "02");
-    } else if (weather || ["arrival", "sequence", "throw"].includes(name)) {
-      const item = card("sample", Math.round(width / 2 - 74), weather ? height - 144 : 114, 148,
-        { arrival: "新卡片", sequence: "序列帧 · 0 / 12", throw: "抖落积雪" }[name] || "雷雨过后");
-      if (name === "arrival") item.animate([{ opacity: 0, translate: "0 14px" }, { opacity: 1, translate: "0 0" }], {duration: 620});
-    }
-    snow.layout([...nodes.values()], view, false);
-    if (name === "ride") {
-      const start = { x: span + 38, y: 111 }, end = { x: width - span - 26, y: 185 };
-      snow.tracks([{source: "left", target: "right", left: 38, top: 84, start, end, bend: 40}]);
-      const wire = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      const path = document.createElementNS(wire.namespaceURI, "path");
-      path.setAttribute("d", "M" + start.x + " 111 C" + (start.x + 40) + " 111 " + (end.x - 40) + " 185 " + end.x + " 185");
-      wire.append(path);
-      scenery.append(wire);
-      after(520, () => snow.ride("left"));
-    } else if (weather) {
-      for (let legs = 2; legs <= 6; legs++) after(legs * 200, () => snow.charge("sample", legs));
-      after(1530, () => snow.releaseStorm("sample"));
-    } else if (name === "sequence") {
-      const item = scenery.firstChild;
-      item.dataset.id = "sample";
-      const progress = document.createElement("progress");
-      progress.max = 12;
-      const wrapper = document.createElement("div");
-      wrapper.className = "sequence-progress";
-      wrapper.hidden = true;
-      wrapper.append(progress);
-      item.append(wrapper);
-      for (let index = 1; index <= 12; index++) after(250 * index, () => {
-        progress.value = index;
-        item.firstChild.nodeValue = "序列帧 · " + index + " / 12";
-        frameProgress(item);
-      });
-      after(3520, () => { wrapper.remove(); frameProgress(item); });
-    } else if (name === "freeze") {
-      const box = document.createElement("div");
-      box.id = "sample-box";
-      box.style.cssText = "left:16px;top:62px;width:" + (width - 32) + "px;height:" + (height - 70) + "px";
-      after(350, () => {
-        stage.append(box);
-        box.animate([{scale: "0.1"}, {scale: "1"}], {duration: 420});
-      });
-      after(760, () => snow.selectBox(box));
-      after(2000, () => { box.hidden = true; snow.selectBox(box); });
-    } else if (name === "smoke") working = true;
-    else if (name === "parcel") {
-      after(480, () => snow.delivery("carry"));
-      after(1820, () => snow.delivery("saved"));
-    } else if (name === "arrival") after(470, () => snow.arrive(nodes.get("sample")));
-    else if (name === "throw") {
-      after(760, () => {
-        scenery.firstChild.animate([{ translate: "0" }, { translate: "-18px" }, { translate: "0" }], { duration: 360 });
-        snow.shed("sample", 640, -30);
-      });
-    } else if (name === "dig") after(550, () => snow.tap("snow", Math.min(width - 38, ground + 100)));
-    else if (name === "returning") {
-      snow.demonstrate(name);
-      after(1040, () => snow.returnToWork());
-    } else after(540, () => snow.demonstrate(name));
-  }
-  if (preview) return playSample();
-  cleanup(closeShow);
   function point(event) {
     const box = board.getBoundingClientRect();
     return { x: event.clientX - box.left, y: event.clientY - box.top };
@@ -1578,8 +1109,8 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     }
     const moving = readScene().moving;
     if (moving !== drag.id) return;
-    if (flags.storm) measureSwing(drag, pos, event.timeStamp);
-    if (flags.throw) measureThrow(drag, pos, event.timeStamp);
+    measureSwing(drag, pos, event.timeStamp);
+    measureThrow(drag, pos, event.timeStamp);
   });
   function stop(event) {
     const move = drag;
@@ -1603,7 +1134,6 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     } else if (move.target) snow.tap(move.target, move.pos.x);
     else if (
       !snow.releaseStorm(move.id) &&
-      flags.throw &&
       move.kick &&
       event.timeStamp - move.kick.time < 135
     )
@@ -1619,10 +1149,9 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
     cancelAnimationFrame(pendingFrame);
     clearTimeout(expiry);
     clearTimeout(drag?.stopTimer);
-    clearTimeout(showTimer);
   });
   const boardObserver = new MutationObserver((entries) => {
-      if (sequencePresent && flags.sequence && snow.enabled && !snow.static) {
+      if (sequencePresent && snow.enabled && !snow.static) {
         const touched = new Set();
         for (const entry of entries) {
           const card = entry.target.closest?.(".card.sequence");
@@ -1659,21 +1188,20 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
   if (marquee)
     observe(
       new MutationObserver(() => {
-        if (snow.enabled && flags.freeze) snow.selectBox(marquee);
+        if (snow.enabled) snow.selectBox(marquee);
       }),
       marquee,
       { attributes: true, attributeFilter: ["style", "hidden"] },
     );
   listen(document, "visibilitychange", () => {
     if (document.hidden) {
-      closeShow();
       exporting = false;
       sequencePresent = false;
       clearBalls();
     } else refresh();
   });
   night();
-  syncButtons();
+  syncSwitch();
   snow.resize(board.clientWidth, board.clientHeight);
   layout();
   return {

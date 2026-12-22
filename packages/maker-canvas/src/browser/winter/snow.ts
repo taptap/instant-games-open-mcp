@@ -137,7 +137,7 @@ function createSnow(canvas) {
     bow.hidden = true;
   }
   function startBow() {
-    if (!flags.rainbow || !light || !running()) return;
+    if (!light || !running()) return;
     bow.style.removeProperty("transform");
     prism = 0;
     resumeSky();
@@ -348,11 +348,6 @@ function createSnow(canvas) {
   function draw(dt) {
     draws++;
     elapsed += dt;
-    if (preview?.task) {
-      drawSignals(performance.now());
-      village.pose();
-      return;
-    }
     if (light && bow.hidden && prism < 0) paintDay(-1);
     if (retreat && !retreat.shrink(dt)) clearRetreat();
     if (storm) storm.frame(dt);
@@ -360,7 +355,7 @@ function createSnow(canvas) {
       wind *= Math.exp(-dt * 5.6);
       if (Math.abs(wind) < 5) wind = 0;
     }
-    if (routes.length && flags.flow && running()) drawSignals(performance.now());
+    if (routes.length && running()) drawSignals(performance.now());
     village.step(dt);
     context.clearRect(0, 0, width, height);
     if (!still() && !paused && gesture !== "wire" && gesture !== "box") {
@@ -410,7 +405,7 @@ function createSnow(canvas) {
       if (view.k !== before.k) {
         zoomAt = now;
         wind = windAt = 0;
-      } else if (flags.wind && now - zoomAt > 100 && view.x !== before.x) {
+      } else if (now - zoomAt > 100 && view.x !== before.x) {
         const speed = ((view.x - before.x) * 1000) / Math.max(16, Math.min(80, now - viewAt));
         if (Math.abs(speed) > 580 && Math.abs(speed) < 24000) {
           if (now - panAt < 155) {
@@ -1181,7 +1176,7 @@ function createSnow(canvas) {
       );
     }
     function respond(kind, detail) {
-      if (!free() || !flags[kind] || (response?.kind === "parcel" && kind !== "parcel")) return;
+      if (!free() || (response?.kind === "parcel" && kind !== "parcel")) return;
       stopReaction();
       response = { kind, start: performance.now(), from: position, detail };
       guest.dataset.reaction = kind;
@@ -1992,10 +1987,9 @@ function createSnow(canvas) {
       }
       if (row === 0) {
         if (holes.length) repair();
-        else if (flags.build && quiet && built < buildEnd && width > home + size * 2.8)
+        else if (quiet && built < buildEnd && width > home + size * 2.8)
           walk(builderLeft(), "build");
         else if (
-          flags.returning &&
           quiet &&
           built === buildEnd &&
           performance.now() - activeAt > 13500
@@ -2178,8 +2172,7 @@ function createSnow(canvas) {
       lightCabin(time, opening);
     }
     const trolley = el("trolley"),
-      pulley = trolley.getContext("2d"),
-      rideButton = el("ride");
+      pulley = trolley.getContext("2d");
     let trip = null,
       gates = null;
     function iceGate(layer, left, above, scale, time, arriving) {
@@ -2299,8 +2292,6 @@ function createSnow(canvas) {
       trip = null;
       trolley.hidden = true;
       guest.classList.remove("away");
-      rideButton.textContent = "上索道";
-      rideButton.setAttribute("aria-pressed", "false");
     }
     function fall(reason) {
       if (!trip) return;
@@ -2333,7 +2324,7 @@ function createSnow(canvas) {
       };
     }
     function wireAt(left, screenY) {
-      if (!flags.ride || actor || storm || holes.length || !tracks.length) return null;
+      if (actor || storm || holes.length || !tracks.length) return null;
       const box = board.getBoundingClientRect(),
         feetY = height - carry.feet,
         targets = [{ x: left, y: screenY }, { x: carry.x, y: feetY }];
@@ -2386,8 +2377,6 @@ function createSnow(canvas) {
       position = carry.x;
       carry = null;
       change(0);
-      rideButton.textContent = "落地";
-      rideButton.setAttribute("aria-pressed", "true");
       rideFrame(0);
       placeGuest();
     }
@@ -2416,47 +2405,7 @@ function createSnow(canvas) {
       guest.classList.add("away");
       wheel(route.hook);
     }
-    function callRide(selected) {
-      if (trip) {
-        fall();
-        return;
-      }
-      if (carry || storm || holes.length || hidden || job === "home") return;
-      const { k, x, y } = latest.view;
-      const routes = tracks.filter(
-        (path) =>
-          path.start.x < path.end.x &&
-          path.left * k + x > 12 &&
-          path.end.x * k + x < width - 8 &&
-          path.top * k + y > 26 &&
-          Math.max(path.start.y, path.end.y) * k + y < height - 40,
-      );
-      const track =
-        routes.find((path) => path.source === selected) ?? routes[0];
-      if (!track) {
-        rideButton.textContent = "请适配画布";
-        return;
-      }
-      job = null;
-      change(1);
-      trip = {
-        source: track.source,
-        target: track.target,
-        track,
-        stage: "fold",
-        time: 0,
-        scale: 1,
-        feet: surface(position) - 3,
-        from: position,
-        progress: 0,
-        speed: 0,
-      };
-      rideButton.textContent = "落地";
-      rideButton.setAttribute("aria-pressed", "true");
-    }
     function refreshRoute() {
-      if (!trip && tracks.length && rideButton.textContent === "请适配画布")
-        rideButton.textContent = "上索道";
       if (!trip || trip.stage === "fall") return;
       trip.track = tracks.find(
         (path) => path.source === trip.source && path.target === trip.target,
@@ -2671,7 +2620,7 @@ function createSnow(canvas) {
           (escapeRun?.windows ?? 1) *
           Math.min(1, flicker + Math.min(0.65, warmth));
       }
-      const busy = flags.smoke && (working || balls.size || exporting) && !still();
+      const busy = (working || balls.size || exporting) && !still();
       smokeClock +=
         Math.min(0.35, Math.max(0, phase - lastPuff)) * (busy ? (light ? 1.42 : 2.2) : 1);
       lastPuff = phase;
@@ -2774,7 +2723,7 @@ function createSnow(canvas) {
           return "guest";
       }
       if (above > 90) return;
-      if (flags.dig && above <= Math.max(ridge(left, true) + 5, 20)) return "snow";
+      if (above <= Math.max(ridge(left, true) + 5, 20)) return "snow";
       if (
         !trip && !perch && !carry &&
         Math.abs(position - left) < size / 2 &&
@@ -2814,46 +2763,12 @@ function createSnow(canvas) {
     }
     return {
       respond,
-      demonstrate(name) {
-        if (name === "returning") {
-          built = buildEnd;
-          position = clamp(ballLeft() - size * 0.8);
-          paintFriend();
-        } else if (name === "build") {
-          walk(builderLeft(), "build");
-        } else if (name === "wind") {
-          wind = 510;
-          windAt = performance.now();
-        }
-      },
       delivery,
       selectBox,
       stopReaction,
-      disable(name) {
-        if (response?.kind === name) stopReaction();
-        if (name === "build") {
-          if (job === "build") {
-            buildStartedAt = 0;
-            job = null;
-            change(0);
-          }
-          built = 0;
-          modelSnow.hidden = true;
-        }
-        if (name === "dig") {
-          holes.length = 0;
-          repairing = null;
-          bankDirty = true;
-          if (job === "repair") {
-            job = null;
-            change(0);
-          }
-        }
-      },
       returnToWork() {
-        if (built === buildEnd && flags.returning && !response) respond("returning");
+        if (built === buildEnd && !response) respond("returning");
       },
-      callRide,
       refreshRoute,
       follow() {
         if (!trip || trip.stage === "fall" || !running()) return;
@@ -2946,8 +2861,6 @@ function createSnow(canvas) {
     wake();
   }
   const api = {
-    demonstrate: village.demonstrate,
-    returnToWork: village.returnToWork,
     selectBox: village.selectBox,
     delivery: village.delivery,
     spill,
@@ -2956,20 +2869,6 @@ function createSnow(canvas) {
       spill(node, 10);
       village.respond("arrival", latest.view.x + (node.x + node.w / 2) * latest.view.k);
     },
-    disable(name) {
-      if (name === "wind") wind = windAt = panAt = 0;
-      if (name === "storm") {
-        dismiss();
-        clearRetreat();
-      }
-      if (name === "rainbow" && prism >= 0) {
-        endBow();
-        paintDay(-1);
-      }
-      if (name === "ride") village.cancelRide();
-      village.disable(name);
-      wake();
-    },
     wake() {
       activeAt = performance.now();
       request();
@@ -2977,12 +2876,6 @@ function createSnow(canvas) {
     tracks(value) {
       tracks = value;
       village.refreshRoute();
-    },
-    ride(id) {
-      if (!running() || gesture) return;
-      activeAt = performance.now();
-      village.callRide(id);
-      request();
     },
     dismiss,
     cancelCharge,

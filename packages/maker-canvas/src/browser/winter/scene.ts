@@ -252,14 +252,11 @@ canvas[hidden] {
 #bar {
   position: absolute;
   display: flex;
-  gap: 3px;
   bottom: 10px;
-  right: clamp(10px, calc(100% - 290px), 78px);
+  right: 78px;
   pointer-events: auto;
   padding: 3px;
   border-radius: 10px;
-  background: var(--surface-solid, #202329);
-  box-shadow: 0 2px 10px #0002;
 }
 button {
   border: 0;
@@ -273,9 +270,6 @@ button {
 button:hover {
   background: #24b59826;
 }
-button:disabled {
-  opacity: 0.5;
-}
 #bar {
   background: #20262df5;
   color: #f4fafb;
@@ -286,28 +280,6 @@ button:disabled {
 [data-theme="light"] + #bar {
   background: #fff;
   color: #273b42;
-}
-#audition {
-  background: #43bb962e;
-  color: #66e3be;
-  font-weight: 600;
-}
-[data-theme="light"] + #bar #audition {
-  color: #12795e;
-}
-#bar.trial {
-  left: 50%;
-  right: auto;
-  bottom: 23%;
-  transform: translateX(-50%);
-  padding: 5px;
-}
-#bar.trial button {
-  font-size: 14px;
-  padding: 8px 13px;
-}
-#bar.trial #ride {
-  display: none;
 }
 #guest[data-duty="cheer"] {
   filter: drop-shadow(0 0 5px #ffce68);
@@ -328,65 +300,6 @@ button:disabled {
   --dusk: #f4fbff;
   --paper: #173955;
   --tile: #dceefa;
-}
-#rehearsal,
-#rehearsal:not([hidden]) ~ :is(#signals, #rims, #burst) {
-  z-index: 1;
-}
-#rehearsal {
-  height: 246px;
-  background: radial-gradient(ellipse at 78% -40%, var(--rim), transparent 72%), var(--dusk);
-  box-shadow:
-    0 15px 80px #12243633,
-    inset 0 0 0 1px #9ec3df52;
-  color: var(--paper);
-  border-radius: 20px;
-  font: 14px system-ui;
-}
-#rehearsal header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 20px 6%;
-  color: var(--paper);
-}
-#rehearsal small {
-  font-size: 11px;
-  letter-spacing: 1px;
-  color: var(--ray);
-}
-#rehearsal > div {
-  position: absolute;
-  left: 8%;
-  top: 122px;
-  width: 20%;
-  height: 62px;
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: 3px;
-  background: var(--tile);
-  border-radius: 12px;
-  font-size: 12px;
-  box-shadow: inset 0 3px #b3d6ef88;
-}
-#rehearsal > div b {
-  font: 600 12px monospace;
-  color: var(--glacier);
-}
-#rehearsal #demo1 {
-  left: 40%;
-  top: 153px;
-}
-#rehearsal #demo2 {
-  left: 72%;
-}
-#rehearsal [data-status="s"],
-#rehearsal [data-status="r"] {
-  color: var(--ray);
-}
-#rehearsal [data-status="f"] {
-  color: #ff896f;
 }
 #signals,
 #rims {
@@ -469,164 +382,6 @@ button:disabled {
 #guest[data-duty="cling"] {
   filter: drop-shadow(0 0 3px var(--glacier));
 }
-#playbill {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  right: 0;
-  padding: 6px;
-  background: inherit;
-  border-radius: 12px;
-  box-shadow: 0 5px 20px #0c203323;
-}
-#playbill:not([hidden]) {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 3px;
-}
-#playbill button {
-  text-align: left;
-  padding: 10px 14px;
-}
-#playbill button:before {
-  content: "✧";
-  margin-right: 6px;
-  color: #37bfaa;
-}
-#showcase {
-  position: absolute;
-  inset: 0 0 54px;
-  margin: auto;
-  width: min(622px, 100% - 24px);
-  height: min(370px, 100% - 86px);
-  pointer-events: auto;
-  touch-action: none;
-  cursor: default;
-  border-radius: 20px;
-  overflow: hidden;
-  box-shadow: 0 16px 65px #08172852, 0 0 0 1px #9ec3df52;
-}
-#showcase.tasks { height: 246px; }
-:host(#showcase) #stage { background: var(--dusk); color: var(--paper); }
-:host(.tasks) :is(#sky, #village, #drifts, #air, #rainbow) { display: none; }
-#stage > small {
-  position: absolute;
-  top: 16px;
-  left: 18px;
-  border-radius: 20px;
-  padding: 5px 10px;
-  background: var(--dusk);
-  color: var(--ray);
-  font: 12px system-ui;
-  z-index: 3;
-}
-#scenery, #scenery svg { inset: 0; width: 100%; height: 100%; }
-#scenery svg { fill: none; stroke: var(--glacier); stroke-width: 1.6px; }
-#scenery > div {
-  display: grid;
-  place-items: center;
-  position: absolute;
-  height: 54px;
-  background: var(--tile);
-  border-radius: 10px;
-  font: 13px system-ui;
-  box-shadow: inset 0 0 0 1px #88bad44f;
-}
-#sample-box {
-  position: absolute;
-  transform-origin: top left;
-  border: 1px dashed var(--ray);
-  background: var(--rim);
-}
-#eggs {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  right: 0;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 3px 12px;
-  width: min(294px, calc(100vw - 88px));
-  box-sizing: border-box;
-  padding: 12px 14px 15px;
-  border-radius: 14px;
-  max-height: min(560px, calc(100vh - 126px));
-  overflow: auto;
-  overscroll-behavior: contain;
-  background: inherit;
-  color: inherit;
-  box-shadow:
-    0 9px 38px #0b172939,
-    inset 0 0 0 1px #8195a837;
-  font: 12px system-ui;
-  scrollbar-width: thin;
-}
-#eggs[hidden],
-#parcel[hidden] {
-  display: none;
-}
-#eggs strong {
-  grid-column: 1/-1;
-  font-size: 11px;
-  letter-spacing: 1px;
-  opacity: 0.68;
-  padding: 6px 3px 4px;
-  border-top: 1px solid #8295aa30;
-}
-#eggs small {
-  grid-column: 1/-1;
-  font-size: 11px;
-  padding: 0 3px 6px;
-}
-#eggs > div {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  border-radius: 6px;
-  padding-right: 4px;
-  gap: 4px;
-}
-#eggs button {
-  padding: 5px 2px;
-  line-height: 16px;
-  flex: 1;
-  text-align: left;
-  white-space: nowrap;
-}
-#eggs button:before {
-  content: "▶";
-  color: #35b698;
-  margin-right: 5px;
-  font-size: 9px;
-}
-#eggs button:hover,
-#tune[aria-expanded="true"] {
-  background: #40bd9c25;
-}
-#eggs input {
-  appearance: none;
-  width: 25px;
-  height: 14px;
-  border-radius: 10px;
-  background: #8594a577;
-  margin: 0;
-  cursor: pointer;
-  order: 1;
-  flex: none;
-}
-#eggs input:before {
-  content: "";
-  display: block;
-  width: 10px;
-  height: 10px;
-  margin: 2px;
-  border-radius: 50%;
-  background: white;
-}
-#eggs input:checked {
-  background: #279e81;
-}
-#eggs input:checked:before {
-  transform: translateX(11px);
-}
 .frame-balls {
   position: absolute;
   display: flex;
@@ -667,9 +422,6 @@ button:disabled {
   #bar button {
     padding: 6px 5px;
   }
-  #eggs {
-    width: min(282px, calc(100vw - 30px));
-  }
 }
 </style><div id="stage" class="winter">    <div id="winter" aria-hidden="true">
       <div id="sky"></div>
@@ -682,6 +434,6 @@ button:disabled {
         <div id="lamps"><i></i><i></i><i></i><i></i></div>
       </div>
       <canvas hidden id="snowman" width="40" height="32"></canvas>
-      <div hidden id="rehearsal"><header><small>❄\u3000任务剧场\u3000/\u3000仅试演</small><b id="scene-title"></b></header><div id="demo0"><b>01</b><span></span></div><div id="demo1"><b>02</b><span></span></div><div id="demo2"><b>03</b><span></span></div></div><svg id="signals" width="100%" height="100%"></svg><div id="rims"></div><canvas id="burst" hidden width="136" height="144"></canvas><div id="emblem"></div><div id="guest"></div>
+      <svg id="signals" width="100%" height="100%"></svg><div id="rims"></div><canvas id="burst" hidden width="136" height="144"></canvas><div id="emblem"></div><div id="guest"></div>
     </div>
-    <canvas aria-hidden="true" id="air"></canvas><div id="caps"></div></div><div id="bar"><div id="playbill" hidden></div><button id="switch">飘雪</button><button id="ride">上索道</button><button id="audition" title="只播放动画，不提交任务">任务试演</button></div>`;
+    <canvas aria-hidden="true" id="air"></canvas><div id="caps"></div></div><div id="bar"><button type="button" id="switch" aria-label="飘雪" role="switch">飘雪</button></div>`;

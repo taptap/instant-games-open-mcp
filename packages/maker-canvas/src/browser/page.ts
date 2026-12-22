@@ -4232,7 +4232,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '      for (const fn of disposers.splice(0)) fn();',
       '      layer.remove();',
       '    };',
-      '    const scene = () => ({ doc: documentState, selection: selected.values().next().value,',
+      '    const scene = () => ({ doc: documentState,',
       '      moving: drag?.kind === "move" && drag.positions.length === 1 ? drag.positions[0].id : null,',
       '      tasks: () => generationUi?.taskFeedback?.(documentState.id) });',
       '    try {',
