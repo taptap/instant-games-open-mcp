@@ -3,7 +3,7 @@
   "generatedAt": "2026-07-22T06:16:17.146Z",
   "source": {
     "invocation": "listMakerTools({ targetDir: process.cwd() })",
-    "targetDir": "/Users/liangdong/Documents/Mcp/taptap_minigame_open_mcp",
+    "targetDir": "/Users/<USERNAME>/maker-mcp",
     "publicSurface": "one resolved Maker MCP tools/list result"
   },
   "toolCount": 18,

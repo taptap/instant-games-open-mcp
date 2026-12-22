@@ -586,7 +586,7 @@ Proxy 以 stdio 模式与 Agent 通信，配置在 Agent 的 MCP 配置中：
   "mcpServers": {
     "taptap-proxy": {
       "command": "node",
-      "args": ["/path/to/your/proxy/dist/index.js"],
+      "args": ["/Users/<USERNAME>/proxy/dist/index.js"],
       "env": {
         "TAPTAP_SERVER_URL": "http://localhost:3001",
         "USER_ID": "user_123",
@@ -769,7 +769,7 @@ npm install -g @taptap/instant-games-open-mcp@latest
     "taptap": {
       "command": "taptap-mcp-proxy",
       "args": [
-        "{\"server\":{\"url\":\"http://localhost:5003\",\"env\":\"rnd\"},\"tenant\":{\"user_id\":\"your-user-id\",\"project_id\":\"your-project-id\",\"project_path\":\"/Users/you/workspace\"},\"auth\":{\"kid\":\"your_kid\",\"mac_key\":\"your_mac_key\",\"token_type\":\"mac\",\"mac_algorithm\":\"hmac-sha-1\"},\"options\":{\"verbose\":false}}"
+        "{\"server\":{\"url\":\"http://localhost:5003\",\"env\":\"rnd\"},\"tenant\":{\"user_id\":\"your-user-id\",\"project_id\":\"your-project-id\",\"project_path\":\"/Users/<USERNAME>\"},\"auth\":{\"kid\":\"your_kid\",\"mac_key\":\"your_mac_key\",\"token_type\":\"mac\",\"mac_algorithm\":\"hmac-sha-1\"},\"options\":{\"verbose\":false}}"
       ]
     }
   }
@@ -802,7 +802,7 @@ npm install -g @taptap/instant-games-open-mcp@latest
     "taptap": {
       "command": "node",
       "args": [
-        "/path/to/taptap-minigame-mcp-server/dist/mcp-proxy/index.js",
+        "/Users/<USERNAME>/taptap-minigame-mcp-server/dist/mcp-proxy/index.js",
         "{\"server\":{\"url\":\"http://localhost:5003\",\"env\":\"rnd\"},\"tenant\":{\"user_id\":\"test-user\",\"project_id\":\"test-project\"},\"auth\":{\"kid\":\"test_kid\",\"mac_key\":\"test_key\",\"token_type\":\"mac\",\"mac_algorithm\":\"hmac-sha-1\"}}"
       ]
     }
@@ -880,8 +880,7 @@ const config = {
   tenant: {
     user_id: 'your-user-id', // 你的用户 ID（用于标识租户）
     project_id: 'your-project-id', // 你的项目 ID（用于标识租户）
-    project_path: '/workspace', // Docker 中的工作空间挂载点（默认 /workspace）
-    project_path: 'Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo', // 项目相对于 workspace 的路径（可选）
+    project_path: 'projects/demo-game', // 项目相对于服务端工作空间挂载点（默认 /workspace）的路径（可选）
   },
   auth: {
     kid: 'your_kid_here', // 从 TapTap OAuth 获取
@@ -989,46 +988,44 @@ Proxy 会自动计算 `_project_path` 并注入到请求中，供 MCP Server 使
 
 **计算规则：**
 
-1. **优先使用 `project_path`**（推荐）：
+1. **显式配置 `project_path`**（推荐）：
 
    ```javascript
-   // 配置
-   {
+   // 配置（服务端 Docker 挂载点为 /workspace）
+   const config = {
      tenant: {
-       project_path: "/workspace",
-       project_path: "Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo"
-     }
-   }
+       project_path: 'projects/demo-game',
+     },
+   };
 
-   // 结果
-   _project_path = "/workspace/Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo"
+   // Proxy 直接透传注入：
+   // _project_path = 'projects/demo-game'
+   // 服务端按工作空间挂载点 /workspace 解析对应目录：/workspace/projects/demo-game
    ```
 
-2. **回退到 `userId/projectId`**（兼容旧配置）：
+2. **省略 `project_path`**（默认当前目录 `.`）：
 
    ```javascript
-   // 配置
-   {
+   const config = {
      tenant: {
-       project_path: "/workspace",
-       user_id: "mikoto",
-       project_id: "minigame_h5_demo"
-     }
-   }
+       user_id: 'demo-user',
+       project_id: 'demo-game',
+     },
+   };
 
-   // 结果
-   _project_path = "/workspace/mikoto/minigame_h5_demo"
+   // 未传 project_path 时默认值为 '.'，Proxy 直接透传注入：
+   // _project_path = '.'
    ```
 
 **最佳实践：**
 
 - **在 Docker 部署时**：使用 `project_path`
-  - workspace 挂载：`/Users/mikoto` → `/workspace`
-  - 项目路径：`/Users/mikoto/Documents/.../minigame_h5_demo`
-  - 配置：`project_path: "Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo"`
+  - workspace 挂载：`/Users/<USERNAME>` → `/workspace`
+  - 项目路径：`/Users/<USERNAME>/projects/demo-game`
+  - 配置：`project_path: "projects/demo-game"`
 
 - **在本地开发时**：可以省略 `project_path`
-  - 使用默认的 `userId/projectId` 拼接即可
+  - 默认透传 `.`（当前工作目录）
 
 ### 5.7 获取 MAC Token
 
@@ -1175,9 +1172,9 @@ node_modules/@taptap/instant-games-open-mcp/dist/proxy.js
 git clone https://github.com/taptap/instant-games-open-mcp.git
 cd instant-games-open-mcp
 
-# 构建
+# 构建（scripts/build-cross-platform.js 调用 bundle-proxy.js）
 npm install
-npm run build:proxy
+npm run build
 
 # 文件位置
 dist/proxy.js
@@ -1297,7 +1294,7 @@ node proxy.js
   "mcpServers": {
     "taptap-minigame": {
       "command": "node",
-      "args": ["/path/to/proxy.js"],
+      "args": ["/Users/<USERNAME>/proxy.js"],
       "stdin": {
         "server": {
           "url": "https://your-server.com"
@@ -1373,12 +1370,7 @@ cp node_modules/@taptap/instant-games-open-mcp/dist/proxy.js ./proxy.js
 
 #### Q2：可以压缩文件吗？
 
-可以，但不推荐。文件已经通过 tree-shaking 优化，压缩后体积减少不多，但可读性变差：
-
-```bash
-# 使用压缩版本
-npm run build:proxy -- --minify
-```
+`scripts/bundle-proxy.js` 已通过 tree-shaking 优化并固定保留可读性（`minify: false`），通常无需额外压缩。
 
 #### Q3：如何调试？
 
@@ -1535,12 +1527,10 @@ function generateProxyConfig(
     tenant: {
       user_id: user.id, // TapCode 用户 ID
       project_id: project.id, // TapCode 项目 ID
-      project_path: '/workspace', // Docker 挂载点（固定）
-
-      // 关键：项目相对于 WORKSPACE_ROOT 的路径
-      // 示例：/Users/mikoto/Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo
-      //       相对于 /Users/mikoto 的路径是：
-      //       Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo
+      // 关键：项目相对于 WORKSPACE_ROOT（服务端 Docker 挂载点 /workspace）的路径
+      // 示例：/Users/<USERNAME>/projects/demo-game
+      //       相对于 /Users/<USERNAME> 的路径是：
+      //       projects/demo-game
       project_path: calculateRelativePath(project.path, WORKSPACE_ROOT),
 
       // 业务自定义字段（可选，透传到 Server）
@@ -1580,9 +1570,9 @@ function generateProxyConfig(
 // 计算相对路径
 function calculateRelativePath(projectPath: string, workspaceRoot: string): string {
   // 示例：
-  // projectPath = /Users/mikoto/Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo
-  // workspaceRoot = /Users/mikoto
-  // 返回：Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo
+  // projectPath = /Users/<USERNAME>/projects/demo-game
+  // workspaceRoot = /Users/<USERNAME>
+  // 返回：projects/demo-game
 
   return path.relative(workspaceRoot, projectPath);
 }
@@ -1625,26 +1615,22 @@ function startMCPProxy(user: User, project: Project, macToken: MacToken) {
 **宿主机路径 → Docker 路径映射**
 
 ```
-宿主机: /Users/mikoto/Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo
+宿主机: /Users/<USERNAME>/projects/demo-game
          ↓ (Docker 挂载)
-Docker:  /workspace/Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo
+Docker:  /workspace/projects/demo-game
 ```
 
 **配置规则:**
 
-1. **WORKSPACE_ROOT** (环境变量) = 宿主机根路径
-   - 示例: `/Users/mikoto`
+1. **WORKSPACE_ROOT** (环境变量) = 宿主机根路径（Docker 挂载到容器内 `/workspace`）
+   - 示例: `/Users/<USERNAME>`
 
-2. **project_path** (Proxy 配置) = Docker 挂载点
-   - 固定值: `/workspace`
-
-3. **project_path** (Proxy 配置) = 项目相对路径
+2. **project_path** (Proxy 配置) = 项目相对路径
    - 计算: `相对路径 = 项目绝对路径 - WORKSPACE_ROOT`
-   - 示例: `Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo`
+   - 示例: `projects/demo-game`
 
-4. **\_project_path** (自动注入) = Docker 中的项目路径
-   - 计算: `project_path + project_path`
-   - 结果: `/workspace/Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo`
+3. **\_project_path** (自动注入) = Proxy 直接透传 `tenant.project_path`
+   - 结果: `projects/demo-game`（服务端按挂载点 `/workspace` 解析为 `/workspace/projects/demo-game`）
 
 ### 7.4 完整的 TapCode 集成示例
 
@@ -1671,7 +1657,7 @@ class TapTapMCPService {
     // 启动 Docker Compose
     this.dockerProcess = spawn('docker-compose', ['up', '-d'], {
       env: { ...process.env, ...env },
-      cwd: '/path/to/taptap-mcp-docker',
+      cwd: '/Users/<USERNAME>/taptap-mcp-docker',
     });
 
     // 等待服务启动
@@ -1683,7 +1669,7 @@ class TapTapMCPService {
    */
   async startProxy(user: User, project: Project, macToken: MacToken) {
     // 1. 计算项目相对路径
-    const workspaceRoot = '/Users/mikoto'; // 从配置读取
+    const workspaceRoot = '/Users/<USERNAME>'; // 从配置读取
     const projectRelativePath = path.relative(workspaceRoot, project.absolutePath);
 
     // 2. 生成配置
@@ -1695,7 +1681,6 @@ class TapTapMCPService {
       tenant: {
         user_id: user.id,
         project_id: project.id,
-        project_path: '/workspace',
         project_path: projectRelativePath, // 关键字段
       },
       auth: macToken,
@@ -1770,24 +1755,24 @@ curl http://localhost:5003/health
 [Proxy] Configuration loaded successfully
 [Proxy] Server: http://localhost:5003
 [Proxy] Environment: rnd
-[Proxy] Project: minigame_h5_demo
-[Proxy] User: mikoto
-[Proxy] Workspace: /workspace
-[Proxy] Project Relative Path: Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo  ← 关键
+[Proxy] Project Path: projects/demo-game
+[Proxy] User ID: demo-user
+[Proxy] Project ID: demo-game
 [Proxy] Verbose: true
-[Proxy] ✅ Connected to TapTap MCP Server
 ```
 
-**如果缺少 `Project Relative Path` 这一行**，说明配置 JSON 中没有 `project_path` 字段。
+**`Project Path` 显示为 `.`** 表示使用当前目录（未设置 `project_path` 时默认为 `.`）。
 
 #### 验证工具调用
 
-**Proxy 注入日志:**
+**Proxy 注入到上游请求中的私有参数（`params.arguments`）：**
 
-```
-[Proxy] Tool call: h5_game_uploader
-[Proxy] Injected: _mac_token (kid: 1/L5cZb7oqwK...)
-[Proxy] Injected: _project_path = /workspace/Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo
+```json
+{
+  "_mac_token": { "kid": "your_kid", "...": "..." },
+  "_project_path": "projects/demo-game",
+  "_user_id": "demo-user"
+}
 ```
 
 **MCP Server 日志:**
@@ -1796,8 +1781,8 @@ curl http://localhost:5003/health
 🔐 Private Params:
 {
   "_mac_token": { ... },
-  "_project_path": "/workspace/Documents/xindong/Repos/InstantGameRepos/minigame_h5_demo",
-  "_user_id": "mikoto"
+  "_project_path": "projects/demo-game",
+  "_user_id": "demo-user"
 }
 ```
 
@@ -1808,7 +1793,7 @@ curl http://localhost:5003/health
 **错误信息:**
 
 ```
-目录不存在：/workspace/mikoto/minigame_h5_demo
+目录不存在：/workspace/demo-user/demo-game
 ```
 
 **原因:** 缺少 `project_path` 配置
