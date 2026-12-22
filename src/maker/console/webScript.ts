@@ -5074,6 +5074,7 @@ document.addEventListener('DOMContentLoaded',async () => {
     if (!event.persisted && !disposed) return;
     offline = false;
     disposed = false;
+    startWinterWatch();
     lastActivitySent = -Infinity;
     startActivityLease();
     void sendActivity(true, true);

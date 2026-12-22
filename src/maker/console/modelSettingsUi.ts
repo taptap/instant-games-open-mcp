@@ -13,6 +13,14 @@ function syncWinterSetting() {
   input.nextElementSibling.textContent = input.checked ? '已开启' : '已关闭';
 }
 let stopWinterWatch;
+function startWinterWatch() {
+  if (winterPreference.expired || stopWinterWatch) return;
+  const stop = winterPreference.watch(syncWinterSetting);
+  stopWinterWatch = () => {
+    stop();
+    stopWinterWatch = undefined;
+  };
+}
 
 let activeSettingsTab = new URLSearchParams(location.search).get('tab') === 'models' ? 'models' : 'preferences';
 let activePreferenceScope = 'global';
@@ -208,7 +216,7 @@ function createWorkbenchSettingsCard(epoch) {
     children.push(autoRow);
 
     if (!winterPreference.expired) {
-      stopWinterWatch ??= winterPreference.watch(syncWinterSetting);
+      startWinterWatch();
       const row = node('div',undefined,'pref-row');
       const meta = node('div',undefined,'pref-row-meta');
       meta.append(
