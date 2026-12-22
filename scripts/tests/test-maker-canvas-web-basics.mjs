@@ -264,9 +264,12 @@ function testHostScript() {
                 (task) => task.canvasId === canvasId && task.id === taskId
               );
             },
-            async list(canvasId) {
+            async list(canvasId, _signal, requestId) {
               window.__jobReads = (window.__jobReads || 0) + 1;
-              return (window.__jobTasks || []).filter((task) => task.canvasId === canvasId);
+              const tasks = (window.__jobTasks || []).filter((task) => task.canvasId === canvasId);
+              if (requestId) return tasks.filter((task) => task.requestId === requestId);
+              // The host returns only its newest page.
+              return tasks.slice(-(window.__jobPageSize || 50));
             },
           },
         }),
@@ -1440,6 +1443,21 @@ try {
     const add = page.locator('.workspace-add > summary');
     const fileButton = page.locator('#add-audio-source');
     await add.click();
+    // Android WebView may ignore input.click(), so file entries are labels styled as buttons.
+    const looks = (selector) =>
+      page.locator(selector).evaluate((el) => {
+        const style = getComputedStyle(el);
+        const names = 'height width fontSize fontWeight color textAlign cursor paddingLeft display';
+        return names.split(' ').map((name) => style[name]);
+      });
+    assert.equal(await fileButton.evaluate((el) => el.control?.id), 'audio-file');
+    assert.deepEqual(await looks('#add-audio-source'), await looks('#add-audio-card'));
+    await fileButton.focus();
+    const byKeyboard = page.waitForEvent('filechooser');
+    await page.keyboard.press('Enter');
+    await byKeyboard;
+    await page.locator('#audio-file').dispatchEvent('cancel');
+    if (!(await page.locator('.workspace-add').evaluate((el) => el.open))) await add.click();
     await page.locator('#add-audio-card').click();
     await page.getByRole('textbox', { name: '音效描述' }).waitFor();
     await page.keyboard.press('Delete');
@@ -1519,7 +1537,7 @@ try {
       .locator('#board')
       .dispatchEvent('contextmenu', { bubbles: true, clientX: 1000, clientY: 640 });
     const blankMenu = otherPage.locator('#canvas-context-menu');
-    const entries = await blankMenu.locator('button:not([hidden])').allTextContents();
+    const entries = await blankMenu.locator('[data-canvas-action]:not([hidden])').allTextContents();
     assert.equal(entries[entries.indexOf('新建视频卡片') + 1], '新建音频卡片');
     assert.equal(entries[entries.indexOf('上传视频') + 1], '上传音频');
     assert.deepEqual(withoutModel.errors, []);
@@ -2031,15 +2049,13 @@ try {
           ([selector, bytes]) => {
             const data = new DataTransfer();
             data.items.add(new File([new Uint8Array(bytes)], 'p.png', { type: 'image/png' }));
-            document
-              .querySelector(selector)
-              .dispatchEvent(
-                new ClipboardEvent('paste', {
-                  clipboardData: data,
-                  bubbles: true,
-                  cancelable: true,
-                })
-              );
+            document.querySelector(selector).dispatchEvent(
+              new ClipboardEvent('paste', {
+                clipboardData: data,
+                bubbles: true,
+                cancelable: true,
+              })
+            );
           },
           [selector, Array.from(png)]
         );
@@ -2129,6 +2145,45 @@ try {
       await page.close();
     }
   );
+
+  await check('Web 音频 P2：隐藏面板时暂停查单，重新显示后按请求编号找回较早的任务', async () => {
+    const { page, errors } = await openCanvas(
+      { appearance: 'web', audioStore: true, audioJobs: 'ready', features: { audio: true } },
+      true
+    );
+    const asset = () =>
+      page.evaluate(
+        () =>
+          window.__canvasEditor.current().nodes.find((node) => node.audioInfo?.audioJobId)
+            ?.assetPath
+      );
+    await page.locator('.workspace-add > summary').click();
+    await page.locator('#add-audio-card').click();
+    await page.getByRole('textbox', { name: '音效描述' }).fill('关门声');
+    await page.evaluate(() => {
+      window.__dropFirstJobResponse = true;
+      window.__jobSubmitGate = new Promise((resolve) => (window.__openSubmit = resolve));
+    });
+    await page.locator('#selection-toolbar').getByRole('button', { name: '生成音效' }).click();
+    await page.waitForFunction(() => window.__jobPosts?.length === 1);
+    await page.evaluate(() => {
+      window.__canvasEditor.setPanelVisible(false);
+      window.__jobPageSize = 1;
+      window.__jobTasks.push({ ...window.__jobTasks[0], id: 'newer', requestId: 'newer' });
+      window.__openSubmit();
+    });
+    await page.waitForTimeout(2600);
+    assert.equal(await page.evaluate(() => window.__jobReads || 0), 0);
+    assert.equal(await asset(), undefined);
+    await page.evaluate(() => window.__canvasEditor.setPanelVisible(true));
+    await page.waitForFunction(() =>
+      window.__canvasEditor.current().nodes.some((node) => node.audioInfo?.audioJobId)
+    );
+    assert.equal(await asset(), 'assets/audio/canvas/test/generated.mp3');
+    assert.equal(await page.evaluate(() => window.__jobPosts.length), 1);
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
 
   await check('Web 音频 P2：图片拖线与「＋」菜单建立音效卡，剪线后改为文字生音效', async () => {
     const node = (id, x, extra) => ({ id, x, y: 160, width: 220, height: 180, ...extra });

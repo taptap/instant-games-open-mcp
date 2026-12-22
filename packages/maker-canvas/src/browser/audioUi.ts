@@ -3267,7 +3267,7 @@ export function applyAudioPagePatch(source: string): string {
       '  const audioJobsUi = canvasAudioUi && (host.platform ?? store.platform) === "web" && !host.readOnly && store.audioJobs && store.audioAction ? createCanvasAudioJobsUi({\n' +
       '    message: setError, world: world, jobs: store.audioJobs, current: function () { return documentState; },\n' +
       '    ready: function () { syncWebAudioHistory(); syncWebNewAudioCard(); if (!documentState) return; render(); if (!contextMenu.hidden) { const card = selected.size === 1 ? world.querySelector(".card.selected[data-id]") : null; if (card) canvasAudioUi.contextMenu(contextMenu, card, selected); updateWebAudioMenu(card); audioJobsUi.contextMenu(contextMenu, card, selected); } },\n' +
-      '    blocked: function () { return Boolean(canvasDropBlocked()); }, audioPath: canReferenceProjectAudio,\n' +
+      '    blocked: function () { return Boolean(canvasDropBlocked()); }, visible: canvasPollVisible, audioPath: canReferenceProjectAudio,\n' +
       '    probe: function (id, path, signal) { return store.audioAction(id, "probe", { assetPath: path }, signal); },\n' +
       '    fingerprint: fnv1a128, save: flush, remember: remember, changed: function () { markDirty({ immediate: true }); }, edited: markDirty, imageUrl: async function (path) { if (!store.mediaUrl(path) && store.prepareMedia) await store.prepareMedia(path, false, 15000); return store.mediaUrl(path); },\n' +
       '    render: render, select: function (ids) { selected.clear(); ids.forEach(function (id) { selected.add(id); }); },\n' +

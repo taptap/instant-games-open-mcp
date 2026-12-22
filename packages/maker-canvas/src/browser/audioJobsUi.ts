@@ -15,6 +15,8 @@ interface AudioJobsUiContext {
   uploading(nodeId: string): boolean;
   current(): CanvasDocument | null;
   blocked(): boolean;
+  /** False while the host hides the canvas panel or the tab is in the background. */
+  visible(): boolean;
   audioPath(path: string): boolean;
   probe(
     canvasId: string,
@@ -566,7 +568,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     task?: CanvasAudioJobTask
   ) {
     const alive = watch.alive || watch.active;
-    const deadline = Date.now() + 20 * 60 * 1000;
+    let deadline = Date.now() + 20 * 60 * 1000;
     let misses = 0;
     for (let tries = 0; alive() && Date.now() < deadline; tries++) {
       if (task) {
@@ -576,14 +578,17 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
         if (task.status === 'succeeded' || task.status === 'failed') return task;
       }
       const wait = tries === 0 ? 0 : tries < 30 ? 2000 : 5000;
+      const paused = !watch.active();
+      const from = Date.now();
       await new Promise((resolve) => setTimeout(resolve, wait));
       if (!alive()) return;
-      // The host only answers for the open canvas. Resume when the user comes back.
+      // Time away does not count, so a long absence never ends the wait.
+      if (paused) deadline += Date.now() - from;
       if (!watch.active()) continue;
       try {
         if (task) task = await jobs.get(watch.canvasId, task.id, watch.signal);
         else {
-          task = (await jobs.list(watch.canvasId, watch.signal)).find(
+          task = (await jobs.list(watch.canvasId, watch.signal, requestId)).find(
             (item) => item.requestId === requestId
           );
           if (!task && ++misses >= 15) return;
@@ -592,6 +597,8 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
         // A failed read says nothing about the task itself; ask again.
       }
     }
+    // Only an answered lookup may report a missing task; the caller then allows a new submission.
+    if (!task && alive()) throw new Error('结果待核对，可重新查询');
     return task;
   }
 
@@ -610,7 +617,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       canvasId: job.canvasId,
       signal: job.controller.signal,
       alive,
-      active: () => alive() && ctx.current()?.id === job.canvasId,
+      active: () => alive() && ctx.visible() && ctx.current()?.id === job.canvasId,
     };
     const retry = () => {
       job.stopped = job.retry = undefined;
@@ -825,20 +832,30 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     return true;
   }
 
+  // Stays in the page: Android WebView may ignore input.click(), so a label opens it.
+  const imageInput = document.createElement('input');
+  imageInput.id = 'audio-reference-file';
+  imageInput.type = 'file';
+  imageInput.hidden = true;
+  imageInput.accept = 'image/png,image/jpeg,image/webp';
+  let imageTarget: { canvasId: string; nodeId: string } | null = null;
+  imageInput.addEventListener('change', () => {
+    const file = imageInput.files?.[0];
+    const target = imageTarget;
+    imageTarget = null;
+    imageInput.value = '';
+    if (file && target && ctx.current()?.id === target.canvasId) addImage(target.nodeId, file);
+  });
+  document.body.append(imageInput);
+
   function chooseReference(anchor: HTMLElement, canvasId: string, nodeId: string) {
     const items: Parameters<typeof openCanvasWebSlotChooser>[0]['items'] = [
       {
         label: '上传本地图片',
         icon: 'image',
+        inputId: imageInput.id,
         run: () => {
-          const picker = document.createElement('input');
-          picker.type = 'file';
-          picker.accept = 'image/png,image/jpeg,image/webp';
-          picker.addEventListener('change', () => {
-            const file = picker.files?.[0];
-            if (file && ctx.current()?.id === canvasId) addImage(nodeId, file);
-          });
-          picker.click();
+          imageTarget = { canvasId, nodeId };
         },
       },
     ];
@@ -1036,7 +1053,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       canvasId: run.canvasId,
       signal: run.controller.signal,
       alive,
-      active: () => alive() && ctx.current()?.id === run.canvasId,
+      active: () => alive() && ctx.visible() && ctx.current()?.id === run.canvasId,
     };
     try {
       task = await follow(watch, run.requestId, task);

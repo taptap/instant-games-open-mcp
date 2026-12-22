@@ -52,7 +52,8 @@ export interface CanvasAudioJobs {
     signal?: AbortSignal
   ): Promise<CanvasAudioJobTask>;
   get(canvasId: string, taskId: string, signal?: AbortSignal): Promise<CanvasAudioJobTask>;
-  list(canvasId: string, signal?: AbortSignal): Promise<CanvasAudioJobTask[]>;
+  /** Latest tasks first. With requestId, looks up that submission however old it is. */
+  list(canvasId: string, signal?: AbortSignal, requestId?: string): Promise<CanvasAudioJobTask[]>;
 }
 
 export interface CanvasTemplateStore {

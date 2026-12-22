@@ -157,9 +157,11 @@ ${M} #board.grabbing, ${M} #board.grabbing * { cursor: grabbing !important; }
 ${M} #board { background-image: radial-gradient(rgba(255,255,255,.12) 1px, transparent 1.2px); }
 ${L} #board { background-image: radial-gradient(rgba(0,0,0,.13) 1px, transparent 1.2px); }
 ${M} .workspace-menu-panel { padding: 6px; border: 1px solid var(--web-line); border-radius: 12px; background: var(--web-panel); box-shadow: var(--web-shadow); }
-${M} .workspace-menu-panel button { border: 0; border-radius: 8px; background: transparent; color: var(--web-text); padding: 8px 10px; }
+${M} .workspace-menu-panel .web-file-label { display: block; box-sizing: border-box; width: 100%; min-height: 32px; margin: 0; font: inherit; text-align: left; }
+${M} .web-file-label { cursor: pointer; }
+${M} .workspace-menu-panel button, ${M} .workspace-menu-panel .web-file-label { border: 0; border-radius: 8px; background: transparent; color: var(--web-text); padding: 8px 10px; }
 ${M} .workspace-menu-panel select { box-sizing: border-box; width: 100%; height: 32px; margin: 0; padding: 0 8px; border: 1px solid var(--web-line); border-radius: 8px; background: transparent; color: var(--web-text); font: inherit; font-size: 12px; line-height: 20px; }
-${M} .workspace-menu-panel button:hover:not(:disabled) { background: var(--web-wash); }
+${M} .workspace-menu-panel button:hover:not(:disabled), ${M} .workspace-menu-panel .web-file-label:hover { background: var(--web-wash); }
 ${M} .workspace-view-controls { gap: 0; }
 ${M} .workspace-view-controls > * + * { margin-left: 4px; }
 ${M} .workspace-view-controls button { height: 28px; min-height: 28px; padding: 0 10px; border: 0; border-radius: 14px; background: transparent; color: var(--web-muted); }
@@ -364,9 +366,9 @@ ${M} .web-state-tip .card-state-query:hover:not(:disabled), ${M} .web-state-tip 
 
 /* Context menu = Mivo .node-action-menu: 236px, 34px rows, 6px radius, weight 500. */
 ${M} #canvas-context-menu { box-sizing: border-box; min-width: 0; width: 236px; padding: 6px; border: 1px solid var(--web-menu-line); border-radius: 8px; background: var(--web-menu-bg); color: var(--web-menu-ink); box-shadow: var(--web-shadow); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-${M} #canvas-context-menu button { display: flex; align-items: center; box-sizing: border-box; width: 100%; height: 34px; min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--web-menu-ink); font: inherit; font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; }
-${M} #canvas-context-menu button + button { margin-top: 2px; }
-${M} #canvas-context-menu button[hidden] { display: none; }
+${M} #canvas-context-menu button, ${M} #canvas-context-menu .web-file-label { display: flex; align-items: center; box-sizing: border-box; width: 100%; height: 34px; min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--web-menu-ink); font: inherit; font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; }
+${M} #canvas-context-menu button + button, ${M} #canvas-context-menu button + .web-file-label, ${M} #canvas-context-menu .web-file-label + button { margin-top: 2px; }
+${M} #canvas-context-menu button[hidden], ${M} #canvas-context-menu .web-file-label[hidden] { display: none; }
 ${M} #canvas-context-menu button:hover:not(:disabled), ${M} #canvas-context-menu button:focus-visible { background: var(--web-menu-hover); color: var(--web-text); }
 
 /* Canvas tabs = Maker Web TabsList: slim board-toned bar, pill tabs, ghost + and 全部画布 on the right. */
@@ -602,9 +604,9 @@ ${M} .web-video-mute:hover { opacity: 1; background: var(--web-pill-hover); }
 ${M} .web-video-mute svg { width: calc(14px * var(--web-inv, 1)); height: calc(14px * var(--web-inv, 1)); }
 /* Side + chooser = the context menu rows at a compact 148px width. */
 ${M} .web-slot-chooser { position: fixed; z-index: 60; box-sizing: border-box; width: 148px; padding: 6px; border: 1px solid var(--web-menu-line); border-radius: 8px; background: var(--web-menu-bg); color: var(--web-menu-ink); box-shadow: var(--web-shadow); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-${M} .web-slot-chooser button { display: flex; align-items: center; box-sizing: border-box; width: 100%; height: 34px; min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--web-menu-ink); font: inherit; font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; cursor: pointer; }
-${M} .web-slot-chooser button + button { margin-top: 2px; }
-${M} .web-slot-chooser button svg { flex: none; margin-right: 8px; }
+${M} .web-slot-chooser button, ${M} .web-slot-chooser .web-file-label { display: flex; align-items: center; box-sizing: border-box; width: 100%; height: 34px; min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--web-menu-ink); font: inherit; font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; cursor: pointer; }
+${M} .web-slot-chooser button + button, ${M} .web-slot-chooser button + .web-file-label, ${M} .web-slot-chooser .web-file-label + button { margin-top: 2px; }
+${M} .web-slot-chooser button svg, ${M} .web-slot-chooser .web-file-label svg { flex: none; margin-right: 8px; }
 ${M} .web-slot-chooser button:hover, ${M} .web-slot-chooser button:focus { background: var(--web-menu-hover); color: var(--web-text); }
 
 /* Text glyph buttons drawn as lucide icons (same set and stroke as the Maker shell). */

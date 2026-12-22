@@ -529,13 +529,33 @@ export function canvasComposerKey(doc: CanvasDocument, node: CanvasNode, extra: 
 }
 
 /** Post-render Web selection chrome: zoom-invariant sizing, corner handles and the empty-slot upload pill. */
+/**
+ * Makes a label open its file input for pointer and keyboard users.
+ * Android WebView may ignore input.click(), but follows a label.
+ */
+export function canvasWebFileLabel(label: HTMLLabelElement, inputId: string, role = 'button') {
+  label.htmlFor = inputId;
+  label.classList.add('web-file-label');
+  label.setAttribute('role', role);
+  label.tabIndex = role === 'button' ? 0 : -1;
+  label.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    event.stopPropagation();
+    label.click();
+  });
+}
+
 export function decorateCanvasWebCards(options: {
   world: HTMLElement;
   doc: CanvasDocument;
   selected: Set<string>;
   busy(id: string): boolean;
   /** Empty audio slots get the same 上传 pill. */
-  uploadAudio?: { available(node: CanvasNode): boolean; pick(node: CanvasNode): void };
+  uploadAudio?: {
+    available(node: CanvasNode): boolean;
+    pick(node: CanvasNode, event: Event): void;
+  };
   upload(id: string): void;
   resize?(event: PointerEvent, id: string, corner: string): void;
 }) {
@@ -668,13 +688,20 @@ export function decorateCanvasWebCards(options: {
         if (!node || !frame || selected.size !== 1 || !uploadAudio.available(node)) return;
         // Narrower than on an image, so the pill stays between the title and the menu button.
         const fit = Math.min(30 / 32, (frame.offsetWidth * zoom * 0.3) / 128) / zoom;
-        uploadPill(card, frame, fit, () => uploadAudio.pick(node));
+        uploadPill(card, frame, fit, (event) => uploadAudio.pick(node, event), 'audio-file');
       });
 
-  function uploadPill(card: HTMLElement, frame: HTMLElement, fit: number, run: () => void) {
+  function uploadPill(
+    card: HTMLElement,
+    frame: HTMLElement,
+    fit: number,
+    run: (event: Event) => void,
+    inputId?: string
+  ) {
     if (!(fit > 0)) return;
-    const upload = document.createElement('button');
-    upload.type = 'button';
+    const upload = document.createElement(inputId ? 'label' : 'button');
+    if (upload instanceof HTMLLabelElement) canvasWebFileLabel(upload, inputId!);
+    else upload.type = 'button';
     upload.className = 'web-slot-upload';
     upload.setAttribute('aria-label', '上传');
     upload.innerHTML =
@@ -686,7 +713,7 @@ export function decorateCanvasWebCards(options: {
     upload.addEventListener('dblclick', (event) => event.stopPropagation());
     upload.addEventListener('click', (event) => {
       event.stopPropagation();
-      run();
+      run(event);
     });
     card.append(upload);
   }
@@ -1147,7 +1174,13 @@ export function canvasWebVideoBar(player: HTMLVideoElement): HTMLElement {
 /** Side + chooser: a small menu next to the ring; arrows move, Esc closes and refocuses the +. */
 export function openCanvasWebSlotChooser(options: {
   anchor: HTMLElement;
-  items: Array<{ label: string; icon: 'image' | 'video' | 'audio'; run(): void }>;
+  /** With inputId the entry opens that file input, and run only prepares the request. */
+  items: Array<{
+    label: string;
+    icon: 'image' | 'video' | 'audio';
+    inputId?: string;
+    run(): void;
+  }>;
   restoreFocus(): void;
   label?: string;
 }) {
@@ -1178,8 +1211,9 @@ export function openCanvasWebSlotChooser(options: {
     if (restore) options.restoreFocus();
   }
   const buttons = options.items.map((item) => {
-    const button = document.createElement('button');
-    button.type = 'button';
+    const button = document.createElement(item.inputId ? 'label' : 'button');
+    if (button instanceof HTMLLabelElement) canvasWebFileLabel(button, item.inputId!, 'menuitem');
+    else button.type = 'button';
     button.setAttribute('role', 'menuitem');
     button.tabIndex = -1;
     button.innerHTML =
@@ -1191,7 +1225,9 @@ export function openCanvasWebSlotChooser(options: {
     button.append(text);
     button.addEventListener('click', (event) => {
       event.stopPropagation();
-      close(false);
+      // A label must still be in the page when the browser follows it to the input.
+      if (item.inputId) setTimeout(() => close(false));
+      else close(false);
       item.run();
     });
     menu.append(button);
@@ -1201,7 +1237,7 @@ export function openCanvasWebSlotChooser(options: {
   menu.addEventListener('keydown', (event) => {
     // Canvas shortcuts (Delete, Space pan, undo) must not fire while the menu owns the keyboard.
     event.stopPropagation();
-    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement | HTMLLabelElement);
     const move = (next: number) => {
       event.preventDefault();
       buttons[(next + buttons.length) % buttons.length].focus();
