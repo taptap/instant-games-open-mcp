@@ -307,7 +307,7 @@ export function createCanvasWireUi(options: {
     (event) => {
       if (moving || options.panning() || event.button !== 0) return;
       const target = event.target as HTMLElement;
-      if (target.closest('.wire-controls')) return;
+      if (target.closest('.wire-controls, #maker-winter')) return;
       if (overCard(target)) {
         if (selectedId) {
           selectedId = '';
@@ -332,7 +332,7 @@ export function createCanvasWireUi(options: {
     options.board.addEventListener('pointermove', (event) => {
       if (moving || event.buttons) return;
       const target = event.target as HTMLElement;
-      if (target.closest('.wire-controls')) return;
+      if (target.closest('.wire-controls, #maker-winter')) return;
       const doc = options.current();
       const next = doc && !overCard(target) ? nearest(doc, event, curved) : '';
       if (next === hoverId) return;

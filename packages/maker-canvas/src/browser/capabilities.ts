@@ -42,6 +42,7 @@ export type CanvasPageFeature =
   | 'spriteGen'
   | 'imageTools'
   | 'uiSplit'
+  | 'winter'
   | 'audio';
 
 /**
@@ -51,6 +52,7 @@ export type CanvasPageFeature =
  * needing ad-hoc `if (canvasWeb)` or per-host boilerplate.
  */
 export const CANVAS_FEATURE_PLATFORMS: Record<CanvasPageFeature, CanvasPlatformScope> = {
+  winter: {},
   templates: {},
   uiRecognition: {},
   video: {},
@@ -70,7 +72,7 @@ export const CANVAS_FEATURE_PLATFORMS: Record<CanvasPageFeature, CanvasPlatformS
 };
 
 /**
- * Omitted keeps the current page; false hides an entry. connectors, spriteGen, imageTools and audio are
+ * Omitted keeps the current page; false hides an entry. connectors, spriteGen, imageTools, winter and audio are
  * opt-in (true). Web-only entries declared in CANVAS_FEATURE_PLATFORMS (`spriteGen`, `imageTools`,
  * `uiSplit`) are automatically disabled when `host.platform` / `host.store.platform` is `'local'`.
  */
@@ -94,6 +96,7 @@ export function canvasFeatureEnabled(
   return feature === 'connectors' ||
     feature === 'spriteGen' ||
     feature === 'imageTools' ||
+    feature === 'winter' ||
     feature === 'audio'
     ? value === true
     : value !== false;

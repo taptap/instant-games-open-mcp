@@ -45,6 +45,7 @@ import { canvasEditorLayout, restoreCanvasEditorDraft } from './editorLifecycle.
 import { canvasImageTool } from '../features/imageModels.js';
 import { createCanvasResourceExportWithHost } from './resourceExport.js';
 import { createImageAssetsUiWithHost } from './imageAssetsUi.js';
+import { winterSource } from './winter/index.js';
 import { createCanvasGenerationUiWithHost } from './generationUi.js';
 import { createUiRecognitionUiWithHost } from './uiRecognitionUi.js';
 import { createCanvasModelUiWithHost } from './model3dUi.js';
@@ -3136,6 +3137,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     formatBuiltinPrompt.toString(),
     createPromptEditor.toString(),
     gptCutoutPrompt.toString(),
+    winterSource,
     createCanvasGenerationUiWithHost.toString(),
     canvasImageTool.toString(),
     imageEditSources.toString(),
@@ -4209,6 +4211,35 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    onVideoCreated: function (id) { selected.clear(); selected.add(id); selectionAction = ""; },',
       '    onGenerateStart: function () { selectionAction = ""; },',
       '    onGenerated: async function (id, kind) { selectionAction = ""; selected.clear(); selected.add(id); render(); if (kind === "image") await templateWorkflow.headChanged(id); if (kind === "video") await templateWorkflow.videoChanged(id); },',
+      '  });',
+      '  var winterLayer;',
+      '  if (canvasFeatureEnabled(host, "winter")) queueMicrotask(function () {',
+      '    const layer = document.createElement("div");',
+      '    layer.id = "maker-winter";',
+      '    layer.style.cssText = "position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:3";',
+      '    const disposers = [];',
+      '    const cleanup = fn => disposers.push(fn);',
+      '    const listen = (target, type, handler, settings) => {',
+      '      target.addEventListener(type, handler, settings);',
+      '      cleanup(() => target.removeEventListener(type, handler, settings));',
+      '    };',
+      '    const observe = (observer, target, settings) => {',
+      '      observer.observe(target, settings);',
+      '      cleanup(() => observer.disconnect());',
+      '    };',
+      '    const dispose = () => {',
+      '      winterLayer = undefined;',
+      '      for (const fn of disposers.splice(0)) fn();',
+      '      layer.remove();',
+      '    };',
+      '    const scene = () => ({ doc: documentState, selection: selected.values().next().value,',
+      '      moving: drag?.kind === "move" && drag.positions.length === 1 ? drag.positions[0].id : null,',
+      '      tasks: () => generationUi?.taskFeedback?.(documentState.id) });',
+      '    try {',
+      '      board.append(layer);',
+      '      winterLayer = mountWinter(board, scene, layer, listen, observe, cleanup, true);',
+      '      listen(window, "pagehide", event => { if (!event.persisted) dispose(); });',
+      '    } catch (error) { dispose(); console.warn("雪景初始化失败"); }',
       '  });',
       '  templateWorkflow = createTemplateWorkflow({',
       '    getDocument: function () { return documentState; }, save: flush, changed: markDirty, render: render, error: setError,',

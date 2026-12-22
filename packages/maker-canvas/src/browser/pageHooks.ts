@@ -179,6 +179,7 @@ function applyHostHookPatches(source: string): string {
       '    };',
       '  }',
       '  function reportViewport() {',
+      '    winterLayer?.refresh();',
       '    if (!host.onViewportChange || !documentState) return;',
       '    const view = documentState.viewport; const key = view.x + "," + view.y + "," + view.scale;',
       '    if (key === reportedViewport) return;',
