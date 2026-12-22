@@ -25,20 +25,14 @@ export function createWinterPreference() {
       }
     },
     watch(update: () => void) {
-      let timer: number;
       const handlers = {
         check() {
-          window.clearTimeout(timer);
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) handlers.stop();
-          else timer = window.setTimeout(handlers.check, Math.min(remaining, 2147483647));
           update();
         },
         changed(event: StorageEvent) {
           if (event.key === key || event.key === null) update();
         },
         stop() {
-          window.clearTimeout(timer);
           window.removeEventListener('storage', handlers.changed);
           window.removeEventListener('pageshow', handlers.check);
           document.removeEventListener('visibilitychange', handlers.check);
