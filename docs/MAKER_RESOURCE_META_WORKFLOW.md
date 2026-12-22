@@ -2,8 +2,8 @@
 
 本文档根据以下两个仓库的当前代码整理：
 
-- 引擎与构建工具：/Users/liangdong/Documents/Maker/urhox_dev
-- Maker 核心大仓：/Users/liangdong/Documents/Maker/maker-dev
+- 引擎与构建工具：`/Users/<USERNAME>/Maker/urhox_dev`
+- Maker 核心大仓：`/Users/<USERNAME>/Maker/maker-dev`
 
 适用对象是 UrhoX 游戏项目中的资源文件（图片、模型、材质、音频、场景、Prefab、脚本等）。Maker 素材库里的 .assets-meta.json 是展示用的 sidecar 元数据，和 UrhoX 资源的“资源文件名加 .meta”不是同一份协议，不能互相替代。
 
@@ -19,7 +19,7 @@ maker-dev 当前负责工作区、素材上传和构建调用，没有发现一�
 
 ```json
 {
-  "target_dir": "/absolute/path/to/game",
+  "target_dir": "/Users/<USERNAME>/projects/my-game",
   "paths": ["assets/image/button.png", "assets/model/hero"]
 }
 ```
@@ -134,18 +134,18 @@ CreateAsset、CopyAsset 成功后会生成 .meta、刷新 Resource Browser 并�
 
 素材画布、下载器或 MCP 如果无法直接调用编辑器，应复用引擎工具：
 
-    cd /Users/liangdong/Documents/Maker/urhox_dev/tools/project-tools
+    cd /Users/<USERNAME>/Maker/urhox_dev/tools/project-tools
 
     # 先预览，不写文件
     python3 meta_generator.py \
-      --project /path/to/game \
-      --path /path/to/game/assets/characters/hero.glb \
+      --project /Users/<USERNAME>/projects/my-game \
+      --path /Users/<USERNAME>/projects/my-game/assets/characters/hero.glb \
       --dry-run
 
     # 确认后只为缺失的 .meta 生成文件；已有 .meta 默认跳过
     python3 meta_generator.py \
-      --project /path/to/game \
-      --path /path/to/game/assets/characters/hero.glb
+      --project /Users/<USERNAME>/projects/my-game \
+      --path /Users/<USERNAME>/projects/my-game/assets/characters/hero.glb
 
 指定目录时会递归处理子目录，并跳过源码、文档、构建产物、临时文件和 .meta 本身。--group、--c-or-s 只有业务确实需要时才传入。--force 会改变已有资源身份，正常新增和覆盖流程禁止使用。
 
@@ -155,9 +155,9 @@ CreateAsset、CopyAsset 成功后会生成 .meta、刷新 Resource Browser 并�
 
 编辑器入口在导入后调用 AssetDatabase.Refresh()。纯文件系统入口没有编辑器时，运行：
 
-    cd /Users/liangdong/Documents/Maker/urhox_dev/tools/project-tools
+    cd /Users/<USERNAME>/Maker/urhox_dev/tools/project-tools
     python3 project_builder.py \
-      --project /path/to/game \
+      --project /Users/<USERNAME>/projects/my-game \
       --meta-only
 
 --meta-only 使用 ScanLocalResourcesStep：已有 .meta 读取并保留，缺失时通过项目级 ctx.uuid_generator 生成，然后重新加载 meta_cache，让资源进入统一索引。它是导入后的收口和 CI 兜底，不应该成为让资源长期没有 .meta 的理由。
@@ -167,8 +167,8 @@ CreateAsset、CopyAsset 成功后会生成 .meta、刷新 Resource Browser 并�
 至少检查目标目录和项目实际资源目录：
 
     python3 check_meta_uuid_unique.py \
-      /path/to/game/assets \
-      /path/to/game/scripts \
+      /Users/<USERNAME>/projects/my-game/assets \
+      /Users/<USERNAME>/projects/my-game/scripts \
       --fail-on-invalid
 
 检查项包括：

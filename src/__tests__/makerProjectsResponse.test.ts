@@ -241,7 +241,7 @@ describe('maker status dialogue directory guidance', () => {
   test('detects xdt-maker dialogue directories on Windows paths', () => {
     expect(
       isLikelyAiDialogueDirectory(
-        'C:\\Users\\liangdong\\AppData\\Roaming\\xdt-maker\\dialogues\\2026-05-23\\841d1eb2-d6da-40f0-be89-2394d1c9cc63'
+        'C:\\Users\\alice\\AppData\\Roaming\\xdt-maker\\dialogues\\2026-05-23\\841d1eb2-d6da-40f0-be89-2394d1c9cc63'
       )
     ).toBe(true);
   });
@@ -252,7 +252,7 @@ describe('maker status dialogue directory guidance', () => {
 
   test('formats dialogue directory hint without app selection prompt', () => {
     const hint = formatAiDialogueDirectoryHint(
-      'C:\\Users\\liangdong\\AppData\\Roaming\\xdt-maker\\dialogues\\2026-05-23\\841d1eb2-d6da-40f0-be89-2394d1c9cc63'
+      'C:\\Users\\alice\\AppData\\Roaming\\xdt-maker\\dialogues\\2026-05-23\\841d1eb2-d6da-40f0-be89-2394d1c9cc63'
     );
 
     expect(hint).toContain('AI client workspace selection');

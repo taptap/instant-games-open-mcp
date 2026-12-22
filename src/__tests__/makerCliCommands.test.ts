@@ -1405,7 +1405,7 @@ describe('Maker CLI commands', () => {
         {
           mcpServers: {
             'taptap-maker': {
-              command: 'C:\\Users\\liangdong\\.workbuddy\\node.exe',
+              command: 'C:\\Users\\alice\\.workbuddy\\node.exe',
               args: ['npm-cli.js', 'exec', '--yes', '--package', '@taptap/maker@0.0.30-beta.1'],
               cwd: 'F:\\MiniGame\\mcp\\test-2',
               env: { TAPTAP_MCP_CLIENT_IDE: 'workbuddy' },

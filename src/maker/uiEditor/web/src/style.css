@@ -44,8 +44,6 @@
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "PingFang SC", "Noto Sans SC", sans-serif; user-select: none; }
 .menubar { flex-wrap: wrap; }
 .menubar-left, .menubar-right { flex-wrap: wrap; }
-.examples-help { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:4px; color:var(--muted); }
-.examples-help:hover, .examples-help:focus-visible { color:var(--text); background:var(--panel-2); outline:1px solid var(--accent); }
 #shortcutsBtn { display:inline-flex; align-items:center; justify-content:center; }
 dialog.editor-shortcuts {
   position:fixed; margin:0; width:360px; max-width:calc(100vw - 16px);
