@@ -204,7 +204,7 @@ function testHostScript() {
         return { relativePath: target };
       },
       ...(config.audioStore && {
-        audioFormats: ['mp3', 'ogg'],
+        audioFormats: config.audioFormats || ['mp3', 'ogg'],
         audioExport: config.audioExport,
         ...(config.audioJobs && {
           audioJobs: {
@@ -1080,6 +1080,36 @@ try {
         return signal.aborted;
       }),
       true
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await check('Web 音频 P1：文件选择器按宿主的 audioFormats 筛选和校验', async () => {
+    const { page, errors } = await openCanvas(
+      {
+        appearance: 'web',
+        audioStore: true,
+        audioFormats: ['mp3', 'wav'],
+        features: { audio: true },
+      },
+      true
+    );
+    const input = page.locator('#audio-file');
+    assert.equal(await input.getAttribute('accept'), '.mp3,.wav,audio/mpeg,audio/wav');
+    const pick = async (name, mimeType) => {
+      const picker = page.waitForEvent('filechooser');
+      await page.locator('.workspace-add > summary').click();
+      await page.locator('#add-audio-source').click();
+      await (await picker).setFiles({ name, mimeType, buffer: Buffer.from('fixture') });
+    };
+    await pick('旧录音.ogg', 'audio/ogg');
+    await page.waitForFunction(
+      () => document.getElementById('error').textContent === '请选择受支持的 MP3 或 WAV 文件。'
+    );
+    await pick('录音.wav', 'audio/wav');
+    await page.waitForFunction(() =>
+      window.__canvasEditor.current().nodes.some((node) => node.title === '录音')
     );
     assert.deepEqual(errors, []);
     await page.close();
