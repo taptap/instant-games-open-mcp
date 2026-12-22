@@ -3970,6 +3970,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  }',
       "  window.addEventListener('keydown', function (event) {",
       '    if (event.defaultPrevented || event.isComposing) return;',
+      "    if (event.composedPath && event.composedPath().some(function (target) { return target && target.id === 'maker-winter'; })) return;",
       '    const key = event.key.toLowerCase();',
       "    const save = (event.metaKey || event.ctrlKey) && key === 's';",
       '    if (save) event.preventDefault();',

@@ -728,7 +728,11 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
         if (!nodes.has(id)) {
           row.remove();
           balls.delete(id);
-        } else if (geometry) positionBalls(id, row);
+        } else {
+          const detached = !row.isConnected;
+          if (detached) el("caps").append(row);
+          if (geometry || detached) positionBalls(id, row);
+        }
       if (firstSequence || (hasSequence && geometry))
         for (const meter of board.querySelectorAll(".sequence-progress progress")) {
           const card = meter.closest(".card[data-id]");
