@@ -14,6 +14,7 @@ import { screenshotRetryTimeout } from '../maker/preview/validation.js';
 import { previewDirectory, writePrivateJson } from '../maker/preview/protocol.js';
 import { preparePreviewProject } from '../maker/preview/prepare.js';
 import * as previewNetwork from '../maker/preview/network.js';
+import { claimRecoveryMutex } from '../maker/system/recoveryMutex.js';
 
 jest.mock('../maker/preview/prepare.js', () => ({
   ...jest.requireActual('../maker/preview/prepare.js'),
@@ -28,11 +29,34 @@ let project: string;
 let runtime: string;
 let previousHome: string | undefined;
 
-beforeEach(() => {
+// The preview lock port derives from the project path and may already be in use on this machine.
+// Only change the fixture before the test. Never replay a failed validation.
+async function availableProject(): Promise<string> {
+  const busy = new Error('Fixture preview lock port is occupied');
+  for (let index = 0; index < 8; index++) {
+    const candidate = path.join(root, index ? 'game with spaces ' + index : 'game with spaces');
+    const locks = previewDirectory(candidate);
+    fs.mkdirSync(locks, { recursive: true });
+    try {
+      const release = await claimRecoveryMutex(
+        path.join(fs.realpathSync(locks), 'operation.lock'),
+        () => busy
+      );
+      await release();
+      return candidate;
+    } catch (error) {
+      if (error !== busy) throw error;
+      fs.rmSync(locks, { recursive: true, force: true });
+    }
+  }
+  throw busy;
+}
+
+beforeEach(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-skill-')));
   previousHome = process.env.TAPTAP_MAKER_HOME;
   process.env.TAPTAP_MAKER_HOME = path.join(root, 'home');
-  project = path.join(root, 'game with spaces');
+  project = await availableProject();
   for (const dir of ['.maker-mcp', '.project', 'scripts', 'assets'])
     fs.mkdirSync(path.join(project, dir), { recursive: true });
   fs.writeFileSync(path.join(project, '.maker-mcp/config.json'), '{"project_id":"fixture"}');
