@@ -163,12 +163,16 @@ export interface CanvasAudioEdit {
 }
 
 export interface CanvasAudioInfo {
+  /** Web task batch identifier, used to preserve deliberate deletions. */
+  audioJobId?: string;
   characterName?: string;
   characterId?: string;
   voiceRevision?: number;
   sceneTag?: string;
   receiptId?: string;
   pendingOperation?: string;
+  /** Project image used as the reference of an empty sound effect slot, when no card is wired. */
+  referenceImage?: string;
   auditionForVoiceId?: string;
   auditionState?: string;
   auditionSlot?: string;

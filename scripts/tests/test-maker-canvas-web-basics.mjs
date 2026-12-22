@@ -26,6 +26,24 @@ function testHostScript() {
     const media = new Map();
     const attempts = new Map();
     const calls = (window.__canvasCalls = { generate: [], actions: [] });
+    if (config.audioStore) {
+      window.__audioCalls = { uploads: [], probes: [], plays: [], pauses: [], saves: 0 };
+      window.__evictAudio = (path) => media.delete(path);
+      window.Audio = function () {
+        return {
+          readyState: 1,
+          currentTime: 0,
+          play() {
+            window.__audioCalls.plays.push(this.src);
+            window.__lastAudio = this;
+            return Promise.resolve();
+          },
+          pause() {
+            window.__audioCalls.pauses.push(this.src);
+          },
+        };
+      };
+    }
     let active;
     const now = () => new Date().toISOString();
     const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -162,6 +180,7 @@ function testHostScript() {
         return copy(doc);
       },
       async save(doc) {
+        if (config.audioStore) window.__audioCalls.saves++;
         if (window.__canvasSaveDelay)
           await new Promise((resolve) => setTimeout(resolve, window.__canvasSaveDelay));
         if (window.__canvasSaveFail) throw new Error('模拟保存失败');
@@ -184,8 +203,116 @@ function testHostScript() {
         media.set(target, URL.createObjectURL(new Blob([file], { type })));
         return { relativePath: target };
       },
+      ...(config.audioStore && {
+        audioFormats: ['mp3', 'ogg'],
+        audioExport: config.audioExport,
+        ...(config.audioJobs && {
+          audioJobs: {
+            async capabilities() {
+              if (config.audioJobs === 'delayed')
+                await new Promise((resolve) => {
+                  window.__enableAudioJobs = resolve;
+                });
+              return config.audioJobs !== 'unavailable';
+            },
+            async submit(canvasId, input) {
+              if (window.__jobPreflightError) {
+                const error = window.__jobPreflightError;
+                window.__jobPreflightError = null;
+                (window.__jobPreflightIds ||= []).push(input.requestId);
+                if (window.__jobPreflightGate) await window.__jobPreflightGate;
+                throw error;
+              }
+              (window.__jobPosts ||= []).push({ canvasId, input });
+              const task = {
+                ...input,
+                id: input.requestId,
+                canvasId,
+                status: 'succeeded',
+                assets: [
+                  {
+                    path: 'assets/audio/canvas/test/generated.mp3',
+                    mimeType: 'audio/mpeg',
+                    size: 42,
+                    outputKey: 'track-1',
+                  },
+                ],
+                ...(input.operation === 'separate' ? { failedTracks: 1 } : {}),
+              };
+              if (input.operation === 'separate')
+                task.assets.push({
+                  path: 'assets/audio/canvas/test/second.mp3',
+                  mimeType: 'audio/mpeg',
+                  size: 42,
+                  outputKey: 'track-2',
+                });
+              (window.__jobTasks ||= []).push(task);
+              if (window.__jobSubmitGate) await window.__jobSubmitGate;
+              if (window.__dropFirstJobResponse) throw new Error('response lost');
+              if (window.__jobStaysUnknown) {
+                // Central reports unknown while the upstream task is still running.
+                const done = { status: task.status, assets: task.assets };
+                Object.assign(task, { status: 'unknown', assets: [] });
+                window.__finishJob = () => Object.assign(task, done);
+                return copy(task);
+              }
+              return task;
+            },
+            async get(canvasId, taskId) {
+              if (window.__jobReadError) throw new Error('read failed');
+              return window.__jobTasks.find(
+                (task) => task.canvasId === canvasId && task.id === taskId
+              );
+            },
+            async list(canvasId) {
+              window.__jobReads = (window.__jobReads || 0) + 1;
+              return (window.__jobTasks || []).filter((task) => task.canvasId === canvasId);
+            },
+          },
+        }),
+        ...(config.projectAudioPaths && {
+          isImportedMediaPath(path, kind) {
+            return kind === 'audio' && config.projectAudioPaths.includes(path);
+          },
+        }),
+        async importAudio(canvasId, _file, contentType) {
+          window.__audioCalls.uploads.push({ canvasId, contentType });
+          return {
+            relativePath: 'assets/audio/upload.mp3',
+            duration: 5,
+            sampleRate: 44100,
+            peaks: [0.1, 0.6],
+          };
+        },
+        async audioAction(canvasId, action, payload, signal) {
+          if (!(signal instanceof AbortSignal) || signal.aborted)
+            throw new Error('Invalid probe signal');
+          if (action === 'export' && config.audioExport) {
+            (window.__audioExports ||= []).push({ canvasId, payload: copy(payload) });
+            if (window.__exportGate) await window.__exportGate;
+            const exported = payload.items.map((item) => ({
+              title: item.title,
+              relativePath: config.audioExportPaths[item.title],
+              sidecars: [],
+            }));
+            if (window.__partialExport)
+              throw new Error('已写入 ' + exported[0].relativePath + '，第二轨失败（测试）');
+            return { exported };
+          }
+          if (action !== 'probe') throw new Error('Unexpected Web audio action: ' + action);
+          window.__audioCalls.probes.push({ canvasId, ...payload });
+          return { duration: 5, sampleRate: 44100, peaks: [0.1, 0.6] };
+        },
+        async prepareMedia(target) {
+          if (window.__audioGate) await window.__audioGate;
+          if (window.__audioReadFail) throw new Error('读取失败（测试）');
+          if (!media.has(target)) media.set(target, 'blob:' + target);
+        },
+      }),
       mediaUrl(target) {
-        return media.get(target) || 'data:,';
+        return (
+          media.get(target) || (config.audioStore && /\.(mp3|ogg)$/.test(target) ? '' : 'data:,')
+        );
       },
       async getActiveCanvasId() {
         return active;
@@ -494,6 +621,9 @@ function testHostScript() {
       pickProjectImages: config.pickProjectImages
         ? async () => window.__canvasPick || []
         : undefined,
+      pickReferenceImages: config.pickReferenceImages
+        ? async () => window.__canvasPick || []
+        : undefined,
       toggleAssetPanel: config.assetPanel
         ? () => {
             window.__canvasAssetPanelToggles = (window.__canvasAssetPanelToggles || 0) + 1;
@@ -698,6 +828,1426 @@ const webFeatures = {
   connectors: true,
 };
 try {
+  await check('Web 音频 P1：导入、项目引用、慢读、编辑撤销、重开与只读', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const targetId = '22222222-2222-4222-8222-222222222222';
+    const doc = {
+      id,
+      title: '音频',
+      revision: 1,
+      viewport: { x: 0, y: 0, scale: 1 },
+      nodes: [],
+      edges: [],
+    };
+    const other = { ...doc, id: targetId, title: '另一画布' };
+    const config = {
+      appearance: 'web',
+      audioStore: true,
+      pickProjectImages: true,
+      features: { ...webFeatures, audio: true },
+      seedDocuments: [doc, other],
+    };
+    const { page, errors } = await openCanvas(config, true);
+    const current = () => page.evaluate(() => window.__canvasEditor.current());
+    const drop = (name, type) =>
+      page.evaluate(
+        ({ name, type }) => {
+          const dataTransfer = new DataTransfer();
+          dataTransfer.items.add(new File(['audio fixture'], name, { type }));
+          document.querySelector('#board').dispatchEvent(
+            new DragEvent('drop', {
+              bubbles: true,
+              cancelable: true,
+              clientX: 450,
+              clientY: 400,
+              dataTransfer,
+            })
+          );
+        },
+        { name, type }
+      );
+    await drop('refused.wav', 'audio/wav');
+    assert.equal((await current()).nodes.length, 0);
+    await drop('p1.mp3', '');
+    await page.waitForFunction(() =>
+      window.__canvasEditor.current().nodes.some((node) => node.assetPath)
+    );
+    assert.equal(
+      await page.evaluate(() => window.__audioCalls.uploads[0].contentType),
+      'audio/mpeg'
+    );
+    await page.waitForFunction(() => !window.__canvasUnsaved);
+    const assetPath = 'assets/audio/existing.ogg';
+    await page.evaluate(
+      (assetPath) => window.__canvasEditor.importProjectAsset({ assetPath, kind: 'audio' }),
+      assetPath
+    );
+    const [upload, reference] = (await current()).nodes;
+    assert.equal(reference.assetPath, assetPath);
+    assert.deepEqual(await page.evaluate(() => window.__audioCalls.probes), [
+      { canvasId: id, assetPath },
+    ]);
+    assert.equal(await page.evaluate(() => window.__audioCalls.uploads.length), 1);
+    const card = (node) => page.locator('.card[data-id="' + node.id + '"]');
+    const menu = page.locator('#canvas-context-menu');
+    await card(reference).locator('.canvas-card-menu').click();
+    assert.equal(await menu.getByRole('button', { name: /导出|分轨|核对|续配|同播/ }).count(), 0);
+    await menu.getByRole('button', { name: '裁切与调音' }).click();
+    const gain = page.locator('.web-audio-trim-dialog').getByRole('slider', { name: '音量增益' });
+    const bounds = await gain.boundingBox();
+    assert.ok(bounds);
+    await page.mouse.click(bounds.x + bounds.width * 0.25, bounds.y + bounds.height / 2);
+    await page
+      .locator('.web-audio-trim-dialog')
+      .getByRole('button', { name: '完成', exact: true })
+      .click();
+    const edit = (await current()).nodes[1].audioInfo.edit;
+    assert.ok(edit);
+    await page.evaluate(() => document.getElementById('undo').click());
+    assert.equal((await current()).nodes[1].audioInfo.edit, undefined);
+    await page.evaluate(() => document.getElementById('redo').click());
+    assert.deepEqual((await current()).nodes[1].audioInfo.edit, edit);
+    await page.waitForFunction(() => !window.__canvasUnsaved);
+
+    await page.evaluate(() => {
+      window.__audioGate = new Promise((resolve) => {
+        window.__releaseAudio = resolve;
+      });
+    });
+    await card(reference).locator('.ma-wave').click();
+    await page.getByText('正在加载音频…', { exact: true }).waitFor();
+    await page.evaluate((id) => {
+      const select = document.getElementById('canvases');
+      select.value = id;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }, targetId);
+    await page.waitForFunction((id) => window.__canvasEditor.current().id === id, targetId);
+    await page.evaluate(() => window.__releaseAudio());
+    assert.deepEqual(await page.evaluate(() => window.__audioCalls.plays), []);
+    await page.evaluate((id) => {
+      const select = document.getElementById('canvases');
+      select.value = id;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }, id);
+    await page.waitForFunction((id) => window.__canvasEditor.current().id === id, id);
+    assert.deepEqual((await current()).nodes[1].audioInfo.edit, edit);
+    await card(reference).locator('.ma-wave').click();
+    await page.waitForFunction(() => window.__audioCalls.plays.length === 1);
+    await card(upload).click({ modifiers: ['Shift'], position: { x: 70, y: 60 } });
+    const mix = page.locator('#selection-menu');
+    await mix.getByRole('button', { name: '同步合播 (2轨)' }).click();
+    await page.waitForFunction(() => window.__audioCalls.plays.length === 3);
+    assert.equal(await mix.getByRole('button', { name: /导出/ }).count(), 0);
+    await page.evaluate(() => window.__canvasEditor.setPanelVisible(false));
+    assert.ok(await page.evaluate(() => window.__audioCalls.pauses.length >= 3));
+
+    assert.deepEqual(errors, []);
+    await page.close();
+    const readonly = await openCanvas(
+      { ...config, readOnly: true, seedDocuments: [{ ...doc, nodes: [reference] }] },
+      true
+    );
+    await assert.rejects(
+      readonly.page.evaluate(
+        (assetPath) => window.__canvasEditor.importProjectAsset({ assetPath, kind: 'audio' }),
+        assetPath
+      ),
+      /只读/
+    );
+    const original = await readonly.page.evaluate((path) => {
+      document.body.setAttribute('inert', '');
+      window.__evictAudio(path);
+      window.__audioGate = new Promise((resolve) => {
+        window.__releaseAudio = resolve;
+      });
+      return window.__canvasEditor.current();
+    }, assetPath);
+    const toggle = readonly.page.locator('.card.audio button[data-ma-toggle]');
+    const click = () => toggle.evaluate((button) => button.click());
+    await click();
+    assert.equal(
+      await readonly.page.locator('.card.audio .ma-time').textContent(),
+      '正在加载音频…'
+    );
+    await click();
+    await readonly.page.evaluate(() => window.__releaseAudio());
+    assert.equal(await readonly.page.evaluate(() => window.__audioCalls.plays.length), 0);
+    await click();
+    await readonly.page.waitForFunction(() => window.__audioCalls.plays.length === 1);
+    assert.equal(await toggle.getAttribute('aria-label'), '暂停音频');
+    await click();
+    assert.equal(await toggle.getAttribute('aria-label'), '播放音频');
+    assert.equal(await readonly.page.evaluate(() => window.__audioCalls.pauses.length), 1);
+    await click();
+    assert.equal(await readonly.page.evaluate(() => window.__audioCalls.plays.length), 2);
+    await readonly.page.evaluate(() => window.__canvasEditor.setPanelVisible(false));
+    assert.equal(await readonly.page.evaluate(() => window.__audioCalls.pauses.length), 2);
+    const protectedState = await readonly.page.evaluate(() => ({
+      doc: window.__canvasEditor.current(),
+      selected: document.querySelectorAll('.card.selected').length,
+      unsaved: window.__canvasUnsaved,
+      uploads: window.__audioCalls.uploads,
+      probes: window.__audioCalls.probes,
+      saves: window.__audioCalls.saves,
+    }));
+    assert.deepEqual(protectedState, {
+      doc: original,
+      selected: 0,
+      unsaved: false,
+      uploads: [],
+      probes: [],
+      saves: 0,
+    });
+    assert.deepEqual(readonly.errors, []);
+    await readonly.page.close();
+  });
+
+  await check('Web 音频 P1：宿主允许引用画布 WAV，文件上传仍按 audioFormats', async () => {
+    const selectedPath = 'assets/audio/canvas/board/selected.wav';
+    const droppedPath = 'assets/audio/canvas/board/dropped.wav';
+    const { page, errors } = await openCanvas(
+      {
+        appearance: 'web',
+        audioStore: true,
+        projectAudioPaths: [selectedPath, droppedPath, 'assets/audio/../unsafe.wav'],
+        features: { ...webFeatures, audio: true },
+      },
+      true
+    );
+    const snapshot = () =>
+      page.evaluate(() => ({
+        paths: window.__canvasEditor.current().nodes.map((node) => node.assetPath),
+        calls: window.__audioCalls,
+      }));
+    const add = (assetPath) =>
+      page.evaluate(
+        (assetPath) =>
+          window.__canvasEditor.importProjectAsset({
+            assetPath,
+            kind: 'audio',
+            title: '画布音频',
+          }),
+        assetPath
+      );
+    await add(selectedPath);
+    for (const path of [
+      'assets/audio/unsupported.wav',
+      'assets/audio/denied.mp3',
+      'assets/audio/../unsafe.wav',
+    ])
+      await assert.rejects(add(path), /请选择当前项目内受支持的音频文件/);
+
+    const drop = (path) =>
+      page.evaluate((path) => {
+        const dataTransfer = new DataTransfer();
+        if (path)
+          dataTransfer.setData('application/x-asset', JSON.stringify({ type: 'audio', path }));
+        else
+          dataTransfer.items.add(new File(['audio fixture'], 'local.wav', { type: 'audio/wav' }));
+        document.getElementById('board').dispatchEvent(
+          new DragEvent('drop', {
+            bubbles: true,
+            cancelable: true,
+            clientX: 580,
+            clientY: 400,
+            dataTransfer,
+          })
+        );
+      }, path);
+    await drop(null);
+    assert.deepEqual((await snapshot()).paths, [selectedPath]);
+    await drop('/workspace/' + droppedPath);
+    await page.waitForFunction(
+      (path) => window.__canvasEditor.current().nodes.some((node) => node.assetPath === path),
+      droppedPath
+    );
+    await page.waitForFunction(() => !window.__canvasUnsaved);
+    await drop('assets/audio/denied.wav');
+    const result = await snapshot();
+    assert.deepEqual(result.paths, [selectedPath, droppedPath]);
+    assert.deepEqual(
+      result.calls.probes.map((item) => item.assetPath),
+      [selectedPath, droppedPath]
+    );
+    assert.deepEqual(result.calls.uploads, []);
+    assert.equal(
+      await page.evaluate(async () => {
+        const signal = AbortSignal.timeout(1);
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+        return signal.aborted;
+      }),
+      true
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await check('Web 音频 P1/P2：变速、逐轨导出、部分失败和画布隔离', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const otherId = '22222222-2222-4222-8222-222222222222';
+    const first = {
+      id: '33333333-3333-4333-8333-333333333333',
+      type: 'audio',
+      title: '第一轨',
+      assetPath: 'assets/audio/first.ogg',
+      x: 180,
+      y: 180,
+      width: 380,
+      height: 240,
+      audioInfo: { category: 'bgm', duration: 8, edit: { trimStart: 1, trimEnd: 7, fadeIn: 0.5 } },
+    };
+    const second = {
+      ...first,
+      id: '44444444-4444-4444-8444-444444444444',
+      title: '第二轨',
+      assetPath: 'assets/audio/second.mp3',
+      x: 650,
+      audioInfo: { category: 'sfx', duration: 4 },
+    };
+    const doc = {
+      id,
+      title: '音轨导出',
+      revision: 1,
+      viewport: { x: 0, y: 0, scale: 1 },
+      nodes: [first, second],
+      edges: [],
+    };
+    const other = { ...doc, id: otherId, title: '另一画布', nodes: [] };
+    const savedPaths = {
+      第一轨: 'assets/audio/exported-bgm.ogg',
+      第二轨: 'assets/audio/exported-sfx.opus',
+    };
+    const config = {
+      appearance: 'web',
+      audioStore: true,
+      audioExport: true,
+      audioExportPaths: savedPaths,
+      features: { ...webFeatures, audio: true },
+      seedDocuments: [doc, other],
+    };
+    const { page, errors } = await openCanvas(config, true);
+    const active = () => page.evaluate(() => window.__canvasEditor.current());
+    const switchTo = async (target) => {
+      await page.evaluate((target) => {
+        const select = document.getElementById('canvases');
+        select.value = target;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }, target);
+      await page.waitForFunction((target) => window.__canvasEditor.current().id === target, target);
+    };
+    const card = (node) => page.locator('.card[data-id="' + node.id + '"]');
+    const menu = page.locator('#canvas-context-menu');
+    const panel = page.locator('.web-audio-trim-dialog');
+    const openEdit = async () => {
+      await card(first).locator('.ma-wave').click();
+      await page.locator('#selection-menu').getByRole('button', { name: '裁切与调音' }).click();
+    };
+    await openEdit();
+    const speed = panel.getByRole('slider', { name: '播放速度' });
+    assert.equal(await speed.getAttribute('aria-valuenow'), '1');
+    assert.equal(await speed.getAttribute('aria-valuemin'), '0.5');
+    assert.equal(await speed.getAttribute('aria-valuemax'), '2');
+    await page.waitForFunction(() => window.__lastAudio?.preservesPitch === false);
+    for (let i = 0; i < 10; i++) await speed.press('ArrowRight');
+    await page.waitForFunction(() => window.__lastAudio.playbackRate === 1.5);
+    await panel.getByRole('button', { name: '完成', exact: true }).click();
+    const edit = { ...first.audioInfo.edit, speed: 1.5 };
+    assert.deepEqual((await active()).nodes[0].audioInfo.edit, edit);
+    await page.waitForFunction(() => !window.__canvasUnsaved);
+    await switchTo(otherId);
+    await switchTo(id);
+    assert.deepEqual((await active()).nodes[0].audioInfo.edit, edit);
+    await openEdit();
+    assert.equal(await speed.getAttribute('aria-valuenow'), '1.5');
+    await panel.getByRole('button', { name: '重置' }).click();
+    assert.equal(await speed.getAttribute('aria-valuenow'), '1');
+    await panel.getByRole('button', { name: '完成', exact: true }).click();
+    assert.equal((await active()).nodes[0].audioInfo.edit, undefined);
+    await page.evaluate(() => document.getElementById('undo').click());
+    assert.deepEqual((await active()).nodes[0].audioInfo.edit, edit);
+    await page.waitForFunction(() => !window.__canvasUnsaved);
+
+    await card(first).locator('.canvas-card-menu').click();
+    await menu.getByRole('button', { name: '另存剪辑版' }).click();
+    const log = page.locator('#canvas-log .canvas-log-preview');
+    await log.getByText(savedPaths[first.title], { exact: false }).waitFor();
+    const firstItem = {
+      nodeId: first.id,
+      assetPath: first.assetPath,
+      title: first.title,
+      category: 'bgm',
+      edit,
+    };
+    assert.deepEqual(await page.evaluate(() => window.__audioExports[0]), {
+      canvasId: id,
+      payload: { items: [firstItem], normalizeLufs: false },
+    });
+    await card(second).click({ modifiers: ['Shift'], position: { x: 50, y: 80 } });
+    const exportBatch = page.locator('#selection-menu').getByRole('button', { name: '另存剪辑版' });
+    await page.evaluate(() => {
+      window.__partialExport = true;
+    });
+    await exportBatch.click();
+    await log
+      .getByText('已写入 ' + savedPaths[first.title] + '，第二轨失败', { exact: false })
+      .waitFor();
+    const secondItem = {
+      nodeId: second.id,
+      assetPath: second.assetPath,
+      title: second.title,
+      category: 'sfx',
+      edit: { speed: 1 },
+    };
+    assert.deepEqual(await page.evaluate(() => window.__audioExports[1]), {
+      canvasId: id,
+      payload: { items: [firstItem, secondItem], normalizeLufs: false },
+    });
+    await page.evaluate(() => {
+      window.__partialExport = false;
+      window.__exportGate = new Promise((resolve) => {
+        window.__finishExport = resolve;
+      });
+    });
+    await exportBatch.click();
+    assert.equal(await exportBatch.isDisabled(), true);
+    await switchTo(otherId);
+    await page.evaluate(() => window.__finishExport());
+    assert.equal(await log.getByText(/音频已导出到项目/).count(), 0);
+    assert.deepEqual((await active()).nodes, []);
+    await switchTo(id);
+    await log.getByText(savedPaths[second.title], { exact: false }).waitFor();
+    assert.deepEqual(
+      (await active()).nodes.map((node) => node.assetPath),
+      [first.assetPath, second.assetPath]
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    const readonly = await openCanvas({ ...config, readOnly: true }, true);
+    await readonly.page.locator('.card.audio').first().locator('.canvas-card-menu').click();
+    assert.equal(await readonly.page.getByRole('button', { name: '另存剪辑版' }).count(), 0);
+    assert.deepEqual(readonly.errors, []);
+    await readonly.page.close();
+  });
+
+  await check('Web 音频 P1：浅深主题重绘静止和暂停波形', async () => {
+    const node = {
+      id: '33333333-3333-4333-8333-333333333333',
+      type: 'audio',
+      title: '主题音轨',
+      assetPath: 'assets/audio/theme.ogg',
+      x: 240,
+      y: 150,
+      width: 380,
+      height: 240,
+      audioInfo: { category: 'sfx', duration: 6, peaks: Array(48).fill(0.8), edit: { trimEnd: 4 } },
+    };
+    const doc = {
+      id: '11111111-1111-4111-8111-111111111111',
+      title: '主题',
+      revision: 1,
+      viewport: { x: 0, y: 0, scale: 1 },
+      nodes: [
+        node,
+        {
+          ...node,
+          id: '44444444-4444-4444-8444-444444444444',
+          x: 720,
+          audioInfo: { ...node.audioInfo, edit: {} },
+        },
+      ],
+      edges: [],
+    };
+    const { page, errors } = await openCanvas(
+      {
+        appearance: 'web',
+        audioStore: true,
+        features: { ...webFeatures, audio: true },
+        seedDocuments: [doc],
+      },
+      true
+    );
+    const waves = page.locator('.card.audio .ma-wave');
+    const wave = waves.first();
+    const read = (target = wave) =>
+      target.evaluate((el) => {
+        const canvas = el.querySelector('canvas');
+        const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        const colors = new Set();
+        const boundary = [];
+        for (let x = 0; x < canvas.width; x++) {
+          const i = (Math.floor(canvas.height * 0.5) * canvas.width + x) * 4;
+          if (data[i + 3] === 255 && [data[i], data[i + 1], data[i + 2]].join(',') === '0,120,108')
+            boundary.push(x);
+        }
+        for (let i = 0; i < data.length; i += 4)
+          if (data[i + 3] === 255) colors.add([data[i], data[i + 1], data[i + 2]].join(','));
+        return {
+          colors: [...colors],
+          boundary,
+          text: el.querySelector('.ma-time').textContent,
+          surface: getComputedStyle(el).backgroundColor,
+          time: getComputedStyle(el.querySelector('.ma-time')).backgroundColor,
+          dot: getComputedStyle(el.querySelector('.ma-play-dot')).backgroundColor,
+          pointer: getComputedStyle(el.querySelector('.ma-playhead')).backgroundColor,
+          outline: getComputedStyle(el.parentElement).outlineColor,
+        };
+      });
+    const theme = (value) =>
+      page.evaluate((value) => {
+        document.documentElement.dataset.theme = value;
+      }, value);
+    await theme('light');
+    const light = await read();
+    assert.ok(light.colors.includes('101,110,107'));
+    assert.ok(light.colors.includes('196,203,200'));
+    assert.equal(light.text, '0.0s–4.0s');
+    assert.equal(light.boundary.length, 2);
+    assert.ok(light.boundary[0] > 200);
+    const untrimmed = await read(waves.nth(1));
+    assert.equal(untrimmed.text, '6.0s');
+    assert.deepEqual(untrimmed.boundary, []);
+    assert.deepEqual(untrimmed.colors, ['101,110,107']);
+    assert.equal(light.surface, light.time);
+    await theme('dark');
+    const dark = await read();
+    assert.ok(dark.colors.includes('162,170,168'));
+    assert.notEqual(light.surface, dark.surface);
+    assert.equal(dark.surface, dark.time);
+
+    await wave.click();
+    await page.waitForFunction(() => window.__lastAudio);
+    await page.evaluate(() => {
+      window.__lastAudio.currentTime = 2;
+    });
+    await wave.locator('.ma-play-dot').click();
+    assert.ok((await read()).colors.includes('99,201,189'));
+    await theme('light');
+    const paused = await read();
+    assert.ok(paused.colors.includes('0,120,108'));
+    assert.equal(paused.text, '2.0s / 4.0s');
+    assert.equal(paused.pointer, paused.outline);
+    assert.equal(paused.dot, light.dot);
+    assert.equal(paused.time, paused.surface);
+    if (process.env.CANVAS_SCREENSHOT_DIR)
+      await wave.screenshot({
+        path: path.join(process.env.CANVAS_SCREENSHOT_DIR, 'audio-theme-light.png'),
+      });
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await check('Web 音频 P2：紧贴波形、浮动图标、菜单顺序与音频选择器', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const audio = {
+      id: '33333333-3333-4333-8333-333333333333',
+      type: 'audio',
+      title: '音轨',
+      assetPath: 'assets/audio/source.ogg',
+      x: 230,
+      y: 130,
+      width: 380,
+      height: 240,
+      audioInfo: { category: 'sfx', duration: 6, peaks: [0.3, 0.6] },
+    };
+    const picture = {
+      id: '44444444-4444-4444-8444-444444444444',
+      type: 'image',
+      title: '图片',
+      assetPath: 'assets/image/scene.png',
+      x: 620,
+      y: 250,
+      width: 220,
+      height: 180,
+    };
+    const doc = {
+      id,
+      title: '音频',
+      revision: 1,
+      viewport: { x: 0, y: 0, scale: 1 },
+      nodes: [audio, picture],
+      edges: [],
+    };
+    const config = {
+      appearance: 'web',
+      audioStore: true,
+      audioExport: true,
+      audioJobs: 'delayed',
+      features: { ...webFeatures, audio: true, model3d: true },
+      seedDocuments: [doc],
+    };
+    const { page, errors } = await openCanvas(config, true);
+    const card = (node) => page.locator('.card[data-id="' + node.id + '"]');
+    const bar = page.locator('#selection-menu');
+    const menu = page.locator('#canvas-context-menu');
+    const wave = card(audio).locator('.ma-wave');
+    await wave.click();
+    const geometry = await card(audio).evaluate((el) => {
+      const content = el.querySelector('.canvas-card-content');
+      const box = content.getBoundingClientRect();
+      const wave = content.querySelector('.ma-wave').getBoundingClientRect();
+      return [box.top - wave.top, box.bottom - wave.bottom, getComputedStyle(content).outlineStyle];
+    });
+    assert.deepEqual(geometry, [0, 0, 'solid']);
+    const trim = bar.getByRole('button', { name: '裁切与调音' });
+    assert.equal(await trim.getAttribute('data-web-tip'), '裁切与调音');
+    assert.equal(await trim.locator('svg').count(), 1);
+    assert.equal(await bar.getByRole('button', { name: '分离音轨' }).count(), 0);
+    assert.equal(await page.locator('#add-audio-card').count(), 0);
+    await page.evaluate(() => window.__enableAudioJobs());
+    const split = bar.getByRole('button', { name: '分离音轨' });
+    await split.waitFor();
+    assert.equal(await split.getAttribute('data-web-tip'), '分离音轨');
+    assert.equal(await split.locator('svg').count(), 1);
+    await trim.click();
+    const slider = page.getByRole('slider', { name: '播放速度' });
+    assert.deepEqual(
+      await slider.evaluate((el) => [
+        el.getBoundingClientRect().height,
+        el.querySelector('.ma-slider-rail').getBoundingClientRect().height,
+        getComputedStyle(el.querySelector('.ma-slider-knob')).borderTopWidth,
+      ]),
+      [22, 4, '2px']
+    );
+    await slider.press('ArrowRight');
+    assert.equal(await slider.getAttribute('aria-valuenow'), '1.05');
+    await page
+      .getByRole('dialog', { name: '裁切与调音' })
+      .getByRole('button', { name: '取消' })
+      .click();
+
+    await card(audio).locator('.canvas-card-menu').click();
+    const visibleEntries = () => menu.locator('button:not([hidden])').allTextContents();
+    assert.deepEqual(await visibleEntries(), [
+      '裁切与调音',
+      '分离音轨',
+      '另存剪辑版',
+      '复制卡片',
+      '删除卡片',
+    ]);
+    await card(picture).locator('.canvas-card-menu').click();
+    const labels = await visibleEntries();
+    assert.equal(labels[labels.indexOf('3D模型生成') + 1], '生成音效');
+    const imageJob = bar.getByRole('button', { name: '生成音效' });
+    assert.equal(await imageJob.getAttribute('data-web-tip'), '生成音效');
+    assert.equal(await imageJob.locator('svg').count(), 1);
+    const model = bar.getByRole('button', { name: '3D模型生成' });
+    assert.equal(
+      await model.evaluate((el) => el.nextElementSibling.getAttribute('aria-label')),
+      '生成音效'
+    );
+
+    const add = page.locator('.workspace-add > summary');
+    const fileButton = page.locator('#add-audio-source');
+    await add.click();
+    await page.locator('#add-audio-card').click();
+    await page.getByRole('textbox', { name: '音效描述' }).waitFor();
+    await page.keyboard.press('Delete');
+    await page.waitForFunction(
+      () => !window.__canvasEditor.current().nodes.some((node) => node.title.includes('音效生成槽'))
+    );
+    let picker = page.waitForEvent('filechooser');
+    await add.click();
+    await fileButton.click();
+    await picker;
+    assert.match(await page.locator('#audio-file').getAttribute('accept'), /\.mp3,\.ogg/);
+    await page.locator('#audio-file').dispatchEvent('cancel');
+    picker = page.waitForEvent('filechooser');
+    await add.click();
+    await fileButton.click();
+    await (
+      await picker
+    ).setFiles({ name: '新录音.ogg', mimeType: 'audio/ogg', buffer: Buffer.from('fixture') });
+    await page.waitForFunction(() =>
+      window.__canvasEditor.current().nodes.some((node) => node.title === '新录音')
+    );
+    assert.equal(
+      await page.evaluate(() => window.__audioCalls.uploads[0].contentType),
+      'audio/ogg'
+    );
+
+    await page
+      .locator('#board')
+      .dispatchEvent('contextmenu', { bubbles: true, clientX: 1000, clientY: 640 });
+    assert.equal(await menu.getByRole('button', { name: '文字生音效' }).count(), 0);
+    picker = page.waitForEvent('filechooser');
+    await menu.getByRole('button', { name: '上传音频' }).click();
+    await (
+      await picker
+    ).setFiles({ name: '右键录音.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('fixture') });
+    await page.waitForFunction(() =>
+      window.__canvasEditor.current().nodes.some((node) => node.title === '右键录音')
+    );
+    await page.locator('.workspace-more > summary').click();
+    await page.locator('.workspace-more').getByRole('button', { name: '音频任务历史' }).click();
+    await page.getByRole('dialog', { name: '音频任务历史' }).getByText('暂无音频任务。').waitFor();
+    assert.equal(await page.evaluate(() => window.__jobPosts?.length || 0), 0);
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    const withoutModel = await openCanvas(
+      {
+        ...config,
+        audioJobs: 'ready',
+        features: { ...config.features, model3d: false, video: true },
+      },
+      true
+    );
+    const otherPage = withoutModel.page;
+    await otherPage.locator('.card.image .canvas-card-menu').click();
+    await otherPage
+      .locator('#canvas-context-menu')
+      .getByRole('button', { name: '生成音效' })
+      .waitFor();
+    await otherPage.locator('#selection-menu').getByRole('button', { name: '生成音效' }).waitFor();
+    assert.equal(await otherPage.getByRole('button', { name: '3D模型生成' }).count(), 0);
+    assert.equal(
+      await otherPage.locator('#add-video-source').evaluate((el) => el.nextElementSibling.id),
+      'add-audio-source'
+    );
+    assert.equal(
+      await otherPage
+        .locator('.workspace-more #video-history')
+        .evaluate((el) => el.nextElementSibling.id),
+      'audio-task-history'
+    );
+    assert.equal(
+      await otherPage.locator('#add-video').evaluate((el) => el.nextElementSibling.id),
+      'add-audio-card'
+    );
+    await otherPage
+      .locator('#board')
+      .dispatchEvent('contextmenu', { bubbles: true, clientX: 1000, clientY: 640 });
+    const blankMenu = otherPage.locator('#canvas-context-menu');
+    const entries = await blankMenu.locator('button:not([hidden])').allTextContents();
+    assert.equal(entries[entries.indexOf('新建视频卡片') + 1], '新建音频卡片');
+    assert.equal(entries[entries.indexOf('上传视频') + 1], '上传音频');
+    assert.deepEqual(withoutModel.errors, []);
+    await otherPage.close();
+
+    const readonly = await openCanvas({ ...config, audioJobs: 'ready', readOnly: true }, true);
+    assert.equal(await readonly.page.locator('#add-audio-source, #audio-task-history').count(), 0);
+    assert.deepEqual(readonly.errors, []);
+    await readonly.page.close();
+  });
+
+  await check('Web 音频 P2：显式确认，丢首包查原任务，删除后历史不复活', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const otherId = '22222222-2222-4222-8222-222222222222';
+    const source = {
+      id: '33333333-3333-4333-8333-333333333333',
+      type: 'audio',
+      title: '源音频',
+      assetPath: 'assets/audio/source.ogg',
+      x: 180,
+      y: 120,
+      width: 380,
+      height: 240,
+      audioInfo: { category: 'sfx', duration: 5 },
+    };
+    const image = {
+      id: '44444444-4444-4444-8444-444444444444',
+      type: 'image',
+      title: '源图片',
+      assetPath: 'assets/image/source.png',
+      x: 180,
+      y: 430,
+      width: 220,
+      height: 180,
+    };
+    const doc = {
+      id,
+      title: '音频任务',
+      revision: 1,
+      viewport: { x: 0, y: 0, scale: 1 },
+      nodes: [
+        source,
+        image,
+        { ...image, id: '55555555-5555-4555-8555-555555555555', title: '已有卡片', x: 650, y: 145 },
+      ],
+      edges: [],
+    };
+    const other = { ...doc, id: otherId, title: '另一画布', nodes: [] };
+    const config = {
+      appearance: 'web',
+      audioStore: true,
+      audioJobs: 'ready',
+      features: { ...webFeatures, audio: true },
+      seedDocuments: [doc, other],
+    };
+    const { page, errors } = await openCanvas(config, true);
+    const active = () => page.evaluate(() => window.__canvasEditor.current());
+    const menu = page.locator('#canvas-context-menu');
+    const panel = page.locator('.canvas-audio-jobs-dialog');
+    const card = (node) => page.locator('.card[data-id="' + node.id + '"]');
+    const go = async (target) => {
+      await page.evaluate((target) => {
+        const select = document.getElementById('canvases');
+        select.value = target;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }, target);
+      await page.waitForFunction((target) => window.__canvasEditor.current().id === target, target);
+    };
+    const openHistory = async () => {
+      await page.locator('.workspace-more > summary').click();
+      await page.locator('.workspace-more').getByRole('button', { name: '音频任务历史' }).click();
+    };
+    await page.mouse.click(1200, 650, { button: 'right' });
+    await menu.getByRole('button', { name: '新建音频卡片' }).click();
+    const composer = page.locator('#selection-toolbar');
+    const prompt = composer.getByRole('textbox', { name: '音效描述' });
+    const send = composer.getByRole('button', { name: '生成音效' });
+    const slotNodes = async () =>
+      (await active()).nodes.filter((node) => node.type === 'audio' && !node.assetPath);
+    await prompt.waitFor();
+    assert.equal(await page.locator('dialog[open]').count(), 0);
+    assert.match(
+      await composer.locator('.web-audio-fee').getAttribute('title'),
+      /实际时长扣费.*所有者/
+    );
+    assert.equal(await send.isDisabled(), true);
+    const [slot] = await slotNodes();
+    await prompt.pressSequentially('开门');
+    assert.equal(await prompt.inputValue(), '开门');
+    assert.equal((await slotNodes())[0].audioInfo.prompt, '开门');
+    if (process.env.CANVAS_SCREENSHOT_DIR)
+      await page.screenshot({
+        path: path.join(process.env.CANVAS_SCREENSHOT_DIR, 'audio-slot.png'),
+      });
+    assert.equal(
+      await page.evaluate(() => Object.prototype.hasOwnProperty.call(crypto, 'randomUUID')),
+      true
+    );
+    await page.evaluate(() => {
+      window.__jobPreflightError = { operationNotStarted: true, message: '素材超过大小限制。' };
+    });
+    await send.click();
+    await composer.getByText('素材超过大小限制。').waitFor();
+    assert.deepEqual(
+      await page.evaluate(() => [window.__jobPosts?.length || 0, window.__jobReads || 0]),
+      [0, 0]
+    );
+    assert.equal((await slotNodes())[0].audioInfo.receiptId, undefined);
+    assert.equal(await send.isEnabled(), true);
+    await prompt.fill('开门声');
+    await page.evaluate(() => {
+      window.__dropFirstJobResponse = true;
+    });
+    await send.click();
+    await page.waitForFunction(
+      (id) =>
+        window.__canvasEditor.current().nodes.find((node) => node.id === id)?.audioInfo?.audioJobId,
+      slot.id
+    );
+    assert.equal(await page.evaluate(() => window.__jobPosts.length), 1);
+    assert.ok(await page.evaluate(() => window.__jobReads >= 1));
+    const requestIds = await page.evaluate(() => [
+      window.__jobPreflightIds[0],
+      window.__jobPosts[0].input.requestId,
+    ]);
+    for (const requestId of requestIds)
+      assert.match(
+        requestId,
+        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+      );
+    assert.notEqual(...requestIds);
+    const generated = (await active()).nodes.find((node) => node.id === slot.id);
+    assert.deepEqual([generated.x, generated.y], [slot.x, slot.y]);
+    assert.equal(generated.audioInfo.receiptId, undefined);
+    assert.equal(generated.audioInfo.prompt, '开门声');
+    // Undo returns to the idle slot and must not refill it; redo brings the result back.
+    await page.locator('#undo').dispatchEvent('click');
+    await page.waitForTimeout(1200);
+    assert.equal((await slotNodes()).length, 1);
+    assert.equal((await slotNodes())[0].audioInfo.receiptId, undefined);
+    await page.locator('#redo').dispatchEvent('click');
+    assert.equal((await slotNodes()).length, 0);
+    await card(generated).click({ position: { x: 80, y: 40 } });
+    await page.keyboard.press('Delete');
+    await page.waitForFunction(
+      (id) => !window.__canvasEditor.current().nodes.some((node) => node.id === id),
+      generated.id
+    );
+    await openHistory();
+    await panel.getByText(/已处理/).waitFor();
+    assert.equal(await panel.getByRole('button', { name: '取回到画布' }).count(), 0);
+    await panel.getByRole('button', { name: '关闭' }).click();
+
+    await card(image).locator('.canvas-card-menu').click();
+    await menu.getByRole('button', { name: '生成音效', exact: true }).click();
+    await prompt.fill('装置启动');
+    const imageSlot = (await slotNodes())[0];
+    const wired = async () =>
+      (await active()).edges.filter(
+        (edge) => edge.to === imageSlot.id && edge.kind === 'audio-source'
+      );
+    assert.deepEqual(
+      (await wired()).map((edge) => edge.from),
+      [image.id]
+    );
+    // One reference at a time: remove it, then pick it again from the canvas.
+    await composer.locator('.generation-reference').hover();
+    await composer.getByRole('button', { name: '移除参考图' }).click();
+    assert.equal((await wired()).length, 0);
+    await composer.getByRole('button', { name: '添加参考图' }).click();
+    await page.getByRole('menuitem', { name: '从画布选择' }).click();
+    await page.locator('.canvas-reference-pick-hint').waitFor();
+    await card(image).click({ position: { x: 100, y: 100 } });
+    await page.locator('.canvas-reference-pick-hint').waitFor({ state: 'detached' });
+    assert.equal((await wired()).length, 1);
+    assert.equal(await prompt.inputValue(), '装置启动');
+    // Switching canvases before dispatch rejects the submission; the slot becomes editable again.
+    await page.evaluate(() => {
+      window.__dropFirstJobResponse = false;
+      window.__jobPreflightError = { operationNotStarted: true, message: '音频能力暂未就绪。' };
+      window.__jobPreflightGate = new Promise((resolve) => {
+        window.__releasePreflight = resolve;
+      });
+    });
+    await send.click();
+    await page.waitForFunction(() => window.__jobPreflightIds.length === 2);
+    await go(otherId);
+    await page.evaluate(() => window.__releasePreflight());
+    await go(id);
+    await card(imageSlot).click({ position: { x: 80, y: 50 } });
+    await composer.getByText('音频能力暂未就绪。').waitFor();
+    assert.equal(await send.isEnabled(), true);
+    // A reload loses the page state; the saved request alone must resume and fill the card.
+    await page.evaluate(() => {
+      window.__jobStaysUnknown = true;
+    });
+    await send.click();
+    await page.waitForFunction(() => window.__finishJob);
+    await card(imageSlot).getByRole('status', { name: '正在生成音效' }).waitFor();
+    assert.equal(await send.isDisabled(), true);
+    const resumed = await openCanvas(
+      { ...config, seedDocuments: [structuredClone(await active()), other] },
+      true
+    );
+    const pendingSlot = resumed.page.locator('.card[data-id="' + imageSlot.id + '"]');
+    await pendingSlot.getByRole('status', { name: '正在生成音效' }).waitFor();
+    assert.equal(await resumed.page.evaluate(() => window.__jobPosts?.length || 0), 0);
+    await resumed.page.evaluate(
+      (task) => {
+        window.__jobTasks = [task];
+      },
+      await page.evaluate(() => {
+        window.__finishJob();
+        window.__finishJob = null;
+        window.__jobStaysUnknown = false;
+        return window.__jobTasks[window.__jobTasks.length - 1];
+      })
+    );
+    await resumed.page.waitForFunction(
+      (id) =>
+        window.__canvasEditor.current().nodes.find((node) => node.id === id)?.audioInfo?.audioJobId,
+      imageSlot.id
+    );
+    assert.deepEqual(resumed.errors, []);
+    await resumed.page.close();
+    await page.waitForFunction(
+      (id) =>
+        window.__canvasEditor.current().nodes.find((node) => node.id === id)?.audioInfo?.audioJobId,
+      imageSlot.id
+    );
+    assert.equal((await wired()).length, 1);
+
+    assert.equal(await card(source).evaluate((el) => el.offsetHeight), 82);
+    assert.ok(await card(source).evaluate((el) => el.classList.contains('web-media')));
+    await card(source).locator('.ma-wave').click();
+    await page
+      .locator('#selection-menu')
+      .getByRole('button', { name: '分离音轨', exact: true })
+      .click();
+    await panel.getByText(/时长扣费.*至少一轨/).waitFor();
+    await page.evaluate(() => {
+      window.__jobSubmitGate = new Promise((resolve) => {
+        window.__releaseJob = resolve;
+      });
+    });
+    await panel.getByRole('button', { name: '确认提交' }).click();
+    await page.waitForFunction(() => window.__jobPosts.length === 3);
+    await panel.waitFor({ state: 'detached' });
+    const placeholder = page.locator('.web-audio-pending');
+    await placeholder.getByText('正在分离音轨').waitFor();
+    assert.equal(await page.locator('.web-audio-pending-wire path').count(), 1);
+    const x = await placeholder.evaluate((el) => el.offsetLeft);
+    const y = await placeholder.evaluate((el) => el.offsetTop - 28);
+    if (process.env.CANVAS_SCREENSHOT_DIR)
+      await page.screenshot({
+        path: path.join(process.env.CANVAS_SCREENSHOT_DIR, 'audio-separating.png'),
+      });
+    await page.evaluate(() => window.__releaseJob());
+    await placeholder.waitFor({ state: 'detached' });
+    const stem = (await active()).nodes.find((node) => node.audioInfo?.category === 'stem');
+    assert.deepEqual([stem.x, stem.y], [x, y]);
+    assert.ok(y >= 145 + 180);
+    const stems = (await active()).nodes.filter((node) => node.audioInfo?.category === 'stem');
+    assert.equal(stems.length, 2);
+    assert.equal(stems[0].sectionId, stems[1].sectionId);
+    await page.locator('#selection-menu').getByRole('button', { name: '同步合播 (2轨)' }).waitFor();
+    if (process.env.CANVAS_SCREENSHOT_DIR)
+      await page.screenshot({
+        path: path.join(process.env.CANVAS_SCREENSHOT_DIR, 'audio-stems.png'),
+      });
+    assert.ok(
+      (await active()).edges.some((edge) => edge.to === stem.id && edge.kind === 'audio-stem')
+    );
+    await card(source).locator('.canvas-card-menu').click();
+    await menu.getByRole('button', { name: '分离音轨', exact: true }).click();
+    await page.evaluate(() => {
+      window.__jobSubmitGate = new Promise((resolve) => {
+        window.__releaseJob = resolve;
+      });
+    });
+    await panel.getByRole('button', { name: '确认提交' }).click();
+    await page.waitForFunction(() => window.__jobPosts.length === 4);
+    const stemsBefore = (await active()).nodes.filter(
+      (node) => node.audioInfo?.category === 'stem'
+    ).length;
+    await page.evaluate(() => {
+      window.__jobStaysUnknown = true;
+    });
+    await page.evaluate(() => window.__releaseJob());
+    await page.waitForFunction(() => window.__finishJob);
+    // An unknown reply, a failed read and a canvas switch must all keep the placeholder.
+    await page.evaluate(() => {
+      window.__jobReadError = true;
+    });
+    await page.waitForTimeout(2500);
+    await placeholder.getByText('正在分离音轨').waitFor();
+    const reloaded = await openCanvas(
+      { ...config, seedDocuments: [structuredClone(await active()), other] },
+      true
+    );
+    const reloadedCard = reloaded.page.locator('.web-audio-pending');
+    await reloadedCard.getByText('正在分离音轨').waitFor();
+    // A running task cannot be cancelled, so the card offers removal only after it stopped.
+    assert.equal(await reloadedCard.getByRole('button').count(), 0);
+    await reloaded.page.evaluate((id) => {
+      const doc = window.__canvasEditor.current();
+      const requestId = doc.nodes.find((node) => node.id === id).audioInfo.receiptId;
+      window.__jobTasks = [
+        {
+          id: requestId,
+          requestId,
+          canvasId: doc.id,
+          operation: 'separate',
+          status: 'failed',
+          assets: [],
+        },
+      ];
+    }, source.id);
+    await reloadedCard.getByRole('button', { name: '移除分轨占位卡' }).click();
+    await reloadedCard.waitFor({ state: 'detached' });
+    assert.equal(
+      await reloaded.page.evaluate(
+        (id) =>
+          window.__canvasEditor.current().nodes.find((node) => node.id === id).audioInfo.receiptId,
+        source.id
+      ),
+      undefined
+    );
+    assert.deepEqual(reloaded.errors, []);
+    await reloaded.page.close();
+    await go(otherId);
+    assert.equal(await placeholder.count(), 0);
+    await page.evaluate(() => {
+      window.__jobReadError = false;
+      window.__finishJob();
+    });
+    assert.equal((await active()).nodes.length, 0);
+    await go(id);
+    await placeholder.waitFor();
+    await placeholder.waitFor({ state: 'detached' });
+    assert.equal(
+      (await active()).nodes.filter((node) => node.audioInfo?.category === 'stem').length,
+      stemsBefore + 2
+    );
+    await openHistory();
+    await panel
+      .getByText(/成功 2 条.*失败 1 条/)
+      .first()
+      .waitFor();
+    assert.equal(await panel.getByRole('button', { name: '取回到画布' }).count(), 0);
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.__jobPosts.map(({ input }) => [input.operation, input.sourceNodeId || null])
+      ),
+      [
+        ['text_sfx', null],
+        ['image_sfx', image.id],
+        ['separate', source.id],
+        ['separate', source.id],
+      ]
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    for (const override of [{ readOnly: true }, { audioJobs: 'unavailable' }]) {
+      const blocked = await openCanvas({ ...config, ...override }, true);
+      await blocked.page.mouse.click(1200, 650, { button: 'right' });
+      assert.equal(await blocked.page.getByRole('button', { name: '新建音频卡片' }).count(), 0);
+      assert.deepEqual(blocked.errors, []);
+      await blocked.page.close();
+    }
+  });
+
+  await check(
+    'Web 音频 P2：参考图可上传、粘贴、拖入、选素材，空卡可上传音频，占位卡可拖动',
+    async () => {
+      const audio = (id, y, extra) => ({
+        id,
+        type: 'audio',
+        title: id,
+        x: 520,
+        y,
+        width: 380,
+        height: 82,
+        audioInfo: { category: 'sfx', duration: 0, prompt: '开箱' },
+        ...extra,
+      });
+      const { page, errors } = await openCanvas({
+        appearance: 'web',
+        audioStore: true,
+        audioJobs: 'ready',
+        features: { ...webFeatures, audio: true },
+        pickReferenceImages: true,
+        seedMedia: { 'assets/image/a.png': '#c96' },
+        seedDocuments: [
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            title: '参考图',
+            revision: 1,
+            viewport: { x: 0, y: 0, scale: 0.8 },
+            nodes: [
+              audio('slot', 120),
+              audio('empty', 640),
+              audio('music', 420, {
+                x: 120,
+                assetPath: 'assets/audio/a.mp3',
+                audioInfo: { category: 'sfx', duration: 60, peaks: [0.2, 0.8] },
+              }),
+              {
+                id: 'a',
+                type: 'image',
+                title: 'a',
+                assetPath: 'assets/image/a.png',
+                x: 120,
+                y: 120,
+                width: 200,
+                height: 200,
+              },
+            ],
+            edges: [{ id: 'e', from: 'a', to: 'slot', kind: 'audio-source' }],
+          },
+        ],
+      });
+      const card = (id) => page.locator('.card[data-id="' + id + '"]');
+      const node = (id) =>
+        page.evaluate(
+          (id) => window.__canvasEditor.current().nodes.find((item) => item.id === id),
+          id
+        );
+      const wires = () => page.evaluate(() => window.__canvasEditor.current().edges.length);
+      const composer = page.locator('#selection-toolbar');
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64'
+      );
+      const hasReference = (id) =>
+        page.waitForFunction(
+          (id) =>
+            window.__canvasEditor.current().nodes.find((item) => item.id === id).audioInfo
+              .referenceImage,
+          id
+        );
+      await card('slot').click({ position: { x: 60, y: 55 } });
+      await composer.locator('.generation-reference').hover();
+      await composer.getByRole('button', { name: '移除参考图' }).click();
+      assert.equal(await wires(), 0);
+      const choose = async (file) => {
+        await composer.getByRole('button', { name: '添加参考图' }).click();
+        const waiting = page.waitForEvent('filechooser');
+        await page.getByRole('menuitem', { name: '上传本地图片' }).click();
+        await (await waiting).setFiles(file);
+      };
+      await choose({ name: 'a.gif', mimeType: 'image/gif', buffer: png });
+      await composer.getByText('参考图只接受 PNG、JPG 或 WebP。').waitFor();
+      await choose({
+        name: 'a.png',
+        mimeType: 'image/png',
+        buffer: Buffer.alloc(5 * 1024 * 1024 + 1),
+      });
+      await composer.getByText('参考图不能超过 5 MiB。').waitFor();
+      await choose({ name: 'a.png', mimeType: 'image/png', buffer: png });
+      await hasReference('slot');
+      const uploaded = (await node('slot')).audioInfo.referenceImage;
+      assert.equal(await page.evaluate(() => window.__canvasEditor.current().nodes.length), 4);
+      await composer.locator('.generation-reference img[src^="blob:"]').waitFor();
+      await composer.getByRole('button', { name: '生成音效' }).click();
+      await page.waitForFunction(() =>
+        window.__canvasEditor.current().nodes.some((item) => item.audioInfo?.audioJobId)
+      );
+      assert.deepEqual(
+        await page.evaluate(() => {
+          const { operation, sourceNodeId, imageAssetPath } = window.__jobPosts[0].input;
+          return [operation, sourceNodeId, imageAssetPath];
+        }),
+        ['image_sfx', 'slot', uploaded]
+      );
+
+      // Only the frame is outlined in a multi-selection, not the title row around it.
+      await card('empty').click({ position: { x: 60, y: 55 } });
+      await card('music').click({ position: { x: 200, y: 20 }, modifiers: ['Shift'] });
+      await page.locator('.web-multi-selection').waitFor();
+      assert.deepEqual(
+        await card('music').evaluate((el) => [
+          getComputedStyle(el).outlineStyle,
+          getComputedStyle(el.querySelector('.canvas-card-content')).outlineStyle,
+        ]),
+        ['none', 'solid']
+      );
+      await page.locator('#board').click({ position: { x: 1000, y: 60 } });
+
+      // The project library is offered through the host's reference picker.
+      await card('empty').click({ position: { x: 60, y: 55 } });
+      await page.evaluate(() => {
+        window.__canvasPick = [
+          { path: 'assets/image/a.png', name: 'a.png', kind: 'image' },
+          { path: 'assets/image/b.png', name: 'b.png', kind: 'image' },
+        ];
+      });
+      await composer.getByRole('button', { name: '添加参考图' }).click();
+      await page.getByRole('menuitem', { name: '从素材库选择' }).click();
+      await hasReference('empty');
+      assert.equal((await node('empty')).audioInfo.referenceImage, 'assets/image/a.png');
+      await composer.locator('.generation-reference').hover();
+      await composer.getByRole('button', { name: '移除参考图' }).click();
+
+      // Pasting works both in the prompt and with only the card selected.
+      const paste = (selector) =>
+        page.evaluate(
+          ([selector, bytes]) => {
+            const data = new DataTransfer();
+            data.items.add(new File([new Uint8Array(bytes)], 'p.png', { type: 'image/png' }));
+            document
+              .querySelector(selector)
+              .dispatchEvent(
+                new ClipboardEvent('paste', {
+                  clipboardData: data,
+                  bubbles: true,
+                  cancelable: true,
+                })
+              );
+          },
+          [selector, Array.from(png)]
+        );
+      await card('empty').click({ position: { x: 60, y: 55 } });
+      for (const selector of ['.web-audio-composer textarea', '#board']) {
+        await paste(selector);
+        await hasReference('empty');
+        await composer.locator('.generation-reference').hover();
+        await composer.getByRole('button', { name: '移除参考图' }).click();
+        assert.equal((await node('empty')).audioInfo.referenceImage, undefined);
+      }
+      // A picture dropped on the empty card becomes its reference instead of a new card.
+      await page.evaluate((bytes) => {
+        const data = new DataTransfer();
+        data.items.add(new File([new Uint8Array(bytes)], 'd.png', { type: 'image/png' }));
+        const target = document.querySelector('.card[data-id="empty"] .canvas-card-content');
+        const box = target.getBoundingClientRect();
+        target.dispatchEvent(
+          new DragEvent('drop', {
+            dataTransfer: data,
+            bubbles: true,
+            cancelable: true,
+            clientX: box.left + 5,
+            clientY: box.top + 5,
+          })
+        );
+      }, Array.from(png));
+      await hasReference('empty');
+      assert.equal(await page.evaluate(() => window.__canvasEditor.current().nodes.length), 4);
+
+      const picking = page.waitForEvent('filechooser');
+      await card('empty').getByRole('button', { name: '上传' }).click();
+      await (await picking).setFiles({ name: '脚步.mp3', mimeType: 'audio/mpeg', buffer: png });
+      await page.waitForFunction(
+        () => window.__canvasEditor.current().nodes.find((item) => item.id === 'empty').assetPath
+      );
+      const filled = await node('empty');
+      assert.deepEqual([filled.title, filled.audioInfo.referenceImage], ['脚步', undefined]);
+      assert.equal(await card('empty').locator('.web-slot-upload').count(), 0);
+
+      await page.evaluate(() => {
+        window.__jobStaysUnknown = true;
+      });
+      await card('music').click({ position: { x: 200, y: 20 } });
+      await card('music').locator('.canvas-card-menu').click();
+      await page
+        .locator('#canvas-context-menu')
+        .getByRole('button', { name: '分离音轨', exact: true })
+        .click();
+      await page.getByText(/按拆出的各音轨实际总时长扣费/).waitFor();
+      await page.getByRole('button', { name: '确认提交' }).click();
+      const pending = page.locator('.web-audio-pending');
+      await pending.waitFor();
+      await page.waitForFunction(() => window.__finishJob);
+      const move = async (locator, dx, dy) => {
+        const box = await locator.boundingBox();
+        await page.mouse.move(box.x + 120, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box.x + 120 + dx / 2, box.y + box.height / 2 + dy / 2);
+        // A render in the middle of the drag replaces the element.
+        await page.evaluate(() => window.__canvasEditor.syncSprites());
+        await page.mouse.move(box.x + 120 + dx, box.y + box.height / 2 + dy);
+        await page.mouse.up();
+        const after = await locator.boundingBox();
+        assert.ok(Math.abs(after.x - box.x - dx) < 1.5 && Math.abs(after.y - box.y - dy) < 1.5);
+      };
+      const wire = () => page.locator('.web-audio-pending-wire path').getAttribute('d');
+      const before = await wire();
+      await move(pending, 90, 70);
+      assert.notEqual(await wire(), before);
+      assert.deepEqual((await page.evaluate(() => window.__canvasEditor.current().viewport)).x, 0);
+      // The source card stays movable while its tracks are being separated.
+      const source = await node('music');
+      await move(card('music'), -40, 60);
+      assert.ok(Math.abs((await node('music')).x - source.x + 50) < 2);
+      const left = await pending.evaluate((el) => [
+        parseFloat(el.style.left),
+        parseFloat(el.style.top),
+      ]);
+      await page.evaluate(() => window.__finishJob());
+      await pending.waitFor({ state: 'detached' });
+      const track = await page.evaluate(() =>
+        window.__canvasEditor.current().nodes.find((item) => item.audioInfo?.category === 'stem')
+      );
+      assert.deepEqual([track.x, track.y], left);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  );
+
+  await check('Web 音频 P2：图片拖线与「＋」菜单建立音效卡，剪线后改为文字生音效', async () => {
+    const node = (id, x, extra) => ({ id, x, y: 160, width: 220, height: 180, ...extra });
+    const image = (id, x) =>
+      node(id, x, { type: 'image', title: id, assetPath: 'assets/image/' + id + '.png' });
+    const slot = node('slot', 620, {
+      type: 'audio',
+      title: '音效',
+      width: 380,
+      height: 82,
+      audioInfo: { category: 'sfx', duration: 0, prompt: '开箱' },
+    });
+    const { page, errors } = await openCanvas(
+      {
+        appearance: 'web',
+        audioStore: true,
+        audioJobs: 'ready',
+        features: { ...webFeatures, audio: true },
+        seedMedia: { 'assets/image/a.png': '#c96', 'assets/image/b.png': '#69c' },
+        seedDocuments: [
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            title: '音效连线',
+            revision: 1,
+            viewport: { x: 0, y: 0, scale: 1 },
+            nodes: [image('a', 160), { ...image('b', 160), y: 430 }, slot],
+            edges: [],
+          },
+        ],
+      },
+      true
+    );
+    const card = (id) => page.locator('.card[data-id="' + id + '"]');
+    const doc = () => page.evaluate(() => window.__canvasEditor.current());
+    const from = async (id) =>
+      (await doc()).edges.filter((edge) => edge.to === id).map((edge) => edge.from);
+    const composer = page.locator('#selection-toolbar');
+    const drag = async (id) => {
+      await card(id).click({ position: { x: 100, y: 100 } });
+      const port = await card(id).locator('.canvas-port-output').boundingBox();
+      const target = await card('slot').boundingBox();
+      await page.mouse.move(port.x + port.width / 2, port.y + port.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(target.x + 120, target.y + 55, { steps: 6 });
+      assert.equal(
+        await card('slot').evaluate((el) => el.className.includes('web-wire-target')),
+        true
+      );
+      await page.mouse.up();
+    };
+    await drag('a');
+    assert.deepEqual(await from('slot'), ['a']);
+    await drag('b');
+    assert.deepEqual(await from('slot'), ['b'], '只保留一张参考图');
+    await card('slot').click({ position: { x: 80, y: 55 } });
+    assert.equal(await composer.locator('.generation-reference img').count(), 1);
+    if (process.env.CANVAS_SCREENSHOT_DIR)
+      await page.screenshot({
+        path: path.join(process.env.CANVAS_SCREENSHOT_DIR, 'audio-slot-image.png'),
+      });
+    await composer.getByRole('button', { name: '生成音效' }).click();
+    await page.waitForFunction(() =>
+      window.__canvasEditor.current().nodes.some((item) => item.audioInfo?.audioJobId)
+    );
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const { operation, sourceNodeId, imageAssetPath } = window.__jobPosts[0].input;
+        return [operation, sourceNodeId, imageAssetPath];
+      }),
+      ['image_sfx', 'b', 'assets/image/b.png']
+    );
+
+    await card('a').click({ position: { x: 100, y: 100 } });
+    await card('a').locator('.canvas-port-output').click();
+    await page.locator('.web-slot-chooser').getByRole('menuitem', { name: '音频卡片' }).click();
+    const prompt = composer.getByRole('textbox', { name: '音效描述' });
+    await prompt.fill('脚步');
+    const created = (await doc()).nodes.find((item) => item.type === 'audio' && !item.assetPath);
+    assert.deepEqual(await from(created.id), ['a']);
+    // Cutting the wire leaves a plain text request.
+    const left = await card('a').locator('.canvas-card-content').boundingBox();
+    const right = await card(created.id).locator('.canvas-card-content').boundingBox();
+    await page.mouse.click(
+      (left.x + left.width + right.x) / 2,
+      (left.y + left.height / 2 + right.y + right.height / 2) / 2
+    );
+    await page.locator('.wire-scissors').click();
+    assert.deepEqual(await from(created.id), []);
+    await card(created.id).click({ position: { x: 80, y: 55 } });
+    assert.equal(await prompt.inputValue(), '脚步');
+    // A copy taken while generating must not claim the same result.
+    await page.evaluate(() => {
+      window.__jobStaysUnknown = true;
+    });
+    await composer.getByRole('button', { name: '生成音效' }).click();
+    await page.waitForFunction(() => window.__finishJob);
+    assert.equal(await page.evaluate(() => window.__jobPosts[1].input.operation), 'text_sfx');
+    await page.locator('.card.selected .canvas-card-menu').click();
+    await page.locator('#canvas-context-menu').getByRole('button', { name: '复制卡片' }).click();
+    await page.waitForFunction(
+      () =>
+        window.__canvasEditor
+          .current()
+          .nodes.filter((item) => item.type === 'audio' && item.audioInfo?.receiptId).length === 1
+    );
+    await page.evaluate(() => window.__finishJob());
+    await page.waitForFunction(
+      (id) =>
+        window.__canvasEditor.current().nodes.find((item) => item.id === id).audioInfo.audioJobId,
+      created.id
+    );
+    assert.equal(
+      (await doc()).nodes.filter((item) => item.type === 'audio' && !item.assetPath).length,
+      1
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
   await check('Web 3D：结果待确认时在卡片内显示防重复生成提示', async () => {
     const id = '55555555-5555-4555-8555-555555555555';
     const { page, errors } = await openCanvas({
@@ -6888,7 +8438,7 @@ try {
       await page.close();
     }
   );
-  await check('Web 视频卡：播放键与进度条同高同底边（缩放 1× / 放大 / 缩小）', async () => {
+  await check('Web 视频卡：播放键与进度条同高同底边，卡片显示较小时逐级收起', async () => {
     const { page, errors, editor, settle, card, blank } = await webPage({
       features: videoFeatures,
       videoStore: true,
@@ -6899,8 +8449,8 @@ try {
     await settle();
     await blank();
     await waitMetadata(card(video.id).locator('video'));
-    // Ctrl+wheel always zooms in Web; several steps reach 放大 / 缩小.
-    for (const wheel of [0, -10, 10]) {
+    // Ctrl+wheel always zooms in Web; several steps reach 放大.
+    for (const wheel of [0, -10]) {
       if (wheel) {
         const media = await card(video.id).locator('video').boundingBox();
         await page.mouse.move(media.x + media.width / 2, media.y + media.height / 2);
@@ -6931,6 +8481,45 @@ try {
       );
       assert.ok(bar.x - (chip.x + chip.width) > 0, '进度条在播放键右侧');
     }
+    // Zooming out drops the time, then the whole bar; what is left always stays inside the picture.
+    const seen = new Set();
+    await page.mouse.move(700, 450);
+    for (let step = 0; step < 24; step++) {
+      await page.keyboard.down('Control');
+      await page.mouse.wheel(0, 18);
+      await page.keyboard.up('Control');
+      // Controls are laid out again once the zoom gesture rests.
+      await page.waitForTimeout(220);
+      const state = await card(video.id).evaluate((element) => {
+        const box = (item) => {
+          const rect = item.getBoundingClientRect();
+          return [rect.left, rect.top, rect.right, rect.bottom];
+        };
+        const parts = Array.from(
+          element.querySelectorAll(
+            '.web-video-play, .web-video-bar, .web-video-time, .web-video-track, .web-video-mute'
+          )
+        ).filter((item) => item.getClientRects().length);
+        return {
+          size: element.dataset.player,
+          video: box(element.querySelector('video')),
+          names: parts.map((item) => item.className),
+          parts: parts.map(box),
+        };
+      });
+      seen.add(state.size);
+      for (const part of state.parts)
+        assert.ok(
+          part[0] >= state.video[0] - 0.5 &&
+            part[1] >= state.video[1] - 0.5 &&
+            part[2] <= state.video[2] + 0.5 &&
+            part[3] <= state.video[3] + 0.5,
+          '控件不超出画面：' + JSON.stringify(state)
+        );
+      assert.equal(state.names.includes('web-video-time'), state.size === 'full');
+      assert.equal(state.names.includes('web-video-bar'), state.size !== 'mini');
+    }
+    assert.ok(seen.has('compact') && seen.has('mini'), Array.from(seen).join());
     assert.deepEqual(errors, []);
     await page.close();
   });

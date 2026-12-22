@@ -6,6 +6,10 @@ export type {
 } from './browser/exportDelivery.js';
 export { dispatchCanvasStoreRequest } from './browser/store.js';
 export type {
+  CanvasAudioJobOperation,
+  CanvasAudioJobInput,
+  CanvasAudioJobTask,
+  CanvasAudioJobs,
   CanvasDocumentStore,
   CanvasStoreResponse,
   CanvasTemplateStore,

@@ -1,3 +1,5 @@
+import { createCanvasAudioJobsUi } from './audioJobsUi.js';
+import { applyAudioPagePatch } from './audioUi.js';
 import {
   readCutProgress,
   uiSplitArrivals,
@@ -85,6 +87,7 @@ import {
   installCanvasWebMentions,
   createCanvasWebChrome,
   decorateCanvasWebCards,
+  canvasWebPlayIcon,
   canvasWebSyncVideoPlay,
   canvasWebVideoBar,
   openCanvasWebSlotChooser,
@@ -594,7 +597,7 @@ function applyImageSlotPatches(source: string): string {
     [
       '  function removeEdge(edge) {',
       '    if (!documentState || documentState.edges.indexOf(edge) < 0) return;',
-      "    if (['first-frame', 'image-variant', 'workflow-step'].indexOf(edge.kind) < 0) { setError('只能删除图片参考连线，派生产物来源请保留。'); return; }",
+      "    if (['first-frame', 'image-variant', 'workflow-step'].indexOf(edge.kind) < 0 && !(audioJobsUi && edge.kind === 'audio-source' && !audioJobsUi.isBusy(edge.to))) { setError('只能删除图片参考连线，派生产物来源请保留。'); return; }",
       "    if ((groupQueue && (groupQueue.protects(edge.from) || groupQueue.protects(edge.to))) || (generationUi && (generationUi.isNodeBusy(edge.to) || generationUi.hasUnsettledResult(edge.to)))) { setError('引用卡片尚未就绪，请稍后再删除连线。'); return; }",
       '    remember();',
       '    unwireEdge(edge);',
@@ -768,7 +771,7 @@ function applyWebInteractionPatches(source: string): string {
   );
   patch(
     'upload: requestImageImport, busy:',
-    'upload: requestImageImport, resize: function (event, id, corner) { startResize(event, id, corner); }, busy:'
+    'upload: requestImageImport, uploadAudio: { available: function (node) { return Boolean(document.getElementById("audio-file") && canvasFillableSlot(node)); }, pick: function (node) { requestWebAudioPicker(null, node); } }, resize: function (event, id, corner) { startResize(event, id, corner); }, busy:'
   );
   // Selection menu: optional chat hand-off and the cutout feature key.
   patch(
@@ -799,7 +802,7 @@ function applyWebInteractionPatches(source: string): string {
     ].join('\n')
   );
   patch(
-    '  async function importProjectAsset(input) {',
+    '  async function importProjectAsset(input, at) {',
     [
       '  async function addSelectionToChat(nodes) {',
       "    const items = nodes.filter(function (item) { return item.type === 'image' && item.assetPath && !(generationUi && generationUi.isNodeBusy(item.id)); }).map(function (item) { return { nodeId: item.id, assetPath: item.assetPath }; });",
@@ -807,12 +810,12 @@ function applyWebInteractionPatches(source: string): string {
       "    try { await host.addToChat(items); setError('已加入对话：' + items.length + ' 张图片', 'info'); } catch (caught) { setError((caught && caught.message) || '加入对话失败'); }",
       '  }',
       '  async function addPickedProjectImages(point) {',
-      '    if (!host.pickProjectImages || !documentState) return;',
+      '    if (!host.pickProjectImages || !documentState || host.readOnly) return;',
       '    const reason = hostEditBlocked(); if (reason) { setError(reason); return; }',
+      '    const current = documentState;',
       '    let picked;',
       "    try { picked = await host.pickProjectImages(); } catch (caught) { setError((caught && caught.message) || '素材库读取失败'); return; }",
-      '    if (!Array.isArray(picked) || !picked.length) return;',
-      '    const current = documentState;',
+      '    if (documentState !== current || !Array.isArray(picked) || !picked.length) return;',
       '    let at = point || nextPlacement("image"); let added = 0;',
       '    pendingAssetImports++; publishDirty();',
       '    try {',
@@ -820,9 +823,10 @@ function applyWebInteractionPatches(source: string): string {
       '        if (documentState !== current) break;',
       "        const named = typeof item.name === 'string' ? item.name.trim().replace(/\\.[^.]+$/, '') : '';",
       // Hosts may return project videos too; kind defaults by folder so older hosts keep working.
-      "        const kind = item.kind === 'video' || (!item.kind && /^assets\\/video\\//.test(String(item.path || ''))) ? 'video' : 'image';",
+      "        const kind = item.kind === 'audio' ? 'audio' : item.kind === 'video' || (!item.kind && /^assets\\/video\\//.test(String(item.path || ''))) ? 'video' : 'image';",
+      "        if (kind === 'audio' && !canvasProjectAudioEnabled()) continue;",
       "        if (kind === 'video' && !canvasFeatureEnabled(host, 'video')) continue;",
-      "        const title = (named || String(item.path || '').split('/').pop().replace(/\\.[^.]+$/, '') || (kind === 'video' ? '视频' : '图片')).slice(0, 80);",
+      "        const title = (named || String(item.path || '').split('/').pop().replace(/\\.[^.]+$/, '') || (kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片')).slice(0, 80);",
       '        await importProjectAsset({ assetPath: item.path, kind: kind, title: title }, at);',
       '        const node = current.nodes[current.nodes.length - 1];',
       '        at = { x: node.x + node.width + 32, y: node.y }; added++;',
@@ -833,10 +837,6 @@ function applyWebInteractionPatches(source: string): string {
       '  }',
       '  async function importProjectAsset(input, at) {',
     ].join('\n')
-  );
-  patch(
-    'const point = nextPlacement(node.type); node.x = point.x;',
-    'const point = at || nextPlacement(node.type); node.x = point.x;'
   );
   // Web image-card menu mirrors the selection icons; hidden for other cards and the blank canvas.
   patch(
@@ -896,7 +896,7 @@ function applyWebInteractionPatches(source: string): string {
       "    const uploadVideo = blankItem('import-video'); if (uploadVideo) uploadVideo.textContent = '上传视频';",
       "    const first = blankItem('add-generation');",
       "    if (first) { const separator = document.createElement('div'); separator.className = 'canvas-menu-separator'; separator.setAttribute('role', 'separator'); separator.dataset.menuScope = 'blank';",
-      "      const order = [blankItem('add-generation'), blankItem('add-video'), separator, blankItem('upload-image'), blankItem('import-video'), blankItem('pick-project-images')].filter(Boolean);",
+      "      const order = [blankItem('add-generation'), blankItem('add-video'), blankItem('generate-audio'), separator, blankItem('upload-image'), blankItem('import-video'), blankItem('upload-audio'), blankItem('pick-project-images')].filter(Boolean);",
       "      const anchor = document.createComment('blank-menu'); first.before(anchor); order.forEach(function (item) { anchor.before(item); }); anchor.remove(); }",
       '  }',
       '  if (!canvasWeb) contextMenu.querySelectorAll(\'[data-canvas-action="upload-image"]\').forEach(function (item) { item.remove(); });',
@@ -978,7 +978,7 @@ function applyWebMediaPatches(source: string): string {
   };
   // The player selects without re-rendering (keeps playback), so Web chrome is redrawn in place.
   const decorate =
-    '    if (canvasWeb) decorateCanvasWebCards({ world: world, doc: documentState, selected: selected, upload: requestImageImport, resize: function (event, id, corner) { startResize(event, id, corner); }, busy: function (id) { return Boolean(generationUi && (generationUi.isNodeBusy(id) || generationUi.hasUnsettledResult(id))); } });';
+    '    if (canvasWeb) decorateCanvasWebCards({ world: world, doc: documentState, selected: selected, upload: requestImageImport, uploadAudio: { available: function (node) { return Boolean(document.getElementById("audio-file") && canvasFillableSlot(node)); }, pick: function (node) { requestWebAudioPicker(null, node); } }, resize: function (event, id, corner) { startResize(event, id, corner); }, busy: function (id) { return Boolean(generationUi && (generationUi.isNodeBusy(id) || generationUi.hasUnsettledResult(id))); } });';
   patch(decorate, '    decorateWebCards();');
   patch(
     '  function fitVideoCard(node) {',
@@ -991,7 +991,7 @@ function applyWebMediaPatches(source: string): string {
   // The log bar is collapsed in Web, so 视频历史 lives in the dock's ··· menu instead.
   patch(
     '  void boot().then(',
-    "  if (canvasWeb && canvasFeatureEnabled(host, 'video')) { const moreMenu = document.querySelector('.workspace-more .workspace-menu-panel'); if (moreMenu) moreMenu.append(videoHistoryButton); }\n  void boot().then("
+    "  if (canvasWeb && canvasFeatureEnabled(host, 'video')) { const moreMenu = document.querySelector('.workspace-more .workspace-menu-panel'); if (moreMenu) moreMenu.append(videoHistoryButton); }\n  if (canvasWeb) { installWebAudioPicker(); syncWebAudioHistory(); syncWebNewAudioCard(); }\n  void boot().then("
   );
   patch(
     "if (canvasWeb) document.documentElement.classList.add('canvas-appearance-web');",
@@ -1082,12 +1082,12 @@ function applyWebMediaPatches(source: string): string {
   );
   patch(
     'data-canvas-action="add-video" data-menu-scope="blank">新建视频卡片</button>',
-    'data-canvas-action="add-video" data-menu-scope="blank">新建视频卡片</button><button type="button" data-canvas-action="import-video" data-menu-scope="blank">导入视频</button>'
+    'data-canvas-action="add-video" data-menu-scope="blank">新建视频卡片</button><button type="button" data-canvas-action="import-video" data-menu-scope="blank">导入视频</button><button type="button" data-canvas-action="generate-audio" data-menu-scope="blank" hidden>新建音频卡片</button><button type="button" data-canvas-action="upload-audio" data-menu-scope="blank" hidden>上传音频</button>'
   );
   patch(
     "  if (!canvasFeatureEnabled(host, 'video')) contextMenu.querySelectorAll",
     [
-      '  if (!canvasWeb) contextMenu.querySelectorAll(\'[data-menu-scope=web], [data-canvas-action="import-video"]\').forEach(function (item) { item.remove(); });',
+      '  if (!canvasWeb) contextMenu.querySelectorAll(\'[data-menu-scope=web], [data-canvas-action="import-video"], [data-canvas-action="generate-audio"], [data-canvas-action="upload-audio"]\').forEach(function (item) { item.remove(); });',
       '  if (!canvasFeatureEnabled(host, \'video\')) contextMenu.querySelectorAll(\'[data-canvas-action="web-video"], [data-canvas-action="import-video"]\').forEach(function (item) { item.remove(); });',
       "  if (!canvasFeatureEnabled(host, 'sequence')) contextMenu.querySelectorAll('[data-canvas-action=\"web-sequence\"]').forEach(function (item) { item.remove(); });",
       '  if (!canvasFeatureEnabled(host, \'sections\')) contextMenu.querySelectorAll(\'[data-canvas-action="web-group"], [data-canvas-action="web-ungroup"], [data-canvas-action="web-delete-group"]\').forEach(function (item) { item.remove(); });',
@@ -1121,7 +1121,7 @@ function applyWebMediaPatches(source: string): string {
       "    if (value === 'web-group') { createSection(); return; }",
       "    if (value === 'web-ungroup') { if (contextNode) ungroupSection(contextNode.id); return; }",
       "    if (value === 'web-delete-group') { if (contextNode) deleteSection(contextNode.id); return; }",
-      "    if (value === 'import-video') { if (documentState) { pendingVideoImport = { canvasId: documentState.id, point: pendingPlacement || nextPlacement('video-source') }; videoFile.click(); } pendingPlacement = null; return; }",
+      "    if (value === 'generate-audio') { const point = pendingPlacement; pendingPlacement = null; if (audioJobsUi) audioJobsUi.generateFromText(point); return; }\n    if (value === 'upload-audio') { const point = pendingPlacement; pendingPlacement = null; requestWebAudioPicker(point); return; }\n    if (value === 'import-video') { if (documentState) { pendingVideoImport = { canvasId: documentState.id, point: pendingPlacement || nextPlacement('video-source') }; videoFile.click(); } pendingPlacement = null; return; }",
       "    if (value === 'duplicate') { duplicateSelected(); return; }",
     ].join('\n')
   );
@@ -1215,7 +1215,7 @@ function applyWebCardUxPatches(source: string): string {
       '    const card = documentState && documentState.nodes.find(function (node) { return node.id === id; });',
       "    if (!card || card.type !== 'image') return;",
       // Only a saved image can feed a video slot, so other + presses keep creating an image slot directly.
-      "    if (canvasWeb && !left && !direct && card.assetPath && canvasFeatureEnabled(host, 'video')) { openSlotChooser(card.id); return; }",
+      "    if (canvasWeb && !left && !direct && card.assetPath && (canvasFeatureEnabled(host, 'video') || (audioJobsUi && audioJobsUi.canGenerateFromImage(card)))) { openSlotChooser(card.id); return; }",
     ].join('\n')
   );
   patch(
@@ -1227,9 +1227,10 @@ function applyWebCardUxPatches(source: string): string {
       '  function openSlotChooser(id) {',
       '    const port = outputPort(id);',
       '    if (!port) { createLinkedSlot(id, false, true); return; }',
+      '    const sound = audioJobsUi && documentState.nodes.find(function (node) { return node.id === id && audioJobsUi.canGenerateFromImage(node); });',
       '    openCanvasWebSlotChooser({',
       '      anchor: port,',
-      "      items: [{ label: '图片卡片', icon: 'image', run: function () { createLinkedSlot(id, false, true); } }, { label: '视频卡片', icon: 'video', run: function () { createLinkedVideoSlot(id); } }],",
+      "      items: [{ label: '图片卡片', icon: 'image', run: function () { createLinkedSlot(id, false, true); } }].concat(canvasFeatureEnabled(host, 'video') ? [{ label: '视频卡片', icon: 'video', run: function () { createLinkedVideoSlot(id); } }] : [], sound ? [{ label: '音频卡片', icon: 'audio', run: function () { audioJobsUi.generateFromImage(sound); } }] : []),",
       '      restoreFocus: function () { const next = outputPort(id); if (next) next.focus(); },',
       '    });',
       '  }',
@@ -1418,7 +1419,7 @@ function applyMissingMediaPatches(source: string): string {
  * JPG download and group and card actions. Variants sit behind a chevron (抠图 ▸ 调整抠图).
  */
 const CANVAS_CARD_ACTION_GROUPS = [
-  ['图片生成', '视频生成', '生成精灵', '3D模型生成', '拆序列帧'],
+  ['图片生成', '视频生成', '生成精灵', '3D模型生成', '生成音效', '拆序列帧'],
   ['抠图', '调整抠图', '裁剪', '旋转 90°', '水平翻转', '垂直翻转'],
   ['加入对话'],
   ['下载 PNG'],
@@ -1791,12 +1792,36 @@ function applyMediaDropPatches(source: string): string {
     [
       '  var canvasUploadingCards = new Set();',
       '  var canvasPointer = null;',
-      "  function canvasAudioImportEnabled() { return Boolean(canvasFeatureEnabled(host, 'audio') && store.importAudio); }",
+      "  function canvasAudioEnabled() { return canvasFeatureEnabled(host, 'audio'); }",
+      '  function canvasAudioImportEnabled() { return Boolean(canvasAudioEnabled() && store.importAudio); }',
+      "  function canvasProjectAudioEnabled() { return Boolean((host.platform ?? store.platform) === 'web' && canvasAudioEnabled() && store.audioAction); }",
+      "  function canvasWebAudioFormats() { return store.audioFormats || ['mp3', 'ogg']; }",
+      "  function canvasAudioContentType(name) { const ext = (name.split('.').pop() || '').toLowerCase(); if (!canvasWebAudioFormats().includes(ext) || !name.includes('.')) return ''; return ({ mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4' })[ext] || ''; }",
+      '  function canvasAudioDropType(file) {',
+      "    const type = (file.type || '').toLowerCase();",
+      "    if ((host.platform ?? store.platform) !== 'web') return /^audio\\/(mpeg|mp3|wav|x-wav|wave|ogg|mp4|x-m4a)$/i.test(type) || (!type && /\\.(mp3|wav|ogg|m4a)$/i.test(file.name)) ? type || 'application/octet-stream' : '';",
+      '    const canonical = canvasAudioContentType(file.name);',
+      "    const accepted = { 'audio/mpeg': ['audio/mpeg', 'audio/mp3'], 'audio/ogg': ['audio/ogg', 'application/ogg'], 'audio/wav': ['audio/wav', 'audio/x-wav', 'audio/wave'], 'audio/mp4': ['audio/mp4', 'audio/x-m4a'] };",
+      "    return canonical && (!type || type === 'application/octet-stream' || accepted[canonical].includes(type)) ? canonical : '';",
+      '  }',
+      "  function canvasImportedAudioInfo(saved, category) { return {category:category || 'sfx', mode:'import', duration:saved.duration || 0, probeWarning:saved.probeWarning, peaks:saved.peaks, sampleRate:saved.sampleRate, lufs:saved.lufs, segments:saved.segments}; }",
+      '  function canReferenceProjectAudio(path) {',
+      "    if (!canvasProjectAudioEnabled() || typeof path !== 'string' || path.length > 500 || path.includes(String.fromCharCode(0)) || path.includes(String.fromCharCode(92)) || path.split('/').some(function (part) { return !part || part === '.' || part === '..'; })) return false;",
+      "    return store.isImportedMediaPath ? store.isImportedMediaPath(path, 'audio') : Boolean(canvasAudioContentType(path));",
+      '  }',
+      '  async function prepareProjectAudio(canvasId, input) {',
+      '    const path = input.assetPath;',
+      "    if (!canReferenceProjectAudio(path)) throw new Error('请选择当前项目内受支持的音频文件。');",
+      "    const title = input.title === undefined ? (path.split('/').pop().replace(/\\.[^.]+$/, '') || '音频').slice(0, 80) : input.title;",
+      "    if (typeof title !== 'string' || !title.trim() || title.length > 80) throw new Error('音频卡名称无效。');",
+      "    const metadata = await store.audioAction(canvasId, 'probe', { assetPath: path }, AbortSignal.timeout(15000));",
+      "    return { id: crypto.randomUUID(), type: 'audio', title: title, assetPath: path, x: 0, y: 0, width: 380, height: 240, audioInfo: canvasImportedAudioInfo(metadata) };",
+      '  }',
       '  function canvasDropKind(file) {',
       "    const type = file.type || '';",
       "    if (['image/png', 'image/jpeg', 'image/webp'].indexOf(type) >= 0 || (!type && /\\.(png|jpe?g|webp)$/i.test(file.name))) return 'image';",
       "    if (canvasFeatureEnabled(host, 'video') && (['video/mp4', 'video/quicktime', 'video/webm'].indexOf(type) >= 0 || (!type && /\\.(mp4|mov|webm)$/i.test(file.name)))) return 'video';",
-      "    if (canvasAudioImportEnabled() && (/^audio\\/(mpeg|mp3|wav|x-wav|wave|ogg|mp4|x-m4a)$/i.test(type) || (!type && /\\.(mp3|wav|ogg|m4a)$/i.test(file.name)))) return 'audio';",
+      "    if (canvasAudioImportEnabled() && canvasAudioDropType(file)) return 'audio';",
       "    return '';",
       '  }',
       '  function canvasDropBlocked() {',
@@ -1813,7 +1838,7 @@ function applyMediaDropPatches(source: string): string {
       '    return canvasFillableSlot(card && documentState && documentState.nodes.find(function (item) { return item.id === card.dataset.id; }));',
       '  }',
       '  function canvasFillableSlot(node) {',
-      "    if (!node || (node.type !== 'image' && node.type !== 'video' && !(node.type === 'audio' && canvasAudioImportEnabled())) || node.assetPath || node.mirror || canvasUploadingCards.has(node.id)) return null;",
+      "    if (!node || (node.type !== 'image' && node.type !== 'video' && !(node.type === 'audio' && (canvasAudioImportEnabled() || canvasProjectAudioEnabled()))) || node.assetPath || node.mirror || canvasUploadingCards.has(node.id)) return null;",
       '    if (generationUi && (generationUi.isNodeBusy(node.id) || generationUi.hasUnsettledResult(node.id))) return null;',
       '    if (templateWorkflow && (templateWorkflow.locked(node.id) || templateWorkflow.isNodeLoading(node.id))) return null;',
       '    return node;',
@@ -1830,11 +1855,55 @@ function applyMediaDropPatches(source: string): string {
       // Older Chromium closes file pickers without firing cancel. A new drop or paste
       // supersedes that picker request, while pendingAssetImports still protects uploads.
       '  function clearCanvasPickerRequest() { pendingImageImport = null; pendingVideoImport = null; }',
+      '  function syncWebAudioHistory() {',
+      "    const menu = document.querySelector('.workspace-more .workspace-menu-panel');",
+      "    if (!menu || !audioJobsUi || !audioJobsUi.isAvailable() || menu.querySelector('#audio-task-history')) return;",
+      "    const button = document.createElement('button'); button.type = 'button'; button.id = 'audio-task-history'; button.textContent = '音频任务历史';",
+      "    button.onclick = function () { const root = button.closest('details'); if (root) root.open = false; audioJobsUi.showHistory(); };",
+      "    const video = menu.querySelector('#video-history'); if (video) video.after(button); else menu.append(button);",
+      '  }',
+      '  function updateWebAudioMenu(card) {',
+      "    const create = contextMenu.querySelector('[data-canvas-action=generate-audio]');",
+      "    const upload = contextMenu.querySelector('[data-canvas-action=upload-audio]');",
+      '    if (create) create.hidden = Boolean(card || !audioJobsUi || !audioJobsUi.isAvailable());',
+      "    if (upload) upload.hidden = Boolean(card || !document.getElementById('audio-file'));",
+      '  }',
+      '  function syncWebNewAudioCard() {',
+      "    const menu = document.querySelector('.workspace-add .workspace-menu-panel');",
+      "    if (!menu || !audioJobsUi || !audioJobsUi.isAvailable() || menu.querySelector('#add-audio-card')) return;",
+      "    const button = document.createElement('button'); button.type = 'button'; button.id = 'add-audio-card'; button.textContent = '新建音频卡片';",
+      "    button.onclick = function () { const root = button.closest('details'); if (root) root.open = false; audioJobsUi.generateFromText(); };",
+      "    const anchor = menu.querySelector('#add-video') || menu.querySelector('#add-generation'); if (anchor) anchor.after(button); else menu.prepend(button);",
+      '  }',
+      '  function requestWebAudioPicker(point, slot) {',
+      "    const input = document.getElementById('audio-file'); if (!input || !canvasAudioImportEnabled()) return;",
+      '    const blocked = canvasDropBlocked(); if (blocked) { setError(blocked); return; }',
+      '    openCanvasPicker(input, { document: documentState, point: point, slot: slot });',
+      '  }',
+      '  function installWebAudioPicker() {',
+      "    if ((host.platform ?? store.platform) !== 'web' || !canvasAudioImportEnabled() || host.readOnly) return;",
+      "    const menu = document.querySelector('.workspace-add .workspace-menu-panel'); if (!menu) return;",
+      "    const input = document.createElement('input'); input.id = 'audio-file'; input.type = 'file'; input.hidden = true; input.accept = '.mp3,.ogg,audio/mpeg,audio/ogg'; document.body.append(input);",
+      "    const button = document.createElement('button'); button.type = 'button'; button.id = 'add-audio-source'; button.textContent = '导入音频';",
+      "    const video = menu.querySelector('#add-video-source'); if (video) video.after(button); else menu.append(button);",
+      "    button.onclick = function () { const root = button.closest('details'); if (root) root.open = false; requestWebAudioPicker(null); };",
+      "    input.addEventListener('cancel', function () { if (takeCanvasPickerRequest(input)) publishDirty(); });",
+      "    input.addEventListener('change', function () {",
+      "      const request = takeCanvasPickerRequest(input); const file = input.files && input.files[0]; input.value = '';",
+      '      if (!request || request.document !== documentState || !file || host.readOnly) return;',
+      "      if (!/\\.(mp3|ogg)$/i.test(file.name) || canvasDropKind(file) !== 'audio') { setError('请选择受支持的 MP3 或 OGG 文件。'); return; }",
+      '      void importCanvasFiles([file], request.point, canvasFillableSlot(request.slot && documentState.nodes.find(function (node) { return node.id === request.slot.id; })));',
+      '    });',
+      '  }',
+      // An imported file was not made from the picture wired to its slot.
+      '  function dropAudioReference(node) { documentState.edges = documentState.edges.filter(function (edge) { return edge.to !== node.id || edge.kind !== "audio-source"; }); }',
       '  async function importCanvasFiles(list, point, slot) {',
       '    const blocked = canvasDropBlocked(); if (blocked) { setError(blocked); return; }',
       '    const files = Array.from(list || []);',
       '    const accepted = files.filter(function (file) { return canvasDropKind(file); }).slice(0, 20);',
-      "    if (!accepted.length) { setError(canvasAudioImportEnabled() ? '支持 PNG、JPEG、WebP 图片，MP4、MOV、WebM 视频及 MP3、WAV、OGG、M4A 音频。' : canvasFeatureEnabled(host, 'video') ? '只能添加 PNG、JPEG、WebP 图片或 MP4、MOV、WebM 视频。' : '只能添加 PNG、JPEG 或 WebP 图片。'); return; }",
+      "    if (!accepted.length) { setError(canvasAudioImportEnabled() ? '支持 PNG、JPEG、WebP 图片' + (canvasFeatureEnabled(host, 'video') ? '，MP4、MOV、WebM 视频' : '') + '及 ' + ((host.platform ?? store.platform) === 'web' ? canvasWebAudioFormats().join('、').toUpperCase() : 'MP3、WAV、OGG、M4A') + ' 音频。' : canvasFeatureEnabled(host, 'video') ? '只能添加 PNG、JPEG、WebP 图片或 MP4、MOV、WebM 视频。' : '只能添加 PNG、JPEG 或 WebP 图片。'); return; }",
+      // A picture given to an empty audio slot is its reference, not a new card.
+      "    if (slot && slot.type === 'audio' && accepted.length === 1 && canvasDropKind(accepted[0]) === 'image' && audioJobsUi && audioJobsUi.addImage(slot.id, accepted[0])) return;",
       "    if (slot && (slot.type === 'audio') !== (canvasDropKind(accepted[0]) === 'audio')) slot = null;",
       "    if (documentState.nodes.length + accepted.length - (slot && documentState.nodes.indexOf(slot) >= 0 ? 1 : 0) > 400) { setError('卡片已达到容量限制。'); return; }",
       '    const current = documentState;',
@@ -1856,12 +1925,13 @@ function applyMediaDropPatches(source: string): string {
       '      for (const item of items) {',
       '        try {',
       "          if (item.kind === 'audio') {",
-      "            const saved = await store.importAudio(current.id, item.file, item.file.type || 'application/octet-stream');",
+      '            const saved = await store.importAudio(current.id, item.file, canvasAudioDropType(item.file));',
       '            const target = documentState === current && current.nodes.find(node => node.id === item.id);',
       "            if (target && target.type === 'audio' && !target.assetPath) {",
       '              target.assetPath = saved.relativePath;',
       "              target.title = (item.file.name.replace(/\\.[^.]+$/, '') || '音频').slice(0, 80);",
-      "              target.audioInfo = {category:target.audioInfo?.category || 'sfx', mode:'import', duration:saved.duration || 0, probeWarning:saved.probeWarning, peaks:saved.peaks, sampleRate:saved.sampleRate, lufs:saved.lufs, segments:saved.segments};",
+      '              target.audioInfo = canvasImportedAudioInfo(saved, target.audioInfo?.category);',
+      '              dropAudioReference(target);',
       '              markDirty();',
       '            }',
       "          } else if (item.kind === 'video') await importVideoFile(item.file, item.route); else await importImageFile(item.file, item.route);",
@@ -1881,17 +1951,20 @@ function applyMediaDropPatches(source: string): string {
       "      if (!failed && files.length > accepted.length) setError('已添加 ' + done.length + ' 个文件；不支持的文件已跳过。', 'info');",
       '    } finally { finishAssetImport(); }',
       '  }',
-      '  async function fillCanvasDropSlot(current, slot, path, kind, title) {',
+      '  async function fillCanvasDropSlot(current, slot, path, kind, title, preparedNode, preparedVersions) {',
       "    if (kind === 'image' && slot.type === 'image') { await fillImageSlot(slot.id, path); return; }",
       "    const rejected = function (error) { if (error && !error.code) error.code = 'INVALID_ARGS'; throw error; };",
-      '    const versions = store.mediaVersions ? await store.mediaVersions([path]).catch(rejected) : undefined;',
-      '    const prepared = await prepareCanvasImportedNode(current.id, { assetPath: path, kind: kind, title: title }, store.mediaUrl).catch(rejected);',
+      '    let versions = preparedVersions;',
+      '    if (!preparedNode && kind !== "audio" && store.mediaVersions) versions = await store.mediaVersions([path]).catch(rejected);',
+      '    const prepared = preparedNode || await (kind === "audio" ? prepareProjectAudio(current.id, { assetPath: path, title: title }) : prepareCanvasImportedNode(current.id, { assetPath: path, kind: kind, title: title }, store.mediaUrl)).catch(rejected);',
+      '    if (!preparedNode && kind === "audio" && store.mediaVersions) versions = await store.mediaVersions([prepared.assetPath]).catch(rejected);',
       "    if (kind === 'image') await loadMedia(prepared.assetPath);",
-      "    if (documentState !== current || !canvasFillableSlot(slot) || current.nodes.indexOf(slot) < 0) throw new Error('画布或卡片已变化，素材没有回填。');",
+      "    if (documentState !== current || !canvasFillableSlot(slot) || current.nodes.indexOf(slot) < 0 || (slot.type === 'audio') !== (kind === 'audio')) throw new Error('画布或卡片已变化，素材没有回填。');",
       '    remember();',
       '    const id = slot.id, x = slot.x, y = slot.y, sectionId = slot.sectionId;',
-      '    convertSlotNode(slot, prepared.type);',
+      '    if (kind !== "audio") convertSlotNode(slot, prepared.type);',
       '    Object.assign(slot, prepared, { id: id, x: x, y: y });',
+      '    if (kind === "audio") dropAudioReference(slot);',
       '    if (sectionId) slot.sectionId = sectionId;',
       '    if (versions && versions[slot.assetPath]) slot.assetVersion = { path: slot.assetPath, version: versions[slot.assetPath] };',
       '    selected.clear(); selected.add(id);',
@@ -1900,16 +1973,17 @@ function applyMediaDropPatches(source: string): string {
       '    let asset = null;',
       '    try { asset = JSON.parse(raw); } catch (caught) { return; }',
       "    const path = asset && typeof asset.path === 'string' ? asset.path.replace(/^\\/workspace\\//, '') : '';",
-      "    const kind = asset && asset.type === 'video' ? 'video' : asset && asset.type === 'image' ? 'image' : '';",
-      "    if (!path || !kind || (kind === 'video' && !canvasFeatureEnabled(host, 'video'))) { setError(canvasFeatureEnabled(host, 'video') ? '只能添加图片或视频素材。' : '只能添加图片素材。'); return; }",
+      "    const kind = asset && asset.type === 'audio' ? 'audio' : asset && asset.type === 'video' ? 'video' : asset && asset.type === 'image' ? 'image' : '';",
+      "    if (!path || !kind || (kind === 'audio' && !canvasProjectAudioEnabled()) || (kind === 'video' && !canvasFeatureEnabled(host, 'video'))) { setError(canvasFeatureEnabled(host, 'video') ? '只能添加图片或视频素材。' : '只能添加图片素材。'); return; }",
       '    const blocked = canvasDropBlocked(); if (blocked) { setError(blocked); return; }',
+      "    if (slot && slot.type === 'audio' && kind === 'image' && audioJobsUi && audioJobsUi.addImagePath(slot.id, path)) return;",
       "    const fileName = String((asset && asset.name) || path.split('/').pop() || '');",
-      "    const title = (fileName.replace(/\\.[^.]+$/, '') || (kind === 'video' ? '视频' : '图片')).slice(0, 80);",
+      "    const title = (fileName.replace(/\\.[^.]+$/, '') || (kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片')).slice(0, 80);",
       '    const current = documentState;',
       '    let copy = false;',
       '    pendingAssetImports++; publishDirty();',
       '    try {',
-      '      if (slot && slot.type !== "audio") { await fillCanvasDropSlot(current, slot, path, kind, title); markDirty(); }',
+      '      if (slot && (slot.type === "audio") === (kind === "audio")) { await fillCanvasDropSlot(current, slot, path, kind, title); markDirty(); }',
       '      else await importProjectAsset({ assetPath: path, kind: kind, title: title }, canvasDropPoint(point, 240, 240));',
       "      setError('');",
       '    } catch (caught) {',
@@ -2898,6 +2972,7 @@ export interface CanvasPageIntegration {
 
 export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   const helpers = [
+    createCanvasAudioJobsUi.toString(),
     installCanvasPolyfills.toString(),
     'installCanvasPolyfills();',
     'const CANVAS_SEQUENCE_SETTING_FIELDS = ' +
@@ -3011,6 +3086,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     installCanvasWebTooltips.toString(),
     installCanvasWebSelects.toString(),
     installCanvasWebMentions.toString(),
+    canvasWebPlayIcon.toString(),
     canvasWebSyncVideoPlay.toString(),
     canvasWebVideoBar.toString(),
     openCanvasWebSlotChooser.toString(),
@@ -3770,7 +3846,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    const left = Math.min.apply(null, members.map(function (node) { return node.x; })) - padding;',
       '    const top = Math.min.apply(null, members.map(function (node) { return node.y; })) - padding - 28;',
       '    const right = Math.max.apply(null, members.map(function (node) { return node.x + node.width; })) + padding;',
-      '    const bottom = Math.max.apply(null, members.map(function (node) { return node.y + node.height; })) + padding;',
+      '    const bottom = Math.max.apply(null, members.map(function (node) { return node.y + ((node.type === "audio" && (host.platform ?? store.platform) === "web" && canvasFeatureEnabled(host, "audio")) ? 82 : node.height); })) + padding;',
       '    remember();',
       "    const section = { id: crypto.randomUUID(), type: 'section', x: left, y: top, width: Math.max(240, right - left), height: Math.max(160, bottom - top), title: '新分区' };",
       '    documentState.nodes.push(section);',
@@ -4512,6 +4588,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       "    const blankActions = contextMenu.querySelectorAll('[data-menu-scope=blank]');",
       "    const cardActions = contextMenu.querySelectorAll('[data-menu-scope=card]');",
       '    blankActions.forEach(function (item) { item.hidden = Boolean(card); });',
+      '    updateWebAudioMenu(card);',
       '    cardActions.forEach(function (item) { item.hidden = !card; });',
       '    if (card && !selected.has(card.dataset.id)) selectNode(card.dataset.id, false);',
       '    if (!card && selected.size < 2) { selected.clear(); render(); }',
@@ -5062,25 +5139,27 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  modelUi = createCanvasModelUi({ deliver: deliverExport, current: function () { return documentState; }, store: store, save: flush, render: render, error: setError, remember: remember, changed: markDirty, createModel: canvasWeb ? ensureModelOutput : undefined,',
       '    blocked: function () { return canvasOpening || generationUi.isBusy || sequenceUi.isBusy || templateWorkflow.isBusy || groupQueue.isBusy || pendingAssetImports || Boolean(imageEditing && imageEditing.isBusy); },',
       '    sourceBlocked: function (id) { return generationUi.isNodeBusy(id) || generationUi.hasUnsettledResult(id) || generationUi.hasInputDraft() || sequenceUi.hasUnsavedFrames; } });',
-      '  async function importProjectAsset(input) {',
+      '  async function importProjectAsset(input, at) {',
       '      const current = documentState;',
       '      if (!current || (!input.targetId && current.nodes.length >= 400)) throw new Error("画布未就绪或卡片已达到容量限制。");',
       '      // Nothing has changed yet, so host rejections and decode failures mean "not executed".',
       '      const rejected = function (error) { if (error && !error.code) error.code = "INVALID_ARGS"; throw error; };',
-      '      const versions = store.mediaVersions && typeof input.assetPath === "string" ? await store.mediaVersions([input.assetPath]).catch(rejected) : undefined;',
-      '      const node = await prepareCanvasImportedNode(current.id, input, store.mediaUrl).catch(rejected);',
+      '      let versions = input.kind !== "audio" && store.mediaVersions && typeof input.assetPath === "string" ? await store.mediaVersions([input.assetPath]).catch(rejected) : undefined;',
+      '      const node = await (input.kind === "audio" ? prepareProjectAudio(current.id, input) : prepareCanvasImportedNode(current.id, input, store.mediaUrl)).catch(rejected);',
+      '      if (input.kind === "audio" && store.mediaVersions) versions = await store.mediaVersions([node.assetPath]).catch(rejected);',
       '      if (versions && versions[node.assetPath]) node.assetVersion = { path: node.assetPath, version: versions[node.assetPath] };',
       '      if (documentState !== current) throw new Error("画布已切换，素材没有添加到其它画布。");',
       '      if (input.targetId !== undefined) {',
       '        const target = current.nodes.find(function (item) { return item.id === input.targetId; });',
       '        if (!target) throw new Error("原卡片已不存在，素材没有替换。");',
+      '        if (node.type === "audio") { await fillCanvasDropSlot(current, target, node.assetPath, "audio", node.title, node, versions); markDirty(); return; }',
       '        const patch = importedCanvasMediaPatch(current, target, node);',
       '        remember(); Object.assign(target, patch); selected.clear(); selected.add(target.id); markDirty(); return;',
       '      }',
-      '      const point = nextPlacement(node.type); node.x = point.x; node.y = point.y;',
+      '      const point = at || nextPlacement(node.type); node.x = point.x; node.y = point.y;',
       '      if (node.type === "image") await loadMedia(node.assetPath);',
       '      remember(); current.nodes.push(node); selected.clear(); selected.add(node.id); markDirty();',
-      '      canvasLogs.add((input.kind === "video" ? "导入视频：" : "导入图片：") + node.title + " · " + node.assetPath, "info", current.id);',
+      '      canvasLogs.add((input.kind === "audio" ? "导入音频：" : input.kind === "video" ? "导入视频：" : "导入图片：") + node.title + " · " + node.assetPath, "info", current.id);',
       '  }',
       '  function nodeBlocked(id) {',
       '    return generationUi.isNodeBusy(id) || generationUi.hasUnsettledResult(id) || Boolean(generationUi.queueBlockReason(id)) || sequenceUi.hasDraft(id) || templateWorkflow.locked(id);',
@@ -5208,6 +5287,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    },',
       '    execute: automation.execute,',
       '    importProjectAsset: async function (input) {',
+      '      if (host.readOnly) throw new Error("当前画布为只读。");',
       '      const reason = hostEditBlocked(); if (reason) throw new Error(reason);',
       '      pendingAssetImports++; publishDirty();',
       '      try { await importProjectAsset(input); render(); } finally { finishAssetImport(); }',
@@ -5697,7 +5777,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
   page = replaceCanvasPageText(
     page,
     "        if (canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && host.startSpriteGen && !node.mirror) { const sprite = actionButton('生成精灵', function () { openSpriteGen(node); }); canvasWebIconAction(sprite, 'sprite'); }",
-    "        if (canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && host.startSpriteGen && !node.mirror) { const sprite = actionButton('生成精灵', function () { openSpriteGen(node); }); canvasWebIconAction(sprite, 'sprite'); }\n        if (canvasWeb && !host.readOnly && canvasFeatureEnabled(host, 'model3d')) { const model = actionButton('3D模型生成', function () { createModelFlow(node); }, false, canvasCapabilityReason(store, 'model')); canvasWebIconAction(model, 'model'); }\n        if (canvasWeb && canvasFeatureEnabled(host, 'uiSplit') && host.startUiSplit && !host.readOnly && !node.mirror) actionButton('UI 切分', function () { openUiSplit(node); });"
+    "        if (canvasWeb && canvasFeatureEnabled(host, 'spriteGen') && host.startSpriteGen && !node.mirror) { const sprite = actionButton('生成精灵', function () { openSpriteGen(node); }); canvasWebIconAction(sprite, 'sprite'); }\n        if (canvasWeb && !host.readOnly && canvasFeatureEnabled(host, 'model3d')) { const model = actionButton('3D模型生成', function () { createModelFlow(node); }, false, canvasCapabilityReason(store, 'model')); canvasWebIconAction(model, 'model'); }\n        if (canvasWeb && audioJobsUi && audioJobsUi.canGenerateFromImage(node)) canvasWebIconAction(actionButton('生成音效', function () { audioJobsUi.generateFromImage(node); }), 'audio');\n        if (canvasWeb && canvasFeatureEnabled(host, 'uiSplit') && host.startUiSplit && !host.readOnly && !node.mirror) actionButton('UI 切分', function () { openUiSplit(node); });"
   );
   page = replaceCanvasPageText(
     page,
@@ -5970,9 +6050,10 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     '    if (preloaded && (dirty() || saveConflict || peerReason || hostEditBlocked())) return;\n    const restored = restoreCanvasEditorDraft(loaded, recovered);\n    sequenceUi.clear();'
   );
   page = applyFilePickerPatches(page);
-  // Must stay last: it patches the final text of the functions above.
+  // These hooks target the final text of the functions above.
   page = applyDocumentHookPatches(page);
   page = applyNativeMarkupAndAgentBusyPatches(page);
+  page = applyAudioPagePatch(page);
   page = page.replace('/*__HELPERS__*/', () => helperSource);
   return page.replace(
     '<title data-maker-canvas="maker-canvas-page">创作画布</title>',

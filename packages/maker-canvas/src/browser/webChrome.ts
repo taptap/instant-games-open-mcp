@@ -22,6 +22,9 @@ export function canvasWebIconAction(
     | 'model'
     | 'video'
     | 'sequence'
+    | 'audio'
+    | 'audioSplit'
+    | 'audioTrim'
     | 'upload'
     | 'group'
     | 'ungroup'
@@ -59,6 +62,10 @@ export function canvasWebIconAction(
     // lucide video
     video:
       '<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
+    audio: '<path d="M2 12h2m2-4v8m4-12v16m4-14v12m4-9v6m2-3h2"/>',
+    audioSplit:
+      '<path d="M3 12h4m2-6h4m-4 12h4m2-12h6m-6 12h6M7 12c2 0 2-6 4-6M7 12c2 0 2 6 4 6"/>',
+    audioTrim: '<path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"/>',
     // lucide film
     sequence:
       '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>',
@@ -527,6 +534,8 @@ export function decorateCanvasWebCards(options: {
   doc: CanvasDocument;
   selected: Set<string>;
   busy(id: string): boolean;
+  /** Empty audio slots get the same 上传 pill. */
+  uploadAudio?: { available(node: CanvasNode): boolean; pick(node: CanvasNode): void };
   upload(id: string): void;
   resize?(event: PointerEvent, id: string, corner: string): void;
 }) {
@@ -535,6 +544,17 @@ export function decorateCanvasWebCards(options: {
   // Mivo sizes handles, outline and pills in screen pixels, so world-space chrome divides by zoom.
   world.style.setProperty('--web-inv', String(1 / zoom));
   world.classList.toggle('web-multi-selection', selected.size > 1);
+  // Player controls keep their screen size, so a card shown small drops the parts that do not fit.
+  doc.nodes.forEach((node) => {
+    if (node.type !== 'video-source') return;
+    const card = world.querySelector<HTMLElement>(
+      ':scope > .card[data-id="' + CSS.escape(node.id) + '"]'
+    );
+    if (!card) return;
+    const shown = Math.min(node.width, Math.max(0, node.height - 40) * 1.9) * zoom;
+    card.dataset.player = shown >= 210 ? 'full' : shown >= 120 ? 'compact' : 'mini';
+    card.style.setProperty('--web-player-inv', String(Math.min(1, shown / 80) / zoom));
+  });
   // Idempotent: the video player reselects without a full render and redecorates in place.
   world.querySelectorAll('.web-node-handle, .web-slot-upload').forEach((item) => item.remove());
   world.querySelectorAll(':scope > .card[data-id] > .card-state-loading').forEach((element) => {
@@ -636,6 +656,22 @@ export function decorateCanvasWebCards(options: {
     const width = frame.offsetWidth * zoom;
     const height = frame.offsetHeight * zoom;
     const fit = Math.min(Math.min(30, height * 0.2) / 32, Math.min(136, width * 0.62) / 128) / zoom;
+    uploadPill(card, frame, fit, () => options.upload(node.id));
+  });
+  const uploadAudio = options.uploadAudio;
+  if (uploadAudio)
+    world
+      .querySelectorAll<HTMLElement>(':scope > .card.audio.selected[data-id]')
+      .forEach((card) => {
+        const node = doc.nodes.find((item) => item.id === card.dataset.id);
+        const frame = card.querySelector<HTMLElement>(':scope > .canvas-card-content');
+        if (!node || !frame || selected.size !== 1 || !uploadAudio.available(node)) return;
+        // Narrower than on an image, so the pill stays between the title and the menu button.
+        const fit = Math.min(30 / 32, (frame.offsetWidth * zoom * 0.3) / 128) / zoom;
+        uploadPill(card, frame, fit, () => uploadAudio.pick(node));
+      });
+
+  function uploadPill(card: HTMLElement, frame: HTMLElement, fit: number, run: () => void) {
     if (!(fit > 0)) return;
     const upload = document.createElement('button');
     upload.type = 'button';
@@ -650,10 +686,10 @@ export function decorateCanvasWebCards(options: {
     upload.addEventListener('dblclick', (event) => event.stopPropagation());
     upload.addEventListener('click', (event) => {
       event.stopPropagation();
-      options.upload(node.id);
+      run();
     });
     card.append(upload);
-  });
+  }
 }
 
 /** Anchors the 素材规范 popover above its pill, clamped to the board, without affecting composer layout. */
@@ -851,7 +887,11 @@ export function createCanvasWebChrome(options: {
     const id = card && card.getAttribute('data-id');
     const hitNode =
       id && id !== drag.id
-        ? doc.nodes.find((item) => item.id === id && ['image', 'video'].includes(item.type))
+        ? doc.nodes.find(
+            (item) =>
+              item.id === id &&
+              (['image', 'video'].includes(item.type) || (item.type === 'audio' && !item.assetPath))
+          )
         : undefined;
     const node = hitNode && canvasWebBox(hitNode);
     mark(node ? card : null);
@@ -913,6 +953,18 @@ export function createCanvasWebChrome(options: {
   return { preview, clear };
 }
 
+/** Play/pause glyph shared by the Web video and audio cards. */
+export function canvasWebPlayIcon(playing: boolean): string {
+  // lucide play / pause
+  return (
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    (playing
+      ? '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>'
+      : '<polygon points="6 3 20 12 6 21 6 3"/>') +
+    '</svg>'
+  );
+}
+
 /** Play/pause glyph and label for the Web video card control, kept in step with the element. */
 export function canvasWebSyncVideoPlay(button: HTMLElement, player: HTMLVideoElement) {
   const playing = !player.paused && !player.ended;
@@ -921,13 +973,7 @@ export function canvasWebSyncVideoPlay(button: HTMLElement, player: HTMLVideoEle
   button.dataset.playing = String(playing);
   button.setAttribute('aria-label', label);
   button.dataset.webTip = label;
-  // lucide play / pause
-  button.innerHTML =
-    '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    (playing
-      ? '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>'
-      : '<polygon points="6 3 20 12 6 21 6 3"/>') +
-    '</svg>';
+  button.innerHTML = canvasWebPlayIcon(playing);
 }
 
 /** Web video progress bar (time, seek slider, mute); built once per reused player so it survives re-renders. */
@@ -1101,7 +1147,7 @@ export function canvasWebVideoBar(player: HTMLVideoElement): HTMLElement {
 /** Side + chooser: a small menu next to the ring; arrows move, Esc closes and refocuses the +. */
 export function openCanvasWebSlotChooser(options: {
   anchor: HTMLElement;
-  items: Array<{ label: string; icon: 'image' | 'video'; run(): void }>;
+  items: Array<{ label: string; icon: 'image' | 'video' | 'audio'; run(): void }>;
   restoreFocus(): void;
   label?: string;
 }) {
@@ -1112,6 +1158,8 @@ export function openCanvasWebSlotChooser(options: {
       '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
     video:
       '<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
+    audio:
+      '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   };
   const menu = document.createElement('div');
   menu.className = 'web-slot-chooser';

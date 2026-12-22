@@ -70,7 +70,7 @@ function applySharedPrimitivePatches(source: string): string {
       '    };',
       '  }',
       "  function connectDone(outcome) { if (outcome.error) { setError(outcome.error); return; } setError(''); if (outcome.changed) { markDirty(); render(); } }",
-      '  function connect(fromId, toId, shouldRemember) { connectDone(canvasConnectNodes(documentState, fromId, toId, connectOptions(shouldRemember))); }',
+      '  function connect(fromId, toId, shouldRemember) { if (audioJobsUi && audioJobsUi.connect(fromId, toId)) return; connectDone(canvasConnectNodes(documentState, fromId, toId, connectOptions(shouldRemember))); }',
       '',
     ].join('\n')
   );
