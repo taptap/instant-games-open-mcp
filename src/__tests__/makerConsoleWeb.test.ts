@@ -19,7 +19,7 @@ function script(): string {
   return html.match(/<script>([\s\S]*?)<\/script>/i)?.[1] ?? '';
 }
 
-function harness(hash = '', search = '?project=alpha', storageAvailable = true) {
+function harness(hash = '', search = '?project=alpha', storageAvailable = true, clock = Date) {
   const storage = new Map<string, string>();
   const replaceState = jest.fn();
   const intervals = new Map<number, () => void>();
@@ -38,6 +38,7 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
     })
   );
   const context = {
+    Date: clock,
     URL,
     URLSearchParams,
     TextDecoder,
@@ -161,6 +162,8 @@ function harness(hash = '', search = '?project=alpha', storageAvailable = true) 
     };})();`
   );
   const window = {
+    setTimeout: jest.fn(),
+    clearTimeout: jest.fn(),
     addEventListener: jest.fn(),
     removeEventListener: jest.fn(),
     dispatchEvent: jest.fn(),
@@ -3446,7 +3449,12 @@ describe('Maker console standalone UI', () => {
 
   it('rebuilds settings page instead of hanging when re-entered mid-load', async () => {
     const resolvers: Array<(value: unknown) => void> = [];
-    const { api, context, fetch } = harness();
+    class WinterClock extends Date {
+      static now() {
+        return new Date(2027, 1, 28, 23, 59).getTime();
+      }
+    }
+    const { api, context, fetch } = harness('', '?project=alpha', true, WinterClock);
     fetch.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -3548,6 +3556,12 @@ describe('Maker console standalone UI', () => {
     expect(autoToggle).toBeDefined();
     expect(autoToggle.disabled).toBe(false);
     expect(autoToggle.checked).toBe(true);
+    const winter = byId.get('workbench-winter');
+    expect(winter.checked).toBe(true);
+    winter.nextElementSibling = {};
+    winter.checked = false;
+    winter.onchange();
+    expect(context.localStorage.getItem('maker-canvas-winter-2026')).toBe('off');
   });
 
   it('defers build failure dialog while another modal is open and displays it after close', async () => {

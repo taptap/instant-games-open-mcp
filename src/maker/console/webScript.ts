@@ -1307,6 +1307,7 @@ function startActivityLease() {
   activityTimer = setInterval(() => void sendActivity(true),60000);
 }
 function dispose() {
+  stopWinterWatch?.();
   architecturePreview.suspend();
   setMotionVisible(false);
   offline = true;
@@ -5073,6 +5074,7 @@ document.addEventListener('DOMContentLoaded',async () => {
     if (!event.persisted && !disposed) return;
     offline = false;
     disposed = false;
+    startWinterWatch();
     lastActivitySent = -Infinity;
     startActivityLease();
     void sendActivity(true, true);

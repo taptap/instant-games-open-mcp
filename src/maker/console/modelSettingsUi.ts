@@ -1,4 +1,27 @@
+import { createWinterPreference } from '../../../packages/maker-canvas/src/browser/winter/preference.js';
+
 export const modelSettingsScript = String.raw`
+const winterPreference = (${createWinterPreference.toString()})();
+function syncWinterSetting() {
+  const input = document.getElementById('workbench-winter');
+  if (!input) return;
+  if (winterPreference.expired) {
+    input.closest('.pref-row').remove();
+    return;
+  }
+  input.checked = winterPreference.enabled;
+  input.nextElementSibling.textContent = input.checked ? '已开启' : '已关闭';
+}
+let stopWinterWatch;
+function startWinterWatch() {
+  if (winterPreference.expired || stopWinterWatch) return;
+  const stop = winterPreference.watch(syncWinterSetting);
+  stopWinterWatch = () => {
+    stop();
+    stopWinterWatch = undefined;
+  };
+}
+
 let activeSettingsTab = new URLSearchParams(location.search).get('tab') === 'models' ? 'models' : 'preferences';
 let activePreferenceScope = 'global';
 
@@ -191,6 +214,29 @@ function createWorkbenchSettingsCard(epoch) {
     autoLabel.append(autoOpenInput, node('span', autoOpenInput.checked ? '已开启' : '已关闭'));
     autoRow.append(autoMeta, autoLabel);
     children.push(autoRow);
+
+    if (!winterPreference.expired) {
+      startWinterWatch();
+      const row = node('div',undefined,'pref-row');
+      const meta = node('div',undefined,'pref-row-meta');
+      meta.append(
+        node('strong','自由画布飘雪','pref-row-title'),
+        node('p','与画布上的飘雪开关同步。本浏览器所有项目共用，活动至 2027 年 2 月 28 日。','muted pref-row-desc')
+      );
+      const label = node('label',undefined,'checkbox-row pref-toggle-wrap');
+      const input = node('input');
+      input.id = 'workbench-winter';
+      input.type = 'checkbox';
+      input.setAttribute('aria-label','自由画布飘雪');
+      input.checked = winterPreference.enabled;
+      input.onchange = () => {
+        winterPreference.enabled = input.checked;
+        syncWinterSetting();
+      };
+      label.append(input, node('span',input.checked ? '已开启' : '已关闭'));
+      row.append(meta, label);
+      children.push(row);
+    }
 
     replace(list, children);
   };

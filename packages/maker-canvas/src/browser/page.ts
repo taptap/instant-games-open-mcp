@@ -45,6 +45,8 @@ import { canvasEditorLayout, restoreCanvasEditorDraft } from './editorLifecycle.
 import { canvasImageTool } from '../features/imageModels.js';
 import { createCanvasResourceExportWithHost } from './resourceExport.js';
 import { createImageAssetsUiWithHost } from './imageAssetsUi.js';
+import { winterSource } from './winter/index.js';
+import { createWinterPreference } from './winter/preference.js';
 import { createCanvasGenerationUiWithHost } from './generationUi.js';
 import { createUiRecognitionUiWithHost } from './uiRecognitionUi.js';
 import { createCanvasModelUiWithHost } from './model3dUi.js';
@@ -3968,6 +3970,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '  }',
       "  window.addEventListener('keydown', function (event) {",
       '    if (event.defaultPrevented || event.isComposing) return;',
+      "    if (event.composedPath && event.composedPath().some(function (target) { return target && target.id === 'maker-winter'; })) return;",
       '    const key = event.key.toLowerCase();',
       "    const save = (event.metaKey || event.ctrlKey) && key === 's';",
       '    if (save) event.preventDefault();',
@@ -4209,6 +4212,42 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    onVideoCreated: function (id) { selected.clear(); selected.add(id); selectionAction = ""; },',
       '    onGenerateStart: function () { selectionAction = ""; },',
       '    onGenerated: async function (id, kind) { selectionAction = ""; selected.clear(); selected.add(id); render(); if (kind === "image") await templateWorkflow.headChanged(id); if (kind === "video") await templateWorkflow.videoChanged(id); },',
+      '  });',
+      '  if (canvasFeatureEnabled(host, "winter")) queueMicrotask(function () {',
+      '    const preference = (' + createWinterPreference.toString() + ')();',
+      '    if (preference.expired) return;',
+      winterSource.replace(/^/gm, '    '),
+      '    const layer = document.createElement("div");',
+      '    layer.id = "maker-winter";',
+      '    layer.style.cssText = "position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:3";',
+      '    const disposers = [];',
+      '    const cleanup = fn => disposers.push(fn);',
+      '    const listen = (target, type, handler, settings) => {',
+      '      target.addEventListener(type, handler, settings);',
+      '      cleanup(() => target.removeEventListener(type, handler, settings));',
+      '    };',
+      '    const observe = (observer, target, settings) => {',
+      '      observer.observe(target, settings);',
+      '      cleanup(() => observer.disconnect());',
+      '    };',
+      '    const dispose = () => {',
+      '      winterLayer = undefined;',
+      '      for (const fn of disposers.splice(0)) fn();',
+      '      layer.remove();',
+      '    };',
+      '    const scene = () => ({ doc: documentState,',
+      '      panning: space || handMode(),',
+      '      moving: drag?.kind === "move" && drag.positions.length === 1 ? drag.positions[0].id : null,',
+      '      tasks: () => generationUi?.taskFeedback?.(documentState.id) });',
+      '    try {',
+      '      board.append(layer);',
+      '      winterLayer = mountWinter(board, scene, layer, listen, observe, cleanup, preference);',
+      '      cleanup(preference.watch(() => {',
+      '        winterLayer.setEnabled(preference.enabled);',
+      '        if (preference.expired) dispose();',
+      '      }));',
+      '      listen(window, "pagehide", event => { if (!event.persisted) dispose(); });',
+      '    } catch (error) { dispose(); console.warn("雪景初始化失败"); }',
       '  });',
       '  templateWorkflow = createTemplateWorkflow({',
       '    getDocument: function () { return documentState; }, save: flush, changed: markDirty, render: render, error: setError,',
@@ -5615,6 +5654,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
       '    if (wireUi) wireUi.sync();',
       '    syncCanvasFlowEffects(board);',
       '    positionSelectionToolbar();',
+      '    winterLayer?.refresh();',
       '  }',
       '  var uiSplitFactory;',
       ...(canvasSupportsPlatform(CANVAS_FEATURE_PLATFORMS.uiSplit, integration.platform ?? 'web')

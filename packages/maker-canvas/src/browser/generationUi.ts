@@ -177,6 +177,10 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
   resetDraft(nodeId: string): void;
   hasInputDraft(): boolean;
   isNodeBusy(nodeId: string): boolean;
+  taskFeedback?(canvasId: string): {
+    pending: string[];
+    tasks: { id: string; card: string; status: string }[];
+  };
   canStopWaiting(nodeId: string): boolean;
   stopWaiting(nodeId: string): void;
   hasUnsettledResult(nodeId: string): boolean;
@@ -4179,6 +4183,30 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       if (!original) return '';
       const { width, height } = original.imageInfo || {};
       return [original.id, original.assetPath, width, height].join(':');
+    },
+    taskFeedback(canvasId: string) {
+      const latest = new Map<
+        string,
+        { id: string; card: string; status: string; createdAt: string }
+      >();
+      for (const item of attempts.values()) {
+        if (
+          item.canvasId !== canvasId ||
+          abandonedAttempts.has(item.id) ||
+          isSupersededUnknown(item)
+        )
+          continue;
+        const card = item.targetNodeId || item.sourceImageId;
+        if (!card || (latest.get(card)?.createdAt ?? '') > item.createdAt) continue;
+        const stopped = item.localWaitCanceledAt || stoppedAttempts.has(item.id);
+        latest.set(card, {
+          id: item.id,
+          card,
+          createdAt: item.createdAt,
+          status: stopped ? 'canceled' : item.status,
+        });
+      }
+      return { pending: [...inFlight], tasks: [...latest.values()] };
     },
     isNodeBusy(nodeId: string) {
       return (
