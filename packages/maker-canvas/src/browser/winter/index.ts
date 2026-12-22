@@ -758,6 +758,7 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
   }
 
   function performancePose(guest, size, home, surface) {
+    snow.poseHit(null);
     if (!actor) return false;
     const now = timeNow(),
       age = (now - actor.started) / 1000,
@@ -924,6 +925,12 @@ export const winterSource = `function mountWinter(board, readScene, host, listen
         "px," +
         Math.round(top - size * scale * squash - 14 + Math.sin(age * 4) * 2) +
         "px)";
+    snow.poseHit({
+      left,
+      feet: state.height - top,
+      width: size * scale,
+      height: size * scale * Math.max(0.6, squash),
+    });
     return true;
   }
   function fireworks(age, guestLeft) {

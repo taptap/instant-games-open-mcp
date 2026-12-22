@@ -44,6 +44,7 @@ function createSnow(canvas) {
     retreat = null,
     cooldown = 0,
     strikes = 0;
+  let performanceHit = null;
   const visible = () =>
     enabled &&
     !document.hidden &&
@@ -2717,6 +2718,14 @@ function createSnow(canvas) {
     }
     function hit(left, above) {
       if (hidden || above < 0) return;
+      if (performanceHit && !trip && !escapeRun) {
+        if (
+          Math.abs(performanceHit.left - left) < performanceHit.width / 2 &&
+          above >= performanceHit.feet &&
+          above <= performanceHit.feet + performanceHit.height + 8
+        )
+          return "guest";
+      }
       if (perch && !trip && !escapeRun) {
         const feet = resolveLanding(perch).feet + perch.lift;
         if (Math.abs(position - left) < size / 2 && above >= feet && above <= feet + size + 8)
@@ -2905,6 +2914,9 @@ function createSnow(canvas) {
     hit(pos) {
       if (!running()) return;
       return village.hit(pos.x, height - pos.y);
+    },
+    poseHit(value) {
+      performanceHit = value;
     },
     tap(target, left) {
       if (!running()) return;
