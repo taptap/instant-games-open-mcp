@@ -1552,6 +1552,10 @@ export async function startMakerMcpServer(): Promise<void> {
             listClientRoots,
             allowFallbackOnAmbiguousRoots: false,
           });
+          const identified = identifyMakerProject({ cwd: context.targetDir });
+          if (identified.projectRoot) {
+            await requireRegularMakerProject(identified.projectRoot);
+          }
           const gate = await evaluateMakerBuildPreferenceGate({
             targetDir: context.targetDir,
             buildTrigger: args.build_trigger,
@@ -1596,6 +1600,7 @@ export async function startMakerMcpServer(): Promise<void> {
             message: args.message,
             files: args.files,
             confirmRemoteBuildWithoutSubmit: args.confirm_remote_build_without_submit,
+            projectKindVerified: Boolean(identified.projectRoot),
             remoteProxyManager,
             onProgress: progressReporter.report,
           });
@@ -1985,14 +1990,13 @@ export async function formatStatus(
     projectSection =
       '当前绑定的是切片项目。请使用切片插件制作、预览和上传；不要调用常规提交构建、发布、测试二维码、测试白名单或广告位。';
   } else if (projectKind === 'unknown') {
-    projectSection = '暂时无法确认项目类型。请检查登录和网络后重试，已暂停常规构建和发布相关操作。';
+    projectSection =
+      '暂时无法从远端确认项目类型（请检查登录或网络；若为切片项目请使用切片插件，普通项目仍可继续操作）。';
   } else if (identify.projectId) {
     const quotedProjectDir = quoteCliArg(resolvedProjectDir);
     const sessionFlag = options.sessionId ? ` --session-id ${quoteCliArg(options.sessionId)}` : '';
     projectSection = [
-      detail
-        ? '目标目录已绑定 Maker 项目。'
-        : '目标目录已绑定 Maker 项目。摘要未查询项目类型；常规构建和测试指引仅适用于普通项目，使用 detail=true 确认类型。',
+      '目标目录已绑定 Maker 项目。',
       '本地高频操作与画布操作优先使用上方同版本 `cli_argv`（免 shell 转义）或 `cli_entry`（支持 `--json`），提交构建/远端素材/广告/反馈/二维码/`.meta` 继续走 MCP：',
       `- 打开制造工作台: ${cliEntry} console open --target-dir ${quotedProjectDir} --json`,
       `- 查询画布模板: ${cliEntry} canvas templates --target-dir ${quotedProjectDir} --q "关键词"`,
@@ -2014,7 +2018,7 @@ export async function formatStatus(
   const summaryText = [
     'Status summary',
     '',
-    boundProjectId ? '- project_kind: unknown' : '',
+    boundProjectId ? '- project_kind: unchecked' : '',
     `- project: ${identify.projectId ? 'bound' : 'unbound'}`,
     `- target_dir: ${targetDir}`,
     `- cli_argv: ${JSON.stringify(cliArgv)}`,
@@ -2295,11 +2299,11 @@ function formatMakerSummaryNextAction(options: {
   if (options.projectInitialization) {
     switch (options.projectInitialization.status) {
       case 'missing_taptap_identity':
-        return '- next_action: 先调用 `generate_test_qrcode` 一次生成测试二维码元数据，再重试 `get_ad_config`。';
+        return '- next_action: 仅普通项目在用户明确要求生成测试二维码或 `get_ad_config` 缺身份恢复时，先调用 `generate_test_qrcode` 一次生成测试二维码元数据，再重试 `get_ad_config`（切片项目走切片插件）。';
       case 'invalid_project_json':
         return '- next_action: 从 Git 或完整副本恢复合法的 `.project/project.json`，不要依赖构建覆盖已有坏文件。';
       case 'missing_project_json':
-        return '- next_action: 仅当用户明确要求构建、提交或远端 Web 预览时调用 `maker_build_current_directory`；本地预览使用 CLI preview。';
+        return '- next_action: 仅当用户明确要求构建、提交或远端 Web 预览时调用 `maker_build_current_directory`（仅普通项目；切片项目走切片插件）；本地预览使用 CLI preview。';
       default:
         break;
     }
@@ -2318,7 +2322,7 @@ function formatMakerSummaryNextAction(options: {
     return '- next_action: 调用 `maker_status_lite` 并设置 `detail=true` 查看项目结构告警后再继续。';
   }
   if (options.projectHealth?.status === 'not_initialized') {
-    return '- next_action: 仅当用户明确要求构建、提交或远端 Web 预览时调用 `maker_build_current_directory`；本地预览使用 CLI preview。';
+    return '- next_action: 仅当用户明确要求构建、提交或远端 Web 预览时调用 `maker_build_current_directory`（仅普通项目；切片项目走切片插件）；本地预览使用 CLI preview。';
   }
   return '';
 }
@@ -3585,6 +3589,7 @@ export async function buildCurrentDirectory(options: {
   message?: string;
   files?: string[];
   confirmRemoteBuildWithoutSubmit?: boolean;
+  projectKindVerified?: boolean;
   submitLocalChanges?: SubmitLocalChangesForBuild;
   callRemoteBuild?: (targetDir: string) => Promise<RemoteBuildCallResult>;
   remoteProxyManager?: MakerRemoteProxyManager;
@@ -3593,7 +3598,9 @@ export async function buildCurrentDirectory(options: {
   onProgress?: MakerProjectProgressHandler;
 }): Promise<BuildCurrentDirectoryResult> {
   const localChanges = await readMakerProjectLocalChanges(options.targetDir);
-  await requireRegularMakerProject(localChanges.projectRoot);
+  if (!options.projectKindVerified) {
+    await requireRegularMakerProject(localChanges.projectRoot);
+  }
   if (!options.confirmRemoteBuildWithoutSubmit) {
     const config = loadProjectConfig(localChanges.projectRoot);
     const projectHealth = inspectMakerProjectHealth(localChanges.projectRoot, 'build');

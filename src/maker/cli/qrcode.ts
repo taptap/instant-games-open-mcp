@@ -39,7 +39,17 @@ export async function executeQrcodeCommand(
     const access = await deps.access();
     if (access.blocked)
       return { ok: false, requiresSync, error: access.message || 'Maker access restricted.' };
-    await requireRegularMakerProject(project);
+    try {
+      await requireRegularMakerProject(project);
+    } catch (error) {
+      return {
+        ok: false,
+        requiresSync: false,
+        error: String(
+          sanitizeDiagnosticValue(error instanceof Error ? error.message : String(error))
+        ),
+      };
+    }
     const preparation = deps.readiness(project);
     if (preparation.status !== 'ready')
       return { ok: false, requiresSync, preparation, error: preparation.message };

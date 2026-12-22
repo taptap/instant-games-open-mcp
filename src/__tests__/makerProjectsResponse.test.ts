@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createMakerProject,
+  getMakerProjectKind,
   requireRegularMakerProject,
   ensureMakerProjectBaseDirectories,
   normalizeProjectsResponse,
@@ -23,12 +24,21 @@ describe('maker projects response normalization', () => {
   const originalFetch = global.fetch;
   const originalApiBase = process.env.TAPTAP_MAKER_API_BASE;
   const originalPat = process.env.MAKER_PAT;
+  const originalMakerJwt = process.env.MAKER_JWT;
+  const originalJwt = process.env.JWT;
+  const originalMakerHome = process.env.TAPTAP_MAKER_HOME;
   let tempDir: string | undefined;
 
   afterEach(() => {
     global.fetch = originalFetch;
     if (originalPat === undefined) delete process.env.MAKER_PAT;
     else process.env.MAKER_PAT = originalPat;
+    if (originalMakerJwt === undefined) delete process.env.MAKER_JWT;
+    else process.env.MAKER_JWT = originalMakerJwt;
+    if (originalJwt === undefined) delete process.env.JWT;
+    else process.env.JWT = originalJwt;
+    if (originalMakerHome === undefined) delete process.env.TAPTAP_MAKER_HOME;
+    else process.env.TAPTAP_MAKER_HOME = originalMakerHome;
     if (tempDir) {
       fs.rmSync(tempDir, { recursive: true, force: true });
       tempDir = undefined;
@@ -40,7 +50,7 @@ describe('maker projects response normalization', () => {
     }
   });
 
-  test('checks the bound project ID and rejects slices and ambiguous responses', async () => {
+  test('detects slices, stays compatible when isSlice is absent, and fails open on unknown responses', async () => {
     process.env.TAPTAP_MAKER_API_BASE = 'https://example.invalid/api/v1';
     process.env.MAKER_PAT = 'test-only';
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-kind-'));
@@ -56,8 +66,12 @@ describe('maker projects response normalization', () => {
           ],
         })
       )
-      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-2', isSlice: false }] }))
+      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-1', is_slice: true }] }))
+      .mockResolvedValueOnce(
+        Response.json({ apps: [{ id: 'app-1', isSlice: false, is_slice: true }] })
+      )
       .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-1' }] }))
+      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-2', isSlice: false }] }))
       .mockResolvedValueOnce(
         Response.json({
           apps: [
@@ -66,18 +80,60 @@ describe('maker projects response normalization', () => {
           ],
         })
       )
-      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockRejectedValueOnce(new Error('network down'));
     global.fetch = fetchKind;
+
     await expect(requireRegularMakerProject(tempDir)).resolves.toBeUndefined();
     expect(fetchKind).toHaveBeenCalledWith(
       'https://example.invalid/api/v1/apps',
       expect.objectContaining({ redirect: 'error' })
     );
     await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
-    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('响应无效');
-    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('响应无效');
-    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('响应无效');
-    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('403');
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
+    // Older production servers without `isSlice` remain compatible as regular projects.
+    await expect(getMakerProjectKind('app-1', tempDir)).resolves.toBe('regular');
+    // Missing from list -> unknown, fail-open so regular projects are not falsely blocked.
+    await expect(getMakerProjectKind('app-1', tempDir)).resolves.toBe('unknown');
+    // Conflicting duplicate where any match is slice -> still treated as slice.
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
+    // HTTP error and network error -> unknown, fail-open.
+    await expect(requireRegularMakerProject(tempDir)).resolves.toBeUndefined();
+    await expect(requireRegularMakerProject(tempDir)).resolves.toBeUndefined();
+  });
+
+  test('falls back to MAKER_JWT and JWT env vars when PAT and cached JWT are absent', async () => {
+    process.env.TAPTAP_MAKER_API_BASE = 'https://example.invalid/api/v1';
+    delete process.env.MAKER_PAT;
+    delete process.env.MAKER_JWT;
+    delete process.env.JWT;
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-kind-jwt-'));
+    process.env.TAPTAP_MAKER_HOME = path.join(tempDir, 'home');
+    saveProjectConfig(tempDir, { project_id: 'app-1' });
+
+    const payload = Buffer.from(JSON.stringify({ userId: 'u-99' })).toString('base64url');
+    const envJwt = `header.${payload}.sig`;
+    const fetchKind = jest
+      .fn()
+      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-1', isSlice: true }] }))
+      .mockResolvedValueOnce(Response.json({ apps: [{ id: 'app-1', isSlice: false }] }));
+    global.fetch = fetchKind;
+
+    process.env.MAKER_JWT = envJwt;
+    await expect(requireRegularMakerProject(tempDir)).rejects.toThrow('切片项目');
+    expect(fetchKind).toHaveBeenLastCalledWith(
+      'https://example.invalid/api/v1/apps?userId=u-99',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: `Bearer ${envJwt}` }),
+        redirect: 'error',
+      })
+    );
+
+    delete process.env.MAKER_JWT;
+    process.env.JWT = envJwt;
+    await expect(getMakerProjectKind('app-1', tempDir)).resolves.toBe('regular');
+    expect(fetchKind).toHaveBeenCalledTimes(2);
   });
 
   test('creates base directories for new local Maker projects', () => {
