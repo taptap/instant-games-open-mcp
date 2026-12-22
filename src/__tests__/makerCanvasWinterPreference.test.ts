@@ -51,5 +51,4 @@ describe('winter preference watcher', () => {
     expect(removeWindowListener).toHaveBeenCalledWith('pageshow', expect.any(Function));
     expect(removeDocumentListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
   });
-
 });
