@@ -92,6 +92,37 @@ Web 宿主 ─┘                                                └─ Host / S
 | `executeWithDocumentCommit`                                                         | 不调用则走普通保存流程；协作宿主用它接管文档提交边界                                          |
 | `worldToScreen` / `screenToWorld`                                                   | 由编辑器句柄提供，旧页面可能缺失，使用前先判空                                                |
 
+### Web 音频卡
+
+设置 `features.audio: true`。文件拖入调用 `store.importAudio(canvasId, blob, contentType)`，取得
+`{ relativePath, duration, sampleRate, peaks }`。项目素材传 `{ assetPath, kind: 'audio' }` 给
+`editor.importProjectAsset`，由 `store.audioAction(canvasId, 'probe', { assetPath }, signal)` 取得时长、
+采样率和波形，卡片引用素材的原路径。项目引用优先由 `store.isImportedMediaPath(path, 'audio')` 校验，
+未提供该方法的宿主沿用文件扩展名校验。文件拖入默认开放 MP3、OGG，宿主可用 `store.audioFormats` 指定支持的扩展名。音频与其他素材一样经
+`prepareMedia`、`mediaUrl` 延迟读取。
+
+选中音频可试听，多选可合播。裁切、增益、淡入淡出和 0.5–2 倍速只写入画布文档，
+支持保存、撤销和恢复。Web 变速同时改变音高，裁点使用原音频时间，淡入淡出使用变速后的秒数。
+只读画布可通过卡片播放按钮试听，宿主可向该按钮转发点击。关闭面板和切换画布会停止播放。
+
+宿主设置 `store.audioExport: true` 后，单选和多选都可「另存剪辑版」。页面调用
+`audioAction(canvasId, 'export', { items, normalizeLufs: false }, signal)`，Maker Web 宿主逐轨另存 PCM16 WAV 到 `assets/audio/canvas/` 下的画布目录，使用唯一文件名并保留原素材。画布展示宿主返回的实际项目相对路径。部分写入后失败时，宿主可在 `Error` 文案列出已写入路径，画布将原样显示。
+有编辑权限的 Web 宿主可提供 `store.audioJobs`，包含 capabilities、submit、get 和 list。只有
+`capabilities()` 返回 true 时，画布才显示文字生音效、图片卡生成音效、音频卡分轨和任务历史。
+文生与图生必须填写提示词，按生成音效的实际时长扣费。分轨提示词可选，按各音轨总时长扣费，至少一轨
+写入项目才扣费。协作者使用项目所有者的积分。完全失败、部分成功和未知状态由宿主任务返回。
+
+音效在音频空卡中生成。参考图可从图片卡连线，也可上传、粘贴、拖入或由 `host.pickReferenceImages` 从项目素材
+选择；没有对应卡片的图片路径记在 `audioInfo.referenceImage`，提交时 `sourceNodeId` 为该音频卡自身。
+
+显式确认时，画布生成一次 requestId。宿主确定请求未发出时，可抛出含
+`{ operationNotStarted: true, message }` 的对象。画布显示中文原因，用户可修正后重新确认。
+提交结果未知时，画布按原 requestId 从任务列表查找，
+后续按任务 ID 查询。请求编号随卡片保存，刷新后自动继续查询并回填。任务输出须是项目内可读 MP3，由画布通过
+probe 读取元数据后整批添加。确认分轨后，画布在源卡右侧显示可拖动的进度卡。已完成的音轨在该位置组成可混听的分组。已落卡和主动删除的结果可在历史
+中识别。来源卡已换素材或不存在时，取回独立结果卡。图片和音频大小分别由宿主和服务端
+按 5 MiB 和 16 MiB 校验。角色定声和视频翻配入口由本地工作台提供。
+
 ## 页面注入槽位
 
 | 入口                                                 | `hostScript` | `themeStyles` | `themeScript` |

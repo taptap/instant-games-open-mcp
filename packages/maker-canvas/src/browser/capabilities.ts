@@ -66,8 +66,7 @@ export const CANVAS_FEATURE_PLATFORMS: Record<CanvasPageFeature, CanvasPlatformS
   connectors: {},
   spriteGen: { platforms: ['web'] },
   imageTools: { platforms: ['web'] },
-  // TODO(web): Enable audio once the Web host provides audio import and editing.
-  audio: { platforms: ['local'] },
+  audio: {},
   uiSplit: { platforms: ['web'] },
 };
 

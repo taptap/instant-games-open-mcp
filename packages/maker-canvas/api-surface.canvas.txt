@@ -10,6 +10,10 @@ CANVAS_PAGE_MARKER
 CANVAS_THEME_STYLES
 CANVAS_WIRE_STYLES
 CANVAS_WORKSPACE_STYLES
+CanvasAudioJobInput
+CanvasAudioJobOperation
+CanvasAudioJobTask
+CanvasAudioJobs
 CanvasBundleValidation
 CanvasCapability
 CanvasCardStatus

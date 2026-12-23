@@ -75,7 +75,7 @@ run('4/5 包内独立回归测试（node:test）', process.execPath, [
 if (skipBrowser) {
   console.log('\n↷ 5/5 已按 --skip-browser 跳过浏览器双外观冒烟');
 } else {
-  for (const check of ['默认宿主', '拖拽图片', '裁剪']) {
+  for (const check of ['默认宿主', '拖拽图片', '裁剪', 'Web 音频 P1', 'Web 音频 P2']) {
     runBrowserCheck(check);
   }
 }

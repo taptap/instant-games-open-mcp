@@ -1,15 +1,4 @@
-/**
- * Local-only audio & character-voice canvas UI patch.
- *
- * Strictly adheres to Maker Canvas card design principles:
- * - Zero <input>, <textarea>, <select>, <dialog>, window.prompt, or window.confirm
- * - Zero new top-header toolbar buttons (drag-and-drop / CLI import only)
- * - Native card header (Title + compact meta + top-right ⋯ via decorateCanvasCard)
- * - Genuine single-click select -> auto loop play; blur/deselect/Esc/tab-hide -> auto pause
- * - All secondary actions live in native #canvas-context-menu (⋯), multi-select in #selection-menu,
- *   and non-destructive trim/gain/fade controls in #selection-toolbar (custom pointer sliders).
- * - Gated strictly on canvasFeatureEnabled(host, 'audio') so Web hosts remain 100% isolated.
- */
+/** Shared audio card UI. The local host retains its workbench actions. */
 
 function replaceOnceAudio(page: string, search: string, replacement: string): string {
   if (!page.includes(search)) {
@@ -19,6 +8,129 @@ function replaceOnceAudio(page: string, search: string, replacement: string): st
 }
 
 const AUDIO_STYLES = `<style id="maker-audio-styles">
+html.canvas-appearance-web .web-audio-dialog.sequence-editor {
+  box-sizing: border-box; width: min(440px, calc(100% - 32px)); height: fit-content; min-height: 0; max-height: calc(100vh - 32px); margin: auto;
+  padding: 20px; overflow: auto; font: inherit; color: var(--web-text, inherit);
+}
+.web-audio-dialog h2 { margin: 0 0 14px; font-size: 17px; font-weight: 600; }
+.web-audio-dialog p { margin: 0 0 12px; color: var(--web-muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.web-audio-dialog p:empty { display: none; }
+.web-audio-dialog textarea {
+  box-sizing: border-box; width: 100%; min-height: 88px; margin-bottom: 10px; padding: 10px;
+  border: 1px solid var(--web-line); border-radius: 9px; background: var(--web-soft);
+  color: var(--web-text); resize: vertical; font: inherit;
+}
+.web-audio-dialog button {
+  min-height: 34px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--web-line);
+  font: inherit; font-size: 13px; color: var(--web-text); background: var(--web-panel, var(--canvas-panel)); cursor: pointer;
+}
+.web-audio-dialog button:hover:not(:disabled) { background: var(--web-wash); }
+.web-audio-dialog button.primary { background: var(--web-accent); border-color: transparent; color: #102523; font-weight: 600; }
+.web-audio-dialog button:disabled { opacity: .5; cursor: default; }
+.web-audio-dialog :focus-visible { outline: 2px solid var(--web-accent); outline-offset: 2px; }
+.web-audio-dialog .canvas-audio-jobs-actions, .web-audio-dialog .ma-trim-actions {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px;
+}
+.web-audio-dialog .ma-trim-panel { display: block; padding: 0; color: var(--web-text); }
+.web-audio-dialog .ma-slider-row { color: var(--web-text); }
+.web-audio-dialog .ma-slider-rail { height: 4px; background: var(--web-line); }
+.web-audio-dialog .ma-slider-fill, .web-audio-dialog .ma-slider-knob { background: var(--audio-accent); }
+.web-audio-dialog .ma-slider-knob { box-sizing: border-box; width: 14px; height: 14px; border: 2px solid var(--web-panel); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.web-audio-dialog .ma-trim-range, .web-audio-dialog .ma-slider-val { color: var(--web-muted); }
+html .card.audio.web-media.canvas-card {
+  height: 82px !important; padding: 0; overflow: visible; border: 0;
+  border-radius: 0; background: transparent; box-shadow: none; outline: none;
+}
+html .card.audio.web-media .canvas-card-header { flex: none; height: 28px; box-sizing: border-box; }
+html .card.audio.web-media .canvas-card-content {
+  height: 54px; flex: none; margin: 0; padding: 0; overflow: hidden;
+  border-radius: 12px; background: transparent; box-shadow: 0 8px 22px rgba(25,25,25,.16);
+}
+html .card.audio.web-media .ma-wave, html .card.audio.web-media .ma-skeleton {
+  height: 54px; min-height: 0; box-sizing: border-box; margin: 0; border-radius: 12px;
+}
+html .card.audio.web-media .ma-segs, html .card.audio.web-media .ma-text { display: none; }
+:root {
+  --audio-accent: #63c9bd;
+  --audio-wave-active: #a2aaa8;
+  --audio-wave-outside: #4d5754;
+  --audio-trim-boundary: var(--audio-accent);
+  --audio-trim-shade: rgba(0, 0, 0, .24);
+}
+:root[data-theme="light"] {
+  --audio-accent: #00786c;
+  --audio-wave-active: #656e6b;
+  --audio-wave-outside: #c4cbc8;
+  --audio-trim-shade: rgba(64, 76, 72, .10);
+}
+html .card.audio.web-media .ma-wave {
+  flex-basis: 54px;
+  background: var(--web-panel, var(--canvas-panel));
+  border-color: var(--web-line);
+}
+html .card.audio.web-media .ma-play-dot, html .card.audio.web-media.ma-playing .ma-play-dot {
+  color: var(--web-float-ink);
+  background: var(--web-float-bg);
+  border-color: var(--web-glass-edge);
+}
+html .card.audio.web-media .ma-play-dot { box-sizing: border-box; left: 14px; width: 28px; height: 28px; opacity: .92; box-shadow: 0 2px 8px rgba(0,0,0,.24); transition: opacity .12s; }
+html[data-theme="light"] .card.audio.web-media .ma-play-dot { box-shadow: 0 2px 8px rgba(35,35,35,.16); }
+html .card.audio.web-media .ma-play-dot:hover { opacity: 1; }
+html .card.audio.web-media .ma-play-dot svg { display: block; flex: none; pointer-events: none; }
+html .card.audio.web-media .ma-play-dot[data-playing="false"] svg { margin-left: 2px; }
+html .card.audio.web-media .ma-time, html .card.audio.web-media .ma-retry-badge {
+  color: var(--web-text);
+  background: var(--web-panel, var(--canvas-panel));
+}
+html .card.audio.web-media .ma-time {
+  box-sizing: border-box; right: 14px; bottom: auto; top: 50%; transform: translateY(-50%);
+  max-width: 82px; padding: 0; border-radius: 0; overflow: hidden;
+  font-size: 11px; line-height: 16px; text-align: right; text-overflow: ellipsis; white-space: nowrap;
+}
+html .card.audio.web-media .ma-retry-badge { border-color: var(--web-line); }
+html .card.audio.web-media .ma-playhead, html .card.audio.web-media .ma-trim-handle::after {
+  background: var(--audio-accent);
+}
+html .card.audio.web-media .ma-playhead { top: 11px; bottom: 11px; border-radius: 1px; }
+html .card.audio.web-media .ma-trim-mask {
+  background: var(--audio-trim-shade);
+  border-color: var(--audio-accent);
+}
+html .card.audio.web-media .ma-skeleton {
+  flex-basis: 54px;
+  color: var(--web-muted);
+  border-color: var(--web-line);
+  background: linear-gradient(90deg, var(--web-panel) 25%, var(--web-soft) 50%, var(--web-panel) 75%);
+  background-size: 200% 100%;
+}
+html .card.audio.web-media .ma-skeleton.ma-static { background: var(--web-panel, var(--canvas-panel)); }
+html .card.audio.web-media .ma-skeleton.ma-loading::before {
+  content: ''; box-sizing: border-box; width: 22px; height: 22px; flex: none;
+  border: 2px solid var(--web-line); border-top-color: var(--audio-accent); border-radius: 50%;
+  animation: ma-spin 1s linear infinite;
+}
+@keyframes ma-spin { to { transform: rotate(360deg); } }
+html .card.audio.web-media.selected .canvas-card-content {
+  outline: calc(2px * var(--web-inv, 1)) solid var(--audio-accent);
+}
+html .card.audio.web-media .resize-handle { display: none; }
+.web-audio-pending {
+  position: absolute; width: 380px; height: 54px; margin-top: 28px;
+  box-sizing: border-box; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 0 8px 0 16px; border: 1px solid var(--web-line); border-radius: 12px;
+  color: var(--web-text); background-color: var(--web-panel);
+  background-image: linear-gradient(100deg, transparent 30%, var(--web-sweep) 50%, transparent 70%);
+  background-size: 220% 100%; animation: web-gen-sweep 2.4s linear infinite;
+}
+.web-audio-pending { cursor: grab; user-select: none; touch-action: none; }
+.web-audio-pending:active { cursor: grabbing; }
+.web-audio-pending.stopped { animation: none; background-image: none; }
+.web-audio-pending.stopped::before { display: none; }
+.web-audio-pending [role="status"] { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.web-audio-pending button { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 6px 9px; }
+.web-audio-pending-wire { position: absolute; overflow: visible; pointer-events: none; }
+.web-audio-pending-wire path { fill: none; stroke: var(--web-accent); stroke-width: 2; }
+@media (prefers-reduced-motion: reduce) { .web-audio-pending { animation: none; } }
 .card.audio, .card.voice {
   display: flex;
   flex-direction: column;
@@ -122,6 +234,7 @@ const AUDIO_STYLES = `<style id="maker-audio-styles">
   color: #c8c3b8;
   background: rgba(16, 17, 20, .82);
   border: 1px solid #3c4252;
+  padding: 0;
   cursor: pointer;
   z-index: 3;
 }
@@ -416,8 +529,25 @@ const AUDIO_STYLES = `<style id="maker-audio-styles">
 </style>`;
 
 const AUDIO_CONTROLLER_SOURCE = `
+function showWebAudioTrimDialog(cancel, fill) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'sequence-editor web-audio-dialog web-audio-trim-dialog';
+  dialog.setAttribute('aria-label', '裁切与调音');
+  dialog.addEventListener('keydown', function (event) { event.stopPropagation(); });
+  dialog.addEventListener('cancel', function (event) { event.preventDefault(); cancel(); });
+  fill(dialog);
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
 function createCanvasAudioUi(ctx) {
   const store = ctx.store;
+  const local = !ctx.web;
+  const readOnly = !local && ctx.readOnly;
+  const editable = function (node) {
+    return local || (!ctx.readOnly && !node.mirror && !ctx.editBlocked());
+  };
   const current = ctx.current;
   const remember = ctx.remember;
   const markDirty = ctx.markDirty;
@@ -465,6 +595,78 @@ function createCanvasAudioUi(ctx) {
   const audioSourceMap = new WeakMap();
   const waveViews = new Map(); // nodeId -> { box, canvas, playhead, timeEl, card }
   let pendingPointer = null;
+  let loading = null;
+  let trimDialog = null;
+  const webExports = new Map();
+  let waveColors;
+
+  function readWaveColors() {
+    const style = getComputedStyle(document.documentElement);
+    return {
+      accent: style.getPropertyValue('--audio-accent').trim(),
+      active: style.getPropertyValue('--audio-wave-active').trim(),
+      outside: style.getPropertyValue('--audio-wave-outside').trim(),
+      boundary: style.getPropertyValue('--audio-trim-boundary').trim(),
+    };
+  }
+
+  if (!local) {
+    new MutationObserver(function () {
+      if (!waveViews.size) { waveColors = undefined; return; }
+      waveColors = readWaveColors();
+      waveViews.forEach(function (view, id) {
+        const node = findNode(id);
+        if (node) drawWaveCanvas(node, view.canvas, view.timeSec);
+      });
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
+  }
+
+  function keepLoading() {
+    if (!loading) return false;
+    const selected = ctx.getSelected();
+    if (loading.doc === current() && (readOnly || (loading.owners.length === selected.size &&
+        loading.owners.every(function (id) { return selected.has(id); }))) &&
+        loading.nodes.every(function (item) {
+          const node = findNode(item.id);
+          return node && node.assetPath === item.path && node.assetVersion === item.version;
+        })) return true;
+    clearLoading();
+    return false;
+  }
+
+  function clearLoading() {
+    if (!loading) return;
+    const nodes = loading.nodes;
+    loading = null;
+    nodes.forEach(function (node) { updateWaveView(node.id, 0, false); });
+  }
+
+  function preparePlayback(nodes, owners, start) {
+    const paths = [...new Set(nodes.map(function (node) { return node.assetPath; }))];
+    if (local || paths.every(function (path) { return mediaUrl(path); })) return false;
+    stopPlayback();
+    ensureAudioContext();
+    const request = { doc: current(), owners: owners, nodes: nodes.map(function (node) {
+      return { id: node.id, path: node.assetPath, version: node.assetVersion };
+    }) };
+    loading = request;
+    nodes.forEach(function (node) { updateWaveView(node.id, 0, false); });
+    Promise.all(paths.map(async function (path) {
+      if (mediaUrl(path)) return;
+      await store.prepareMedia(path, false, 15000);
+      if (!mediaUrl(path)) throw new Error('未取得音频播放地址。');
+    })).then(function () {
+      if (loading !== request || !keepLoading()) return;
+      clearLoading();
+      start();
+    }).catch(function (error) {
+      if (loading !== request || !keepLoading()) return;
+      clearLoading();
+      if (nodes.length === 1) { uiState.retryNodeId = nodes[0].id; render(); }
+      setError('音频加载失败：' + (error.message || '请重试。'));
+    });
+    return true;
+  }
 
   function findNode(id) {
     const doc = current();
@@ -508,6 +710,10 @@ function createCanvasAudioUi(ctx) {
     if (!node) return 0;
     if (node.type === 'voice') return Number(node.voiceInfo && node.voiceInfo.sampleDuration) || 0;
     return Number(node.audioInfo && node.audioInfo.duration) || 0;
+  }
+
+  function playbackSpeed(value) {
+    return Number.isFinite(value) ? Math.max(0.5, Math.min(2, value)) : 1;
   }
 
   function activeEditFor(node) {
@@ -610,11 +816,17 @@ function createCanvasAudioUi(ctx) {
     }
   }
 
+  // Horizontal space around the waveform. Web audio keeps the time in its own right column.
+  function wavePads(node) {
+    if (node.type === 'voice') return { left: 28, right: 8 };
+    return local ? { left: 34, right: 8 } : { left: 56, right: 98 };
+  }
+
   function drawWaveCanvas(node, canvas, curTime) {
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const cssW = Math.max(120, Math.round(rect.width || 280));
-    const cssH = Math.max(24, Math.round(rect.height || 50));
+    const cssW = local ? Math.max(120, Math.round(rect.width || 280)) : canvas.clientWidth || 280;
+    const cssH = local ? Math.max(24, Math.round(rect.height || 50)) : canvas.clientHeight || 50;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (canvas.width !== cssW * dpr || canvas.height !== cssH * dpr) {
       canvas.width = cssW * dpr;
@@ -626,58 +838,110 @@ function createCanvasAudioUi(ctx) {
     g.scale(dpr, dpr);
     g.clearRect(0, 0, cssW, cssH);
 
+    const colors = local ? null : (waveColors || (waveColors = readWaveColors()));
     const peaks = node.type === 'voice'
       ? (node.voiceInfo && node.voiceInfo.peaks) || []
       : (node.audioInfo && node.audioInfo.peaks) || [];
     const dur = nodeDuration(node);
     const range = effectiveRangeFor(node);
-    const padL = node.type === 'voice' ? 28 : 34;
-    const padR = 8;
+    const pads = wavePads(node);
+    const padL = pads.left;
+    const padR = pads.right;
     const usableW = Math.max(20, cssW - padL - padR);
     const midY = cssH / 2;
-    const maxAmp = (cssH - 10) / 2;
+    const soft = Boolean(colors) && node.type === 'audio';
+    const maxAmp = (cssH - (soft ? 22 : 10)) / 2;
 
-    if (!peaks.length) {
-      // Honest flat baseline when waveform peaks are absent (never fabricate fake random waves)
-      g.strokeStyle = '#36435c';
-      g.lineWidth = 2;
-      g.beginPath();
-      g.moveTo(padL, midY);
-      g.lineTo(padL + usableW, midY);
-      g.stroke();
-      g.restore();
-      return;
-    }
-
-    const barCount = Math.min(peaks.length, Math.max(18, Math.floor(usableW / 4)));
-    const step = usableW / barCount;
-    const barW = Math.max(1.5, step - 1.8);
-    const progressRatio = dur > 0 ? Math.max(0, Math.min(1, curTime / dur)) : 0;
     const startRatio = dur > 0 ? range.start / dur : 0;
     const endRatio = dur > 0 ? range.end / dur : 1;
-    const isPlayingCard = session.playing && session.entries.some(function (e) { return e.nodeId === node.id; });
+    const showCuts = colors && !range.seg;
+    const startX = padL + usableW * startRatio;
+    const endX = padL + usableW * endRatio;
+    if (!peaks.length) {
+      // Draw a baseline when the source has no waveform metadata.
+      if (showCuts && (startRatio > 0 || endRatio < 1)) {
+        g.fillStyle = colors.outside;
+        g.fillRect(padL, midY - 1, usableW, 2);
+        g.fillStyle = colors.active;
+        g.fillRect(startX, midY - 1, endX - startX, 2);
+      } else {
+        g.strokeStyle = colors ? colors.active : '#36435c';
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(padL, midY);
+        g.lineTo(padL + usableW, midY);
+        g.stroke();
+      }
+    } else {
+      const barCount = Math.min(peaks.length, Math.max(18, Math.floor(usableW / (soft ? 5 : 4))));
+      const step = usableW / barCount;
+      const barW = soft ? 3 : Math.max(1.5, step - 1.8);
+      const progressRatio = dur > 0 ? Math.max(0, Math.min(1, curTime / dur)) : 0;
+      const isPlayingCard = session.playing && session.entries.some(function (e) { return e.nodeId === node.id; });
 
-    for (let i = 0; i < barCount; i++) {
-      const pIdx = Math.min(peaks.length - 1, Math.floor((i / barCount) * peaks.length));
-      const amp = Math.max(0.08, Math.min(1, Number(peaks[pIdx]) || 0.08));
-      const h = Math.max(3, amp * maxAmp * 2);
-      const x = padL + i * step;
-      const ratio = (i + 0.5) / barCount;
-      const inRange = ratio >= startRatio && ratio <= endRatio;
-      const passed = isPlayingCard && ratio <= progressRatio && ratio >= startRatio;
-      g.fillStyle = passed ? '#e6b15c' : inRange ? '#4772b0' : '#263042';
-      g.fillRect(x, midY - h / 2, barW, h);
+      for (let i = 0; i < barCount; i++) {
+        const pIdx = Math.min(peaks.length - 1, Math.floor((i / barCount) * peaks.length));
+        let peak = Number(peaks[pIdx]) || 0;
+        if (soft) {
+          // Average the bucket and add contrast, otherwise loud tracks read as one solid block.
+          const next = Math.max(pIdx + 1, Math.floor(((i + 1) / barCount) * peaks.length));
+          const bucket = peaks.slice(pIdx, next);
+          peak = Math.pow(bucket.reduce(function (sum, value) { return sum + (Number(value) || 0); }, 0) / bucket.length, 1.5);
+        }
+        const amp = Math.max(0.08, Math.min(1, peak || 0.08));
+        const h = Math.max(3, amp * maxAmp * 2);
+        const x = padL + i * step;
+        const ratio = (i + 0.5) / barCount;
+        const inRange = ratio >= startRatio && ratio <= endRatio;
+        const passed = local ? isPlayingCard && ratio <= progressRatio && ratio >= startRatio
+          : curTime > 0 && inRange && ratio <= progressRatio;
+        g.fillStyle = colors
+          ? passed ? colors.accent : inRange ? colors.active : colors.outside
+          : passed ? '#e6b15c' : inRange ? '#4772b0' : '#263042';
+        if (soft) {
+          // Round caps instead of roundRect, which Chrome 74 lacks.
+          const barX = Math.round(x) + barW / 2;
+          const half = Math.max(0.01, (h - barW) / 2);
+          g.strokeStyle = g.fillStyle;
+          g.lineWidth = barW;
+          g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(barX, midY - half);
+          g.lineTo(barX, midY + half);
+          g.stroke();
+        } else g.fillRect(x, midY - h / 2, barW, h);
+      }
+    }
+    if (showCuts) {
+      const inset = soft ? 11 : 4;
+      const cut = function (x) {
+        g.clearRect(Math.round(x) - 2, 0, 6, cssH);
+        g.fillStyle = colors.boundary;
+        g.fillRect(Math.round(x), inset, 2, cssH - inset * 2);
+      };
+      if (startRatio > 0) cut(startX);
+      if (endRatio < 1) cut(endX);
     }
     g.restore();
+  }
+
+  // Web audio and video cards share one play button.
+  function setPlayIcon(dot, isPlaying) {
+    if (local) { dot.textContent = isPlaying ? '❚❚' : '▶'; return; }
+    if (dot.dataset.playing === String(Boolean(isPlaying))) return;
+    dot.dataset.playing = String(Boolean(isPlaying));
+    dot.innerHTML = canvasWebPlayIcon(Boolean(isPlaying));
   }
 
   function updateWaveView(nodeId, timeSec, isPlaying) {
     const view = waveViews.get(nodeId);
     const node = findNode(nodeId);
     if (!view || !node) return;
+    view.timeSec = timeSec;
     const dur = nodeDuration(node);
-    const padL = node.type === 'voice' ? 28 : 34;
-    const padR = 8;
+    const pads = wavePads(node);
+    const padL = pads.left;
+    const padR = pads.right;
     const width = view.box.clientWidth || 280;
     const usableW = Math.max(20, width - padL - padR);
     const ratio = dur > 0 ? Math.max(0, Math.min(1, timeSec / dur)) : 0;
@@ -688,7 +952,10 @@ function createCanvasAudioUi(ctx) {
     if (view.card) {
       view.card.classList.toggle('ma-playing', Boolean(isPlaying));
       const dot = view.card.querySelector('.ma-play-dot');
-      if (dot) dot.textContent = isPlaying ? '❚❚' : '▶';
+      if (dot) {
+        setPlayIcon(dot, isPlaying);
+        if (readOnly) dot.setAttribute('aria-label', isPlaying ? '暂停音频' : '播放音频');
+      }
       const segEls = view.card.querySelectorAll('.ma-seg[data-seg-start]');
       for (let i = 0; i < segEls.length; i++) {
         const s = Number(segEls[i].getAttribute('data-seg-start'));
@@ -698,7 +965,9 @@ function createCanvasAudioUi(ctx) {
       }
     }
     if (view.timeEl) {
-      if (dur <= 0) {
+      if (loading && loading.nodes.some(function (item) { return item.id === nodeId; })) {
+        view.timeEl.textContent = '正在加载音频…';
+      } else if (dur <= 0) {
         view.timeEl.textContent = '未知时长';
       } else if (uiState.editNodeId === nodeId) {
         const range = effectiveRangeFor(node);
@@ -707,6 +976,12 @@ function createCanvasAudioUi(ctx) {
         const range = effectiveRangeFor(node);
         if (range.seg) {
           view.timeEl.textContent = range.seg.label + ' ' + formatSec(timeSec) + ' / ' + formatSec(range.end);
+        } else if (!local && (range.start > 0 || range.end < dur)) {
+          const span = range.end - range.start;
+          const elapsed = Math.max(0, Math.min(span, timeSec - range.start));
+          view.timeEl.textContent = isPlaying || timeSec > 0
+            ? formatSec(elapsed) + ' / ' + formatSec(span)
+            : formatSec(range.start) + '–' + formatSec(range.end);
         } else if (isPlaying || timeSec > 0.05) {
           view.timeEl.textContent = formatSec(timeSec) + ' / ' + formatSec(dur);
         } else {
@@ -718,6 +993,7 @@ function createCanvasAudioUi(ctx) {
   }
 
   function stopPlayback() {
+    clearLoading();
     session.seq += 1;
     if (session.rafId) {
       cancelAnimationFrame(session.rafId);
@@ -767,9 +1043,13 @@ function createCanvasAudioUi(ctx) {
     for (let i = 0; i < session.entries.length; i++) {
       const entry = session.entries[i];
       const node = findNode(entry.nodeId);
-      if (!node || !node.assetPath) { stopPlayback(); return; }
+      if (!node || !node.assetPath || (!local && (node.assetPath !== entry.path || node.assetVersion !== entry.version))) { stopPlayback(); return; }
       const range = effectiveRangeFor(node);
       const edit = activeEditFor(node);
+      if (!local) {
+        const speed = playbackSpeed(edit.speed);
+        if (entry.audio.playbackRate !== speed) entry.audio.playbackRate = speed;
+      }
       const dur = nodeDuration(node) || (Number.isFinite(entry.audio.duration) ? entry.audio.duration : 0);
       entry.start = range.start;
       entry.end = range.end > range.start ? range.end : dur;
@@ -813,14 +1093,20 @@ function createCanvasAudioUi(ctx) {
   }
 
   function buildAudioEntry(node, startAt) {
-    const audio = new Audio(mediaUrl(node.assetPath));
+    const src = mediaUrl(node.assetPath);
+    const audio = local ? new Audio(src) : new Audio();
     audio.crossOrigin = 'anonymous';
+    if (!local) audio.src = src;
     audio.preload = 'auto';
     audio.loop = true;
-    const saved = (node.audioInfo && node.audioInfo.edit) || {};
-    audio.playbackRate = Number.isFinite(saved.speed) ? Math.max(0.5, Math.min(2, saved.speed)) : 1;
     const range = effectiveRangeFor(node);
     const edit = activeEditFor(node);
+    const saved = (node.audioInfo && node.audioInfo.edit) || {};
+    if (!local) {
+      audio.preservesPitch = false;
+      if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = false;
+    }
+    audio.playbackRate = playbackSpeed(local ? saved.speed : edit.speed);
     const dur = nodeDuration(node);
     const start = typeof startAt === 'number' && Number.isFinite(startAt)
       ? Math.max(range.start, range.end > range.start ? Math.min(range.end, startAt) : startAt)
@@ -828,6 +1114,8 @@ function createCanvasAudioUi(ctx) {
     const gainNode = attachWebAudioGain(audio);
     const entry = {
       nodeId: node.id,
+      path: node.assetPath,
+      version: node.assetVersion,
       audio: audio,
       gainNode: gainNode,
       dur: dur,
@@ -851,6 +1139,7 @@ function createCanvasAudioUi(ctx) {
   function startSoloPlay(node, startAt) {
     const doc = current();
     if (!doc || !node || !node.assetPath) return;
+    if (preparePlayback([node], [node.id], function () { startSoloPlay(findNode(node.id), startAt); })) return;
     stopPlayback();
     const mySeq = session.seq;
     session.mode = 'solo';
@@ -943,6 +1232,10 @@ function createCanvasAudioUi(ctx) {
     const doc = current();
     const playable = (audioNodes || []).filter(function (n) { return n && n.type === 'audio' && n.assetPath; });
     if (!doc || playable.length < 2) return;
+    const owners = ownerIds || playable.map(function (node) { return node.id; });
+    if (preparePlayback(playable, owners, function () {
+      startMixPlay(playable.map(function (node) { return findNode(node.id); }), owners);
+    })) return;
     stopPlayback();
     const mySeq = session.seq;
     session.mode = 'mix';
@@ -1033,6 +1326,7 @@ function createCanvasAudioUi(ctx) {
   }
 
   function onBoardPointerDown(event) {
+    if (readOnly) return;
     if (pendingPointer && pendingPointer.pointerId !== event.pointerId) {
       clearPendingPointer();
       return;
@@ -1055,7 +1349,7 @@ function createCanvasAudioUi(ctx) {
     if (!card) { clearPendingPointer(); return; }
     const node = findNode(card.dataset.id);
     const doc = current();
-    if (!doc || !node || !node.assetPath) { clearPendingPointer(); return; }
+    if (!doc || !node || !node.assetPath || (!local && node.type !== 'audio')) { clearPendingPointer(); return; }
 
     const sel = ctx.getSelected ? ctx.getSelected() : new Set();
     const segEl = target.closest('[data-ma-seg]');
@@ -1128,8 +1422,9 @@ function createCanvasAudioUi(ctx) {
         const unscaledW = view.box.clientWidth || rect.width || 280;
         const scale = rect.width > 0 ? rect.width / unscaledW : 1;
         const localX = (event.clientX - rect.left) / scale;
-        const padL = node.type === 'voice' ? 28 : 34;
-        const padR = 8;
+        const pads = wavePads(node);
+        const padL = pads.left;
+        const padR = pads.right;
         const usableW = Math.max(20, unscaledW - padL - padR);
         const ratio = Math.max(0, Math.min(1, (localX - padL) / usableW));
         seekSoloCard(node, ratio * dur);
@@ -1169,6 +1464,7 @@ function createCanvasAudioUi(ctx) {
   window.addEventListener('pagehide', function () {
     clearPendingPointer();
     stopPlayback();
+    webExports.forEach(function (controller) { controller.abort(); });
   });
   window.addEventListener('keydown', function (event) {
     if (event.isComposing) return;
@@ -1187,17 +1483,17 @@ function createCanvasAudioUi(ctx) {
         stopPlayback();
         return;
       }
-      if (session.playing || session.mode !== 'idle') {
+      if (loading || session.playing || session.mode !== 'idle') {
         stopPlayback();
       }
       return;
     }
-    if (event.key === 'Enter' && !inEditable && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (!readOnly && event.key === 'Enter' && !inEditable && !event.metaKey && !event.ctrlKey && !event.altKey) {
       const sel = ctx.getSelected ? ctx.getSelected() : new Set();
       if (sel.size === 1) {
         const onlyId = Array.from(sel)[0];
         const node = findNode(onlyId);
-        if (node && (node.type === 'audio' || node.type === 'voice') && node.assetPath) {
+        if (node && (node.type === 'audio' || (local && node.type === 'voice')) && node.assetPath) {
           event.preventDefault();
           toggleSoloPauseResume(node);
         }
@@ -1207,7 +1503,7 @@ function createCanvasAudioUi(ctx) {
 
   // Trim & Tune edit session (non-destructive, 1 undo step on commit, Esc reverts)
   function beginTrimEdit(node) {
-    if (!node || node.type !== 'audio' || !node.assetPath || nodeDuration(node) <= 0) return;
+    if (!node || node.type !== 'audio' || !node.assetPath || nodeDuration(node) <= 0 || !editable(node)) return;
     if (uiState.editNodeId && uiState.editNodeId !== node.id) commitTrimEdit(false);
     const dur = nodeDuration(node);
     const cur = (node.audioInfo && node.audioInfo.edit) || {};
@@ -1218,19 +1514,22 @@ function createCanvasAudioUi(ctx) {
       gainDb: typeof cur.gainDb === 'number' ? cur.gainDb : 0,
       fadeIn: typeof cur.fadeIn === 'number' ? cur.fadeIn : 0,
       fadeOut: typeof cur.fadeOut === 'number' ? cur.fadeOut : 0,
+      speed: playbackSpeed(cur.speed),
       origEdit: JSON.parse(JSON.stringify(cur)),
     };
     render();
+    if (!local) openTrimDialog(node);
   }
 
   function commitTrimEdit(shouldRender) {
     const id = uiState.editNodeId;
     const draft = uiState.editDraft;
+    closeTrimDialog();
     uiState.editNodeId = '';
     uiState.editDraft = null;
     if (!id || !draft) { if (shouldRender !== false) render(); return; }
     const node = findNode(id);
-    if (!node || node.type !== 'audio') { if (shouldRender !== false) render(); return; }
+    if (!node || node.type !== 'audio' || !editable(node)) { if (shouldRender !== false) render(); return; }
     const dur = nodeDuration(node);
     const nextEdit = Object.assign({}, (node.audioInfo && node.audioInfo.edit) || {});
     if (draft.trimStart > 0.01) nextEdit.trimStart = Math.round(draft.trimStart * 100) / 100;
@@ -1243,6 +1542,10 @@ function createCanvasAudioUi(ctx) {
     else delete nextEdit.fadeIn;
     if (draft.fadeOut > 0.01) nextEdit.fadeOut = Math.round(draft.fadeOut * 100) / 100;
     else delete nextEdit.fadeOut;
+    if (!local) {
+      if (draft.speed === 1) delete nextEdit.speed;
+      else nextEdit.speed = draft.speed;
+    }
     const beforeStr = JSON.stringify(draft.origEdit || {});
     const afterStr = JSON.stringify(nextEdit);
     if (beforeStr !== afterStr) {
@@ -1256,14 +1559,30 @@ function createCanvasAudioUi(ctx) {
   }
 
   function cancelTrimEdit() {
+    if (trimDialog) stopPlayback();
+    closeTrimDialog();
     uiState.editNodeId = '';
     uiState.editDraft = null;
     render();
   }
 
+  function closeTrimDialog() {
+    const dialog = trimDialog;
+    trimDialog = null;
+    if (dialog) { dialog.close(); dialog.remove(); }
+  }
+
+  function openTrimDialog(node) {
+    closeTrimDialog();
+    trimDialog = showWebAudioTrimDialog(cancelTrimEdit, function (dialog) {
+      renderTrimToolbar(node, dialog);
+    });
+  }
+
   function renderTrimToolbar(node, selectionToolbar) {
     const draft = uiState.editDraft;
     if (!draft) return;
+    if (!local) selectionToolbar.querySelector('.ma-trim-panel')?.remove();
     const dur = nodeDuration(node);
     const panel = document.createElement('div');
     panel.className = 'selection-panel ma-trim-panel';
@@ -1355,6 +1674,16 @@ function createCanvasAudioUi(ctx) {
       panel.append(row);
     }
 
+    if (!local) {
+      addTrackSlider('裁切起点', 0, dur, 0.01, function () { return draft.trimStart; }, formatSec, function (v) {
+        draft.trimStart = Math.min(v, Math.max(0, draft.trimEnd - 0.01)); paintRange();
+      });
+      addTrackSlider('裁切终点', 0, dur, 0.01, function () { return draft.trimEnd; }, formatSec, function (v) {
+        draft.trimEnd = Math.max(v, Math.min(dur, draft.trimStart + 0.01)); paintRange();
+      });
+      function paintRange() { rangeLabel.textContent = formatSec(draft.trimStart) + ' – ' + formatSec(draft.trimEnd); }
+    }
+    if (!local) addTrackSlider('播放速度', 0.5, 2, 0.05, function () { return draft.speed; }, function (v) { return v.toFixed(2) + '×'; }, function (v) { draft.speed = v; });
     addTrackSlider('音量增益', -12, 12, 0.5, function () { return draft.gainDb; }, function (v) { return (v > 0 ? '+' : '') + v.toFixed(1) + ' dB'; }, function (v) { draft.gainDb = v; });
     addTrackSlider('淡入', 0, Math.min(2, Math.max(0.2, dur * 0.45)), 0.05, function () { return draft.fadeIn; }, function (v) { return v.toFixed(2) + 's'; }, function (v) { draft.fadeIn = v; });
     addTrackSlider('淡出', 0, Math.min(2, Math.max(0.2, dur * 0.45)), 0.05, function () { return draft.fadeOut; }, function (v) { return v.toFixed(2) + 's'; }, function (v) { draft.fadeOut = v; });
@@ -1371,7 +1700,8 @@ function createCanvasAudioUi(ctx) {
       draft.gainDb = 0;
       draft.fadeIn = 0;
       draft.fadeOut = 0;
-      render();
+      draft.speed = 1;
+      if (local) render(); else renderTrimToolbar(node, selectionToolbar);
     };
     const doneBtn = document.createElement('button');
     doneBtn.type = 'button';
@@ -1381,6 +1711,18 @@ function createCanvasAudioUi(ctx) {
       e.stopPropagation();
       commitTrimEdit(true);
     };
+    if (!local) {
+      const audition = document.createElement('button');
+      audition.type = 'button';
+      audition.textContent = '试听 / 暂停';
+      audition.onclick = function () { toggleSoloPauseResume(node); };
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.textContent = '取消';
+      cancel.onclick = cancelTrimEdit;
+      doneBtn.classList.add('primary');
+      actions.append(audition, cancel);
+    }
     actions.append(resetBtn, doneBtn);
     panel.append(actions);
     selectionToolbar.append(panel);
@@ -1422,6 +1764,53 @@ function createCanvasAudioUi(ctx) {
       setError('已导出 ' + count + ' 条音频到项目 assets/audio/。');
     } catch (err) {
       setError('导出失败：' + (err && err.message ? err.message : String(err)));
+    }
+  }
+
+  function canWebExport() {
+    return !local && !readOnly && store.audioExport === true && Boolean(store.audioAction);
+  }
+
+  async function exportAudioToProject(nodes) {
+    const doc = current();
+    if (!doc || !canWebExport() || webExports.has(doc.id) || ctx.editBlocked()) return;
+    const live = nodes.map(function (node) { return findNode(node.id); });
+    if (!live.length || live.some(function (node) { return !node || node.type !== 'audio' || !node.assetPath; })) return;
+    if (uiState.editNodeId) commitTrimEdit(false);
+    const items = live.map(function (node) {
+      const info = node.audioInfo || {};
+      const edit = info.edit || {};
+      return {
+        nodeId: node.id,
+        assetPath: node.assetPath,
+        title: node.title,
+        category: info.category || 'sfx',
+        edit: {
+          trimStart: edit.trimStart,
+          trimEnd: edit.trimEnd,
+          gainDb: edit.gainDb,
+          fadeIn: edit.fadeIn,
+          fadeOut: edit.fadeOut,
+          speed: playbackSpeed(edit.speed),
+        },
+      };
+    });
+    const controller = new AbortController();
+    webExports.set(doc.id, controller);
+    ctx.log('正在另存 ' + items.length + ' 条 WAV，保留原音频…', 'info', doc.id);
+    render();
+    try {
+      const result = await store.audioAction(doc.id, 'export', { items: items, normalizeLufs: false }, controller.signal);
+      const paths = (result?.exported || []).map(function (item) { return item.relativePath; }).filter(Boolean);
+      const complete = paths.length === items.length;
+      const message = complete ? '音频已导出到项目' : '音频导出未全部完成（' + paths.length + '/' + items.length + '）';
+      const newline = String.fromCharCode(10);
+      ctx.log(message + (paths.length ? '：' + newline + paths.join(newline) : '。'), complete ? 'info' : 'warning', doc.id);
+    } catch (error) {
+      ctx.log('音频导出失败：' + (error?.message || String(error)), 'error', doc.id);
+    } finally {
+      webExports.delete(doc.id);
+      if (current()?.id === doc.id) render();
     }
   }
 
@@ -1846,6 +2235,7 @@ function createCanvasAudioUi(ctx) {
     const content = card.querySelector('.canvas-card-content');
     if (!content) return;
     content.replaceChildren();
+    if (!local) card.classList.add('web-media');
     const info = node.audioInfo || { category: 'sfx', duration: 0 };
     const isPlaying = session.playing && session.entries.some(function (e) { return e.nodeId === node.id; });
     card.classList.toggle('ma-playing', Boolean(isPlaying));
@@ -1865,8 +2255,11 @@ function createCanvasAudioUi(ctx) {
     const busyMsg = uiState.busy[node.id];
     if (!node.assetPath) {
       const skel = document.createElement('div');
-      skel.className = 'ma-skeleton' + (!busyMsg && !info.pendingOperation ? ' ma-static' : '');
-      skel.textContent = busyMsg
+      const slot = !local ? ctx.slotState(node) || { text: info.pendingOperation ? '正在生成音效' : '请导入音频文件', busy: Boolean(info.pendingOperation) } : null;
+      skel.className = 'ma-skeleton' + ((slot ? !slot.busy : !busyMsg && !info.pendingOperation) ? ' ma-static' : '');
+      skel.title = slot ? slot.text : '';
+      if (slot && slot.busy) { skel.classList.add('ma-loading'); skel.setAttribute('role', 'status'); skel.setAttribute('aria-label', slot.text); }
+      skel.textContent = slot ? (slot.busy ? '' : slot.text) : busyMsg
         ? busyMsg
         : info.pendingOperation
           ? '结果待核对（点击右上角 ⋯ 核对或取回）'
@@ -1915,10 +2308,25 @@ function createCanvasAudioUi(ctx) {
 
     const waveBox = document.createElement('div');
     waveBox.className = 'ma-wave' + (dur <= 0 ? ' ma-no-seek' : '');
-    const dot = document.createElement('div');
+    const dot = document.createElement(readOnly ? 'button' : 'div');
     dot.className = 'ma-play-dot';
     dot.setAttribute('data-ma-toggle', '1');
-    dot.textContent = isPlaying ? '❚❚' : '▶';
+    setPlayIcon(dot, isPlaying);
+    if (readOnly) {
+      dot.type = 'button';
+      dot.setAttribute('aria-label', isPlaying ? '暂停音频' : '播放音频');
+      dot.addEventListener('pointerdown', function (event) { event.stopPropagation(); });
+      // The read-only Web host forwards clicks into an inert iframe without pointer events.
+      dot.addEventListener('click', function (event) {
+        event.stopPropagation();
+        if (!dot.isConnected) return;
+        if (loading && loading.nodes.some(function (item) { return item.id === node.id; })) {
+          clearLoading();
+          return;
+        }
+        toggleSoloPauseResume(findNode(node.id));
+      });
+    }
     const canvas = document.createElement('canvas');
     canvas.className = 'ma-wave-canvas';
     const playhead = document.createElement('div');
@@ -1938,8 +2346,8 @@ function createCanvasAudioUi(ctx) {
     // Align trim masks & handles strictly to the waveform drawing region [padL .. width - padR]
     if (uiState.editNodeId === node.id && uiState.editDraft && dur > 0) {
       const draft = uiState.editDraft;
-      const padL = 34;
-      const padR = 8;
+      const padL = wavePads(node).left;
+      const padR = wavePads(node).right;
       const maskL = document.createElement('div');
       maskL.className = 'ma-trim-mask ma-trim-mask-l';
       const maskR = document.createElement('div');
@@ -2171,12 +2579,21 @@ function createCanvasAudioUi(ctx) {
     stopBtn.textContent = '停止';
     stopBtn.onclick = function (e) { e.stopPropagation(); stopPlayback(); };
 
+    actions.append(playBtn, stopBtn);
+    if (!local && !canWebExport()) return;
     const expBtn = document.createElement('button');
     expBtn.type = 'button';
-    expBtn.textContent = '批量导出 ' + playableAudioNodes.length + ' 条';
-    expBtn.onclick = function (e) { e.stopPropagation(); void runExportNodes(playableAudioNodes, true); };
+    const doc = current();
+    expBtn.textContent = local ? '批量导出 ' + playableAudioNodes.length + ' 条' : '另存剪辑版';
+    if (!local) expBtn.title = '另存 WAV，保留原音频';
+    expBtn.disabled = !local && webExports.has(doc.id);
+    expBtn.onclick = function (e) {
+      e.stopPropagation();
+      if (local) void runExportNodes(playableAudioNodes, true);
+      else if (current()?.id === doc.id) void exportAudioToProject(playableAudioNodes);
+    };
 
-    actions.append(playBtn, stopBtn, expBtn);
+    actions.append(expBtn);
   }
 
   function handleSelection(chosen, selectionMenu, selectionToolbar) {
@@ -2184,7 +2601,7 @@ function createCanvasAudioUi(ctx) {
     if (!doc || !chosen || !chosen.length) return false;
 
     // Single audio or voice card: keep #selection-menu hidden; show #selection-toolbar ONLY when trim editing
-    if (chosen.length === 1 && (chosen[0].type === 'audio' || chosen[0].type === 'voice')) {
+    if (chosen.length === 1 && (chosen[0].type === 'audio' || (local && chosen[0].type === 'voice'))) {
       const node = chosen[0];
       selectionMenu.hidden = true;
       const lineDraft = uiState.lineDraft;
@@ -2209,7 +2626,31 @@ function createCanvasAudioUi(ctx) {
         selectionToolbar.append(panel);
         selectionToolbar.hidden = false;
         positionMultiOverlay([node], selectionToolbar, true);
-      } else if (node.type === 'audio' && uiState.editNodeId === node.id && uiState.editDraft) {
+      } else if (!local && !node.assetPath && editable(node) && ctx.slotPanel(node)) {
+        const panel = ctx.slotPanel(node);
+        Array.from(selectionToolbar.children).forEach(function (child) { if (child !== panel) child.remove(); });
+        if (panel.parentNode !== selectionToolbar) selectionToolbar.append(panel);
+        selectionToolbar.hidden = false;
+        ctx.placeToolbar();
+      } else if (!local && node.assetPath && editable(node)) {
+        selectionToolbar.hidden = true;
+        const actions = document.createElement('div');
+        actions.className = 'selection-actions';
+        function action(label, icon, run) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = label;
+          button.onclick = function (event) { event.stopPropagation(); run(); };
+          actions.append(ctx.icon(button, icon));
+        }
+        if (nodeDuration(node) > 0) action('裁切与调音', 'audioTrim', function () { beginTrimEdit(node); });
+        if (ctx.canSeparate(node)) action('分离音轨', 'audioSplit', function () { ctx.separate(node); });
+        if (actions.childElementCount) {
+          selectionMenu.append(actions);
+          selectionMenu.hidden = false;
+          positionMultiOverlay([node], selectionMenu, false);
+        }
+      } else if (local && node.type === 'audio' && uiState.editNodeId === node.id && uiState.editDraft) {
         selectionToolbar.hidden = false;
         renderTrimToolbar(node, selectionToolbar);
         positionMultiOverlay([node], selectionToolbar, true);
@@ -2273,7 +2714,7 @@ function createCanvasAudioUi(ctx) {
     }
 
     // Multi-select: exactly 1 playable video + 1 playable audio
-    if (chosen.length === 2) {
+    if (local && chosen.length === 2) {
       const vid = chosen.find(function (n) { return n.type === 'video-source' && n.assetPath; });
       const aud = chosen.find(function (n) { return n.type === 'audio' && n.assetPath; });
       if (vid && aud) {
@@ -2328,7 +2769,7 @@ function createCanvasAudioUi(ctx) {
     if (!doc || !card || !card.dataset || !card.dataset.id) return;
     if (selSet && selSet.size !== 1) return;
     const node = findNode(card.dataset.id);
-    if (!node || (node.type !== 'audio' && node.type !== 'voice')) return;
+    if (!node || (node.type !== 'audio' && (!local || node.type !== 'voice'))) return;
 
     const firstNative = menu.querySelector('[data-menu-scope="card"]');
     function addItem(label, onClick, twoStepLabel) {
@@ -2368,7 +2809,7 @@ function createCanvasAudioUi(ctx) {
     if (node.type === 'audio') {
       const info = node.audioInfo || { category: 'sfx', duration: 0 };
       const busy = Boolean(uiState.busy[node.id]);
-      if (!busy && linkedRegisteredVoice(node)) {
+      if (local && !busy && linkedRegisteredVoice(node)) {
         addItem('编辑台词并续配', function (live) {
           const voice = linkedRegisteredVoice(live);
           if (!voice) return;
@@ -2381,7 +2822,7 @@ function createCanvasAudioUi(ctx) {
 
       if (node.assetPath && !busy) {
         const dur = nodeDuration(node);
-        if (dur > 0) {
+        if (dur > 0 && editable(node)) {
           if (uiState.editNodeId === node.id) {
             addItem('完成裁切与调音', function () { commitTrimEdit(true); });
           } else {
@@ -2390,52 +2831,61 @@ function createCanvasAudioUi(ctx) {
           addedCount++;
         }
 
-        const range = effectiveRangeFor(node);
-        if (range.seg) {
-          addItem('导出当前分段 (-16 LUFS)', function (live) { void runExportNodes([live], true, range.seg); });
-          addItem('截为新音频卡', function (live) { void runClipSegmentToNewCard(live, range.seg); });
-          addedCount += 2;
-        }
-
-        addItem('导出到游戏 (-16 LUFS)', function (live) { void runExportNodes([live], true); });
-        addedCount++;
-
-        const alreadyStem = info.category === 'stem';
-        const alreadySeparated = doc.nodes.some(function (n) { return n.type === 'audio' && n.audioInfo && n.audioInfo.sourceAudioId === node.id && n.audioInfo.category === 'stem'; });
-        if (!alreadyStem && !alreadySeparated) {
-          addItem(
-            '分离音轨 (AI)',
-            function (live) { void runSeparateStems(live.id, false); },
-            '确认分离音轨（按输出轨扣积分）'
-          );
+        if (!local && ctx.canSeparate(node)) { addItem('分离音轨', ctx.separate); addedCount++; }
+        if (canWebExport() && !webExports.has(doc.id)) {
+          addItem('另存剪辑版', function (live) { void exportAudioToProject([live]); }).title = '另存 WAV，保留原音频';
           addedCount++;
         }
 
-        const auditionVoice = auditionVoiceNodeFor(node);
-        if (auditionVoice) {
-          const vName = (auditionVoice.voiceInfo && auditionVoice.voiceInfo.name) || auditionVoice.title || '该角色';
-          addItem(
-            '设为「' + vName + '」音色',
-            function (live) {
-              const latestVoice = auditionVoiceNodeFor(live);
-              if (latestVoice) void runBindCandidateAsVoice(live, latestVoice);
-            },
-            '确认上传并占槽定声「' + vName + '」'
-          );
-          addedCount++;
-        }
+        // TODO(web): expose AI actions when the host supplies the corresponding capabilities.
+        if (local) {
+          const range = effectiveRangeFor(node);
+          if (range.seg) {
+            addItem('导出当前分段 (-16 LUFS)', function (live) { void runExportNodes([live], true, range.seg); });
+            addItem('截为新音频卡', function (live) { void runClipSegmentToNewCard(live, range.seg); });
+            addedCount += 2;
+          }
 
-        const linkedVid = linkedVideoForAudio(node);
-        if (linkedVid) {
-          addItem('音画同播', function (live) {
-            const latestVid = linkedVideoForAudio(live);
-            if (latestVid) startSyncPlay(latestVid, live, [live.id]);
-          });
+          addItem('导出到游戏 (-16 LUFS)', function (live) { void runExportNodes([live], true); });
           addedCount++;
+
+          const alreadyStem = info.category === 'stem';
+          const alreadySeparated = doc.nodes.some(function (n) { return n.type === 'audio' && n.audioInfo && n.audioInfo.sourceAudioId === node.id && n.audioInfo.category === 'stem'; });
+          if (!alreadyStem && !alreadySeparated) {
+            addItem(
+              '分离音轨 (AI)',
+              function (live) { void runSeparateStems(live.id, false); },
+              '确认分离音轨（按输出轨扣积分）'
+            );
+            addedCount++;
+          }
+
+          const auditionVoice = auditionVoiceNodeFor(node);
+          if (auditionVoice) {
+            const vName = (auditionVoice.voiceInfo && auditionVoice.voiceInfo.name) || auditionVoice.title || '该角色';
+            addItem(
+              '设为「' + vName + '」音色',
+              function (live) {
+                const latestVoice = auditionVoiceNodeFor(live);
+                if (latestVoice) void runBindCandidateAsVoice(live, latestVoice);
+              },
+              '确认上传并占槽定声「' + vName + '」'
+            );
+            addedCount++;
+          }
+
+          const linkedVid = linkedVideoForAudio(node);
+          if (linkedVid) {
+            addItem('音画同播', function (live) {
+              const latestVid = linkedVideoForAudio(live);
+              if (latestVid) startSyncPlay(latestVid, live, [live.id]);
+            });
+            addedCount++;
+          }
         }
       }
 
-      if (!busy) {
+      if (local && !busy) {
         addItem(
           info.pendingOperation === 'separate' ? '核对分轨任务' : '核对 / 取回音频结果',
           function (live) {
@@ -2713,6 +3163,7 @@ function createCanvasAudioUi(ctx) {
 
   function beforeRender(doc) {
     waveViews.clear();
+    if (!local) keepLoading();
     if (!doc) return;
     if (uiState.canvasId !== doc.id) {
       stopPlayback();
@@ -2732,7 +3183,7 @@ function createCanvasAudioUi(ctx) {
     }
 
     // Stop solo playback whenever selection leaves the playing card
-    if (session.mode === 'solo' && !(sel.size === 1 && sel.has(session.nodeId))) {
+    if (!readOnly && session.mode === 'solo' && !(sel.size === 1 && sel.has(session.nodeId))) {
       stopPlayback();
     } else if (session.mode === 'mix' || session.mode === 'sync') {
       const owners = session.ownerSelectionIds || [];
@@ -2757,17 +3208,17 @@ function createCanvasAudioUi(ctx) {
   }
 
   return {
-    audioCommand: audioCommand,
+    audioCommand: local ? audioCommand : undefined,
     isBusy: function (nodeId) { return Boolean(uiState.busy[nodeId]); },
     renderCard: function (card, node) {
       if (node.type === 'audio') renderAudioCard(card, node);
-      else if (node.type === 'voice') renderVoiceCard(card, node);
+      else if (local && node.type === 'voice') renderVoiceCard(card, node);
     },
     handleSelection: handleSelection,
     contextMenu: contextMenu,
     clampContextMenu: clampContextMenu,
     beforeRender: beforeRender,
-    stopAll: stopPlayback,
+    stopAll: function () { if (trimDialog) cancelTrimEdit(); clearPendingPointer(); stopPlayback(); },
   };
 }
 `;
@@ -2778,13 +3229,16 @@ export function applyAudioPagePatch(source: string): string {
   // 1. Inject isolated minimal audio CSS (zero top-bar buttons, zero hidden file inputs)
   page = replaceOnceAudio(page, '</head>', AUDIO_STYLES + '\n</head>');
 
-  // 2. Inject controller right before wireUi (local-only feature gate)
+  // 2. Inject controller right before wireUi (shared feature gate)
   page = replaceOnceAudio(
     page,
     '  wireUi = createCanvasWireUi({',
     AUDIO_CONTROLLER_SOURCE +
       "\n  const canvasAudioUi = canvasFeatureEnabled(host, 'audio') ? createCanvasAudioUi({\n" +
       '    save: flush,\n' +
+      '    web: (host.platform ?? store.platform) === "web",\n' +
+      '    readOnly: host.readOnly,\n' +
+      '    editBlocked: function () { return canvasDropBlocked(); },\n' +
       '    store: store,\n' +
       '    importFiles: importCanvasFiles,\n' +
       '    current: function () { return documentState; },\n' +
@@ -2792,6 +3246,7 @@ export function applyAudioPagePatch(source: string): string {
       '    markDirty: markDirty,\n' +
       '    render: render,\n' +
       '    setError: setError,\n' +
+      '    log: function (message, level, canvasId) { canvasLogs.add(message, level, canvasId); },\n' +
       '    select: function (ids) { selected.clear(); ids.forEach(function (id) { selected.add(id); }); },\n' +
       '    getSelected: function () { return selected; },\n' +
       '    getDrag: function () { return drag; },\n' +
@@ -2800,9 +3255,27 @@ export function applyAudioPagePatch(source: string): string {
       '    hideContextMenu: function () { if (typeof hideContextMenu === "function") hideContextMenu(); },\n' +
       '    contextMenuEl: function () { return typeof contextMenu !== "undefined" ? contextMenu : document.getElementById("canvas-context-menu"); },\n' +
       '    board: board,\n' +
+      '    icon: canvasWebIconAction,\n' +
+      '    canSeparate: function (node) { return audioJobsUi && audioJobsUi.canSeparate(node); },\n' +
+      '    separate: function (node) { if (audioJobsUi) audioJobsUi.separate(node); },\n' +
+      '    slotPanel: function (node) { return audioJobsUi ? audioJobsUi.slotPanel(node) : null; },\n' +
+      '    slotState: function (node) { return audioJobsUi ? audioJobsUi.slotState(node) : undefined; },\n' +
+      '    placeToolbar: positionSelectionToolbar,\n' +
       '    world: world,\n' +
       '    nextPlacement: nextPlacement,\n' +
       '  }) : null;\n' +
+      '  const audioJobsUi = canvasAudioUi && (host.platform ?? store.platform) === "web" && !host.readOnly && store.audioJobs && store.audioAction ? createCanvasAudioJobsUi({\n' +
+      '    message: setError, world: world, jobs: store.audioJobs, current: function () { return documentState; },\n' +
+      '    ready: function () { syncWebAudioHistory(); syncWebNewAudioCard(); if (!documentState) return; render(); if (!contextMenu.hidden) { const card = selected.size === 1 ? world.querySelector(".card.selected[data-id]") : null; if (card) canvasAudioUi.contextMenu(contextMenu, card, selected); updateWebAudioMenu(card); audioJobsUi.contextMenu(contextMenu, card, selected); } },\n' +
+      '    blocked: function () { return Boolean(canvasDropBlocked()); }, visible: canvasPollVisible, audioPath: canReferenceProjectAudio,\n' +
+      '    probe: function (id, path, signal) { return store.audioAction(id, "probe", { assetPath: path }, signal); },\n' +
+      '    fingerprint: fnv1a128, save: flush, remember: remember, changed: function () { markDirty({ immediate: true }); }, edited: markDirty, imageUrl: async function (path) { if (!store.mediaUrl(path) && store.prepareMedia) await store.prepareMedia(path, false, 15000); return store.mediaUrl(path); },\n' +
+      '    render: render, select: function (ids) { selected.clear(); ids.forEach(function (id) { selected.add(id); }); },\n' +
+      '    importImage: async function (id, file) { return (await store.importImage(id, await file.arrayBuffer(), file.type)).relativePath; }, pickProjectImages: host.pickReferenceImages || host.pickProjectImages ? function () { return host.pickReferenceImages ? host.pickReferenceImages() : host.pickProjectImages(); } : undefined,\n' +
+      '    uploading: function (id) { return canvasUploadingCards.has(id); }, panning: function () { return space || handMode(); },\n' +
+      '    hideMenu: function () { hideContextMenu(); }, selected: function () { return selected; }, placement: function () { return nextPlacement("audio"); },\n' +
+      '  }) : null;\n' +
+      '  if (audioJobsUi) window.addEventListener("pagehide", audioJobsUi.close);\n' +
       '  wireUi = createCanvasWireUi({'
   );
 
@@ -2817,7 +3290,7 @@ export function applyAudioPagePatch(source: string): string {
   page = replaceOnceAudio(
     page,
     '  function canvasFillableSlot(node) {',
-    '  function canvasFillableSlot(node) {\n    if (node?.type === "audio" && typeof canvasAudioUi !== "undefined" && canvasAudioUi?.isBusy(node.id)) return null;'
+    '  function canvasFillableSlot(node) {\n    if (node?.type === "audio" && typeof canvasAudioUi !== "undefined" && canvasAudioUi?.isBusy(node.id)) return null;\n    if (node?.type === "audio" && audioJobsUi && audioJobsUi.isBusy(node.id)) return null;'
   );
 
   // 5. Render audio & voice cards inside native .canvas-card-content
@@ -2841,7 +3314,7 @@ export function applyAudioPagePatch(source: string): string {
     page,
     '    if (modelUi) modelUi.contextMenu(contextMenu, card && selected.size === 1 ? card : null);',
     '    if (modelUi) modelUi.contextMenu(contextMenu, card && selected.size === 1 ? card : null);\n' +
-      '    if (typeof canvasAudioUi !== "undefined" && canvasAudioUi) canvasAudioUi.contextMenu(contextMenu, card, selected);'
+      '    if (typeof canvasAudioUi !== "undefined" && canvasAudioUi) canvasAudioUi.contextMenu(contextMenu, card, selected);\n    if (audioJobsUi) audioJobsUi.contextMenu(contextMenu, card, selected);'
   );
   page = replaceOnceAudio(
     page,
@@ -2850,13 +3323,29 @@ export function applyAudioPagePatch(source: string): string {
       '    if (typeof canvasAudioUi !== "undefined" && canvasAudioUi) canvasAudioUi.clampContextMenu(contextMenu, position);'
   );
 
+  page = replaceOnceAudio(
+    page,
+    '    renderSelectionToolbar();\n    wires.setAttribute',
+    '    renderSelectionToolbar();\n    if (audioJobsUi) audioJobsUi.renderPlaceholders();\n    wires.setAttribute'
+  );
+
   // 8. Wire controlled automation audioCommand
   page = replaceOnceAudio(
     page,
     '    beginDocumentCommand: beginDocumentCommand,',
-    '    audioCommand: function (action, input) { if (typeof canvasAudioUi === "undefined" || !canvasAudioUi) throw new Error("音频未启用"); return canvasAudioUi.audioCommand(action, input); },\n' +
+    '    audioCommand: function (action, input) { if (typeof canvasAudioUi === "undefined" || !canvasAudioUi?.audioCommand) throw new Error("音频未启用"); return canvasAudioUi.audioCommand(action, input); },\n' +
       '    beginDocumentCommand: beginDocumentCommand,'
   );
 
+  page = replaceOnceAudio(
+    page,
+    'canvasPanelHidden = hidden; animationCards.setPaused(hidden);',
+    'canvasPanelHidden = hidden; if (hidden && canvasAudioUi) canvasAudioUi.stopAll(); if (hidden && audioJobsUi) audioJobsUi.close(); animationCards.setPaused(hidden);'
+  );
+  page = replaceOnceAudio(
+    page,
+    'async function openDocument(id) { canvasOpening++;',
+    'async function openDocument(id) { if (canvasAudioUi) canvasAudioUi.stopAll(); if (audioJobsUi) audioJobsUi.close(); canvasOpening++;'
+  );
   return page;
 }
