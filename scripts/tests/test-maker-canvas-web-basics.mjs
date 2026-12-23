@@ -1263,6 +1263,88 @@ try {
     await readonly.page.close();
   });
 
+  await check('Web 音频 P1：协作更新其他卡片时不打断试听、合播和加载', async () => {
+    const track = (id, x) => ({
+      id,
+      type: 'audio',
+      title: id,
+      assetPath: `assets/audio/${id}.ogg`,
+      assetVersion: { path: `assets/audio/${id}.ogg`, version: 'v1' },
+      x,
+      y: 150,
+      width: 380,
+      height: 240,
+      audioInfo: { category: 'sfx', duration: 6, peaks: Array(48).fill(0.8) },
+    });
+    const doc = {
+      id: '11111111-1111-4111-8111-111111111111',
+      title: '协作',
+      revision: 1,
+      viewport: { x: 0, y: 0, scale: 1 },
+      nodes: [
+        track('first', 120),
+        track('second', 540),
+        { id: 'note', type: 'note', x: 120, y: 560, width: 180, height: 120, text: '便签' },
+      ],
+      edges: [],
+    };
+    const { page, errors } = await openCanvas(
+      {
+        appearance: 'web',
+        audioStore: true,
+        features: { ...webFeatures, audio: true },
+        seedDocuments: [doc],
+      },
+      true
+    );
+    const calls = () =>
+      page.evaluate(() => [window.__audioCalls.plays.length, window.__audioCalls.pauses.length]);
+    // Two frames let the playback tick see the new document.
+    const remote = (id, change) =>
+      page.evaluate(
+        async ({ id, change }) => {
+          const incoming = structuredClone(window.__canvasEditor.current());
+          Object.assign(
+            incoming.nodes.find((node) => node.id === id),
+            change
+          );
+          const applied = window.__canvasEditor.applyExternalDocument(incoming, { saved: true });
+          for (let i = 0; i < 2; i++) await new Promise((done) => requestAnimationFrame(done));
+          return applied;
+        },
+        { id, change }
+      );
+    const card = (id) => page.locator(`.card[data-id="${id}"]`);
+
+    await page.evaluate(() => {
+      window.__evictAudio('assets/audio/first.ogg');
+      window.__audioGate = new Promise((resolve) => {
+        window.__releaseAudio = resolve;
+      });
+    });
+    await card('first').locator('.ma-wave').click();
+    await page.getByText('正在加载音频…', { exact: true }).waitFor();
+    assert.equal(await remote('note', { x: 140 }), true);
+    await page.evaluate(() => window.__releaseAudio());
+    await page.waitForFunction(() => window.__audioCalls.plays.length === 1);
+
+    const [, pauses] = await calls();
+    assert.equal(await remote('note', { x: 160 }), true);
+    assert.deepEqual(await calls(), [1, pauses]);
+
+    await card('second').click({ modifiers: ['Shift'], position: { x: 70, y: 60 } });
+    await page.locator('#selection-menu').getByRole('button', { name: '同步合播 (2轨)' }).click();
+    await page.waitForFunction(() => window.__audioCalls.plays.length === 3);
+    const mixed = await calls();
+    assert.equal(await remote('note', { x: 180 }), true);
+    assert.deepEqual(await calls(), mixed);
+
+    const replaced = { path: 'assets/audio/first.ogg', version: 'v2' };
+    assert.equal(await remote('first', { assetVersion: replaced }), true);
+    assert.deepEqual(await calls(), [3, mixed[1] + 2]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
   await check('Web 音频 P1：浅深主题重绘静止和暂停波形', async () => {
     const node = {
       id: '33333333-3333-4333-8333-333333333333',

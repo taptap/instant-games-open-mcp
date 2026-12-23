@@ -624,11 +624,12 @@ function createCanvasAudioUi(ctx) {
   function keepLoading() {
     if (!loading) return false;
     const selected = ctx.getSelected();
-    if (loading.doc === current() && (readOnly || (loading.owners.length === selected.size &&
+    const doc = current();
+    if (doc && loading.canvasId === doc.id && (readOnly || (loading.owners.length === selected.size &&
         loading.owners.every(function (id) { return selected.has(id); }))) &&
         loading.nodes.every(function (item) {
           const node = findNode(item.id);
-          return node && node.assetPath === item.path && node.assetVersion === item.version;
+          return node && node.assetPath === item.path && versionOf(node) === item.version;
         })) return true;
     clearLoading();
     return false;
@@ -646,8 +647,8 @@ function createCanvasAudioUi(ctx) {
     if (local || paths.every(function (path) { return mediaUrl(path); })) return false;
     stopPlayback();
     ensureAudioContext();
-    const request = { doc: current(), owners: owners, nodes: nodes.map(function (node) {
-      return { id: node.id, path: node.assetPath, version: node.assetVersion };
+    const request = { canvasId: current().id, owners: owners, nodes: nodes.map(function (node) {
+      return { id: node.id, path: node.assetPath, version: versionOf(node) };
     }) };
     loading = request;
     nodes.forEach(function (node) { updateWaveView(node.id, 0, false); });
@@ -666,6 +667,11 @@ function createCanvasAudioUi(ctx) {
       setError('音频加载失败：' + (error.message || '请重试。'));
     });
     return true;
+  }
+
+  // External updates clone the document, so versions compare by value.
+  function versionOf(node) {
+    return (node.assetVersion && node.assetVersion.version) || '';
   }
 
   function findNode(id) {
@@ -1043,7 +1049,7 @@ function createCanvasAudioUi(ctx) {
     for (let i = 0; i < session.entries.length; i++) {
       const entry = session.entries[i];
       const node = findNode(entry.nodeId);
-      if (!node || !node.assetPath || (!local && (node.assetPath !== entry.path || node.assetVersion !== entry.version))) { stopPlayback(); return; }
+      if (!node || !node.assetPath || (!local && (node.assetPath !== entry.path || versionOf(node) !== entry.version))) { stopPlayback(); return; }
       const range = effectiveRangeFor(node);
       const edit = activeEditFor(node);
       if (!local) {
@@ -1115,7 +1121,7 @@ function createCanvasAudioUi(ctx) {
     const entry = {
       nodeId: node.id,
       path: node.assetPath,
-      version: node.assetVersion,
+      version: versionOf(node),
       audio: audio,
       gainNode: gainNode,
       dur: dur,
@@ -1360,7 +1366,8 @@ function createCanvasAudioUi(ctx) {
       pointerId: event.pointerId,
       canvasId: doc.id,
       nodeId: node.id,
-      assetVersion: node.assetVersion || node.assetPath,
+      assetPath: node.assetPath,
+      version: versionOf(node),
       startX: event.clientX,
       startY: event.clientY,
       maxDist: 0,
@@ -1390,7 +1397,7 @@ function createCanvasAudioUi(ctx) {
     const sel = ctx.getSelected ? ctx.getSelected() : new Set();
     if (sel.size !== 1 || !sel.has(pending.nodeId)) return;
     const node = findNode(pending.nodeId);
-    if (!node || !node.assetPath || (node.assetVersion || node.assetPath) !== pending.assetVersion) return;
+    if (!node || !node.assetPath || node.assetPath !== pending.assetPath || versionOf(node) !== pending.version) return;
 
     if (typeof document.elementFromPoint === 'function') {
       const hit = document.elementFromPoint(event.clientX, event.clientY);
