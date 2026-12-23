@@ -4,6 +4,13 @@
 
 0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.canvas.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
+## 0.5.0
+
+- 网页画布支持音频卡：可导入或引用项目内音频，并裁切、调整音量与倍速、合播和导出；宿主通过可选的 `store.audioJobs`、`audioExport`、`audioFormats` 接入，并受 `features.audio` 控制。
+- 网页画布支持 AI 音效与分轨，刷新后按请求编号找回任务并回填结果。公开导出 `CanvasAudioJobs`、`CanvasAudioJobInput`、`CanvasAudioJobTask`、`CanvasAudioJobOperation` 类型。
+- 新增冬季雪景与任务反馈，默认关闭，宿主设置 `features.winter: true` 后启用，2027 年 3 月 1 日起自动停用。
+- 修复刷新时读到保存前旧画布的问题，离页补交编辑时核对版本，避免覆盖他人修改。
+
 ## 0.4.0
 
 - 本地工作台支持音频编辑、角色定声和配音模板。
