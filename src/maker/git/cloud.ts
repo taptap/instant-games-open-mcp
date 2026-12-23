@@ -53,6 +53,7 @@ export class CloudGitError extends Error {
 }
 
 const READ_TIMEOUT_MS = 15_000;
+const PRECHECK_TIMEOUT_MS = 5_000;
 const COMMIT_TIMEOUT_MS = 60_000;
 
 export function resolveCloudAppId(projectRoot: string): string {
@@ -68,8 +69,6 @@ function cloudGitUrl(appId: string, action: 'status' | 'diff' | 'commit'): URL {
   return new URL(`${apiBase}/apps/${encodeURIComponent(appId)}/git/${action}`);
 }
 
-export type CloudChangesPolicy = 'ask' | 'commit' | 'committed-only' | 'diff';
-
 export interface CloudWorkspacePrecheck {
   status: 'clean' | 'dirty' | 'unavailable';
   appId: string;
@@ -80,22 +79,15 @@ export interface CloudWorkspacePrecheck {
   error?: string;
 }
 
-export const CLOUD_PRE_PULL_COMMIT_MESSAGE =
-  'chore(maker): commit cloud workspace changes before local pull';
-
-export function parseCloudChangesPolicy(value?: string): CloudChangesPolicy {
-  const normalized = (value || 'ask').trim().toLowerCase();
-  if (
-    normalized === 'ask' ||
-    normalized === 'commit' ||
-    normalized === 'committed-only' ||
-    normalized === 'diff'
-  ) {
-    return normalized;
-  }
-  throw new Error(
-    `Invalid --cloud-changes value "${value}". Expected one of: ask, commit, committed-only, diff.`
-  );
+export interface CloudUncommittedNotice {
+  status: 'dirty';
+  branch: string | null;
+  head: string | null;
+  fileCount: number;
+  files: CloudGitStatusFile[];
+  fileSummary: string[];
+  notice: string;
+  suggestion: string;
 }
 
 export function formatCloudStatusFile(file: CloudGitStatusFile): string {
@@ -105,16 +97,38 @@ export function formatCloudStatusFile(file: CloudGitStatusFile): string {
     : `${code} ${file.path}`;
 }
 
-export function isUntrackedCloudFile(file: CloudGitStatusFile): boolean {
-  return file.indexStatus === '?' && file.worktreeStatus === '?';
+export function buildCloudUncommittedNotice(
+  precheck: CloudWorkspacePrecheck
+): CloudUncommittedNotice | null {
+  if (precheck.status !== 'dirty' || precheck.files.length === 0) return null;
+  const fileSummary = precheck.files.map(formatCloudStatusFile);
+  const previewList = precheck.files
+    .slice(0, 5)
+    .map((file) => file.path)
+    .join(', ');
+  const more = precheck.files.length > 5 ? ` 等共 ${precheck.files.length} 个文件` : '';
+  return {
+    status: 'dirty',
+    branch: precheck.branch,
+    head: precheck.head,
+    fileCount: precheck.files.length,
+    files: precheck.files,
+    fileSummary,
+    notice: `提示：Maker 云端工作区存在 ${precheck.files.length} 个未提交修改（${previewList}${more}），未包含在本次拉取的已提交版本中。`,
+    suggestion:
+      '如需拉取这些云端修改，可先用 `taptap-maker git cloud-diff` 查看差异，确认后由项目所有者在 Maker 网页端或通过 `taptap-maker git cloud-commit` 提交，再运行 `taptap-maker git sync`；如只需已提交版本则无需操作。',
+  };
 }
 
 export async function inspectCloudWorkspaceBeforePull(
   appId: string,
-  options: { pat?: string } = {}
+  options: { pat?: string; timeoutMs?: number } = {}
 ): Promise<CloudWorkspacePrecheck> {
   try {
-    const status = await getCloudGitStatus(appId, options);
+    const status = await getCloudGitStatus(appId, {
+      pat: options.pat,
+      timeoutMs: options.timeoutMs ?? PRECHECK_TIMEOUT_MS,
+    });
     if (!status || typeof status.clean !== 'boolean') {
       return {
         status: 'unavailable',
@@ -169,9 +183,13 @@ export async function inspectCloudWorkspaceBeforePull(
 
 export function getCloudGitStatus(
   appId: string,
-  options: { pat?: string } = {}
+  options: { pat?: string; timeoutMs?: number } = {}
 ): Promise<CloudGitStatus> {
-  return readJson(cloudGitUrl(appId, 'status'), options.pat) as Promise<CloudGitStatus>;
+  return readJson(
+    cloudGitUrl(appId, 'status'),
+    options.pat,
+    options.timeoutMs
+  ) as Promise<CloudGitStatus>;
 }
 
 export async function getCloudGitDiff(
@@ -237,14 +255,14 @@ function authHeaders(pat?: string): Record<string, string> {
   return { Authorization: `Bearer ${token}`, Accept: 'application/json' };
 }
 
-async function readJson(url: URL, pat?: string): Promise<unknown> {
+async function readJson(url: URL, pat?: string, timeoutMs = READ_TIMEOUT_MS): Promise<unknown> {
   let response: Response;
   try {
     response = await fetchWithTimeout(
       fetch,
       url.toString(),
       { headers: authHeaders(pat) },
-      READ_TIMEOUT_MS,
+      timeoutMs,
       'Maker cloud git request'
     );
   } catch (error) {

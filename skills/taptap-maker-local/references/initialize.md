@@ -86,20 +86,13 @@ Workflow:
    Tell the user that the first Maker clone can take 20+ seconds because the server may be
    preparing the repository, and that they should keep the command running while the CLI retries
    transient 503/5xx failures.
-6. **Cloud workspace uncommitted-changes check (before clone/pull)**:
-   Before cloning or fetching an existing Maker app, `taptap-maker init` checks the Maker cloud
-   workspace (`GET /api/v1/apps/:appId/git/status`).
-   - If the cloud workspace has uncommitted changes, `taptap-maker init` lists the changed files and
-     statuses and pauses (or prompts interactively) for the user to choose one of three options:
-     1. **提交云端修改后再拉取** (`--cloud-changes commit`, optional `--cloud-commit-message MSG`)
-     2. **仅拉取已提交版本** (`--cloud-changes committed-only`)
-     3. **查看差异后决定** (`--cloud-changes diff` or `taptap-maker git cloud-diff --app-id <APP_ID>`)
-   - Never silently skip cloud uncommitted changes or report "Git 拉取成功" as "已获得云端最新工作区".
-   - If `cloud_commit` returns `outcome_unknown`, do not blindly retry; run
-     `taptap-maker git cloud-status --app-id <APP_ID>` first.
-   - After clone/fetch completes, verify `sync_verification` (`local_head`, `remote_head`,
-     `head_matches_remote`, and `cloud_workspace_status`) and report the exact synced commit SHA and
-     whether any cloud uncommitted changes were excluded or could not be checked.
+6. **Cloud workspace notice (read-only, non-blocking)**:
+   When cloning/fetching an existing Maker app, `taptap-maker init` performs a best-effort read-only
+   check of the Maker cloud workspace (`GET /api/v1/apps/:appId/git/status`) without blocking pull.
+   If uncommitted cloud files are reported, remind the user clearly that those edits were not
+   included in the Git pull, share the suggestion (`taptap-maker git cloud-diff` /
+   `taptap-maker git cloud-commit` + `taptap-maker git sync`, or keep as-is), and report the
+   verified `local_head` / `remote_head` — do not automatically commit cloud changes.
 7. If the CLI reports ordinary local files or parent Git repository risk, explain the warning and
    ask whether the user wants to continue in this directory or switch to a clean independent one.
 8. After clone succeeds, run `taptap-maker doctor` again or explain that `.maker-mcp/config.json`

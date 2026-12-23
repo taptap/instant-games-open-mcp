@@ -30,39 +30,24 @@ const FETCH_TIMEOUT_MS = 60000;
 const MAX_DETAIL_LENGTH = 2000;
 const REMOTE_REF = 'origin/main';
 
-export async function checkLocalSyncPreconditions(
-  cwd: string
-): Promise<{ ok: true } | { ok: false; outcome: 'blocked'; message: string }> {
+export async function syncMakerProject(cwd: string): Promise<MakerGitSyncResult> {
   const run = createGitRunner(cwd);
+  const base = { aheadCount: 0, behindCount: 0, localChangeCount: 0, conflictFiles: [] };
+
   const branch = (await run(['branch', '--show-current'], INSPECT_TIMEOUT_MS)).trim();
   if (branch !== 'main') {
     return {
-      ok: false,
+      ...base,
       outcome: 'blocked',
       message: '当前不在 main，taptap-maker git sync 仅支持在 main 上同步。',
     };
   }
   if (await gitOperationInProgress(cwd, run)) {
     return {
-      ok: false,
+      ...base,
       outcome: 'blocked',
       message:
         '已有未完成的 Git 操作（merge、rebase、cherry-pick 或 index.lock）。请先完成或取消该操作。',
-    };
-  }
-  return { ok: true };
-}
-
-export async function syncMakerProject(cwd: string): Promise<MakerGitSyncResult> {
-  const run = createGitRunner(cwd);
-  const base = { aheadCount: 0, behindCount: 0, localChangeCount: 0, conflictFiles: [] };
-
-  const pre = await checkLocalSyncPreconditions(cwd);
-  if (!pre.ok) {
-    return {
-      ...base,
-      outcome: pre.outcome,
-      message: pre.message,
     };
   }
 

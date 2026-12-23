@@ -1,11 +1,13 @@
 /**
- * Pre-pull Maker cloud workspace check & post-pull HEAD verification tests.
+ * Non-blocking read-only cloud workspace notice & HEAD verification tests across
+ * Maker pull entrypoints (`git sync`, console `pullConsoleGit`, and `cloneMakerProject`).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { executeGitCommand } from '../maker/cli/git';
+import { pullConsoleGit } from '../maker/console/gitPull';
 import { cloneMakerProject, inspectCloudWorkspaceBeforePull } from '../maker/git';
 import { saveProjectConfig } from '../maker/storage';
 
@@ -27,9 +29,7 @@ function git(cwd: string, args: string[]): string {
   return result.stdout;
 }
 
-type CloudMode = 'normal' | 'status-503' | 'commit-timeout';
-
-describe('Maker pre-pull cloud workspace check & HEAD verification', () => {
+describe('Maker non-blocking cloud workspace notice on Git pulls', () => {
   const saved = {
     home: process.env.TAPTAP_MAKER_HOME,
     gitBase: process.env.TAPTAP_MAKER_GIT_BASE,
@@ -41,11 +41,11 @@ describe('Maker pre-pull cloud workspace check & HEAD verification', () => {
   let root: string;
   let server: string;
   let local: string;
-  let cloudMode: CloudMode;
+  let status503: boolean;
   let cloudCalls: string[];
 
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-pre-pull-cloud-'));
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-pull-cloud-notice-'));
     const gitBase = path.join(root, 'git');
     server = path.join(gitBase, 'app-1.git');
     fs.mkdirSync(server, { recursive: true });
@@ -67,7 +67,7 @@ describe('Maker pre-pull cloud workspace check & HEAD verification', () => {
     process.env.TAPTAP_MAKER_GIT_BASE = gitBase;
     process.env.TAPTAP_MAKER_API_BASE = 'https://maker.example.test/api/v1';
     process.env.PAT = 'tmpct_test_pat';
-    cloudMode = 'normal';
+    status503 = false;
     cloudCalls = [];
     global.fetch = jest.fn(cloudFetch) as unknown as typeof fetch;
   });
@@ -86,7 +86,7 @@ describe('Maker pre-pull cloud workspace check & HEAD verification', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  async function cloudFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  async function cloudFetch(input: string | URL | Request): Promise<Response> {
     const url = new URL(String(input));
     const action = url.pathname.split('/').pop()!;
     cloudCalls.push(action);
@@ -97,9 +97,7 @@ describe('Maker pre-pull cloud workspace check & HEAD verification', () => {
       });
 
     if (action === 'status') {
-      if (cloudMode === 'status-503') {
-        return json(503, { error: 'cloud workspace waking up' });
-      }
+      if (status503) return json(503, { error: 'cloud workspace waking up' });
       const files = git(server, ['status', '--porcelain=v1', '--untracked-files=all'])
         .split('\n')
         .filter(Boolean)
@@ -117,157 +115,73 @@ describe('Maker pre-pull cloud workspace check & HEAD verification', () => {
       });
     }
 
-    if (action === 'diff') {
-      return json(200, {
-        patch: git(server, ['diff']),
-        staged: false,
-      });
-    }
-
-    if (action === 'commit') {
-      if (cloudMode === 'commit-timeout') {
-        throw new Error('Maker cloud git commit timed out after 60000ms');
-      }
-      const body = JSON.parse(String(init?.body || '{}')) as {
-        message: string;
-        all?: boolean;
-        expectedHead?: string;
-      };
-      const currentHead = git(server, ['rev-parse', 'HEAD']).trim();
-      if (body.expectedHead && body.expectedHead !== currentHead) {
-        return json(409, { code: 'HEAD_MISMATCH', message: 'HEAD changed' });
-      }
-      if (body.all) git(server, ['add', '-A']);
-      const staged = git(server, ['diff', '--cached', '--name-only'])
-        .trim()
-        .split('\n')
-        .filter(Boolean);
-      if (staged.length === 0) {
-        return json(200, { status: 'noop', commitSha: currentHead, changedFiles: 0 });
-      }
-      git(server, ['commit', '-m', body.message]);
-      return json(200, {
-        status: 'committed',
-        commitSha: git(server, ['rev-parse', 'HEAD']).trim(),
-        changedFiles: staged.length,
-      });
-    }
-
     throw new Error(`Unexpected cloud fetch: ${url}`);
   }
 
-  test('git sync pauses with 3 choices when cloud workspace has uncommitted changes', async () => {
-    fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- v2 modified in cloud\n');
+  test('git sync completes normally and attaches a read-only notice when cloud workspace is dirty', async () => {
+    fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- v2 committed\n');
+    git(server, ['add', '-A']);
+    git(server, ['commit', '-m', 'v2']);
+    const committedHead = git(server, ['rev-parse', 'HEAD']).trim();
     fs.writeFileSync(path.join(server, 'scripts', 'new_weapon.lua'), '-- 稚子之枪\n');
 
     const res = await executeGitCommand('sync', { target_dir: local }, []);
-    expect(res.ok).toBe(false);
-    expect(res.outcome).toBe('cloud_changes_detected');
-    const cw = res.cloudWorkspace as { status: string; files: Array<{ path: string }> };
-    expect(cw.status).toBe('dirty');
-    expect(cw.files.map((f) => f.path)).toEqual(
-      expect.arrayContaining(['scripts/main.lua', 'scripts/new_weapon.lua'])
-    );
-    const opts = res.options as Array<{ id: string }>;
-    expect(opts.map((o) => o.id)).toEqual(['commit_then_pull', 'pull_committed_only', 'view_diff']);
-    // Local file must not have been updated before user decides.
-    expect(fs.readFileSync(path.join(local, 'scripts', 'main.lua'), 'utf8')).toBe('-- v1\n');
-  });
-
-  test('git sync --cloud-changes diff returns tracked patch and untracked list without pulling', async () => {
-    fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- v2 modified in cloud\n');
-    fs.writeFileSync(path.join(server, 'scripts', 'new_weapon.lua'), '-- 化生为剑\n');
-
-    const res = await executeGitCommand('sync', { target_dir: local, cloud_changes: 'diff' }, []);
-    expect(res.ok).toBe(true);
-    expect(res.outcome).toBe('cloud_diff');
-    expect((res.diff as { patch: string }).patch).toContain('-- v2 modified in cloud');
-    expect((res.cloudWorkspace as { untrackedFiles: string[] }).untrackedFiles).toEqual([
-      'scripts/new_weapon.lua',
-    ]);
-    expect(fs.existsSync(path.join(local, 'scripts', 'new_weapon.lua'))).toBe(false);
-  });
-
-  test('git sync --cloud-changes commit commits cloud changes first and verifies synced HEAD', async () => {
-    fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- v2 modified in cloud\n');
-    fs.writeFileSync(path.join(server, 'scripts', 'new_weapon.lua'), '-- 稚子之枪\n');
-
-    const res = await executeGitCommand('sync', { target_dir: local, cloud_changes: 'commit' }, []);
     expect(res.ok).toBe(true);
     expect(res.outcome).toBe('updated');
+    expect(res.localHead).toBe(committedHead);
+    expect(res.remoteHead).toBe(committedHead);
     expect(res.headMatchesRemote).toBe(true);
-    const serverHead = git(server, ['rev-parse', 'HEAD']).trim();
-    expect(res.localHead).toBe(serverHead);
-    expect(res.remoteHead).toBe(serverHead);
-    expect((res.cloudWorkspace as { status: string; commitSha: string }).status).toBe(
-      'committed_before_pull'
+    expect(cloudCalls).toEqual(['status']);
+    expect(String(res.message)).toContain('Maker 云端工作区存在 1 个未提交修改');
+    const cw = res.cloudWorkspace as {
+      status: string;
+      fileSummary: string[];
+      suggestion: string;
+    };
+    expect(cw.status).toBe('dirty');
+    expect(cw.fileSummary).toEqual(['?? scripts/new_weapon.lua']);
+    expect(cw.suggestion).toContain('taptap-maker git cloud-diff');
+    expect(fs.readFileSync(path.join(local, 'scripts', 'main.lua'), 'utf8')).toBe(
+      '-- v2 committed\n'
     );
-    expect((res.cloudWorkspace as { commitSha: string }).commitSha).toBe(serverHead);
-    expect(fs.readFileSync(path.join(local, 'scripts', 'new_weapon.lua'), 'utf8')).toBe(
-      '-- 稚子之枪\n'
-    );
-  });
-
-  test('git sync --cloud-changes committed-only pulls committed HEAD and warns cloud edits were skipped', async () => {
-    fs.writeFileSync(path.join(server, 'scripts', 'new_weapon.lua'), '-- uncommitted\n');
-
-    const res = await executeGitCommand(
-      'sync',
-      { target_dir: local, cloud_changes: 'committed-only' },
-      []
-    );
-    expect(res.ok).toBe(true);
-    expect(res.outcome).toBe('up_to_date');
-    expect(res.headMatchesRemote).toBe(true);
-    expect((res.cloudWorkspace as { status: string }).status).toBe('uncommitted_skipped');
-    expect(String(res.message)).toContain('未提交修改未拉取');
     expect(fs.existsSync(path.join(local, 'scripts', 'new_weapon.lua'))).toBe(false);
   });
 
-  test('git sync --cloud-changes commit reports outcomeUnknown without retrying on timeout', async () => {
-    fs.writeFileSync(path.join(server, 'scripts', 'new_weapon.lua'), '-- timeout\n');
-    cloudMode = 'commit-timeout';
-
-    const res = await executeGitCommand('sync', { target_dir: local, cloud_changes: 'commit' }, []);
-    expect(res.ok).toBe(false);
-    expect(res.outcome).toBe('cloud_commit_outcome_unknown');
-    expect(res.outcomeUnknown).toBe(true);
-    expect(cloudCalls.filter((c) => c === 'commit')).toHaveLength(1);
-  });
-
-  test('git sync warns when cloud status is unavailable and still verifies local/remote HEAD', async () => {
-    cloudMode = 'status-503';
+  test('git sync never blocks when cloud status endpoint returns 503', async () => {
+    status503 = true;
     const res = await executeGitCommand('sync', { target_dir: local }, []);
     expect(res.ok).toBe(true);
     expect(res.outcome).toBe('up_to_date');
     expect(res.headMatchesRemote).toBe(true);
     expect((res.cloudWorkspace as { status: string }).status).toBe('unavailable');
-    expect(String(res.message)).toContain('未能确认云端工作区');
   });
 
-  test('cloud-status and cloud-diff accept --app-id even before local git clone exists', async () => {
-    const emptyDir = path.join(root, 'empty-dir');
-    fs.mkdirSync(emptyDir, { recursive: true });
-    fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- cloud edit\n');
+  test('console pullConsoleGit completes normally and appends read-only cloud notice when dirty', async () => {
+    fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- v2 committed\n');
+    git(server, ['add', '-A']);
+    git(server, ['commit', '-m', 'v2']);
+    fs.writeFileSync(path.join(server, 'scripts', 'sword.lua'), '-- 化生为剑\n');
 
-    const status = await executeGitCommand(
-      'cloud-status',
-      { target_dir: emptyDir, app_id: 'app-1' },
-      []
-    );
-    expect(status.ok).toBe(true);
-    expect(status.clean).toBe(false);
+    const res = await pullConsoleGit({
+      projectPath: local,
+      previewBlocks: async () => false,
+    });
+    expect(res.outcome).toBe('updated');
+    expect(cloudCalls).toEqual(['status']);
+    expect(res.message).toContain('Maker 云端工作区存在 1 个未提交修改');
+    expect(res.cloudUncommittedFiles).toEqual(['?? scripts/sword.lua']);
+    expect(res.cloudSuggestion).toContain('taptap-maker git cloud-diff');
+  });
 
-    const diff = await executeGitCommand(
-      'cloud-diff',
-      { target_dir: emptyDir, app_id: 'app-1' },
-      []
-    );
-    expect(diff.ok).toBe(true);
-    expect(String(diff.patch)).toContain('-- cloud edit');
-
-    const precheck = await inspectCloudWorkspaceBeforePull('app-1', { pat: 'tmpct_test_pat' });
-    expect(precheck.status).toBe('dirty');
+  test('console pullConsoleGit stays unaffected when cloud status is unavailable', async () => {
+    status503 = true;
+    const res = await pullConsoleGit({
+      projectPath: local,
+      previewBlocks: async () => false,
+    });
+    expect(res.outcome).toBe('up_to_date');
+    expect(res.cloudUncommittedFiles).toBeUndefined();
+    expect(res.message).toBe('本地代码已经和远端一致。');
   });
 
   test('cloneMakerProject verifies localHead vs remoteHead on clone and warns on stale fetch', async () => {
@@ -284,7 +198,6 @@ describe('Maker pre-pull cloud workspace check & HEAD verification', () => {
     expect(cloned.remoteHead).toBe(serverHead1);
     expect(cloned.headMatchesRemote).toBe(true);
 
-    // Advance server HEAD while local stays at serverHead1; re-running cloneMakerProject fetches only.
     fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- v2 committed\n');
     git(server, ['add', '-A']);
     git(server, ['commit', '-m', 'v2']);
@@ -301,57 +214,6 @@ describe('Maker pre-pull cloud workspace check & HEAD verification', () => {
     expect(fetched.remoteHead).toBe(serverHead2);
     expect(fetched.headMatchesRemote).toBe(false);
     expect(fetched.warnings.join('\n')).toContain('differs from origin/main');
-  });
-
-  test('git sync rejects conflicting --app-id without calling cloud API or rewriting origin', async () => {
-    const beforeOrigin = git(local, ['remote', 'get-url', 'origin']).trim();
-    await expect(
-      executeGitCommand(
-        'sync',
-        { target_dir: local, app_id: 'other-app', cloud_changes: 'commit' },
-        []
-      )
-    ).rejects.toThrow('冲突的 --app-id');
-    expect(cloudCalls).toEqual([]);
-    expect(git(local, ['remote', 'get-url', 'origin']).trim()).toBe(beforeOrigin);
-  });
-
-  test('git sync checks local branch precondition before committing cloud changes', async () => {
-    fs.writeFileSync(path.join(server, 'scripts', 'new_weapon.lua'), '-- uncommitted\n');
-    git(local, ['checkout', '-b', 'feature/local-test']);
-    const serverHeadBefore = git(server, ['rev-parse', 'HEAD']).trim();
-
-    const res = await executeGitCommand('sync', { target_dir: local, cloud_changes: 'commit' }, []);
-    expect(res.ok).toBe(false);
-    expect(res.outcome).toBe('blocked');
-    expect(cloudCalls).toEqual([]);
-    expect(git(server, ['rev-parse', 'HEAD']).trim()).toBe(serverHeadBefore);
-  });
-
-  test('git sync --cloud-changes diff stays strictly read-only when cloud is clean or unavailable', async () => {
-    // Advance remote with a committed change so a stray sync would update local.
-    fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- v2 committed\n');
-    git(server, ['add', '-A']);
-    git(server, ['commit', '-m', 'v2']);
-
-    const cleanDiff = await executeGitCommand(
-      'sync',
-      { target_dir: local, cloud_changes: 'diff' },
-      []
-    );
-    expect(cleanDiff.ok).toBe(true);
-    expect(cleanDiff.outcome).toBe('cloud_diff');
-    expect(fs.readFileSync(path.join(local, 'scripts', 'main.lua'), 'utf8')).toBe('-- v1\n');
-
-    cloudMode = 'status-503';
-    const unavailableDiff = await executeGitCommand(
-      'sync',
-      { target_dir: local, cloud_changes: 'diff' },
-      []
-    );
-    expect(unavailableDiff.ok).toBe(false);
-    expect(unavailableDiff.outcome).toBe('cloud_status_unavailable');
-    expect(fs.readFileSync(path.join(local, 'scripts', 'main.lua'), 'utf8')).toBe('-- v1\n');
   });
 
   test('inspectCloudWorkspaceBeforePull treats clean:false with empty files as unavailable', async () => {

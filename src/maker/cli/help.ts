@@ -94,8 +94,6 @@ export function formatMakerCliHelp(): string {
     '',
     'Initialization & Account:',
     '  taptap-maker init [--app-id ID] [--target-dir DIR] [--pat PAT]',
-    '                     [--cloud-changes ask|commit|committed-only|diff]',
-    '                     [--cloud-commit-message MSG]',
     '                     [--create --name NAME]',
     '                     [--skip-confirm] [--skip-mcp-install]',
     '                     [--open-workbench] [--no-open]',

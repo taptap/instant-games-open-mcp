@@ -4062,7 +4062,7 @@ describe('Maker CLI commands', () => {
     expect(commandSource).not.toContain('createMaskedPromptOutput');
   });
 
-  describe('init pre-pull cloud workspace check', () => {
+  describe('init non-blocking cloud workspace notice', () => {
     const savedFetch = global.fetch;
     const savedApiBase = process.env.TAPTAP_MAKER_API_BASE;
 
@@ -4071,50 +4071,6 @@ describe('Maker CLI commands', () => {
       if (savedApiBase === undefined) delete process.env.TAPTAP_MAKER_API_BASE;
       else process.env.TAPTAP_MAKER_API_BASE = savedApiBase;
     });
-
-    function mockCloudEndpoints(options: {
-      files: Array<{ path: string; indexStatus: string; worktreeStatus: string }>;
-      head?: string;
-      commitSha?: string;
-      patch?: string;
-    }) {
-      process.env.TAPTAP_MAKER_API_BASE = 'https://maker.example.test/api/v1';
-      const calls: string[] = [];
-      global.fetch = jest.fn(async (input: string | URL | Request) => {
-        const url = new URL(String(input));
-        const action = url.pathname.split('/').pop()!;
-        calls.push(action);
-        const json = (status: number, body: unknown) =>
-          new Response(JSON.stringify(body), {
-            status,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        if (action === 'status') {
-          return json(200, {
-            gitMode: 'standard',
-            branch: 'main',
-            head: options.head || 'aaaaaaa111111111111111111111111111111111',
-            clean: options.files.length === 0,
-            files: options.files,
-          });
-        }
-        if (action === 'diff') {
-          return json(200, {
-            patch: options.patch || 'diff --git a/scripts/a.lua b/scripts/a.lua\n+new\n',
-            staged: false,
-          });
-        }
-        if (action === 'commit') {
-          return json(200, {
-            status: 'committed',
-            commitSha: options.commitSha || 'bbbbbbb222222222222222222222222222222222',
-            changedFiles: options.files.length,
-          });
-        }
-        throw new Error(`Unexpected fetch: ${url}`);
-      }) as unknown as typeof fetch;
-      return calls;
-    }
 
     function parseJsonLines(): Array<Record<string, unknown>> {
       return stdoutSpy.mock.calls
@@ -4126,127 +4082,26 @@ describe('Maker CLI commands', () => {
         .map((line) => JSON.parse(line) as Record<string, unknown>);
     }
 
-    test('init pauses with 3 choices before cloning when cloud workspace is dirty', async () => {
-      mockCloudEndpoints({
-        files: [
-          { path: 'scripts/weapons.lua', indexStatus: ' ', worktreeStatus: 'M' },
-          { path: 'scripts/sword.lua', indexStatus: '?', worktreeStatus: '?' },
-        ],
-      });
-
-      await runMakerCli([
-        'init',
-        '--json',
-        '--skip-confirm',
-        '--app-id',
-        'app-1',
-        '--target-dir',
-        tempDir,
-        '--skip-mcp-install',
-        '--pat',
-        'valid-maker-token',
-      ]);
-
-      expect(process.exitCode).toBe(1);
-      expect(cloneMakerProject).not.toHaveBeenCalled();
-      expect(loadProjectConfig(tempDir)).toBeNull();
-      const events = parseJsonLines();
-      const detected = events.find((e) => e.step === 'cloud_changes_detected');
-      expect(detected).toBeDefined();
-      const data = detected!.data as { options: Array<{ id: string }>; file_summary: string[] };
-      expect(data.options.map((o) => o.id)).toEqual([
-        'commit_then_pull',
-        'pull_committed_only',
-        'view_diff',
-      ]);
-      expect(data.file_summary).toContain(' M scripts/weapons.lua');
-      expect(data.file_summary).toContain('?? scripts/sword.lua');
-    });
-
-    test('init --cloud-changes diff returns cloud diff without cloning', async () => {
-      const calls = mockCloudEndpoints({
-        files: [
-          { path: 'scripts/weapons.lua', indexStatus: ' ', worktreeStatus: 'M' },
-          { path: 'scripts/sword.lua', indexStatus: '?', worktreeStatus: '?' },
-        ],
-        patch: 'diff --git a/scripts/weapons.lua b/scripts/weapons.lua\n+稚子之枪\n',
-      });
-
-      await runMakerCli([
-        'init',
-        '--json',
-        '--skip-confirm',
-        '--app-id',
-        'app-1',
-        '--target-dir',
-        tempDir,
-        '--cloud-changes',
-        'diff',
-        '--skip-mcp-install',
-        '--pat',
-        'valid-maker-token',
-      ]);
-
-      expect(calls).toEqual(['status', 'diff']);
-      expect(cloneMakerProject).not.toHaveBeenCalled();
-      const events = parseJsonLines();
-      const diffEvent = events.find((e) => e.step === 'cloud_diff');
-      expect(diffEvent).toBeDefined();
-      expect((diffEvent!.data as { diff: { patch: string } }).diff.patch).toContain('稚子之枪');
-      expect((diffEvent!.data as { untracked_files: string[] }).untracked_files).toEqual([
-        'scripts/sword.lua',
-      ]);
-    });
-
-    test('init --cloud-changes commit commits cloud edits then clones and reports sync_verification', async () => {
-      const calls = mockCloudEndpoints({
-        files: [{ path: 'scripts/weapons.lua', indexStatus: ' ', worktreeStatus: 'M' }],
-        commitSha: 'ccccccc333333333333333333333333333333333',
-      });
-      jest.mocked(cloneMakerProject).mockResolvedValueOnce({
-        appId: 'app-1',
-        targetDir: tempDir,
-        status: 'cloned',
-        retriedWithNewPat: false,
-        transientRetries: 0,
-        warnings: [],
-        branch: 'main',
-        localHead: 'ccccccc333333333333333333333333333333333',
-        remoteHead: 'ccccccc333333333333333333333333333333333',
-        headMatchesRemote: true,
-      });
-
-      await runMakerCli([
-        'init',
-        '--json',
-        '--skip-confirm',
-        '--app-id',
-        'app-1',
-        '--target-dir',
-        tempDir,
-        '--cloud-changes',
-        'commit',
-        '--skip-mcp-install',
-        '--pat',
-        'valid-maker-token',
-      ]);
-
-      expect(calls).toEqual(['status', 'commit']);
-      expect(cloneMakerProject).toHaveBeenCalledTimes(1);
-      const events = parseJsonLines();
-      const done = events.find((e) => e.step === 'done');
-      expect(done).toBeDefined();
-      const verification = (done!.data as { sync_verification: Record<string, unknown> })
-        .sync_verification;
-      expect(verification.cloud_workspace_status).toBe('committed_before_pull');
-      expect(verification.cloud_commit_sha).toBe('ccccccc333333333333333333333333333333333');
-      expect(verification.head_matches_remote).toBe(true);
-    });
-
-    test('init --cloud-changes committed-only clones committed HEAD and flags skipped cloud edits', async () => {
-      const calls = mockCloudEndpoints({
-        files: [{ path: 'scripts/sword.lua', indexStatus: '?', worktreeStatus: '?' }],
-      });
+    test('init continues normally and emits a read-only notice when cloud workspace is dirty', async () => {
+      process.env.TAPTAP_MAKER_API_BASE = 'https://maker.example.test/api/v1';
+      const calls: string[] = [];
+      global.fetch = jest.fn(async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        calls.push(url.pathname.split('/').pop()!);
+        return new Response(
+          JSON.stringify({
+            gitMode: 'standard',
+            branch: 'main',
+            head: 'aaaaaaa111111111111111111111111111111111',
+            clean: false,
+            files: [
+              { path: 'scripts/weapons.lua', indexStatus: ' ', worktreeStatus: 'M' },
+              { path: 'scripts/sword.lua', indexStatus: '?', worktreeStatus: '?' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as unknown as typeof fetch;
       jest.mocked(cloneMakerProject).mockResolvedValueOnce({
         appId: 'app-1',
         targetDir: tempDir,
@@ -4268,23 +4123,63 @@ describe('Maker CLI commands', () => {
         'app-1',
         '--target-dir',
         tempDir,
-        '--cloud-changes',
-        'committed-only',
         '--skip-mcp-install',
         '--pat',
         'valid-maker-token',
       ]);
 
+      expect(process.exitCode).toBeUndefined();
       expect(calls).toEqual(['status']);
+      expect(cloneMakerProject).toHaveBeenCalledTimes(1);
+      const events = parseJsonLines();
+      const notice = events.find((e) => e.step === 'cloud_workspace_notice');
+      expect(notice).toBeDefined();
+      expect(notice!.status).toBe('warning');
+      expect((notice!.data as { fileSummary: string[] }).fileSummary).toEqual([
+        ' M scripts/weapons.lua',
+        '?? scripts/sword.lua',
+      ]);
+      const done = events.find((e) => e.step === 'done');
+      expect(done).toBeDefined();
+      expect(String(done!.message)).toContain('Maker 云端工作区存在 2 个未提交修改');
+      const verification = (done!.data as { sync_verification: Record<string, unknown> })
+        .sync_verification;
+      expect(verification.cloud_workspace_status).toBe('dirty');
+      expect(verification.head_matches_remote).toBe(true);
+    });
+
+    test('init continues normally when cloud status check fails with 503', async () => {
+      process.env.TAPTAP_MAKER_API_BASE = 'https://maker.example.test/api/v1';
+      global.fetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ error: 'waking up' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      ) as unknown as typeof fetch;
+
+      await runMakerCli([
+        'init',
+        '--json',
+        '--skip-confirm',
+        '--app-id',
+        'app-1',
+        '--target-dir',
+        tempDir,
+        '--skip-mcp-install',
+        '--pat',
+        'valid-maker-token',
+      ]);
+
+      expect(process.exitCode).toBeUndefined();
       expect(cloneMakerProject).toHaveBeenCalledTimes(1);
       const events = parseJsonLines();
       const done = events.find((e) => e.step === 'done');
       expect(done).toBeDefined();
-      expect(String(done!.message)).toContain('仅同步已提交版本');
-      const verification = (done!.data as { sync_verification: Record<string, unknown> })
-        .sync_verification;
-      expect(verification.cloud_workspace_status).toBe('uncommitted_skipped');
-      expect(verification.cloud_uncommitted_files).toEqual(['?? scripts/sword.lua']);
+      expect(
+        (done!.data as { sync_verification: Record<string, unknown> }).sync_verification
+          .cloud_workspace_status
+      ).toBe('unavailable');
     });
   });
 });
