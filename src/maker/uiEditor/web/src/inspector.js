@@ -273,7 +273,7 @@
       rows: [
         [
           { key: 'backgroundColor', label: 'Color', kind: 'color' },
-          { key: 'opacity', label: '透明度', kind: 'number' },
+          { key: 'opacity', label: '透明度', kind: 'number', min: 0, max: 1, step: 0.01, placeholder: '1' },
         ],
         [
           { key: 'borderRadius', label: '圆角', kind: 'number' },
@@ -795,6 +795,151 @@
     return wrap;
   }
 
+  var SCRUB_DEFAULTS = {
+    fontSize: 16,
+    borderRadius: 0,
+    borderWidth: 0,
+    flexGrow: 0,
+    flexShrink: 1,
+    zIndex: 0,
+    padding: 0,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    paddingTop: 0,
+    paddingRight: 0,
+    paddingBottom: 0,
+    paddingLeft: 0,
+    margin: 0,
+    marginHorizontal: 0,
+    marginVertical: 0,
+    marginTop: 0,
+    marginRight: 0,
+    marginBottom: 0,
+    marginLeft: 0,
+    gap: 0,
+    rowGap: 0,
+    columnGap: 0,
+  };
+
+  var LAYOUT_SCRUB_KEYS = {
+    width: 'w',
+    height: 'h',
+    left: 'x',
+    top: 'y',
+  };
+
+  function bindLabelScrub(labelEl, control, opts) {
+    if (!labelEl || !control || control.disabled) return;
+    function getControl() {
+      if (control.isConnected) return control;
+      return (opts.resolveControl && opts.resolveControl()) || control;
+    }
+    function syncCursor() {
+      var target = getControl();
+      var canScrub = !target.disabled && Number.isFinite(opts.readStart(target));
+      labelEl.classList.toggle('scrubbable', canScrub);
+      if (canScrub) labelEl.title = '按住左右拖动快速微调数值（Shift ×10，Alt ×0.1，Esc 取消）';
+      else labelEl.removeAttribute('title');
+    }
+    syncCursor();
+    control.addEventListener('input', syncCursor);
+    control.addEventListener('change', syncCursor);
+    labelEl.addEventListener('pointerenter', syncCursor);
+    labelEl.addEventListener('pointerdown', function (event) {
+      if (event.button !== 0 || control.disabled) return;
+      var active = document.activeElement;
+      if (active && active !== document.body && typeof active.blur === 'function') active.blur();
+      var liveTarget = getControl();
+      if (!liveTarget || liveTarget.disabled) return;
+      var startVal = opts.readStart(liveTarget);
+      if (!Number.isFinite(startVal)) return;
+      if (typeof window.focus === 'function') window.focus();
+      event.preventDefault();
+      var captureEl = labelEl.isConnected
+        ? labelEl
+        : (liveTarget.closest &&
+            liveTarget.closest('.insp-cell') &&
+            liveTarget.closest('.insp-cell').querySelector('.insp-key')) ||
+          labelEl;
+      var pointerId = event.pointerId;
+      var trackPrimaryButton =
+        event.pointerType === 'mouse' && typeof event.buttons === 'number' && (event.buttons & 1) === 1;
+      var startX = event.clientX;
+      var started = false;
+      var finished = false;
+      var step = Number.isFinite(opts.step) && opts.step > 0 ? opts.step : 1;
+      var min = opts.min != null ? opts.min : opts.positive ? 1 : -Infinity;
+      var max = opts.max != null ? opts.max : Infinity;
+      function clampVal(v) {
+        var clamped = Math.max(min, Math.min(max, v));
+        if (opts.positive && clamped <= 0) clamped = step;
+        return Number(clamped.toFixed(3));
+      }
+      function finish(abort) {
+        if (finished) return;
+        finished = true;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('blur', onCancel);
+        window.removeEventListener('keydown', onKey, true);
+        captureEl.removeEventListener('lostpointercapture', onCancel);
+        if (typeof captureEl.releasePointerCapture === 'function') {
+          try {
+            if (captureEl.hasPointerCapture && captureEl.hasPointerCapture(pointerId)) {
+              captureEl.releasePointerCapture(pointerId);
+            }
+          } catch (_) {}
+        }
+        if (!started) return;
+        if (abort) opts.onCancel(getControl());
+        else opts.onEnd();
+      }
+      function onKey(ev) {
+        if (ev.key !== 'Escape') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+        finish(true);
+      }
+      function onMove(ev) {
+        if (ev.pointerId !== pointerId) return;
+        if (trackPrimaryButton && typeof ev.buttons === 'number' && (ev.buttons & 1) === 0) {
+          finish(false);
+          return;
+        }
+        var dx = ev.clientX - startX;
+        if (!started && Math.abs(dx) < 3) return;
+        if (!started) {
+          started = true;
+          opts.onStart();
+        }
+        var mult = ev.shiftKey ? 10 : ev.altKey ? 0.1 : 1;
+        var next = clampVal(startVal + Math.round(dx / 2) * step * mult);
+        opts.onPreview(next, getControl());
+      }
+      function onUp(ev) {
+        if (ev.pointerId !== pointerId) return;
+        finish(false);
+      }
+      function onCancel(ev) {
+        if (ev && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
+        finish(true);
+      }
+      if (captureEl.isConnected && typeof captureEl.setPointerCapture === 'function') {
+        try {
+          captureEl.setPointerCapture(pointerId);
+        } catch (_) {}
+      }
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('blur', onCancel);
+      window.addEventListener('keydown', onKey, true);
+      captureEl.addEventListener('lostpointercapture', onCancel);
+    });
+  }
+
   function fieldCell(node, field, onChange) {
     if (field.kind === 'slice') return renderSliceField(node, onChange);
     if (field.kind === 'asset') return renderAssetField(node, field, onChange);
@@ -805,7 +950,81 @@
     name.className = 'insp-key';
     name.textContent = field.label;
     wrap.appendChild(name);
-    wrap.appendChild(makeControl(node, field, onChange));
+    var control = makeControl(node, field, onChange);
+    wrap.appendChild(control);
+    if (field.kind === 'number' || field.kind === 'length') {
+      var unitRange = field.min === 0 && field.max === 1;
+      var savedValue;
+      function resolveFieldControl() {
+        if (control.isConnected) return control;
+        var rootEl = document.getElementById('inspector');
+        var liveCell = rootEl && rootEl.querySelector('.insp-cell[data-field="' + field.key + '"]');
+        return (liveCell && liveCell.querySelector('input, textarea, select')) || control;
+      }
+      bindLabelScrub(name, control, {
+        step: field.step || (unitRange ? 0.01 : 1),
+        min: field.min,
+        max: field.max,
+        positive: !!field.positive,
+        resolveControl: resolveFieldControl,
+        readStart: function (target) {
+          var el = target || resolveFieldControl();
+          var raw = String(el.value == null ? '' : el.value).trim();
+          if (raw !== '') {
+            if (field.kind === 'length' && !/^-?\d+(?:\.\d+)?$/.test(raw)) return NaN;
+            var explicit = Number(raw);
+            return Number.isFinite(explicit) ? explicit : NaN;
+          }
+          if (
+            field.placeholder !== undefined &&
+            field.placeholder !== '' &&
+            Number.isFinite(Number(field.placeholder))
+          ) {
+            return Number(field.placeholder);
+          }
+          if (Object.prototype.hasOwnProperty.call(SCRUB_DEFAULTS, field.key)) {
+            return SCRUB_DEFAULTS[field.key];
+          }
+          var layoutProp = LAYOUT_SCRUB_KEYS[field.key];
+          if (layoutProp && node._layout && Number.isFinite(node._layout[layoutProp])) {
+            return Math.round(node._layout[layoutProp]);
+          }
+          return NaN;
+        },
+        onStart: function () {
+          savedValue = node[field.key];
+          emitChange(onChange, { phase: 'start' });
+        },
+        onPreview: function (next, target) {
+          var el = target || resolveFieldControl();
+          var rawStr = String(next);
+          if (
+            node.previewFit &&
+            (field.key === 'width' || field.key === 'height') &&
+            root.UrhoxUICheck
+          ) {
+            var candidate = Object.assign({}, node);
+            applyField(candidate, field, rawStr);
+            if (root.UrhoxUICheck.previewFitError(candidate, true)) return;
+          }
+          el.setCustomValidity('');
+          el.value = rawStr;
+          applyField(node, field, rawStr);
+          emitChange(onChange, { live: true });
+        },
+        onEnd: function () {
+          emitChange(onChange, { phase: 'end' });
+        },
+        onCancel: function (target) {
+          var el = target || resolveFieldControl();
+          if (savedValue === undefined) delete node[field.key];
+          else node[field.key] = savedValue;
+          el.value = formatValue(savedValue);
+          el.setCustomValidity('');
+          emitChange(onChange, { phase: 'end', live: true });
+        },
+      });
+    }
     return wrap;
   }
 
@@ -1002,6 +1221,7 @@
     fields.forEach(function (field) {
       var cell = document.createElement('label');
       cell.className = 'insp-cell';
+      cell.dataset.field = field.key;
       var caption = document.createElement('span');
       caption.className = 'insp-key';
       caption.textContent = field.label;
@@ -1069,6 +1289,59 @@
         emitChange(onChange, { phase: 'end' });
       });
       cell.appendChild(input);
+      if (field.type === 'number' && !meta.blocked) {
+        var savedMulti = null;
+        function resolveMultiControl() {
+          if (input.isConnected) return input;
+          var rootEl = document.getElementById('inspector');
+          var liveCell = rootEl && rootEl.querySelector('.insp-cell[data-field="' + field.key + '"]');
+          return (liveCell && liveCell.querySelector('input')) || input;
+        }
+        bindLabelScrub(caption, input, {
+          step: 0.01,
+          min: 0,
+          max: 1,
+          resolveControl: resolveMultiControl,
+          readStart: function (target) {
+            if (meta.isCurrent && !meta.isCurrent()) return NaN;
+            var el = target || resolveMultiControl();
+            var raw = el.value.trim();
+            var parsed = raw === '' ? field.fallback : Number(raw);
+            return Number.isFinite(parsed) ? parsed : field.fallback;
+          },
+          onStart: function () {
+            savedMulti = nodes.map(function (n) {
+              return Object.prototype.hasOwnProperty.call(n, field.key) ? n[field.key] : undefined;
+            });
+            emitChange(onChange, { phase: 'start' });
+          },
+          onPreview: function (next, target) {
+            if (meta.blocked || (meta.isCurrent && !meta.isCurrent())) return;
+            var el = target || resolveMultiControl();
+            el.setCustomValidity('');
+            el.value = String(next);
+            nodes.forEach(function (n) {
+              n[field.key] = next;
+            });
+            emitChange(onChange, { live: true });
+          },
+          onEnd: function () {
+            emitChange(onChange, { phase: 'end' });
+          },
+          onCancel: function (target) {
+            var el = target || resolveMultiControl();
+            if (savedMulti) {
+              nodes.forEach(function (n, idx) {
+                if (savedMulti[idx] === undefined) delete n[field.key];
+                else n[field.key] = savedMulti[idx];
+              });
+            }
+            el.value = initial;
+            el.setCustomValidity('');
+            emitChange(onChange, { phase: 'end', live: true });
+          },
+        });
+      }
       var line = document.createElement('div');
       line.className = 'insp-line cols-1';
       line.appendChild(cell);
@@ -1111,7 +1384,14 @@
   var selectionTransforms = null;
   function inspectorTransforms() {
     var layout = root.UrhoxHost && root.UrhoxHost.layout;
-    if (!layout || !layout.inspectorTransforms) return null;
+    var enabled = root.UrhoxHost
+      ? !!(
+          layout &&
+          (layout.inspectorTransforms === true ||
+            (layout.unifiedChrome === true && layout.inspectorTransforms !== false))
+        )
+      : true;
+    if (!enabled) return null;
     if (!selectionTransforms) {
       selectionTransforms = document.createElement('div');
       selectionTransforms.className = 'inspector-transforms';

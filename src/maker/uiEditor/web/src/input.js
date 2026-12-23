@@ -77,6 +77,15 @@
     var src = app.designSize();
     var xs = [0, src.width / 2, src.width];
     var ys = [0, src.height / 2, src.height];
+    if (window.UrhoxChrome && window.UrhoxChrome.getGuides) {
+      var userGuides = window.UrhoxChrome.getGuides();
+      if (userGuides) {
+        userGuides.forEach(function (g) {
+          if (g.axis === "x") xs.push(g.pos);
+          else if (g.axis === "y") ys.push(g.pos);
+        });
+      }
+    }
     window.UrhoxYoga.walk(app.tree, function (node) {
       var source = app.sourceNode ? app.sourceNode(node) : node;
       var selected = app.selectedNodes || [except];
@@ -249,11 +258,18 @@
       }
     });
 
+    function focusCanvas() {
+      var active = document.activeElement;
+      if (active && active !== document.body && typeof active.blur === "function") active.blur();
+      if (typeof window.focus === "function") window.focus();
+    }
+
     if (previewEl) {
       previewEl.addEventListener("pointerdown", function (event) {
         if (event.button !== 0) return;
         if (window.UrhoxView && window.UrhoxView.isSpaceDown()) return;
         if (event.target !== previewEl) return;
+        focusCanvas();
         if (app.createKind) {
           var p = canvasPoint(app, event);
           window.UrhoxCommands.createNode(app, app.createKind, Math.round(p.x), Math.round(p.y));
@@ -303,6 +319,7 @@
     canvas.addEventListener("pointerdown", function (event) {
       if (!app.tree || event.button !== 0) return;
       if (window.UrhoxView && window.UrhoxView.isSpaceDown()) return;
+      focusCanvas();
       event.preventDefault();
       var p = canvasPoint(app, event);
       if (app.createKind) {

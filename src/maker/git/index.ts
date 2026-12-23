@@ -68,12 +68,18 @@ export { withQrcodeFastForward } from './qrcode.js';
 export { syncMakerProject, type MakerGitSyncResult } from './sync.js';
 export {
   CloudGitError,
+  buildCloudUncommittedNotice,
   commitCloudGit,
+  formatCloudStatusFile,
   getCloudGitDiff,
   getCloudGitStatus,
+  inspectCloudWorkspaceBeforePull,
   resolveCloudAppId,
   type CloudGitCommitInput,
   type CloudGitCommitResult,
   type CloudGitDiff,
   type CloudGitStatus,
+  type CloudGitStatusFile,
+  type CloudUncommittedNotice,
+  type CloudWorkspacePrecheck,
 } from './cloud.js';

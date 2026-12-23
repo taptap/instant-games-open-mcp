@@ -4061,4 +4061,125 @@ describe('Maker CLI commands', () => {
     expect(commandSource).not.toContain('mask: true');
     expect(commandSource).not.toContain('createMaskedPromptOutput');
   });
+
+  describe('init non-blocking cloud workspace notice', () => {
+    const savedFetch = global.fetch;
+    const savedApiBase = process.env.TAPTAP_MAKER_API_BASE;
+
+    afterEach(() => {
+      global.fetch = savedFetch;
+      if (savedApiBase === undefined) delete process.env.TAPTAP_MAKER_API_BASE;
+      else process.env.TAPTAP_MAKER_API_BASE = savedApiBase;
+    });
+
+    function parseJsonLines(): Array<Record<string, unknown>> {
+      return stdoutSpy.mock.calls
+        .map((call) => String(call[0]))
+        .join('')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+    }
+
+    test('init continues normally and emits a read-only notice when cloud workspace is dirty', async () => {
+      process.env.TAPTAP_MAKER_API_BASE = 'https://maker.example.test/api/v1';
+      const calls: string[] = [];
+      global.fetch = jest.fn(async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        calls.push(url.pathname.split('/').pop()!);
+        return new Response(
+          JSON.stringify({
+            gitMode: 'standard',
+            branch: 'main',
+            head: 'aaaaaaa111111111111111111111111111111111',
+            clean: false,
+            files: [
+              { path: 'scripts/weapons.lua', indexStatus: ' ', worktreeStatus: 'M' },
+              { path: 'scripts/sword.lua', indexStatus: '?', worktreeStatus: '?' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as unknown as typeof fetch;
+      jest.mocked(cloneMakerProject).mockResolvedValueOnce({
+        appId: 'app-1',
+        targetDir: tempDir,
+        status: 'cloned',
+        retriedWithNewPat: false,
+        transientRetries: 0,
+        warnings: [],
+        branch: 'main',
+        localHead: 'aaaaaaa111111111111111111111111111111111',
+        remoteHead: 'aaaaaaa111111111111111111111111111111111',
+        headMatchesRemote: true,
+      });
+
+      await runMakerCli([
+        'init',
+        '--json',
+        '--skip-confirm',
+        '--app-id',
+        'app-1',
+        '--target-dir',
+        tempDir,
+        '--skip-mcp-install',
+        '--pat',
+        'valid-maker-token',
+      ]);
+
+      expect(process.exitCode).toBeUndefined();
+      expect(calls).toEqual(['status']);
+      expect(cloneMakerProject).toHaveBeenCalledTimes(1);
+      const events = parseJsonLines();
+      const notice = events.find((e) => e.step === 'cloud_workspace_notice');
+      expect(notice).toBeDefined();
+      expect(notice!.status).toBe('warning');
+      expect((notice!.data as { fileSummary: string[] }).fileSummary).toEqual([
+        ' M scripts/weapons.lua',
+        '?? scripts/sword.lua',
+      ]);
+      const done = events.find((e) => e.step === 'done');
+      expect(done).toBeDefined();
+      expect(String(done!.message)).toContain('Maker 云端工作区存在 2 个未提交修改');
+      const verification = (done!.data as { sync_verification: Record<string, unknown> })
+        .sync_verification;
+      expect(verification.cloud_workspace_status).toBe('dirty');
+      expect(verification.head_matches_remote).toBe(true);
+    });
+
+    test('init continues normally when cloud status check fails with 503', async () => {
+      process.env.TAPTAP_MAKER_API_BASE = 'https://maker.example.test/api/v1';
+      global.fetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ error: 'waking up' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      ) as unknown as typeof fetch;
+
+      await runMakerCli([
+        'init',
+        '--json',
+        '--skip-confirm',
+        '--app-id',
+        'app-1',
+        '--target-dir',
+        tempDir,
+        '--skip-mcp-install',
+        '--pat',
+        'valid-maker-token',
+      ]);
+
+      expect(process.exitCode).toBeUndefined();
+      expect(cloneMakerProject).toHaveBeenCalledTimes(1);
+      const events = parseJsonLines();
+      const done = events.find((e) => e.step === 'done');
+      expect(done).toBeDefined();
+      expect(
+        (done!.data as { sync_verification: Record<string, unknown> }).sync_verification
+          .cloud_workspace_status
+      ).toBe('unavailable');
+    });
+  });
 });

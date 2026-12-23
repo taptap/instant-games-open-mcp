@@ -9,6 +9,17 @@
     return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
   }
 
+  function isTextEntry(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    var tag = (el.tagName || "").toLowerCase();
+    if (tag === "textarea") return true;
+    if (tag !== "input") return false;
+    var type = (el.type || "text").toLowerCase();
+    return type !== "checkbox" && type !== "radio" && type !== "range" && type !== "color" &&
+      type !== "button" && type !== "submit" && type !== "reset" && type !== "file";
+  }
+
   function mod(event) {
     return event.metaKey || event.ctrlKey;
   }
@@ -20,8 +31,8 @@
   help.setAttribute("aria-labelledby", "editorShortcutsTitle");
   var modLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
   var groups = [
-    ["视图操作", [["按住空格 + 拖动", "临时平移视图"], ["中键拖动", "平移视图"], ["Shift + 1 / Shift + 2", "适配画板 / 所选"], ["Shift + 0", "原始比例"], ["Mod + + / Mod + -", "放大 / 缩小"], ["Esc", "取消选择或替换图片"]]],
-    ["选择与排版", [["Shift / Mod + 点击", "追加选择，拖动则一起移动"], ["Shift / Mod + 框选", "追加框选"], ["Mod + A", "全选"], ["Mod + G / Mod + Shift + G", "分组 / 取消分组"], ["方向键 / Shift + 方向键", "移动 1 / 10 像素"], ["Enter / Shift + Enter", "选择子节点 / 父节点"], ["[ / ]", "下移 / 上移一层"], ["Alt + [ / Alt + ]", "置底 / 置顶"], ["Shift + 拖动", "约束水平或垂直移动"], ["Shift / Alt + 缩放", "等比 / 从中心缩放"], ["Shift + 旋转", "15° 步进旋转"]]],
+    ["视图操作", [["按住空格 + 拖动", "临时平移视图"], ["中键拖动", "平移视图"], ["Shift + 1 / Shift + 2", "适配画板 / 所选"], ["Shift + 0", "原始比例"], ["Mod + + / Mod + -", "放大 / 缩小"], ["Shift + R", "显示 / 隐藏标尺（拖出参考线）"], ["Esc", "取消选择或替换图片"]]],
+    ["选择与排版", [["Shift / Mod + 点击", "追加选择，拖动则一起移动"], ["Shift / Mod + 框选", "追加框选"], ["Mod + A", "全选"], ["左侧对齐 / 均分按钮", "多选 ≥2 个控件对齐，≥3 个均分"], ["Mod + G / Mod + Shift + G", "分组 / 取消分组"], ["方向键 / Shift + 方向键", "移动 1 / 10 像素"], ["Enter / Shift + Enter", "选择子节点 / 父节点"], ["[ / ]", "下移 / 上移一层"], ["Alt + [ / Alt + ]", "置底 / 置顶"], ["Shift + 拖动", "约束水平或垂直移动"], ["Shift / Alt + 缩放", "等比 / 从中心缩放"], ["Shift + 旋转", "15° 步进旋转"]]],
     ["编辑与保存", [["Mod + C / X / V", "复制 / 剪切 / 粘贴"], ["Mod + D / Alt + 拖动", "复制所选"], ["F2", "重命名"], ["Mod + Shift + H / L", "切换显隐 / 锁定"], ["Delete / Backspace", "删除所选"], ["Mod + Z", "撤销"], ["Mod + Shift + Z / Mod + Y", "重做"], ["Mod + S", "保存"]]],
   ];
   help.innerHTML = '<div class="shortcut-heading"><h2 id="editorShortcutsTitle">UI 编辑器快捷键</h2><button type="button" aria-label="关闭快捷键" autofocus>×</button></div>' +
@@ -74,26 +85,30 @@
       if (window.UrhoxProject) window.UrhoxProject.saveCurrent();
       return;
     }
-    if (isTyping(event.target)) return;
     var api = window.UrhoxPreview;
     var view = window.UrhoxView;
     if (!api) return;
 
     var key = event.key;
+    var keyLower = key ? key.toLowerCase() : "";
     var shift = event.shiftKey;
 
-    if (mod(event) && key.toLowerCase() === "z") {
-      event.preventDefault();
-      if (shift) api.redo();
-      else api.undo();
-      return;
+    if (mod(event) && !event.altKey && !isTextEntry(event.target)) {
+      if (keyLower === "z" || event.code === "KeyZ") {
+        event.preventDefault();
+        if (shift) api.redo();
+        else api.undo();
+        return;
+      }
+      if (keyLower === "y" || event.code === "KeyY") {
+        event.preventDefault();
+        api.redo();
+        return;
+      }
     }
-    if (mod(event) && key.toLowerCase() === "y") {
-      event.preventDefault();
-      api.redo();
-      return;
-    }
-    if (mod(event) && key.toLowerCase() === "c") {
+    if (isTyping(event.target)) return;
+
+    if (mod(event) && keyLower === "c") {
       event.preventDefault();
       api.copy();
       return;

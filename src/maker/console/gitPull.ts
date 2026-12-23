@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { GitCommandError as ExecGitError, runGit } from '../git/exec.js';
+import { buildCloudUncommittedNotice, inspectCloudWorkspaceBeforePull } from '../git/cloud.js';
 import { previewStatus } from '../preview/session.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
+import { loadProjectConfig } from '../storage.js';
 
 const MAX_CONFLICT_FILES = 30;
 const MAX_PATH_LENGTH = 180;
@@ -21,6 +23,8 @@ export interface ConsoleGitPullResult {
   behindCount: number;
   localChangeCount: number;
   conflictFiles: string[];
+  cloudUncommittedFiles?: string[];
+  cloudSuggestion?: string;
 }
 
 export interface PullConsoleGitOptions {
@@ -51,7 +55,8 @@ export async function pullConsoleGit(
   options: PullConsoleGitOptions
 ): Promise<ConsoleGitPullResult> {
   try {
-    return await pullConsoleGitUnsafe(options);
+    const result = await pullConsoleGitUnsafe(options);
+    return await appendCloudWorkspaceNotice(options, result);
   } catch (error) {
     if (!(error instanceof GitCommandError)) throw error;
     return {
@@ -64,6 +69,37 @@ export async function pullConsoleGit(
       localChangeCount: 0,
       conflictFiles: [],
     };
+  }
+}
+
+const CONSOLE_CLOUD_SUGGESTION =
+  '如需同步这些云端改动，请先在 Maker 网页端提交或让本地 AI 检查云端差异后再拉取。';
+
+async function appendCloudWorkspaceNotice(
+  options: PullConsoleGitOptions,
+  result: ConsoleGitPullResult
+): Promise<ConsoleGitPullResult> {
+  if (!['updated', 'up_to_date', 'ahead'].includes(result.outcome)) return result;
+  if (options.signal?.aborted) return result;
+  try {
+    options.ensureProject?.();
+    const appId = loadProjectConfig(options.projectPath)?.project_id;
+    if (!appId) return result;
+    const precheck = await inspectCloudWorkspaceBeforePull(appId, {
+      signal: options.signal,
+    });
+    if (options.signal?.aborted) return result;
+    options.ensureProject?.();
+    const notice = buildCloudUncommittedNotice(precheck);
+    if (!notice) return result;
+    return {
+      ...result,
+      message: `${result.message} ${notice.notice}`,
+      cloudUncommittedFiles: notice.fileSummary,
+      cloudSuggestion: CONSOLE_CLOUD_SUGGESTION,
+    };
+  } catch {
+    return result;
   }
 }
 

@@ -7,11 +7,13 @@ import { loadProjectConfig } from '../storage.js';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import {
   CloudGitError,
+  buildCloudUncommittedNotice,
   commitCloudGit,
   ensureAuthenticatedOrigin,
   ensureGitAvailable,
   getCloudGitDiff,
   getCloudGitStatus,
+  inspectCloudWorkspaceBeforePull,
   inspectMakerRemoteSyncStatus,
   pushMakerProject,
   resolveCloudAppId,
@@ -69,10 +71,35 @@ export async function executeGitCommand(
       const appId = loadProjectConfig(projectRoot)?.project_id;
       if (appId) await ensureAuthenticatedOrigin({ cwd: projectRoot, appId });
       const sync = await syncMakerProject(projectRoot);
+      const syncOk = ['updated', 'up_to_date', 'ahead'].includes(sync.outcome);
+      let precheck = null;
+      let cloudNotice = null;
+      if (appId && syncOk) {
+        try {
+          precheck = await inspectCloudWorkspaceBeforePull(appId);
+          cloudNotice = buildCloudUncommittedNotice(precheck);
+        } catch {
+          precheck = null;
+          cloudNotice = null;
+        }
+      }
+      const cloudWorkspace = cloudNotice
+        ? cloudNotice
+        : precheck
+          ? {
+              status: precheck.status,
+              branch: precheck.branch,
+              head: precheck.head,
+              ...(precheck.error ? { error: precheck.error } : {}),
+            }
+          : undefined;
       return {
-        ok: ['updated', 'up_to_date', 'ahead'].includes(sync.outcome),
+        ok: syncOk,
         projectRoot,
+        ...(appId ? { appId } : {}),
         ...sync,
+        message: cloudNotice ? `${sync.message} ${cloudNotice.notice}` : sync.message,
+        ...(cloudWorkspace ? { cloudWorkspace } : {}),
       };
     }
     case 'push': {

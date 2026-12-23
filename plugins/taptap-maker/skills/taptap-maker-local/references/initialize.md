@@ -86,11 +86,18 @@ Workflow:
    Tell the user that the first Maker clone can take 20+ seconds because the server may be
    preparing the repository, and that they should keep the command running while the CLI retries
    transient 503/5xx failures.
-6. If the CLI reports ordinary local files or parent Git repository risk, explain the warning and
+6. **Cloud workspace notice (read-only, non-blocking)**:
+   When cloning/fetching an existing Maker app, `taptap-maker init` performs a best-effort read-only
+   check of the Maker cloud workspace (`GET /api/v1/apps/:appId/git/status`) without blocking pull.
+   If uncommitted cloud files are reported, remind the user clearly that those edits were not
+   included in the Git pull, share the suggestion (`taptap-maker git cloud-diff` /
+   `taptap-maker git cloud-commit` + `taptap-maker git sync`, or keep as-is), and report the
+   verified `local_head` / `remote_head` — do not automatically commit cloud changes.
+7. If the CLI reports ordinary local files or parent Git repository risk, explain the warning and
    ask whether the user wants to continue in this directory or switch to a clean independent one.
-7. After clone succeeds, run `taptap-maker doctor` again or explain that `.maker-mcp/config.json`
+8. After clone succeeds, run `taptap-maker doctor` again or explain that `.maker-mcp/config.json`
    now binds the directory to the Maker project.
-8. Tell the local AI/Agent to use the `taptap-maker-dev-kit-guide` skill for the installed dev-kit
+9. Tell the local AI/Agent to use the `taptap-maker-dev-kit-guide` skill for the installed dev-kit
    resources, especially `CLAUDE.md`, `examples/`, `templates/`, and `urhox-libs/`.
 
 Keep the user-facing explanation short:

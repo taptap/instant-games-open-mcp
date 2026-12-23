@@ -20,6 +20,9 @@ export interface MakerGitSyncResult {
   localChangeCount: number;
   /** Files changed on both sides, or local files git refused to overwrite. */
   conflictFiles: string[];
+  localHead?: string | null;
+  remoteHead?: string | null;
+  headMatchesRemote?: boolean | null;
 }
 
 const INSPECT_TIMEOUT_MS = 15000;
@@ -79,22 +82,35 @@ export async function syncMakerProject(cwd: string): Promise<MakerGitSyncResult>
     await run(['status', '--porcelain=v1', '-z', '--untracked-files=normal'], INSPECT_TIMEOUT_MS)
   ).length;
   const state = { ...base, aheadCount, behindCount, localChangeCount };
+  const readHeads = async () => {
+    const localHead = await readRefOptional(run, 'HEAD');
+    const remoteHead = await readRefOptional(run, REMOTE_REF);
+    return {
+      localHead,
+      remoteHead,
+      headMatchesRemote: localHead && remoteHead ? localHead === remoteHead : null,
+    };
+  };
 
   if (behindCount === 0) {
+    const heads = await readHeads();
     return aheadCount === 0
-      ? { ...state, outcome: 'up_to_date', message: '本地代码已经和远端一致。' }
+      ? { ...state, ...heads, outcome: 'up_to_date', message: '本地代码已经和远端一致。' }
       : {
           ...state,
+          ...heads,
           outcome: 'ahead',
           message: `本地有 ${aheadCount} 个未推送提交，远端没有新提交。`,
         };
   }
 
   const result = await mergeRemote(cwd, REMOTE_REF, run);
+  const heads = await readHeads();
   if (result.outcome === 'merged') {
     const kept = localChangeCount > 0 ? '，本地未提交修改仍保留' : '';
     return {
       ...state,
+      ...heads,
       outcome: 'updated',
       message:
         aheadCount > 0
@@ -105,6 +121,7 @@ export async function syncMakerProject(cwd: string): Promise<MakerGitSyncResult>
   if (result.outcome === 'conflict' || result.overwrittenFiles.length > 0) {
     return {
       ...state,
+      ...heads,
       outcome: 'conflict',
       message: '这些文件两边都改过，已取消合并，本地文件保持原样。',
       conflictFiles: result.conflictFiles.length ? result.conflictFiles : result.overwrittenFiles,
@@ -113,6 +130,7 @@ export async function syncMakerProject(cwd: string): Promise<MakerGitSyncResult>
   }
   return {
     ...state,
+    ...heads,
     outcome: 'blocked',
     message: result.conflictFiles.length
       ? '合并冲突后未能自动取消合并。请检查当前 Git 状态，不要再次同步。'
@@ -120,6 +138,18 @@ export async function syncMakerProject(cwd: string): Promise<MakerGitSyncResult>
     conflictFiles: result.conflictFiles,
     detail: gitDetail(result.error),
   };
+}
+
+async function readRefOptional(
+  run: (args: string[], timeout: number) => Promise<string>,
+  ref: string
+): Promise<string | null> {
+  try {
+    const value = (await run(['rev-parse', '--verify', '--quiet', ref], INSPECT_TIMEOUT_MS)).trim();
+    return /^[0-9a-f]{7,64}$/i.test(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 function gitDetail(error: unknown): string {

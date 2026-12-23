@@ -47,9 +47,14 @@
     try { localStorage.setItem(STORAGE,JSON.stringify({left:leftW,right:rightW,bottom:bottomH,project:projLeftW,leftVisible:leftVisible,rightVisible:rightVisible,bottomVisible:bottomVisible})); } catch (_) {}
   }
 
+  function hasRootClass(name) {
+    return !!(root.classList && typeof root.classList.contains === "function" && root.classList.contains(name));
+  }
+
   function applySizes() {
     rightW = Math.min(rightW, MAX_RIGHT);
-    var sideMax=Math.max(120,(window.innerWidth-MIN_PREVIEW-12)/2);
+    var chromeReserve = hasRootClass("ui-unified") ? 44 : 12;
+    var sideMax=Math.max(120,(window.innerWidth-MIN_PREVIEW-chromeReserve)/2);
     root.style.setProperty("--left-w", leftVisible ? Math.min(leftW,sideMax) + "px" : "0px");
     root.style.setProperty("--right-w", rightVisible ? Math.min(rightW,sideMax) + "px" : "0px");
     root.style.setProperty("--bottom-h", bottomVisible ? Math.min(bottomH,Math.max(100,window.innerHeight-240)) + "px" : "0px");
@@ -60,6 +65,9 @@
     updateToggle("left", leftVisible);
     updateToggle("right", rightVisible);
     updateToggle("bottom", bottomVisible);
+    if (window.UrhoxChrome && window.UrhoxChrome.syncRulers) {
+      requestAnimationFrame(function () { window.UrhoxChrome.syncRulers(); });
+    }
   }
 
   function updateToggle(kind, visible) {
@@ -87,13 +95,23 @@
     stageWrap.style.transform = "translate(" + panX + "px," + panY + "px) scale(" + zoom + ")";
     var label = document.getElementById("artboardLabel");
     if (label && canvas) {
+      var labelGap = hasRootClass("ui-rulers-on") ? 44 : 22;
       label.style.transformOrigin = "left top";
       label.style.transform = "scale(" + (1 / zoom) + ")";
-      label.style.top = (Number(canvas.dataset.originY || 0) - 22 / zoom) + "px";
+      label.style.top = (Number(canvas.dataset.originY || 0) - labelGap / zoom) + "px";
     }
     if (preview) {
-      preview.style.setProperty("--grid-x", (panX % GRID) + "px");
-      preview.style.setProperty("--grid-y", (panY % GRID) + "px");
+      var gx = (panX % GRID) + "px";
+      var gy = (panY % GRID) + "px";
+      preview.style.setProperty("--grid-x", gx);
+      preview.style.setProperty("--grid-y", gy);
+      if (hasRootClass("ui-unified")) {
+        var editorEl = document.querySelector(".editor");
+        if (editorEl) {
+          editorEl.style.setProperty("--grid-x", gx);
+          editorEl.style.setProperty("--grid-y", gy);
+        }
+      }
     }
     if (window.UrhoxComparison) window.UrhoxComparison.syncView();
     var zoomChanged = zoom !== drawnZoom;
@@ -102,13 +120,21 @@
       window.UrhoxPreview.draw();
     }
     if (zoomLabel) zoomLabel.textContent = Math.round(zoom * 100) + "%";
+    if (window.UrhoxChrome && window.UrhoxChrome.syncRulers) window.UrhoxChrome.syncRulers();
   }
 
-  // A host may reserve canvas space occupied by floating controls.
+  // A host (or unified chrome) may reserve canvas space occupied by floating controls.
   function fitViewport(width, height) {
     var full = { left: 0, top: 0, width: preview.clientWidth, height: preview.clientHeight };
     var host = window.UrhoxHost;
-    var area = host && typeof host.previewViewport === "function" ? host.previewViewport({ width: width, height: height }) : null;
+    var area =
+      host && typeof host.previewViewport === "function"
+        ? host.previewViewport({ width: width, height: height })
+        : window.UrhoxChrome &&
+            window.UrhoxChrome.active &&
+            typeof window.UrhoxChrome.previewViewport === "function"
+          ? window.UrhoxChrome.previewViewport({ width: width, height: height })
+          : null;
     if (!area || ![area.left, area.top, area.width, area.height].every(Number.isFinite) || area.width <= 0 || area.height <= 0) return full;
     var left = Math.max(0, Math.min(full.width - 1, area.left));
     var top = Math.max(0, Math.min(full.height - 1, area.top));

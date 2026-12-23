@@ -46,6 +46,10 @@ export interface CloneMakerProjectResult {
   retriedWithNewPat: boolean;
   transientRetries: number;
   warnings: string[];
+  branch?: string | null;
+  localHead?: string | null;
+  remoteHead?: string | null;
+  headMatchesRemote?: boolean | null;
 }
 
 const MAKER_FIRST_CLONE_WAIT_MESSAGE =
@@ -132,6 +136,12 @@ export async function cloneMakerProject(
     finalizeStagedDevKitGitignore(target);
     const registryWarning = registerMakerProject(target);
     if (registryWarning) warnings.push(registryWarning);
+    const heads = await inspectPostCloneHeads(target);
+    if (heads.localHead && heads.remoteHead && !heads.headMatchesRemote) {
+      warnings.push(
+        `Local HEAD (${heads.localHead.slice(0, 7)}) differs from origin/${heads.branch || 'main'} (${heads.remoteHead.slice(0, 7)}); fetch did not modify your working branch. Run taptap-maker git status or taptap-maker git sync to inspect and synchronize.`
+      );
+    }
     options.onProgress?.({
       progress: 100,
       total: 100,
@@ -145,6 +155,7 @@ export async function cloneMakerProject(
       retriedWithNewPat,
       transientRetries,
       warnings,
+      ...heads,
     };
   }
 
@@ -209,6 +220,12 @@ export async function cloneMakerProject(
   ensureMakerProjectBaseDirectories(target);
   const registryWarning = registerMakerProject(target);
   if (registryWarning) warnings.push(registryWarning);
+  const heads = await inspectPostCloneHeads(target);
+  if (heads.localHead && heads.remoteHead && !heads.headMatchesRemote) {
+    warnings.push(
+      `Local HEAD (${heads.localHead.slice(0, 7)}) differs from origin/${heads.branch || 'main'} (${heads.remoteHead.slice(0, 7)}).`
+    );
+  }
   options.onProgress?.({
     progress: 100,
     total: 100,
@@ -223,7 +240,45 @@ export async function cloneMakerProject(
     retriedWithNewPat,
     transientRetries,
     warnings,
+    ...heads,
   };
+}
+
+async function inspectPostCloneHeads(target: string): Promise<{
+  branch: string | null;
+  localHead: string | null;
+  remoteHead: string | null;
+  headMatchesRemote: boolean | null;
+}> {
+  const branch = await readOptionalGit(target, ['branch', '--show-current']);
+  const localHead = await readOptionalSha(target, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  const remoteBranch = branch || (await resolveRemoteDefaultBranch(target).catch(() => 'main'));
+  const remoteHead = await readOptionalSha(target, [
+    'rev-parse',
+    '--verify',
+    '--quiet',
+    `origin/${remoteBranch}`,
+  ]);
+  return {
+    branch: branch || remoteBranch || null,
+    localHead,
+    remoteHead,
+    headMatchesRemote: localHead && remoteHead ? localHead === remoteHead : null,
+  };
+}
+
+async function readOptionalGit(cwd: string, args: string[]): Promise<string | null> {
+  try {
+    const value = (await readGit(args, cwd)).trim();
+    return value || null;
+  } catch {
+    return null;
+  }
+}
+
+async function readOptionalSha(cwd: string, args: string[]): Promise<string | null> {
+  const value = await readOptionalGit(cwd, args);
+  return value && /^[0-9a-f]{7,64}$/i.test(value) ? value : null;
 }
 
 function ensureTargetCanBindApp(target: string, appId: string): void {

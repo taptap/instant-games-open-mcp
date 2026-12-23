@@ -30,14 +30,34 @@ function commit(cwd: string, message: string): void {
 describe('Maker console git pull', () => {
   let directory: string;
   const commands: string[][] = [];
+  const originalFetch = global.fetch;
 
   beforeEach(() => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-console-git-pull-'));
     commands.length = 0;
+    global.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (/\/api\/v1\/apps\/[^/]+\/git\/status(?:\?|$)/.test(url)) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ clean: true, branch: 'main', head: 'abc', files: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
   });
-  afterEach(() =>
-    fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-  );
+  afterEach(() => {
+    global.fetch = originalFetch;
+    return fs.promises.rm(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
+  });
 
   function repo(name: string): string {
     const root = path.join(directory, name);
