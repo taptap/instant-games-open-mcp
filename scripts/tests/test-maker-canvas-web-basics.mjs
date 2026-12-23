@@ -215,6 +215,7 @@ function testHostScript() {
                 });
               if (config.audioJobs === 'music')
                 return ['text_sfx', 'image_sfx', 'separate', 'text_music'];
+              if (Array.isArray(config.audioJobs)) return config.audioJobs;
               return config.audioJobs !== 'unavailable';
             },
             async submit(canvasId, input) {
@@ -2423,6 +2424,101 @@ try {
     );
     assert.deepEqual(errors, []);
     await page.close();
+  });
+
+  await check('Web 音频：入口按宿主返回的操作逐项开放', async () => {
+    const nodes = [
+      {
+        id: 'pic',
+        type: 'image',
+        title: 'pic',
+        assetPath: 'assets/image/pic.png',
+        x: 160,
+        y: 160,
+        width: 220,
+        height: 180,
+      },
+      {
+        id: 'slot',
+        type: 'audio',
+        title: '空卡',
+        x: 620,
+        y: 160,
+        width: 380,
+        height: 82,
+        audioInfo: { category: 'sfx', duration: 0 },
+      },
+      {
+        id: 'clip',
+        type: 'audio',
+        title: '片段',
+        assetPath: 'assets/audio/clip.mp3',
+        x: 160,
+        y: 460,
+        width: 380,
+        height: 82,
+        audioInfo: { category: 'sfx', duration: 4 },
+      },
+    ];
+    for (const [operations, expected] of [
+      [
+        ['text_sfx'],
+        { create: true, reference: false, image: false, separate: false, kinds: false },
+      ],
+      [
+        ['separate'],
+        { create: false, reference: false, image: false, separate: true, kinds: false },
+      ],
+      [
+        ['image_sfx', 'text_music'],
+        { create: true, reference: true, image: true, separate: false, kinds: true },
+      ],
+    ]) {
+      const { page, errors } = await openCanvas(
+        {
+          appearance: 'web',
+          audioStore: true,
+          audioJobs: operations,
+          features: { ...webFeatures, audio: true },
+          seedMedia: { 'assets/image/pic.png': '#c96' },
+          seedDocuments: [
+            {
+              id: '11111111-1111-4111-8111-111111111111',
+              title: '能力',
+              revision: 1,
+              viewport: { x: 0, y: 0, scale: 1 },
+              nodes,
+              edges: [],
+            },
+          ],
+        },
+        true
+      );
+      const menu = page.locator('#canvas-context-menu');
+      const card = (id) => page.locator('.card[data-id="' + id + '"]');
+      await page.mouse.click(1200, 650, { button: 'right' });
+      const create = await menu.getByRole('button', { name: '新建音频卡片' }).isVisible();
+      await page.keyboard.press('Escape');
+      await card('pic').locator('.canvas-card-menu').click();
+      const image = await menu.getByRole('button', { name: '生成音效' }).isVisible();
+      await page.keyboard.press('Escape');
+      await card('clip').locator('.canvas-card-menu').click();
+      const separate = await menu.getByRole('button', { name: '分离音轨' }).isVisible();
+      await page.keyboard.press('Escape');
+      await card('slot').click({ position: { x: 80, y: 55 } });
+      const composer = page.locator('#selection-toolbar');
+      await composer.getByRole('textbox', { name: '音效描述' }).waitFor();
+      const reference = await composer.getByRole('button', { name: '添加参考图' }).isVisible();
+      const kinds = await composer.locator('.web-audio-kind').isVisible();
+      assert.deepEqual({ create, reference, image, separate, kinds }, expected, operations.join());
+      if (!operations.includes('text_sfx')) {
+        await composer.getByRole('textbox', { name: '音效描述' }).fill('开门');
+        await composer.getByRole('textbox', { name: '音效描述' }).press('Enter');
+        await composer.locator('.generation-error', { hasText: '暂未开放文字生音效' }).waitFor();
+      }
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
   });
 
   await check('Web 音乐：空卡切换到音乐后生成，参考图关闭纯音乐', async () => {

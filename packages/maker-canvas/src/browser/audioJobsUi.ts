@@ -50,9 +50,12 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     text_music: '生成音乐',
   };
   const jobs = ctx.jobs;
+  let operations: readonly CanvasAudioJobInput['operation'][] = [];
+  const supports = (operation: CanvasAudioJobInput['operation']) => operations.includes(operation);
   let capable = false;
   // Also gates the sound effect options, which backends gained together with music.
   let musicCapable = false;
+  let effectCapable = false;
   let session: { canvasId: string; controller: AbortController; dialog: HTMLDialogElement } | null =
     null;
   const unresolved = new Map<string, Set<string>>();
@@ -368,8 +371,11 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   void Promise.resolve()
     .then(() => jobs.capabilities())
     .then((value) => {
-      capable = value === true || (Array.isArray(value) && value.length > 0);
-      musicCapable = Array.isArray(value) && value.includes('text_music');
+      operations =
+        value === true ? ['text_sfx', 'image_sfx', 'separate'] : Array.isArray(value) ? value : [];
+      capable = operations.length > 0;
+      musicCapable = supports('text_music');
+      effectCapable = supports('text_sfx') || supports('image_sfx');
       if (capable) ctx.ready();
     })
     .catch(() => {
@@ -781,6 +787,10 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     return node.audioInfo?.category === 'bgm';
   }
 
+  function canReference(slot: CanvasNode) {
+    return supports(isMusicSlot(slot) ? 'text_music' : 'image_sfx');
+  }
+
   function findSlot(canvasId: string, nodeId: string) {
     const doc = ctx.current();
     return doc?.id === canvasId
@@ -818,7 +828,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   function addImagePath(nodeId: string, path: string) {
     const doc = ctx.current();
     const slot = doc && findSlot(doc.id, nodeId);
-    if (!capable || !doc || !slot) return false;
+    if (!doc || !slot || !canReference(slot)) return false;
     if (slots.has(nodeId)) return true;
     if (!IMAGE_PATH.test(path)) {
       fail(nodeId, '只能参考项目内的 PNG、JPG 或 WebP 图片。');
@@ -837,7 +847,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   function addImage(nodeId: string, file: File) {
     const doc = ctx.current();
     const slot = doc && findSlot(doc.id, nodeId);
-    if (!capable || !doc || !slot) return false;
+    if (!doc || !slot || !canReference(slot)) return false;
     const limit = isMusicSlot(slot) ? 10 : 5;
     if (slots.has(nodeId) || importing.has(nodeId)) return true;
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
@@ -920,7 +930,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   // TODO(local): offer the same slot once the local host supplies store.audioJobs.
   function createSlot(image?: CanvasNode, point?: { x: number; y: number } | null) {
     const doc = ctx.current();
-    if (!capable || !doc) return;
+    if (!(effectCapable || musicCapable) || !doc) return;
     if (ctx.blocked()) return ctx.message('请先完成当前画布操作。', 'warning');
     if (doc.nodes.length >= 400) return ctx.message('画布卡片已达到容量限制。', 'warning');
     const at = point || (image ? positionTracks(image, 1, 1) : ctx.placement());
@@ -929,12 +939,12 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     doc.nodes.push({
       id,
       type: 'audio',
-      title: SLOT_TITLE,
+      title: effectCapable ? SLOT_TITLE : MUSIC_SLOT_TITLE,
       x: at.x,
       y: at.y,
       width: 380,
       height: 82,
-      audioInfo: { category: 'sfx', duration: 0 },
+      audioInfo: { category: effectCapable ? 'sfx' : 'bgm', duration: 0 },
     });
     if (image)
       doc.edges.push({ id: crypto.randomUUID(), from: image.id, to: id, kind: 'audio-source' });
@@ -947,9 +957,9 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   function connect(fromId: string, toId: string) {
     const doc = ctx.current();
     const slot = doc && findSlot(doc.id, toId);
-    if (!capable || !doc || !slot) return false;
+    if (!doc || !slot || !canReference(slot)) return false;
     const image = doc.nodes.find((node) => node.id === fromId);
-    if (!image || !canGenerateFromImage(image))
+    if (!image || !isReferenceImage(image))
       ctx.message('只能参考项目内的 PNG、JPG 或 WebP 图片。', 'warning');
     else if (slots.has(slot.id)) ctx.message('正在生成，请稍后再连线。', 'warning');
     else if (slotImage(slot)?.id !== image.id) {
@@ -1038,12 +1048,13 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     const prompt = (slot.audioInfo?.prompt || '').trim();
     const image = slotReference(slot);
     const music = isMusicSlot(slot);
+    const operation = music ? 'text_music' : image ? 'image_sfx' : 'text_sfx';
     const problem = !prompt
       ? music
         ? '请先描述需要的音乐。'
         : '请先描述需要的音效。'
-      : music && !musicCapable
-        ? '当前暂未开放音乐生成。'
+      : !supports(operation)
+        ? '当前暂未开放' + (music ? '音乐生成。' : image ? '图片生音效。' : '文字生音效。')
         : music && prompt.length > MUSIC_PROMPT_LIMIT
           ? '音乐描述不能超过 ' + MUSIC_PROMPT_LIMIT + ' 字。'
           : importing.has(nodeId)
@@ -1060,7 +1071,6 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       ctx.render();
       return;
     }
-    const operation = music ? 'text_music' : image ? 'image_sfx' : 'text_sfx';
     const instrumental = !image && !slot.audioInfo?.vocals;
     const { targetDuration, loopable } = slot.audioInfo || {};
     const effect = musicCapable
@@ -1334,8 +1344,12 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     });
     let shown: string | undefined;
 
-    function refreshImage(image: ReturnType<typeof slotReference>, busy: boolean) {
-      const key = JSON.stringify([image, busy]);
+    function refreshImage(
+      image: ReturnType<typeof slotReference>,
+      busy: boolean,
+      allowed: boolean
+    ) {
+      const key = JSON.stringify([image, busy, allowed]);
       if (key === shown) return;
       shown = key;
       strip.replaceChildren();
@@ -1370,14 +1384,14 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       add.setAttribute('aria-label', '添加参考图');
       add.title = image ? '只支持一张参考图' : '添加参考图（可上传、粘贴或从画布选择）';
       add.disabled = busy || Boolean(image);
-      strip.append(add);
+      if (allowed) strip.append(add);
     }
 
     function refresh(slot: CanvasNode) {
       const run = slots.get(nodeId);
       const image = slotReference(slot);
       const loading = importing.has(nodeId);
-      refreshImage(image, Boolean(run) || loading);
+      refreshImage(image, Boolean(run) || loading, canReference(slot));
       const value = slot.audioInfo?.prompt || '';
       if (prompt.value !== value) prompt.value = value;
       const music = isMusicSlot(slot);
@@ -1390,7 +1404,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
         : image
           ? '描述这张图片需要的音效，例如：宝箱打开，金币洒落'
           : '描述需要的音效，例如：木门缓慢打开；可上传、粘贴或连入一张图片作参考';
-      kinds.hidden = !musicCapable && !music;
+      kinds.hidden = music ? !effectCapable : !musicCapable;
       kind.value = music ? 'bgm' : 'sfx';
       kind.disabled = Boolean(run);
       lengths.hidden = loop.hidden = note.hidden = music || !musicCapable;
@@ -1531,7 +1545,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
 
   function canSeparate(node: CanvasNode) {
     return (
-      capable &&
+      supports('separate') &&
       node.type === 'audio' &&
       node.audioInfo?.category !== 'stem' &&
       Boolean(node.assetPath && ctx.audioPath(node.assetPath)) &&
@@ -1545,8 +1559,11 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   }
 
   function canGenerateFromImage(node: CanvasNode) {
+    return supports('image_sfx') && isReferenceImage(node);
+  }
+
+  function isReferenceImage(node: CanvasNode) {
     return (
-      capable &&
       node.type === 'image' &&
       !node.mirror &&
       Boolean(node.assetPath && /^assets\/image\/.+\.(png|jpe?g|webp)$/i.test(node.assetPath))
@@ -1558,6 +1575,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     close,
     renderPlaceholders,
     isAvailable: () => capable,
+    canCreate: () => effectCapable || musicCapable,
     showHistory,
     generateFromText: (point?: { x: number; y: number } | null) => createSlot(undefined, point),
     canGenerateFromImage,

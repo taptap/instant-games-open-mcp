@@ -109,7 +109,7 @@ Web 宿主 ─┘                                                └─ Host / S
 `audioAction(canvasId, 'export', { items, normalizeLufs: false }, signal)`，Maker Web 宿主逐轨另存 PCM16 WAV 到 `assets/audio/canvas/` 下的画布目录，使用唯一文件名并保留原素材。画布展示宿主返回的实际项目相对路径。部分写入后失败时，宿主可在 `Error` 文案列出已写入路径，画布将原样显示。
 有编辑权限的 Web 宿主可提供 `store.audioJobs`，包含 capabilities、submit、get 和 list。只有
 `capabilities()` 返回 true 或非空的操作列表时，画布才显示文字生音效、图片卡生成音效、音频卡分轨和任务历史；
-列表包含 `text_music` 时，空音频卡另可切换到「音乐」，音效另可选期望时长和「循环」，提交时带可选的
+返回列表时，各入口按列出的操作逐项开放；列表包含 `text_music` 时，空音频卡另可切换到「音乐」，音效另可选期望时长和「循环」，提交时带可选的
 `durationSeconds`（秒）和 `loop`，返回该列表的宿主须接受这两个字段。
 文生与图生必须填写提示词，分轨提示词可选。计费规则由宿主决定，画布不写价格，仅分轨面板提示成功后扣除积分；分轨至少一轨
 写入项目才扣费。协作者使用项目所有者的积分。完全失败、部分成功和未知状态由宿主任务返回。

@@ -293,9 +293,6 @@ export function createCanvasTemplateModel(createId: () => string = () => crypto.
         delete info.audioJobId;
         delete info.pendingOperation;
         delete info.referenceImage;
-        delete info.vocals;
-        delete info.targetDuration;
-        delete info.loopable;
         delete info.credits;
         if (!template.builtin) {
           delete info.characterName;
