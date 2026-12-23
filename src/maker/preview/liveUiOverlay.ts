@@ -4457,10 +4457,15 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         }
         const data = await res.json();
         if (typeof data.buildNumber === 'number') {
-          if (buildNumber !== undefined && buildNumber !== data.buildNumber && !rebuilding && !reloading) {
-            showToast('warn', '其他标签页已重新构建，刷新以使用最新版本', { reloadAction: true });
+          if (buildNumber !== undefined && buildNumber !== data.buildNumber) {
+            if (!rebuilding && !reloading)
+              showToast('warn', '其他标签页已重新构建，刷新以使用最新版本', { reloadAction: true });
+            // This response was filtered with the old generation's cursors.
+            buildNumber = data.buildNumber;
             state.eventSeq = 0;
             state.serverCmdSeq = 0;
+            lastRebuildPath = undefined;
+            return;
           }
           buildNumber = data.buildNumber;
         }

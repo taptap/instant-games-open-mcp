@@ -526,7 +526,7 @@ describe('Maker preview live UI & hot reload', () => {
     const overlay = runInNewContext(
       LIVE_UI_OVERLAY_JS.replace(
         "if (document.readyState === 'loading')",
-        'return { rebuildPreview, handleHotReloadFeedback, state, reason: () => rebuildReason }; if (false)'
+        'return { rebuildPreview, handleHotReloadFeedback, pollFileEventsLoop, state, reason: () => rebuildReason }; if (false)'
       ),
       {
         window: { location: { reload } },
@@ -561,6 +561,41 @@ describe('Maker preview live UI & hot reload', () => {
       })
     );
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  test('a tab with old cursors re-polls a new build from zero before consuming its events', async () => {
+    const fetch = jest.fn(async (_url: string) => ({
+      ok: true,
+      json: async () => responses.shift(),
+    }));
+    const responses = [
+      { buildNumber: 0, seq: 10, cmdSeq: 9 },
+      { buildNumber: 1, seq: 1, cmdSeq: 2, events: [], commands: [] },
+      { buildNumber: 1, seq: 1, cmdSeq: 2, rebuildPath: 'assets/new.png' },
+    ];
+    const overlay = runInNewContext(
+      LIVE_UI_OVERLAY_JS.replace(
+        "if (document.readyState === 'loading')",
+        'return { pollFileEventsLoop, state, reason: () => rebuildReason }; if (false)'
+      ),
+      {
+        window: {},
+        document: { documentElement: { dataset: {}, classList: { contains: () => false } } },
+        crypto: { randomUUID: () => 'aaa' },
+        fetch,
+        structuredClone,
+        TextEncoder,
+        setTimeout: jest.fn(),
+        clearTimeout: jest.fn(),
+      }
+    );
+    await overlay.pollFileEventsLoop();
+    await overlay.pollFileEventsLoop();
+    expect(fetch.mock.calls[1][0]).toContain('since=10&cmdSince=9');
+    await overlay.pollFileEventsLoop();
+    expect(fetch.mock.calls[2][0]).toContain('since=0&cmdSince=0');
+    expect(overlay.reason()).toContain('assets/new.png');
+    expect(overlay.state).toMatchObject({ eventSeq: 1, serverCmdSeq: 2 });
   });
 
   test('LiveDevHub fs.watch emits debounced events for .lua and .ui.json changes', async () => {
@@ -617,17 +652,40 @@ describe('Maker preview live UI & hot reload', () => {
     }
   });
 
+  test.each(['assets', 'i18n'])('watches %s created after preview startup', async (sub) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-new-root-')));
+    dirs.push(root);
+    const hub = createLiveDevHub(root);
+    const until = async (pathPrefix: string) => {
+      const deadline = Date.now() + 2400;
+      while (!hub.eventsSince(0).rebuildPath?.startsWith(pathPrefix) && Date.now() < deadline)
+        await new Promise((r) => setTimeout(r, 50));
+      expect(hub.eventsSince(0).rebuildPath?.startsWith(pathPrefix)).toBe(true);
+    };
+    try {
+      await new Promise((r) => setTimeout(r, 120));
+      fs.mkdirSync(path.join(root, sub));
+      fs.writeFileSync(path.join(root, sub, 'first.json'), '{}');
+      await until(sub + '/');
+      fs.writeFileSync(path.join(root, sub, 'second.json'), '{}');
+      await until(sub + '/second.json');
+    } finally {
+      hub.close();
+    }
+  });
+
   test('rebuild is same-origin, deduplicated, retryable and replaces the served manifest', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-rebuild-'));
     dirs.push(root);
     const { source } = createMinimalWebDistProject(root);
-    const dist = path.join(source, 'dist');
+    const { source: staged } = createMinimalWebDistProject(path.join(root, 'staging'));
+    const dist = path.join(staged, 'dist');
     let finish!: () => void;
     const gate = new Promise<void>((resolve) => {
       finish = resolve;
     });
     const rebuild = jest
-      .fn(async () => {
+      .fn(async (activate: (candidate: string) => void) => {
         await gate;
         fs.writeFileSync(
           path.join(dist, 'latest.json'),
@@ -637,8 +695,12 @@ describe('Maker preview live UI & hot reload', () => {
           path.join(dist, '1.0.0/manifest-abc123.json'),
           JSON.stringify({ target: 'client', files: [] })
         );
+        activate(staged);
       })
-      .mockRejectedValueOnce(new Error('private build details'));
+      .mockImplementationOnce(async (activate) => {
+        fs.writeFileSync(path.join(dist, 'latest.json'), '{}');
+        activate(staged);
+      });
     const server = await assets.startPreviewAssetServer(source, undefined, {
       hostname: '127.0.0.1',
       port: 0,
@@ -663,10 +725,13 @@ describe('Maker preview live UI & hot reload', () => {
       expect(rebuild).not.toHaveBeenCalled();
       const failed = await post();
       expect(failed.status).toBe(500);
-      expect(failed.body).not.toContain('private build details');
+      expect(failed.body).not.toContain('Invalid preview version');
+      expect((await requestHttp(server.url + '1.0.0/manifest-aaa111.json')).status).toBe(200);
       const pending = Promise.all([post(), post()]);
       await new Promise((resolve) => setTimeout(resolve, 80));
-      expect((await requestHttp(server.url + 'latest.json')).status).toBe(503);
+      const current = await requestHttp(server.url + 'latest.json');
+      expect(current.status).toBe(200);
+      expect(JSON.parse(current.body).client).toBe('aaa111');
       finish();
       expect((await pending).map((r) => r.status)).toEqual([200, 200]);
       expect(rebuild).toHaveBeenCalledTimes(2);

@@ -97,7 +97,7 @@ export interface WebPreviewAssetOptions {
   enableLiveDev?: boolean;
   screenOrientation?: 'portrait' | 'landscape';
   onAllClientsClosed?: () => void;
-  rebuild?: () => Promise<void>;
+  rebuild?: (activate: (source: string) => void) => Promise<void>;
   clientCloseGraceMs?: number;
 }
 
@@ -483,19 +483,20 @@ export async function startPreviewAssetServer(
         if (!rebuilding) {
           const rebuild = web.rebuild;
           rebuilding = Promise.resolve()
-            .then(rebuild)
-            .then(() => {
-              if (closing || signal?.aborted) throw new Error('CANCELLED');
-              const next = loadPreparedAssets(source, web, projectRoot);
-              if (!next.mappedProjectRoot || next.mappedProjectRoot !== mappedProjectRoot)
-                throw new Error('Preview project changed.');
-              const hub = createLiveDevHub(next.mappedProjectRoot, next.files.values());
-              liveDevHub?.close();
-              liveDevHub = hub;
-              files = next.files;
-              engineManifestKey = next.engineManifestKey;
-              buildNumber++;
-            })
+            .then(() =>
+              rebuild((stagedSource) => {
+                if (closing || signal?.aborted) throw new Error('CANCELLED');
+                const next = loadPreparedAssets(stagedSource, web, projectRoot);
+                if (!next.mappedProjectRoot || next.mappedProjectRoot !== mappedProjectRoot)
+                  throw new Error('Preview project changed.');
+                const hub = createLiveDevHub(next.mappedProjectRoot, next.files.values());
+                liveDevHub?.close();
+                liveDevHub = hub;
+                files = next.files;
+                engineManifestKey = next.engineManifestKey;
+                buildNumber++;
+              })
+            )
             .finally(() => {
               rebuilding = undefined;
             });
@@ -662,10 +663,6 @@ export async function startPreviewAssetServer(
         response.writeHead(404).end();
         return;
       }
-    }
-    if (rebuilding) {
-      response.writeHead(503, { 'Retry-After': '1' }).end();
-      return;
     }
     const routeRel = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : undefined;
     const filename = routeRel ? files.get(routeRel) : undefined;

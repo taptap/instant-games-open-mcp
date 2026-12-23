@@ -207,7 +207,7 @@ export function createLiveDevHub(
   let cmdSeq = 0;
   const snapshots = new Map<string, LiveUiSnapshotPayload>();
   let closed = false;
-  const watchers: fs.FSWatcher[] = [];
+  const watchers = new Map<string, { watcher: fs.FSWatcher; ino: number }>();
   const timers = new Map<string, NodeJS.Timeout>();
   const lastFileByPath = new Map<string, { content: string; event?: LiveDevFileRevision }>();
   const editsFile = path.join(realRoot, '.maker-preview', 'live-ui-edits.json');
@@ -325,21 +325,45 @@ export function createLiveDevHub(
     timers.set(key, timer);
   };
 
-  for (const sub of ['scripts', 'assets', '.project', 'i18n']) {
+  const roots = ['scripts', 'assets', '.project', 'i18n'];
+  const watchRoot = (sub: string, initial = false): void => {
+    if (closed) return;
     const dir = path.join(realRoot, sub);
-    if (!fs.existsSync(dir)) continue;
     try {
-      const watcher = fs.watch(dir, { recursive: true }, (_eventType, filename) => {
+      const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      const previous = watchers.get(sub);
+      if (previous) {
+        if (stat?.isDirectory() && previous.ino === stat.ino) return;
+        previous.watcher.close();
+        watchers.delete(sub);
+        rebuildPath = sub + '/';
+      }
+      if (!stat?.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(dir) !== dir) return;
+      const watcher = fs.watch(dir, { recursive: true }, (_type, filename) => {
         scheduleFileChange(dir, filename);
       });
       watcher.on('error', () => {
-        // Non-fatal: preview keeps running even if OS watch limits are reached.
+        if (watchers.get(sub)?.watcher === watcher) watchers.delete(sub);
+        watcher.close();
       });
-      watchers.push(watcher);
+      watchers.set(sub, { watcher, ino: stat.ino });
+      // The initial files may have been created before this recursive watch was installed.
+      if (!initial) rebuildPath = sub + '/';
     } catch {
-      // Recursive fs.watch may be unsupported on some platforms; skip gracefully.
+      // File watching is best-effort on platforms with watch limits.
     }
+  };
+  let projectWatcher: fs.FSWatcher | undefined;
+  try {
+    projectWatcher = fs.watch(realRoot, (_type, filename) => {
+      if (filename && !roots.includes(filename)) return;
+      for (const sub of roots) if (!filename || sub === filename) watchRoot(sub);
+    });
+    projectWatcher.on('error', () => projectWatcher?.close());
+  } catch {
+    // Existing directories can still be watched independently.
   }
+  for (const sub of roots) watchRoot(sub, true);
 
   return {
     eventsSince(since, cmdSince, tabId) {
@@ -465,14 +489,15 @@ export function createLiveDevHub(
       closed = true;
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
-      for (const watcher of watchers) {
+      projectWatcher?.close();
+      for (const { watcher } of watchers.values()) {
         try {
           watcher.close();
         } catch {
           // Ignore close errors.
         }
       }
-      watchers.length = 0;
+      watchers.clear();
     },
   };
 }

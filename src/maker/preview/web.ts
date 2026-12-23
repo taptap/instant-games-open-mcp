@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { UNVERIFIED_CLEANUP_MARKER } from './cache.js';
 import { writePrivateFile } from '../system/privateJson.js';
 import { isCompleteValidationPng } from './validationHistory.js';
 import { ValidationScreenshot } from './validationScreenshot.js';
@@ -138,6 +141,7 @@ export function webPreviewAddress(project: string) {
 
 export class WebPreviewRuntime {
   private assets?: PreviewAssetServer;
+  private activeBuild?: string;
   private stopping = false;
   private running = false;
   private readonly abort = new AbortController();
@@ -213,7 +217,8 @@ export class WebPreviewRuntime {
         authMode,
         projectRoot: project,
         enableLiveDev: true,
-        rebuild: async () => {
+        rebuild: async (activate) => {
+          let staging: string | undefined;
           try {
             const current = classifyPreviewProject(project);
             if (
@@ -222,21 +227,29 @@ export class WebPreviewRuntime {
               previewWindow(project).orientation !== screenOrientation
             )
               throw new Error('预览身份、联机模式或方向已改变，请从控制台重新启动 Web 预览。');
+            // The builder removes dist before writing. Never give it the served directory.
+            staging = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'maker-web-rebuild-'));
             const preparation = await preparePreviewProject(
               project,
               previewPreparationDirectory(project),
               this.abort.signal,
               undefined,
-              undefined,
+              staging,
               'rebuild'
             );
-            if (this.stopping || preparation.source_directory !== source)
-              throw new Error('CANCELLED');
+            if (this.stopping || this.abort.signal.aborted) throw new Error('CANCELLED');
+            activate(String(preparation.source_directory));
+            const previous = this.activeBuild;
+            this.activeBuild = staging;
+            staging = undefined;
             this.preparation = preparation;
             this.logs.append('已重新构建 Web 预览。');
+            await this.releaseBuild(previous);
           } catch (error) {
             this.logs.append(String(sanitizeDiagnosticValue(String(error))));
             throw error;
+          } finally {
+            await this.releaseBuild(staging);
           }
         },
         screenOrientation,
@@ -303,12 +316,23 @@ export class WebPreviewRuntime {
     await this.cleanupResources();
   }
 
+  private async releaseBuild(directory?: string): Promise<void> {
+    if (!directory || fs.existsSync(path.join(directory, UNVERIFIED_CLEANUP_MARKER))) return;
+    try {
+      await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      this.logs.append('本轮 Web 预览临时文件清理失败。');
+    }
+  }
+
   private async cleanupResources(): Promise<void> {
     this.running = false;
     const assets = this.assets;
     this.assets = undefined;
     if (assets) {
       await assets.close();
+      await this.releaseBuild(this.activeBuild);
+      this.activeBuild = undefined;
     }
   }
 
