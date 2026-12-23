@@ -915,7 +915,7 @@ local function hotReloadLua(relPath, content)
             kind = "lua",
             relPath = relPath,
             mode = "requires_restart",
-            message = "入口或尚未加载的脚本已保存；点击「刷新重开」即可快速加载。"
+            message = "入口或尚未加载的脚本已保存，请点击「重新构建」使更改生效。"
         })
         return
     end

@@ -213,6 +213,32 @@ export class WebPreviewRuntime {
         authMode,
         projectRoot: project,
         enableLiveDev: true,
+        rebuild: async () => {
+          try {
+            const current = classifyPreviewProject(project);
+            if (
+              current.network_required !== classification.network_required ||
+              requireWebPreviewProject(project, authMode, current) !== game ||
+              previewWindow(project).orientation !== screenOrientation
+            )
+              throw new Error('预览身份、联机模式或方向已改变，请从控制台重新启动 Web 预览。');
+            const preparation = await preparePreviewProject(
+              project,
+              previewPreparationDirectory(project),
+              this.abort.signal,
+              undefined,
+              undefined,
+              'rebuild'
+            );
+            if (this.stopping || preparation.source_directory !== source)
+              throw new Error('CANCELLED');
+            this.preparation = preparation;
+            this.logs.append('已重新构建 Web 预览。');
+          } catch (error) {
+            this.logs.append(String(sanitizeDiagnosticValue(String(error))));
+            throw error;
+          }
+        },
         screenOrientation,
         onAllClientsClosed: () => {
           if (this.stopping || !this.running) return;

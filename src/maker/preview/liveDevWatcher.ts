@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { writePrivateJson } from './protocol.js';
+import { previewEntryName, readPreviewConfiguration } from './configuration.js';
 
 export type LiveDevFileEvent = {
   seq: number;
@@ -61,6 +62,7 @@ export interface LiveDevHub {
   ): {
     seq: number;
     events: LiveDevFileEvent[];
+    rebuildPath?: string;
     cmdSeq?: number;
     commands?: LiveDevQueuedCommand[];
   };
@@ -196,7 +198,7 @@ export function formatLiveUiEditsPrompt(edits: LiveUiPendingEdit[]): string {
 
 export function createLiveDevHub(
   projectRoot: string,
-  preparedUiFiles: Iterable<string> = []
+  preparedFiles: Iterable<string> = []
 ): LiveDevHub {
   const realRoot = fs.realpathSync(projectRoot);
   const events: LiveDevFileEvent[] = [];
@@ -209,10 +211,21 @@ export function createLiveDevHub(
   const timers = new Map<string, NodeJS.Timeout>();
   const lastFileByPath = new Map<string, { content: string; event?: LiveDevFileRevision }>();
   const editsFile = path.join(realRoot, '.maker-preview', 'live-ui-edits.json');
+  let rebuildPath: string | undefined;
+  const preparedPaths = new Set<string>();
+  const entry = String(
+    previewEntryName(
+      readPreviewConfiguration(realRoot, 'project'),
+      readPreviewConfiguration(realRoot, 'resources')
+    )
+  )
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)?(?:scripts\/)?/, '');
 
   // Seed the authored baseline from this round's manifest files before a tab can mount them.
-  for (const filename of preparedUiFiles) {
+  for (const filename of preparedFiles) {
     const relative = path.relative(realRoot, filename).split(path.sep).join('/');
+    preparedPaths.add(relative);
     if (!relative.startsWith('assets/') || classifyWatchedFile(relative) !== 'ui_json') continue;
     try {
       const stat = fs.lstatSync(filename);
@@ -251,16 +264,44 @@ export function createLiveDevHub(
   const handleFileChange = (fullPath: string): void => {
     if (closed) return;
     try {
+      const relPosix = path.relative(realRoot, fullPath).split(path.sep).join('/');
+      if (
+        !isInsideRoot(realRoot, fullPath) ||
+        relPosix
+          .split('/')
+          .some(
+            (part) => IGNORED_SEGMENTS.has(part) || (part.startsWith('.') && part !== '.project')
+          ) ||
+        /(?:~|\.tmp|\.sw[op])$/i.test(relPosix)
+      )
+        return;
+      if (
+        relPosix.startsWith('.project/') &&
+        !/^\.project\/(project|resources|settings)\.json$/.test(relPosix)
+      )
+        return;
       const stat = fs.lstatSync(fullPath, { throwIfNoEntry: false });
-      if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_WATCHED_FILE_BYTES) {
+      if (!stat) {
+        if (
+          preparedPaths.has(relPosix) ||
+          relPosix.startsWith('.project/') ||
+          relPosix.startsWith('i18n/')
+        )
+          rebuildPath = relPosix;
         return;
       }
+      if (stat.isSymbolicLink() || !stat.isFile()) return;
       const resolved = fs.realpathSync(fullPath);
-      if (!isInsideRoot(realRoot, resolved)) return;
-      if (path.relative(resolved, fullPath) !== '') return;
-      const relPosix = path.relative(realRoot, resolved).split(path.sep).join('/');
+      if (!isInsideRoot(realRoot, resolved) || path.relative(resolved, fullPath) !== '') return;
       const kind = classifyWatchedFile(relPosix);
-      if (!kind) return;
+      if (
+        !kind ||
+        relPosix === 'scripts/' + entry ||
+        !preparedPaths.has(relPosix) ||
+        stat.size > MAX_WATCHED_FILE_BYTES
+      )
+        rebuildPath = relPosix;
+      if (!kind || stat.size > MAX_WATCHED_FILE_BYTES) return;
       const content = fs.readFileSync(resolved, 'utf8');
       if (lastFileByPath.get(relPosix)?.content === content) return;
       recordEvent(kind, relPosix, content);
@@ -284,7 +325,7 @@ export function createLiveDevHub(
     timers.set(key, timer);
   };
 
-  for (const sub of ['scripts', 'assets']) {
+  for (const sub of ['scripts', 'assets', '.project', 'i18n']) {
     const dir = path.join(realRoot, sub);
     if (!fs.existsSync(dir)) continue;
     try {
@@ -306,6 +347,7 @@ export function createLiveDevHub(
       const base = {
         seq,
         events: events.filter((ev) => ev.seq > safeSince),
+        ...(rebuildPath ? { rebuildPath } : {}),
       };
       if (cmdSince === undefined) return base;
       const safeCmdSince = Number.isFinite(cmdSince) && cmdSince >= 0 ? cmdSince : 0;

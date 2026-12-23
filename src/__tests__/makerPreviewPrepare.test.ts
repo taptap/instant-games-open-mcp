@@ -599,4 +599,12 @@ test('reuses prepared output when project inputs are unchanged and maps assets z
   expect(third).toMatchObject({ ok: true, entry: 'main.lua', project_files: 1 });
   expect(third.reused_cache).toBeUndefined();
   expect(runPreviewInstaller).toHaveBeenCalledTimes(2);
+
+  // Toolbar rebuild must bypass a matching Web preview fingerprint.
+  const webBuild = (mode: true | 'rebuild') =>
+    preparePreviewProject(project, path.join(root, 'web'), undefined, undefined, undefined, mode);
+  await webBuild(true);
+  expect((await webBuild(true)).reused_cache).toBe(true);
+  expect((await webBuild('rebuild')).reused_cache).toBeUndefined();
+  expect(runPreviewInstaller).toHaveBeenCalledTimes(4);
 });

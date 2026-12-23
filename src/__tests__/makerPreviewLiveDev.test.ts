@@ -517,6 +517,52 @@ describe('Maker preview live UI & hot reload', () => {
     }
   });
 
+  test('overlay keeps rebuild required across successful hot reloads and only reloads on build success', async () => {
+    const reload = jest.fn();
+    const fetch = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+    const overlay = runInNewContext(
+      LIVE_UI_OVERLAY_JS.replace(
+        "if (document.readyState === 'loading')",
+        'return { rebuildPreview, handleHotReloadFeedback, state, reason: () => rebuildReason }; if (false)'
+      ),
+      {
+        window: { location: { reload } },
+        document: {
+          documentElement: { dataset: {}, classList: { contains: () => false } },
+          getElementById: () => null,
+        },
+        crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
+        fetch,
+        structuredClone,
+        TextEncoder,
+        setTimeout: jest.fn(),
+        clearTimeout: jest.fn(),
+      }
+    );
+    overlay.handleHotReloadFeedback([
+      { id: 1, kind: 'lua', relPath: 'scripts/main.lua', mode: 'requires_restart' },
+      { id: 2, kind: 'lua', relPath: 'scripts/menu.lua', ok: true },
+    ]);
+    expect(overlay.reason()).toContain('scripts/main.lua');
+    expect(overlay.state.lastHotStatus).toBe('warn');
+    await overlay.rebuildPreview();
+    expect(reload).not.toHaveBeenCalled();
+    expect(overlay.reason()).toContain('构建失败');
+    await Promise.all([overlay.rebuildPreview(), overlay.rebuildPreview()]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenLastCalledWith(
+      '/ui-live/rebuild',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'X-Maker-Rebuild': '1' },
+      })
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   test('LiveDevHub fs.watch emits debounced events for .lua and .ui.json changes', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-watch-'));
     dirs.push(root);
@@ -539,6 +585,96 @@ describe('Maker preview live UI & hot reload', () => {
       expect(paths).toContain('assets/ui/start.ui.json');
     } finally {
       hub.close();
+    }
+  });
+
+  test('a hot module stays live, while entry changes and deleted resources require rebuilding', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-dirty-')));
+    dirs.push(root);
+    fs.mkdirSync(path.join(root, 'scripts'));
+    fs.mkdirSync(path.join(root, 'assets'));
+    const entry = path.join(root, 'scripts/main.lua');
+    const moduleFile = path.join(root, 'scripts/logic.lua');
+    const texture = path.join(root, 'assets/image.png');
+    for (const filename of [entry, moduleFile, texture]) fs.writeFileSync(filename, 'before');
+    const hub = createLiveDevHub(root, [entry, moduleFile, texture]);
+    async function until(check: () => boolean) {
+      const deadline = Date.now() + 2200;
+      while (!check() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      expect(check()).toBe(true);
+    }
+    try {
+      await new Promise((r) => setTimeout(r, 120));
+      fs.writeFileSync(moduleFile, 'return {}');
+      await until(() => hub.eventsSince(0).seq > 0);
+      expect(hub.eventsSince(0).rebuildPath).toBeUndefined();
+      fs.writeFileSync(entry, 'function Start() end');
+      await until(() => hub.eventsSince(0).rebuildPath === 'scripts/main.lua');
+      fs.unlinkSync(texture);
+      await until(() => hub.eventsSince(0).rebuildPath === 'assets/image.png');
+    } finally {
+      hub.close();
+    }
+  });
+
+  test('rebuild is same-origin, deduplicated, retryable and replaces the served manifest', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-rebuild-'));
+    dirs.push(root);
+    const { source } = createMinimalWebDistProject(root);
+    const dist = path.join(source, 'dist');
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const rebuild = jest
+      .fn(async () => {
+        await gate;
+        fs.writeFileSync(
+          path.join(dist, 'latest.json'),
+          JSON.stringify({ version: '1.0.0', client: 'abc123', engine: 'bbb222' })
+        );
+        fs.writeFileSync(
+          path.join(dist, '1.0.0/manifest-abc123.json'),
+          JSON.stringify({ target: 'client', files: [] })
+        );
+      })
+      .mockRejectedValueOnce(new Error('private build details'));
+    const server = await assets.startPreviewAssetServer(source, undefined, {
+      hostname: '127.0.0.1',
+      port: 0,
+      playerHtml: '<html></html>',
+      authMode: 'guest',
+      projectRoot: root,
+      rebuild,
+    });
+    const origin = new URL(server.url).origin;
+    const url = origin + '/ui-live/rebuild';
+    const post = (from = origin) =>
+      requestHttp(url, {
+        method: 'POST',
+        headers: { Origin: from, 'X-Maker-Rebuild': '1' },
+      });
+    try {
+      expect((await requestHttp(url)).status).toBe(405);
+      expect((await post('https://foreign.example')).status).toBe(403);
+      expect((await requestHttp(url, { method: 'POST', headers: { Origin: origin } })).status).toBe(
+        403
+      );
+      expect(rebuild).not.toHaveBeenCalled();
+      const failed = await post();
+      expect(failed.status).toBe(500);
+      expect(failed.body).not.toContain('private build details');
+      const pending = Promise.all([post(), post()]);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect((await requestHttp(server.url + 'latest.json')).status).toBe(503);
+      finish();
+      expect((await pending).map((r) => r.status)).toEqual([200, 200]);
+      expect(rebuild).toHaveBeenCalledTimes(2);
+      expect((await requestHttp(server.url + '1.0.0/manifest-aaa111.json')).status).toBe(404);
+      expect((await requestHttp(server.url + '1.0.0/manifest-abc123.json')).status).toBe(200);
+    } finally {
+      finish();
+      await server.close();
     }
   });
 
