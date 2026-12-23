@@ -693,6 +693,20 @@ describe('Final legacy @taptap/maker -> @taptap/maker-mcp upgrade migration', ()
       expect(rejectedLegacy.status).toBe('manual_required');
       expect(rejectedLegacy.issue_url).toBe('https://github.com/taptap/maker-mcp/issues/new');
     });
+
+    test('console webScript preserves historical legacy issue links while allowing new repo links', () => {
+      const webScript = fs.readFileSync(path.resolve('src/maker/console/webScript.ts'), 'utf8');
+      const match = webScript.match(
+        /task\.report\.status === 'created' && (\/\^https:\\\/\\\/github\\\.com\\\/taptap\\\/[^/]+\\\/issues\\\/\\d\+\$\/)\.test\(task\.report\.issue_url/
+      );
+      expect(match).not.toBeNull();
+      const pattern = new RegExp(match![1].slice(1, -1));
+      expect(pattern.test('https://github.com/taptap/maker-mcp/issues/42')).toBe(true);
+      expect(pattern.test('https://github.com/taptap/instant-games-open-mcp/issues/1179')).toBe(
+        true
+      );
+      expect(pattern.test('https://github.com/taptap/other-repo/issues/42')).toBe(false);
+    });
   });
 });
 

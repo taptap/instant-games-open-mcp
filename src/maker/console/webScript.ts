@@ -2783,7 +2783,7 @@ function taskBlock(task, open = false) {
     const labels = {running:'正在提交问题反馈…',created:'问题反馈已提交',unavailable:'反馈未能自动提交，请检查 GitHub CLI 登录状态及网络。',unknown:'反馈提交结果未知，请勿重复提交。'};
     shortcuts.append(node('span',labels[task.report.status] || '反馈状态未知','muted'));
     if (task.report.status === 'running') shortcuts.append(node('span',undefined,'loading-spinner'));
-    if (task.report.status === 'created' && /^https:\/\/github\.com\/taptap\/maker-mcp\/issues\/\d+$/.test(task.report.issue_url || '')) {
+    if (task.report.status === 'created' && /^https:\/\/github\.com\/taptap\/(?:maker-mcp|instant-games-open-mcp)\/issues\/\d+$/.test(task.report.issue_url || '')) {
       const link = node('a','查看反馈','preview-link');
       link.href = task.report.issue_url; link.target = '_blank'; link.rel = 'noopener noreferrer';
       shortcuts.append(link);
