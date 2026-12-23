@@ -746,7 +746,7 @@ dialog.model-api-dialog{width:480px;max-width:calc(100vw - 32px);max-height:calc
 .model-api-actions>.model-api-delete:hover{color:var(--red);border-color:var(--border)}
 
 /* Footer & Fortune Corner */
-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:30px;padding:4px 24px;border-top:1px solid var(--border);background:var(--bg);font-size:11px;color:var(--muted);flex-shrink:0}
+.workspace-shell>footer{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:30px;padding:4px 24px;border-top:1px solid var(--border);background:var(--bg);font-size:11px;color:var(--muted);flex-shrink:0}
 .footer-start{display:flex;align-items:center;gap:16px;flex-wrap:wrap;min-width:0}
 #footer-path{overflow-wrap:anywhere;min-width:0;font-family:"SFMono-Regular",Consolas,monospace;opacity:.85}
 #fortune-corner{position:relative;flex:none}
@@ -880,7 +880,7 @@ body.canvas-mode .canvas-toolbar{display:flex;gap:8px;padding:10px 16px;backgrou
   #document-reader{padding:18px 16px}
   #other-architecture{padding:16px 14px}
   .other-tabs{padding:8px 14px}
-  footer{padding:6px 14px}
+  .workspace-shell>footer{padding:6px 14px}
 }
 @media(max-width:520px){
   .navigation,.stage-meta{gap:6px}
