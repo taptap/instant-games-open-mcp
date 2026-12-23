@@ -54,8 +54,22 @@ import { runBuildCli } from './build.js';
 import { runQrcodeCli } from './qrcode.js';
 import { runImageCli } from './image.js';
 import { createMakerProject, listMakerProjects } from './projects.js';
-import { cloneMakerProject, type MakerProjectProgress } from '../git/index.js';
+import {
+  CLOUD_PRE_PULL_COMMIT_MESSAGE,
+  CloudGitError,
+  cloneMakerProject,
+  commitCloudGit,
+  formatCloudStatusFile,
+  getCloudGitDiff,
+  inspectCloudWorkspaceBeforePull,
+  isUntrackedCloudFile,
+  parseCloudChangesPolicy,
+  type CloudChangesPolicy,
+  type CloudWorkspacePrecheck,
+  type MakerProjectProgress,
+} from '../git/index.js';
 import { runGitCli } from './git.js';
+import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import { printMakerCliHelp } from './help.js';
 import type { MakerProjectSummary } from '../types.js';
 import {
@@ -640,6 +654,9 @@ function toOptionKey(value: string): string {
 
 async function runInit(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
   rejectPackageOption(parsed);
+  const cloudPolicy = parseCloudChangesPolicy(stringOption(parsed, 'cloud_changes'));
+  const cloudCommitMessage =
+    stringOption(parsed, 'cloud_commit_message')?.trim() || CLOUD_PRE_PULL_COMMIT_MESSAGE;
   const targetDir = path.resolve(stringOption(parsed, 'target_dir') || process.cwd());
   const env = makerEnvOption(parsed);
   const skipConfirm = booleanOption(parsed, 'skip_confirm');
@@ -674,17 +691,35 @@ async function runInit(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
   const projects = await listMakerProjects({ pat }).catch((error) => {
     throw appendPatRecoveryUrl(error, parsed);
   });
-  const selected = await resolveProjectSelection(parsed, projects, {
+  const selection = await resolveProjectSelection(parsed, projects, {
     existingProjectConfig,
     pat,
     skipConfirm,
   });
+  const selected = selection.project;
   emit(ctx, 'app', 'Maker app selected', {
     app_id: selected.id,
     name: selected.name,
     user_id: selected.user_id,
   });
   ensureInitTargetCanRecordProject(targetDir, existingProjectConfig?.project_id, selected.id);
+
+  const cloudResolution = selection.created
+    ? { proceed: true as const, status: 'new_project' as const }
+    : await resolveInitCloudWorkspaceChanges({
+        appId: selected.id,
+        targetDir,
+        pat,
+        policy: cloudPolicy,
+        commitMessage: cloudCommitMessage,
+        skipConfirm,
+        ctx,
+      });
+  if (!cloudResolution.proceed) {
+    if (cloudResolution.exitCode) process.exitCode = cloudResolution.exitCode;
+    return;
+  }
+
   saveProjectConfig(targetDir, {
     project_id: selected.id,
     user_id: selected.user_id || existingProjectConfig?.user_id,
@@ -787,13 +822,431 @@ async function runInit(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
     }
   }
 
-  emit(ctx, 'done', 'TapTap Maker initialization completed', {
+  const syncVerification = buildInitSyncVerification(cloneResult, cloudResolution);
+  const doneMessage = formatInitDoneMessage(syncVerification);
+  emit(ctx, 'done', doneMessage, {
     target_dir: targetDir,
     app_id: selected.id,
+    sync_verification: syncVerification,
     ...(workbenchResult ? { workbench: workbenchResult } : {}),
     next_step:
       'Restart or reload the AI client MCP session when you want MCP tools/resources to appear.',
   });
+}
+
+type InitCloudResolution =
+  | {
+      proceed: true;
+      status:
+        | 'new_project'
+        | 'clean'
+        | 'committed_before_pull'
+        | 'uncommitted_skipped'
+        | 'unavailable';
+      precheck?: CloudWorkspacePrecheck;
+      cloudCommitStatus?: 'committed' | 'noop';
+      cloudCommitSha?: string | null;
+      cloudCommitChangedFiles?: number;
+    }
+  | {
+      proceed: false;
+      exitCode?: number;
+    };
+
+function buildInitCloudOptions(targetDir: string, appId: string) {
+  const quotedDir = JSON.stringify(targetDir);
+  return [
+    {
+      id: 'commit_then_pull',
+      label: '提交云端修改后再拉取',
+      command: `taptap-maker init --app-id ${appId} --target-dir ${quotedDir} --cloud-changes commit`,
+    },
+    {
+      id: 'pull_committed_only',
+      label: '仅拉取已提交版本',
+      command: `taptap-maker init --app-id ${appId} --target-dir ${quotedDir} --cloud-changes committed-only`,
+    },
+    {
+      id: 'view_diff',
+      label: '查看差异后决定',
+      command: `taptap-maker init --app-id ${appId} --target-dir ${quotedDir} --cloud-changes diff`,
+    },
+  ];
+}
+
+async function resolveInitCloudWorkspaceChanges(options: {
+  appId: string;
+  targetDir: string;
+  pat: string;
+  policy: CloudChangesPolicy;
+  commitMessage: string;
+  skipConfirm: boolean;
+  ctx: CliContext;
+}): Promise<InitCloudResolution> {
+  const { appId, targetDir, pat, policy, commitMessage, skipConfirm, ctx } = options;
+  const precheck = await inspectCloudWorkspaceBeforePull(appId, { pat });
+  const decisionOptions = buildInitCloudOptions(targetDir, appId);
+
+  // diff mode is strictly read-only across all cloud workspace states and never writes locally.
+  if (policy === 'diff') {
+    if (precheck.status === 'unavailable') {
+      emit(
+        ctx,
+        'cloud_status_unavailable',
+        `无法获取云端工作区状态，已取消差异查看（${precheck.error || 'unknown error'}）；未修改本地目录。`,
+        {
+          app_id: appId,
+          status: 'unavailable',
+          error: precheck.error,
+        },
+        'error'
+      );
+      return { proceed: false, exitCode: 1 };
+    }
+    if (precheck.status === 'clean') {
+      emit(
+        ctx,
+        'cloud_diff',
+        '云端工作区当前干净，没有未提交修改；未修改本地目录。',
+        {
+          app_id: appId,
+          branch: precheck.branch,
+          head: precheck.head,
+          files: [],
+          file_summary: [],
+          untracked_files: [],
+          diff: { patch: '', staged: false },
+          options: decisionOptions.filter((option) => option.id === 'pull_committed_only'),
+        },
+        'ok'
+      );
+      return { proceed: false, exitCode: 0 };
+    }
+    const fileSummary = precheck.files.map(formatCloudStatusFile);
+    const untrackedFiles = precheck.files.filter(isUntrackedCloudFile).map((file) => file.path);
+    const diff = await getCloudGitDiff(appId, { pat });
+    emit(
+      ctx,
+      'cloud_diff',
+      '已获取云端未提交修改差异（未跟踪文件仅列路径，不含内容）。查看后可选择提交后再拉取或仅拉取已提交版本。',
+      {
+        app_id: appId,
+        branch: precheck.branch,
+        head: precheck.head,
+        files: precheck.files,
+        file_summary: fileSummary,
+        untracked_files: untrackedFiles,
+        diff,
+        options: decisionOptions.filter((option) => option.id !== 'view_diff'),
+      },
+      'ok'
+    );
+    if (!ctx.json) {
+      const safePatch = String(sanitizeDiagnosticValue(diff.patch || ''));
+      process.stdout.write('\n--- Maker 云端未提交修改差异 ---\n');
+      process.stdout.write(
+        safePatch.trim()
+          ? `${safePatch.trimEnd()}\n`
+          : '(已跟踪文件无文本差异；若均为新增未跟踪文件，请参考上方文件列表)\n'
+      );
+      if (untrackedFiles.length > 0) {
+        process.stdout.write(`未跟踪文件（不含内容）: ${untrackedFiles.join(', ')}\n`);
+      }
+      process.stdout.write(
+        [
+          '',
+          '下一步可选择：',
+          ...decisionOptions
+            .filter((option) => option.id !== 'view_diff')
+            .map((option, idx) => `  ${idx + 1}. ${option.label}: ${option.command}`),
+          '',
+        ].join('\n')
+      );
+    }
+    return { proceed: false, exitCode: 0 };
+  }
+
+  if (precheck.status === 'clean') {
+    emit(ctx, 'cloud_status', 'Maker cloud workspace is clean', {
+      app_id: appId,
+      status: 'clean',
+      branch: precheck.branch,
+      head: precheck.head,
+    });
+    return { proceed: true, status: 'clean', precheck };
+  }
+
+  if (precheck.status === 'unavailable') {
+    emit(
+      ctx,
+      'cloud_status_warning',
+      `未能确认云端工作区是否存在未提交修改（${precheck.error || 'unknown error'}）；将继续拉取 Git 仓库已提交版本。`,
+      {
+        app_id: appId,
+        status: 'unavailable',
+        error: precheck.error,
+      },
+      'warning'
+    );
+    return { proceed: true, status: 'unavailable', precheck };
+  }
+
+  const fileSummary = precheck.files.map(formatCloudStatusFile);
+  const untrackedFiles = precheck.files.filter(isUntrackedCloudFile).map((file) => file.path);
+
+  emit(
+    ctx,
+    'cloud_status',
+    `检测到 Maker 云端工作区存在 ${precheck.files.length} 个未提交修改（HEAD: ${precheck.head ? precheck.head.slice(0, 7) : 'unknown'}）`,
+    {
+      app_id: appId,
+      status: 'dirty',
+      branch: precheck.branch,
+      head: precheck.head,
+      file_count: precheck.files.length,
+      files: precheck.files,
+      file_summary: fileSummary,
+    },
+    'warning'
+  );
+
+  const commitCloudAndProceed = async (): Promise<InitCloudResolution> => {
+    try {
+      const committed = await commitCloudGit(
+        appId,
+        {
+          message: commitMessage,
+          expectedHead: precheck.head || undefined,
+          all: true,
+        },
+        { pat }
+      );
+      emit(
+        ctx,
+        'cloud_commit',
+        committed.status === 'committed'
+          ? 'Maker cloud workspace changes committed before pull'
+          : 'Maker cloud workspace had no remaining changes to commit',
+        {
+          app_id: appId,
+          status: committed.status,
+          commit_sha: committed.commitSha,
+          changed_files: committed.changedFiles,
+        }
+      );
+      return {
+        proceed: true,
+        status: committed.status === 'committed' ? 'committed_before_pull' : 'clean',
+        precheck,
+        cloudCommitStatus: committed.status,
+        cloudCommitSha: committed.commitSha,
+        cloudCommitChangedFiles: committed.changedFiles,
+      };
+    } catch (error) {
+      if (error instanceof CloudGitError && error.outcomeUnknown) {
+        emit(
+          ctx,
+          'cloud_commit_outcome_unknown',
+          `${error.message}。提交可能已经成功：请先运行 taptap-maker git cloud-status --app-id ${appId} 确认，不要直接重试提交。`,
+          {
+            app_id: appId,
+            outcome_unknown: true,
+            next_command: `taptap-maker git cloud-status --app-id ${appId}`,
+          },
+          'error'
+        );
+        return { proceed: false, exitCode: 1 };
+      }
+      throw error;
+    }
+  };
+
+  if (policy === 'commit') {
+    return commitCloudAndProceed();
+  }
+
+  if (policy === 'committed-only') {
+    emit(
+      ctx,
+      'cloud_changes_skipped',
+      `按选择仅拉取已提交版本；云端仍有 ${precheck.files.length} 个未提交修改未同步到本地。`,
+      {
+        app_id: appId,
+        head: precheck.head,
+        files: precheck.files,
+        file_summary: fileSummary,
+      },
+      'warning'
+    );
+    return { proceed: true, status: 'uncommitted_skipped', precheck };
+  }
+
+  // policy === 'ask'
+  if (ctx.json || skipConfirm || !process.stdin.isTTY) {
+    emit(
+      ctx,
+      'cloud_changes_detected',
+      `检测到 Maker 云端工作区存在 ${precheck.files.length} 个未提交修改，已暂停拉取。请选择处理方式后重新执行。`,
+      {
+        app_id: appId,
+        branch: precheck.branch,
+        cloud_head: precheck.head,
+        files: precheck.files,
+        file_summary: fileSummary,
+        options: decisionOptions,
+      },
+      'action_required'
+    );
+    if (!ctx.json) {
+      process.stdout.write(
+        [
+          '',
+          ...fileSummary.map((line) => `  ${line}`),
+          '',
+          '请选择以下方式之一重新运行：',
+          ...decisionOptions.map(
+            (option, idx) => `  ${idx + 1}. ${option.label}: ${option.command}`
+          ),
+          '',
+        ].join('\n')
+      );
+    }
+    return { proceed: false, exitCode: 1 };
+  }
+
+  process.stdout.write(
+    [
+      '',
+      `检测到 Maker 云端工作区存在 ${precheck.files.length} 个未提交修改（当前云端 HEAD: ${precheck.head ? precheck.head.slice(0, 7) : 'unknown'}）：`,
+      ...fileSummary.map((line) => `  ${line}`),
+      '直接拉取只会同步已提交到 Git 的版本，不会包含以上云端未提交修改。',
+      '',
+      '  1. 提交云端修改后再拉取',
+      '  2. 仅拉取已提交版本',
+      '  3. 查看差异后决定',
+      '  4. 取消拉取',
+      '',
+    ].join('\n')
+  );
+
+  for (;;) {
+    const answer = (
+      await promptRequired(
+        '请选择处理方式 (1=提交后再拉取 / 2=仅拉取已提交版本 / 3=查看差异 / 4=取消)'
+      )
+    )
+      .trim()
+      .toLowerCase();
+    if (answer === '1' || answer === 'commit') {
+      return commitCloudAndProceed();
+    }
+    if (answer === '2' || answer === 'committed-only') {
+      emit(
+        ctx,
+        'cloud_changes_skipped',
+        `按选择仅拉取已提交版本；云端仍有 ${precheck.files.length} 个未提交修改未同步到本地。`,
+        undefined,
+        'warning'
+      );
+      return { proceed: true, status: 'uncommitted_skipped', precheck };
+    }
+    if (answer === '3' || answer === 'diff') {
+      const diff = await getCloudGitDiff(appId, { pat });
+      const safePatch = String(sanitizeDiagnosticValue(diff.patch || ''));
+      process.stdout.write('\n--- Maker 云端未提交修改差异 ---\n');
+      process.stdout.write(
+        safePatch.trim()
+          ? `${safePatch.trimEnd()}\n`
+          : '(已跟踪文件无文本差异；新增未跟踪文件不显示内容)\n'
+      );
+      if (untrackedFiles.length > 0) {
+        process.stdout.write(`未跟踪文件（不含内容）: ${untrackedFiles.join(', ')}\n`);
+      }
+      process.stdout.write('\n');
+      continue;
+    }
+    if (answer === '4' || answer === 'cancel' || answer === 'q') {
+      emit(ctx, 'cancelled', '已取消本次拉取；本地目录与云端工作区均未改动。');
+      return { proceed: false, exitCode: 0 };
+    }
+    process.stdout.write('请输入 1、2、3 或 4。\n');
+  }
+}
+
+function buildInitSyncVerification(
+  cloneResult: {
+    status: 'cloned' | 'fetched';
+    branch?: string | null;
+    localHead?: string | null;
+    remoteHead?: string | null;
+    headMatchesRemote?: boolean;
+  },
+  cloudResolution: Extract<InitCloudResolution, { proceed: true }>
+): Record<string, unknown> {
+  const cloudCommitSha = cloudResolution.cloudCommitSha ?? null;
+  const localHead = cloneResult.localHead ?? null;
+  const cloudCommitSynced = Boolean(cloudCommitSha && localHead && localHead === cloudCommitSha);
+  return {
+    clone_status: cloneResult.status,
+    branch: cloneResult.branch ?? null,
+    local_head: localHead,
+    remote_head: cloneResult.remoteHead ?? null,
+    head_matches_remote: Boolean(cloneResult.headMatchesRemote),
+    cloud_workspace_status: cloudResolution.status,
+    ...(cloudResolution.precheck?.head
+      ? { cloud_head_before_pull: cloudResolution.precheck.head }
+      : {}),
+    ...(cloudResolution.cloudCommitStatus
+      ? { cloud_commit_status: cloudResolution.cloudCommitStatus }
+      : {}),
+    ...(cloudCommitSha
+      ? { cloud_commit_sha: cloudCommitSha, cloud_commit_synced: cloudCommitSynced }
+      : {}),
+    ...(cloudResolution.status === 'uncommitted_skipped' && cloudResolution.precheck
+      ? {
+          cloud_uncommitted_file_count: cloudResolution.precheck.files.length,
+          cloud_uncommitted_files: cloudResolution.precheck.files.map(formatCloudStatusFile),
+        }
+      : {}),
+    ...(cloudResolution.status === 'unavailable' && cloudResolution.precheck?.error
+      ? { cloud_status_error: cloudResolution.precheck.error }
+      : {}),
+  };
+}
+
+function formatInitDoneMessage(verification: Record<string, unknown>): string {
+  const localHead =
+    typeof verification.local_head === 'string' ? verification.local_head.slice(0, 7) : null;
+  const remoteHead =
+    typeof verification.remote_head === 'string' ? verification.remote_head.slice(0, 7) : null;
+  const parts = ['TapTap Maker initialization completed'];
+  if (localHead && remoteHead) {
+    parts.push(
+      verification.head_matches_remote
+        ? `(HEAD ${localHead} matches origin)`
+        : `(local HEAD ${localHead} != remote ${remoteHead})`
+    );
+  }
+  if (verification.cloud_workspace_status === 'committed_before_pull') {
+    if (verification.cloud_commit_synced && verification.head_matches_remote) {
+      parts.push('[已提交云端修改并同步至该提交]');
+    } else if (verification.clone_status === 'fetched') {
+      parts.push(
+        '[云端修改已提交，但本地已有仓库仅执行 fetch，本地 HEAD 与该提交不同，请运行 taptap-maker git status / sync 核对]'
+      );
+    } else {
+      parts.push('[云端修改已提交，请核对本地与远端 HEAD]');
+    }
+  } else if (verification.cloud_commit_status === 'noop') {
+    parts.push('[云端无需新提交]');
+  } else if (verification.cloud_workspace_status === 'uncommitted_skipped') {
+    parts.push(
+      `[仅同步已提交版本；云端仍有 ${String(verification.cloud_uncommitted_file_count || 0)} 个未提交修改未拉取]`
+    );
+  } else if (verification.cloud_workspace_status === 'unavailable') {
+    parts.push('[未能确认云端工作区是否存在未提交修改]');
+  }
+  return parts.join(' ');
 }
 
 async function runDoctor(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
@@ -1987,7 +2440,7 @@ async function resolveProjectSelection(
     pat: string;
     skipConfirm: boolean;
   }
-): Promise<MakerProjectSummary> {
+): Promise<{ project: MakerProjectSummary; created: boolean }> {
   const appId = stringOption(parsed, 'app_id') || parsed.positionals[0];
   const createNewProject = booleanOption(parsed, 'create');
   if (createNewProject && appId) {
@@ -1995,22 +2448,26 @@ async function resolveProjectSelection(
   }
 
   if (createNewProject) {
-    return createProjectFromInit(parsed, options);
+    return { project: await createProjectFromInit(parsed, options), created: true };
   }
 
   if (appId) {
-    return projects.find((project) => project.id === appId) || { id: appId };
+    return {
+      project: projects.find((project) => project.id === appId) || { id: appId },
+      created: false,
+    };
   }
 
   if (options.existingProjectConfig?.project_id) {
     const projectId = options.existingProjectConfig.project_id;
-    return (
-      projects.find((project) => project.id === projectId) || {
+    return {
+      project: projects.find((project) => project.id === projectId) || {
         id: projectId,
         user_id: options.existingProjectConfig.user_id,
         sce_endpoint: options.existingProjectConfig.sce_endpoint,
-      }
-    );
+      },
+      created: false,
+    };
   }
 
   if (projects.length === 0) {
@@ -2018,7 +2475,7 @@ async function resolveProjectSelection(
       throw new Error('No Maker apps found for this PAT. Use --create --name to create one.');
     }
     process.stdout.write(`${formatMakerProjectList(projects)}\n`);
-    return createProjectFromInit(parsed, options);
+    return { project: await createProjectFromInit(parsed, options), created: true };
   }
 
   if (options.skipConfirm) {
@@ -2042,7 +2499,7 @@ async function resolveProjectSelection(
       continue;
     }
     if (['0', 'n', 'new', 'create'].includes(normalized)) {
-      return createProjectFromInit(parsed, options);
+      return { project: await createProjectFromInit(parsed, options), created: true };
     }
 
     const visibleCount = showAll
@@ -2050,13 +2507,13 @@ async function resolveProjectSelection(
       : Math.min(MAKER_PROJECT_DEFAULT_TEXT_LIMIT, orderedProjects.length);
     const byIndex = Number(answer);
     if (Number.isInteger(byIndex) && byIndex >= 1 && byIndex <= visibleCount) {
-      return orderedProjects[byIndex - 1];
+      return { project: orderedProjects[byIndex - 1], created: false };
     }
     const selected = projects.find((project) => project.id === answer.trim());
     if (!selected) {
       throw new Error(`Unknown Maker app selection: ${answer}`);
     }
-    return selected;
+    return { project: selected, created: false };
   }
 }
 
@@ -3172,12 +3629,20 @@ export function formatMakerProjectList(
     .join('\n');
 }
 
-function emit(ctx: CliContext, step: string, message: string, data?: unknown): void {
+function emit(
+  ctx: CliContext,
+  step: string,
+  message: string,
+  data?: unknown,
+  status: 'ok' | 'warning' | 'action_required' | 'error' = 'ok'
+): void {
+  const safeMessage = String(sanitizeDiagnosticValue(message));
+  const safeData = data === undefined ? undefined : sanitizeDiagnosticValue(data);
   if (ctx.json) {
-    writeJson({ step, status: 'ok', message, data });
+    writeJson({ step, status, message: safeMessage, data: safeData });
     return;
   }
-  process.stdout.write(`${message}\n`);
+  process.stdout.write(`${safeMessage}\n`);
 }
 
 function emitProgress(ctx: CliContext, step: string, progress: MakerProjectProgress): void {

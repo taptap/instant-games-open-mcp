@@ -65,15 +65,23 @@ export {
   type CloneMakerProjectResult,
 } from './clone.js';
 export { withQrcodeFastForward } from './qrcode.js';
-export { syncMakerProject, type MakerGitSyncResult } from './sync.js';
+export { checkLocalSyncPreconditions, syncMakerProject, type MakerGitSyncResult } from './sync.js';
 export {
+  CLOUD_PRE_PULL_COMMIT_MESSAGE,
   CloudGitError,
   commitCloudGit,
+  formatCloudStatusFile,
   getCloudGitDiff,
   getCloudGitStatus,
+  inspectCloudWorkspaceBeforePull,
+  isUntrackedCloudFile,
+  parseCloudChangesPolicy,
   resolveCloudAppId,
+  type CloudChangesPolicy,
   type CloudGitCommitInput,
   type CloudGitCommitResult,
   type CloudGitDiff,
   type CloudGitStatus,
+  type CloudGitStatusFile,
+  type CloudWorkspacePrecheck,
 } from './cloud.js';

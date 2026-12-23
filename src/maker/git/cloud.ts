@@ -68,24 +68,127 @@ function cloudGitUrl(appId: string, action: 'status' | 'diff' | 'commit'): URL {
   return new URL(`${apiBase}/apps/${encodeURIComponent(appId)}/git/${action}`);
 }
 
-export async function getCloudGitStatus(appId: string): Promise<CloudGitStatus> {
-  return (await readJson(cloudGitUrl(appId, 'status'))) as CloudGitStatus;
+export type CloudChangesPolicy = 'ask' | 'commit' | 'committed-only' | 'diff';
+
+export interface CloudWorkspacePrecheck {
+  status: 'clean' | 'dirty' | 'unavailable';
+  appId: string;
+  branch: string | null;
+  head: string | null;
+  gitMode?: 'standard' | 'bare';
+  files: CloudGitStatusFile[];
+  error?: string;
+}
+
+export const CLOUD_PRE_PULL_COMMIT_MESSAGE =
+  'chore(maker): commit cloud workspace changes before local pull';
+
+export function parseCloudChangesPolicy(value?: string): CloudChangesPolicy {
+  const normalized = (value || 'ask').trim().toLowerCase();
+  if (
+    normalized === 'ask' ||
+    normalized === 'commit' ||
+    normalized === 'committed-only' ||
+    normalized === 'diff'
+  ) {
+    return normalized;
+  }
+  throw new Error(
+    `Invalid --cloud-changes value "${value}". Expected one of: ask, commit, committed-only, diff.`
+  );
+}
+
+export function formatCloudStatusFile(file: CloudGitStatusFile): string {
+  const code = `${file.indexStatus || ' '}${file.worktreeStatus || ' '}`;
+  return file.originalPath
+    ? `${code} ${file.originalPath} -> ${file.path}`
+    : `${code} ${file.path}`;
+}
+
+export function isUntrackedCloudFile(file: CloudGitStatusFile): boolean {
+  return file.indexStatus === '?' && file.worktreeStatus === '?';
+}
+
+export async function inspectCloudWorkspaceBeforePull(
+  appId: string,
+  options: { pat?: string } = {}
+): Promise<CloudWorkspacePrecheck> {
+  try {
+    const status = await getCloudGitStatus(appId, options);
+    if (!status || typeof status.clean !== 'boolean') {
+      return {
+        status: 'unavailable',
+        appId,
+        branch: null,
+        head: null,
+        files: [],
+        error: '云端 Git 状态返回格式异常，无法确认是否存在未提交修改。',
+      };
+    }
+    const files = Array.isArray(status.files) ? status.files : [];
+    if (!status.clean) {
+      if (files.length === 0) {
+        return {
+          status: 'unavailable',
+          appId,
+          branch: status.branch ?? null,
+          head: status.head ?? null,
+          gitMode: status.gitMode,
+          files: [],
+          error: '云端 Git 状态返回 clean=false 但未返回修改文件列表，无法确认云端改动。',
+        };
+      }
+      return {
+        status: 'dirty',
+        appId,
+        branch: status.branch ?? null,
+        head: status.head ?? null,
+        gitMode: status.gitMode,
+        files,
+      };
+    }
+    return {
+      status: 'clean',
+      appId,
+      branch: status.branch ?? null,
+      head: status.head ?? null,
+      gitMode: status.gitMode,
+      files: [],
+    };
+  } catch (error) {
+    return {
+      status: 'unavailable',
+      appId,
+      branch: null,
+      head: null,
+      files: [],
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export function getCloudGitStatus(
+  appId: string,
+  options: { pat?: string } = {}
+): Promise<CloudGitStatus> {
+  return readJson(cloudGitUrl(appId, 'status'), options.pat) as Promise<CloudGitStatus>;
 }
 
 export async function getCloudGitDiff(
   appId: string,
-  options: { path?: string; staged?: boolean } = {}
+  options: { path?: string; staged?: boolean; pat?: string } = {}
 ): Promise<CloudGitDiff> {
   const url = cloudGitUrl(appId, 'diff');
   if (options.path) url.searchParams.set('path', options.path);
   if (options.staged !== undefined) url.searchParams.set('staged', String(options.staged));
-  return (await readJson(url)) as CloudGitDiff;
+  return (await readJson(url, options.pat)) as CloudGitDiff;
 }
 
 /** Never retried: the API has no idempotency key. */
 export async function commitCloudGit(
   appId: string,
-  input: CloudGitCommitInput
+  input: CloudGitCommitInput,
+  options: { pat?: string } = {}
 ): Promise<CloudGitCommitResult> {
   const body: Record<string, unknown> = { message: input.message };
   if (input.all) body.all = true;
@@ -98,7 +201,7 @@ export async function commitCloudGit(
       cloudGitUrl(appId, 'commit').toString(),
       {
         method: 'POST',
-        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        headers: { ...authHeaders(options.pat), 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       },
       COMMIT_TIMEOUT_MS,
@@ -129,17 +232,18 @@ export async function commitCloudGit(
   }
 }
 
-function authHeaders(): Record<string, string> {
-  return { Authorization: `Bearer ${requireMakerPat().token}`, Accept: 'application/json' };
+function authHeaders(pat?: string): Record<string, string> {
+  const token = pat?.trim() || requireMakerPat().token;
+  return { Authorization: `Bearer ${token}`, Accept: 'application/json' };
 }
 
-async function readJson(url: URL): Promise<unknown> {
+async function readJson(url: URL, pat?: string): Promise<unknown> {
   let response: Response;
   try {
     response = await fetchWithTimeout(
       fetch,
       url.toString(),
-      { headers: authHeaders() },
+      { headers: authHeaders(pat) },
       READ_TIMEOUT_MS,
       'Maker cloud git request'
     );

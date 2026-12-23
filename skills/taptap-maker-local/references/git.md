@@ -31,17 +31,22 @@ changes.
 Maker Git CLI (all commands print JSON; `--target-dir` defaults to the current directory):
 
 - `taptap-maker git status` - local state and ahead/behind against `origin/main` (fetches).
-- `taptap-maker git sync` - fetch, then fast-forward or merge `origin/main`; aborts on conflicts.
+- `taptap-maker git sync [--cloud-changes ask|commit|committed-only|diff]` - checks Maker cloud
+  workspace status first; when uncommitted cloud changes exist, presents changed files and lets the
+  user choose `commit` (commit cloud changes then pull), `committed-only` (pull committed Git HEAD
+  only, explicitly warning that cloud edits are excluded), or `diff` (inspect cloud diff first).
+  After sync, verifies and reports `localHead` vs `remoteHead` (`headMatchesRemote`).
 - `taptap-maker git push [--message MSG]` - the same sync/commit/push/cloud-repair flow as the
   build tool, without the remote build.
-- `taptap-maker git cloud-status` - read the Maker cloud workspace state and changed files.
-- `taptap-maker git cloud-diff [--path PATH] [--staged]` - read cloud changes; untracked file
-  contents are not in the diff.
-- `taptap-maker git cloud-commit --message MSG (--all | PATH...)` - commit cloud workspace changes
-  (project owner only). Within a user-requested submit/push, inspect the cloud changes and use it
-  when needed to recover the push; no separate request naming this command is required. Outside
-  that scope, obtain user authorization. The web agent may still be editing those files. Never
-  blindly retry after a timeout or `outcomeUnknown`; check `cloud-status` first.
+- `taptap-maker git cloud-status [--target-dir DIR | --app-id ID]` - read the Maker cloud workspace
+  state and changed files (works even before initial local clone via `--app-id`).
+- `taptap-maker git cloud-diff [--target-dir DIR | --app-id ID] [--path PATH] [--staged]` - read
+  cloud changes; untracked file contents are not in the diff.
+- `taptap-maker git cloud-commit [--target-dir DIR | --app-id ID] --message MSG (--all | PATH...)` -
+  commit cloud workspace changes (project owner only). Within a user-requested submit/push, or when
+  the user explicitly selects "提交云端修改后再拉取" during pull/init, inspect the cloud changes and
+  use it; outside that scope, obtain user authorization. The web agent may still be editing those
+  files. Never blindly retry after a timeout or `outcomeUnknown`; check `cloud-status` first.
 
 The root `.gitignore` is a required Maker project file. If it changes after binding or dev-kit
 updates, include it with the game changes and mention it in the submit summary. Do not omit it from

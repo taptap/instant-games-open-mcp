@@ -86,11 +86,25 @@ Workflow:
    Tell the user that the first Maker clone can take 20+ seconds because the server may be
    preparing the repository, and that they should keep the command running while the CLI retries
    transient 503/5xx failures.
-6. If the CLI reports ordinary local files or parent Git repository risk, explain the warning and
+6. **Cloud workspace uncommitted-changes check (before clone/pull)**:
+   Before cloning or fetching an existing Maker app, `taptap-maker init` checks the Maker cloud
+   workspace (`GET /api/v1/apps/:appId/git/status`).
+   - If the cloud workspace has uncommitted changes, `taptap-maker init` lists the changed files and
+     statuses and pauses (or prompts interactively) for the user to choose one of three options:
+     1. **提交云端修改后再拉取** (`--cloud-changes commit`, optional `--cloud-commit-message MSG`)
+     2. **仅拉取已提交版本** (`--cloud-changes committed-only`)
+     3. **查看差异后决定** (`--cloud-changes diff` or `taptap-maker git cloud-diff --app-id <APP_ID>`)
+   - Never silently skip cloud uncommitted changes or report "Git 拉取成功" as "已获得云端最新工作区".
+   - If `cloud_commit` returns `outcome_unknown`, do not blindly retry; run
+     `taptap-maker git cloud-status --app-id <APP_ID>` first.
+   - After clone/fetch completes, verify `sync_verification` (`local_head`, `remote_head`,
+     `head_matches_remote`, and `cloud_workspace_status`) and report the exact synced commit SHA and
+     whether any cloud uncommitted changes were excluded or could not be checked.
+7. If the CLI reports ordinary local files or parent Git repository risk, explain the warning and
    ask whether the user wants to continue in this directory or switch to a clean independent one.
-7. After clone succeeds, run `taptap-maker doctor` again or explain that `.maker-mcp/config.json`
+8. After clone succeeds, run `taptap-maker doctor` again or explain that `.maker-mcp/config.json`
    now binds the directory to the Maker project.
-8. Tell the local AI/Agent to use the `taptap-maker-dev-kit-guide` skill for the installed dev-kit
+9. Tell the local AI/Agent to use the `taptap-maker-dev-kit-guide` skill for the installed dev-kit
    resources, especially `CLAUDE.md`, `examples/`, `templates/`, and `urhox-libs/`.
 
 Keep the user-facing explanation short:
