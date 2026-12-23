@@ -195,8 +195,8 @@ try {
         primaryColor:getComputedStyle(document.getElementById('saveBtn')).backgroundColor,
         primaryText:getComputedStyle(document.getElementById('saveBtn')).color,
         neutral:getComputedStyle(document.getElementById('changesBtn')).backgroundColor,
-        checkbox:getComputedStyle(document.querySelector('.tree-vis')).accentColor,
-        radio:getComputedStyle(document.querySelector('.orientation-control input')).accentColor,
+        checkbox:getComputedStyle(document.getElementById('treeOnlyVisible')).accentColor,
+        orientVisible:getComputedStyle(document.getElementById('orientationToggleBtn')).display !== 'none',
       };
     });
     assert.ok(consoleColors.primaryToken);
@@ -207,18 +207,27 @@ try {
     assert.equal(controls.primaryColor, consoleColors.primaryColor);
     assert.equal(controls.primaryText, consoleColors.primaryText);
     assert.equal(controls.checkbox, controls.primaryColor);
-    assert.equal(controls.radio, controls.primaryColor);
+    assert.equal(controls.orientVisible, true);
     assert.notEqual(controls.neutral, controls.primaryColor);
   }
   await checkEditorControls();
   async function checkPanelToggle(kind, variable) {
     const toggle = editor.locator('[data-toggle="' + kind + '"]');
+    const initial = (await toggle.getAttribute('aria-expanded')) === 'true';
     await toggle.click();
-    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
-    assert.equal(await frame.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name), variable), '0px');
+    assert.equal(await toggle.getAttribute('aria-expanded'), String(!initial));
+    if (initial) {
+      assert.equal(await frame.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name), variable), '0px');
+    } else {
+      assert.notEqual(await frame.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name), variable), '0px');
+    }
     await toggle.click();
-    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-    assert.notEqual(await frame.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name), variable), '0px');
+    assert.equal(await toggle.getAttribute('aria-expanded'), String(initial));
+    if (initial) {
+      assert.notEqual(await frame.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name), variable), '0px');
+    } else {
+      assert.equal(await frame.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name), variable), '0px');
+    }
   }
   await checkPanelToggle('left', '--left-w');
   await checkPanelToggle('right', '--right-w');
@@ -241,7 +250,7 @@ try {
   assert.equal(await editor.locator('#permBadge').count(), 0);
   assert.equal(await editor.locator('.project-dirs').isVisible(), false);
   assert.equal(await editor.locator('#currentDocument').textContent(), 'assets/ui/main.ui.json');
-  await editor.getByRole('button', { name: '设计稿对照', exact: true }).click();
+  await editor.locator('#compareToggle').click();
   await frame.waitForFunction(() => document.getElementById('referenceCanvas').width > 0);
   // Use the same node/dirty/history APIs as the inspector; save is exercised through real controls.
   await frame.evaluate(() => {
@@ -264,6 +273,7 @@ try {
   );
   await editor.locator('#canvasRefreshBtn').click();
   await editor.getByRole('button', { name: '取消', exact: true }).click();
+  await editor.locator('[data-toggle="bottom"]').click();
   await editor.locator('.file-item').filter({ hasText: 'secondary.ui.json' }).waitFor();
   assert.equal(await frame.evaluate(() => window.UrhoxProject.isDirty()), true);
   assert.equal(await frame.evaluate(() => window.UrhoxPreview.tree.children[0].left), 75);
@@ -277,6 +287,7 @@ try {
   assert.equal(await editor.locator('.project-dirs').isVisible(), true);
   await editor.locator('.file-item').filter({ hasText: 'new #2.png' }).waitFor();
   await editor.getByRole('button', { name: 'UI 文档', exact: true }).click();
+  await editor.locator('#moreToolsBtn').click();
   await editor.locator('#changesBtn').click();
   await editor.locator('#changesDialog[open]').waitFor();
   assert.match(await editor.locator('#changesPath').innerText(), /assets.ui.main/);

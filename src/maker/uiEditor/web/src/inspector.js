@@ -273,11 +273,11 @@
       rows: [
         [
           { key: 'backgroundColor', label: 'Color', kind: 'color' },
-          { key: 'opacity', label: '透明度', kind: 'number' },
+          { key: 'opacity', label: '透明度', kind: 'number', min: 0, max: 1, step: 0.01, placeholder: '1' },
         ],
         [
-          { key: 'borderRadius', label: '圆角', kind: 'number' },
-          { key: 'borderWidth', label: '描边', kind: 'number' },
+          { key: 'borderRadius', label: '圆角', kind: 'number', min: 0 },
+          { key: 'borderWidth', label: '描边', kind: 'number', min: 0 },
         ],
         [{ key: 'borderColor', label: '边色', kind: 'color' }],
       ],
@@ -795,6 +795,66 @@
     return wrap;
   }
 
+  function bindLabelScrub(labelEl, control, opts) {
+    if (!labelEl || !control || control.disabled) return;
+    labelEl.classList.add('scrubbable');
+    labelEl.title = '按住左右拖动快速微调数值（Shift ×10，Alt ×0.1，Esc 取消）';
+    labelEl.addEventListener('pointerdown', function (event) {
+      if (event.button !== 0 || control.disabled) return;
+      var startVal = opts.readStart();
+      if (!Number.isFinite(startVal)) return;
+      event.preventDefault();
+      var startX = event.clientX;
+      var started = false;
+      var cancelled = false;
+      var step = Number.isFinite(opts.step) && opts.step > 0 ? opts.step : 1;
+      var min = opts.min != null ? opts.min : opts.positive ? 1 : -Infinity;
+      var max = opts.max != null ? opts.max : Infinity;
+      function clampVal(v) {
+        var clamped = Math.max(min, Math.min(max, v));
+        if (opts.positive && clamped <= 0) clamped = step;
+        return Number(clamped.toFixed(3));
+      }
+      function onKey(ev) {
+        if (ev.key !== 'Escape') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelled = true;
+        finish(true);
+      }
+      function onMove(ev) {
+        var dx = ev.clientX - startX;
+        if (!started && Math.abs(dx) < 3) return;
+        if (!started) {
+          started = true;
+          opts.onStart();
+        }
+        var mult = ev.shiftKey ? 10 : ev.altKey ? 0.1 : 1;
+        var next = clampVal(startVal + Math.round(dx / 2) * step * mult);
+        opts.onPreview(next);
+      }
+      function finish(abort) {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('keydown', onKey, true);
+        if (!started) return;
+        if (abort || cancelled) opts.onCancel();
+        else opts.onEnd();
+      }
+      function onUp() {
+        finish(false);
+      }
+      function onCancel() {
+        finish(true);
+      }
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('keydown', onKey, true);
+    });
+  }
+
   function fieldCell(node, field, onChange) {
     if (field.kind === 'slice') return renderSliceField(node, onChange);
     if (field.kind === 'asset') return renderAssetField(node, field, onChange);
@@ -805,7 +865,54 @@
     name.className = 'insp-key';
     name.textContent = field.label;
     wrap.appendChild(name);
-    wrap.appendChild(makeControl(node, field, onChange));
+    var control = makeControl(node, field, onChange);
+    wrap.appendChild(control);
+    if (field.kind === 'number' || field.kind === 'length') {
+      var unitRange = field.min === 0 && field.max === 1;
+      var savedValue;
+      bindLabelScrub(name, control, {
+        step: field.step || (unitRange ? 0.01 : 1),
+        min: field.min,
+        max: field.max,
+        positive: !!field.positive,
+        readStart: function () {
+          var raw = String(control.value == null ? '' : control.value).trim();
+          if (field.kind === 'length' && raw !== '' && !/^-?\d+(?:\.\d+)?$/.test(raw)) return NaN;
+          var parsed = raw === '' ? (field.placeholder !== undefined && Number.isFinite(Number(field.placeholder)) ? Number(field.placeholder) : 0) : Number(raw);
+          return Number.isFinite(parsed) ? parsed : NaN;
+        },
+        onStart: function () {
+          savedValue = node[field.key];
+          emitChange(onChange, { phase: 'start' });
+        },
+        onPreview: function (next) {
+          var rawStr = String(next);
+          if (
+            node.previewFit &&
+            (field.key === 'width' || field.key === 'height') &&
+            root.UrhoxUICheck
+          ) {
+            var candidate = Object.assign({}, node);
+            applyField(candidate, field, rawStr);
+            if (root.UrhoxUICheck.previewFitError(candidate, true)) return;
+          }
+          control.setCustomValidity('');
+          control.value = rawStr;
+          applyField(node, field, rawStr);
+          emitChange(onChange, { live: true });
+        },
+        onEnd: function () {
+          emitChange(onChange, { phase: 'end' });
+        },
+        onCancel: function () {
+          if (savedValue === undefined) delete node[field.key];
+          else node[field.key] = savedValue;
+          control.value = formatValue(savedValue);
+          control.setCustomValidity('');
+          emitChange(onChange, { phase: 'end', live: true });
+        },
+      });
+    }
     return wrap;
   }
 
@@ -1069,6 +1176,48 @@
         emitChange(onChange, { phase: 'end' });
       });
       cell.appendChild(input);
+      if (field.type === 'number' && !meta.blocked) {
+        var savedMulti = null;
+        bindLabelScrub(caption, input, {
+          step: 0.01,
+          min: 0,
+          max: 1,
+          readStart: function () {
+            if (meta.isCurrent && !meta.isCurrent()) return NaN;
+            var v = input.value.trim() === '' ? field.fallback : Number(input.value);
+            return Number.isFinite(v) ? v : field.fallback;
+          },
+          onStart: function () {
+            savedMulti = nodes.map(function (n) {
+              return Object.prototype.hasOwnProperty.call(n, field.key) ? n[field.key] : undefined;
+            });
+            emitChange(onChange, { phase: 'start' });
+          },
+          onPreview: function (next) {
+            if (meta.blocked || (meta.isCurrent && !meta.isCurrent())) return;
+            input.setCustomValidity('');
+            input.value = String(next);
+            nodes.forEach(function (n) {
+              n[field.key] = next;
+            });
+            emitChange(onChange, { live: true });
+          },
+          onEnd: function () {
+            emitChange(onChange, { phase: 'end' });
+          },
+          onCancel: function () {
+            if (savedMulti) {
+              nodes.forEach(function (n, idx) {
+                if (savedMulti[idx] === undefined) delete n[field.key];
+                else n[field.key] = savedMulti[idx];
+              });
+            }
+            input.value = initial;
+            input.setCustomValidity('');
+            emitChange(onChange, { phase: 'end', live: true });
+          },
+        });
+      }
       var line = document.createElement('div');
       line.className = 'insp-line cols-1';
       line.appendChild(cell);
@@ -1133,7 +1282,7 @@
     }
     container.innerHTML = '';
     if (!node) {
-      container.innerHTML = '<p class="muted">选中一个节点后显示属性</p>';
+      container.innerHTML = '<div class="inspector-empty"><p class="muted">在画布或左侧图层中选中节点以编辑属性</p></div>';
       return;
     }
     meta = meta || {};
@@ -1159,6 +1308,18 @@
       rep.textContent = '动态列表容器：保存时会保留 $repeat，画布上的格子只是预览。';
       container.appendChild(rep);
     }
+    var identityBar = document.createElement('div');
+    identityBar.className = 'insp-identity-bar';
+    var nameSpan = document.createElement('span');
+    nameSpan.className = 'insp-identity-name';
+    nameSpan.textContent = node.id || (typeof node.text === 'string' && node.text.trim()) || node.type || 'Node';
+    nameSpan.title = nameSpan.textContent;
+    var typeSpan = document.createElement('span');
+    typeSpan.className = 'insp-identity-type';
+    typeSpan.textContent = node.type || 'Node';
+    identityBar.appendChild(nameSpan);
+    identityBar.appendChild(typeSpan);
+    container.appendChild(identityBar);
     GROUPS.forEach(function (group) {
       if (group.showIf && !group.showIf(node, meta)) return;
       var block = renderGroup(group, node, onChange);

@@ -326,7 +326,8 @@
     var deviceSelect = document.getElementById("deviceSelect");
     document.getElementById("componentPreviewLabel").classList.toggle("hidden", app.editMode !== "prefab");
     document.getElementById("componentPreview").checked = app.componentPreview;
-    document.querySelectorAll('[name="orientation"]').forEach(function (radio) { radio.disabled = !inViewport(); });
+    var orientBtn = document.getElementById("orientationToggleBtn");
+    if (orientBtn) orientBtn.disabled = !inViewport();
     if (!inViewport()) {
       if (badge) badge.textContent = "组件 Prefab · " + src.width + "×" + src.height;
       if (label) label.textContent = "组件  " + (app.tree && app.tree.id ? app.tree.id : "Prefab") + "  " + src.width + " × " + src.height;
@@ -460,14 +461,21 @@
     var tree = app.sourceTree || app.tree;
     if (!app.treeEl || !tree) return;
     var search = document.getElementById("treeSearch");
+    var onlyVisEl = document.getElementById("treeOnlyVisible");
+    var hideShellsEl = document.getElementById("treeHideShells");
     app.searchMatches = window.UrhoxTree.render(app.treeEl, tree, {
       query: search ? search.value : "",
+      onlyVisible: !!(onlyVisEl && onlyVisEl.checked),
+      hideShells: !!(hideShellsEl && hideShellsEl.checked),
       collapsed: app.collapsed,
       selectedNodes: app.selectedNodes,
       nodeKey: window.UrhoxDoc.nodeKey,
       modifiedNodes: app.modifiedNodes,
       onVisible: function (node, visible) {
         window.UrhoxCommands.setVisible(app, node, visible);
+      },
+      onLocked: function (node, locked) {
+        window.UrhoxCommands.setLocked(app, node, locked);
       },
       onToggle: function (key) {
         if (search && search.value.trim()) return;
@@ -620,12 +628,51 @@
     var status = document.getElementById("transformStatus");
     if (status) status.textContent = count && !allEligible ? window.UrhoxTransform.disabledReason(app) :
       count > 1 ? count + " 个节点 · 旋转为增量，缩放为相对比例" : "";
+    var undoBtn = document.getElementById("undoBtn");
+    if (undoBtn) undoBtn.disabled = !app.history || !app.history.undoStack || !app.history.undoStack.length;
+    var redoBtn = document.getElementById("redoBtn");
+    if (redoBtn) redoBtn.disabled = !app.history || !app.history.redoStack || !app.history.redoStack.length;
+    var parentBtn = document.getElementById("selectParentBtn");
+    if (parentBtn) {
+      var rootNode = app.sourceTree || app.tree;
+      var hasParent = !!(app.selected && rootNode && app.selected !== rootNode && window.UrhoxDoc.parentOf(rootNode, app.selected));
+      parentBtn.classList.toggle("hidden", !hasParent);
+    }
+  }
+
+  function renderBreadcrumb() {
+    var trail = document.getElementById("breadcrumbTrail");
+    if (!trail) return;
+    trail.innerHTML = "";
+    var rootNode = app.sourceTree || app.tree;
+    if (!rootNode) return;
+    var target = app.selected || rootNode;
+    var chain = window.UrhoxDoc.ancestors(rootNode, target).slice().reverse();
+    chain.push(target);
+    chain.forEach(function (node, index) {
+      if (index > 0) {
+        var sep = document.createElement("span");
+        sep.className = "crumb-sep";
+        sep.textContent = "›";
+        trail.appendChild(sep);
+      }
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "crumb-item" + (index === chain.length - 1 ? " current" : "");
+      btn.textContent = node.id || node.type || "Node";
+      btn.title = (node.type || "Node") + (node.id ? " · " + node.id : "");
+      btn.addEventListener("click", function () {
+        selectNode(node, true);
+      });
+      trail.appendChild(btn);
+    });
   }
 
   function refresh() {
     if (window.UrhoxProject && window.UrhoxProject.validateImageTarget) window.UrhoxProject.validateImageTarget();
     renderTreePanel();
     renderInspector();
+    renderBreadcrumb();
     draw();
     updateMeta();
     updateToolbarState();
@@ -956,9 +1003,16 @@
   function syncDeviceControls() {
     var select = document.getElementById("deviceSelect");
     if (select) select.value = app.device.id;
-    document.querySelectorAll('[name="orientation"]').forEach(function (radio) {
-      radio.checked = radio.value === (app.orientation || "portrait");
-    });
+    var orient = app.orientation || "portrait";
+    var orientBtn = document.getElementById("orientationToggleBtn");
+    if (orientBtn) {
+      var isLandscape = orient === "landscape";
+      orientBtn.disabled = !inViewport();
+      orientBtn.classList.toggle("active", isLandscape);
+      orientBtn.setAttribute("aria-pressed", String(isLandscape));
+      orientBtn.setAttribute("aria-label", isLandscape ? "切换横竖屏，当前横屏" : "切换横竖屏，当前竖屏");
+      orientBtn.title = isLandscape ? "当前横屏，点击切换为竖屏" : "当前竖屏，点击切换为横屏";
+    }
   }
 
   function deviceFor(id, orientation) {
@@ -1449,17 +1503,28 @@
   }
   document.getElementById("componentPreview").addEventListener("change", function () {
     app.componentPreview = this.checked;
-    resizeCanvas(); layoutNow(); draw();
+    resizeCanvas(); syncDeviceControls(); layoutNow(); draw();
     if (window.UrhoxView) window.UrhoxView.fit();
   });
-  document.querySelectorAll('[name="orientation"]').forEach(function (radio) {
-    radio.addEventListener("change", function () {
-      if (!radio.checked || !inViewport()) return;
-      var next = radio.value;
+  var orientationToggleBtn = document.getElementById("orientationToggleBtn");
+  if (orientationToggleBtn) {
+    orientationToggleBtn.addEventListener("click", function () {
+      if (!inViewport()) return;
+      var next = (app.orientation || "portrait") === "landscape" ? "portrait" : "landscape";
       app.orientation = next;
       rememberOrientationPreference(app.path, next);
       setDevice(app.device.id);
     });
+  }
+  var undoBtn = document.getElementById("undoBtn");
+  if (undoBtn) undoBtn.addEventListener("click", function () { window.UrhoxPreview.undo(); });
+  var redoBtn = document.getElementById("redoBtn");
+  if (redoBtn) redoBtn.addEventListener("click", function () { window.UrhoxPreview.redo(); });
+  var selectParentBtn = document.getElementById("selectParentBtn");
+  if (selectParentBtn) selectParentBtn.addEventListener("click", function () { Cmd.selectParent(app); });
+  ["treeOnlyVisible", "treeHideShells"].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener("change", renderTreePanel);
   });
 
 })();

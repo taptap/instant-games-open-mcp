@@ -62,6 +62,33 @@
     var b = event.currentTarget.getBoundingClientRect();
     overlaps(root.UrhoxPreview.pickOverlaps(), b.left, b.bottom);
   });
+  (function bindMoreMenu() {
+    var btn = el("moreToolsBtn"), pop = el("moreToolsPop"), wrap = el("moreMenuWrap");
+    if (!btn || !pop) return;
+    function closeMore() {
+      pop.classList.add("hidden");
+      btn.setAttribute("aria-expanded", "false");
+    }
+    btn.addEventListener("click", function (event) {
+      event.stopPropagation();
+      var open = pop.classList.contains("hidden");
+      if (open) {
+        pop.classList.remove("hidden");
+        btn.setAttribute("aria-expanded", "true");
+      } else closeMore();
+    });
+    pop.addEventListener("click", function (event) {
+      if (event.target.closest("button, a")) closeMore();
+    });
+    document.addEventListener("pointerdown", function (event) {
+      if (wrap && !wrap.contains(event.target)) closeMore();
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !pop.classList.contains("hidden")) {
+        closeMore(); event.stopPropagation(); event.preventDefault();
+      }
+    }, true);
+  })();
   document.addEventListener("pointerdown", function (event) {
     var menu = el("overlapMenu");
     if (menu && !menu.contains(event.target) && event.target !== el("overlapBtn")) menu.classList.add("hidden");

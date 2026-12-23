@@ -32,7 +32,12 @@
   document.body.appendChild(help);
   function positionHelp() {
     if (!help.open) return;
-    var anchor = helpButton.getBoundingClientRect();
+    var anchorEl = helpButton;
+    var anchor = anchorEl.getBoundingClientRect();
+    if (!anchor.width && !anchor.height) {
+      var fallback = document.getElementById("moreToolsBtn");
+      if (fallback) anchor = fallback.getBoundingClientRect();
+    }
     help.style.left = Math.max(8, Math.min(anchor.right - help.offsetWidth, window.innerWidth - help.offsetWidth - 8)) + "px";
     help.style.top = Math.max(8, Math.min(anchor.bottom + 8, window.innerHeight - help.offsetHeight - 8)) + "px";
   }

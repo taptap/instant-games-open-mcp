@@ -13,14 +13,14 @@
   // Hosts may set a default bottom panel height and their own storage key (UrhoxHost.layout),
   // e.g. when they put taller content in the bottom panel.
   var hostLayout = (window.UrhoxHost && window.UrhoxHost.layout) || {};
-  var DEFAULT_BOTTOM = Number.isFinite(hostLayout.bottom) && hostLayout.bottom > 0 ? hostLayout.bottom : 200;
-  var leftW = 280;
-  var rightW = 320;
+  var DEFAULT_BOTTOM = Number.isFinite(hostLayout.bottom) && hostLayout.bottom > 0 ? hostLayout.bottom : 220;
+  var leftW = 272;
+  var rightW = 300;
   var bottomH = DEFAULT_BOTTOM;
-  var projLeftW = 240;
+  var projLeftW = 230;
   var leftVisible = true;
   var rightVisible = !hostLayout.inspectorOnSelection;
-  var bottomVisible = true;
+  var bottomVisible = false;
   var zoom = 0.5;
   var drawnZoom = null;
   var panX = 24;
@@ -29,8 +29,8 @@
   var MIN_SIDE = 180;
   var MAX_RIGHT = Number.isFinite(hostLayout.maxRightWidth) && hostLayout.maxRightWidth >= MIN_SIDE
     ? hostLayout.maxRightWidth : Infinity;
-  var MIN_BOTTOM = 120;
-  var MIN_PREVIEW = 220;
+  var MIN_BOTTOM = 130;
+  var MIN_PREVIEW = 240;
   var GRID = 18;
   var STORAGE = typeof hostLayout.storageKey === "string" && hostLayout.storageKey ? hostLayout.storageKey : "urhox.panel-layout.v1";
   try {
@@ -39,7 +39,7 @@
       leftW=saved.left; rightW=saved.right; bottomH=saved.bottom; projLeftW=saved.project;
       leftVisible = saved.leftVisible !== false;
       if (!hostLayout.inspectorOnSelection) rightVisible = saved.rightVisible !== false;
-      bottomVisible = saved.bottomVisible !== false;
+      bottomVisible = saved.bottomVisible === true;
     }
   } catch (_) {}
 
@@ -47,39 +47,79 @@
     try { localStorage.setItem(STORAGE,JSON.stringify({left:leftW,right:rightW,bottom:bottomH,project:projLeftW,leftVisible:leftVisible,rightVisible:rightVisible,bottomVisible:bottomVisible})); } catch (_) {}
   }
 
+  function releaseHiddenFocus(kind) {
+    var active = document.activeElement;
+    if (!active || active === document.body) return;
+    var selector = kind === "left" ? ".hierarchy" : kind === "right" ? ".inspector" : ".project-bar";
+    var panel = document.querySelector(selector);
+    if (panel && panel.contains(active)) {
+      if (typeof active.blur === "function") active.blur();
+      var toggleBtn = document.querySelector('[data-toggle="' + kind + '"]');
+      if (toggleBtn && typeof toggleBtn.focus === "function") toggleBtn.focus();
+    }
+  }
+
   function applySizes() {
     rightW = Math.min(rightW, MAX_RIGHT);
-    var sideMax=Math.max(120,(window.innerWidth-MIN_PREVIEW-12)/2);
-    root.style.setProperty("--left-w", leftVisible ? Math.min(leftW,sideMax) + "px" : "0px");
-    root.style.setProperty("--right-w", rightVisible ? Math.min(rightW,sideMax) + "px" : "0px");
-    root.style.setProperty("--bottom-h", bottomVisible ? Math.min(bottomH,Math.max(100,window.innerHeight-240)) + "px" : "0px");
-    root.style.setProperty("--proj-left-w", Math.min(projLeftW,Math.max(100,window.innerWidth-180)) + "px");
+    var sideMax = Math.max(120, (window.innerWidth - MIN_PREVIEW - 44) / 2);
+    var effLeft = leftVisible ? Math.min(leftW, sideMax) : 0;
+    var effRight = rightVisible ? Math.min(rightW, sideMax) : 0;
+    var effBottom = bottomVisible ? Math.min(bottomH, Math.max(100, window.innerHeight - 240)) : 0;
+    var stageLeft = leftVisible ? effLeft + 22 : 10;
+    var stageRight = rightVisible ? effRight + 22 : 10;
+    var stageBottom = bottomVisible ? effBottom + 58 : 50;
+    var drawerWidth = Math.max(0, window.innerWidth - stageLeft - stageRight);
+    var narrowDrawer = drawerWidth < 420;
+    var maxProjLeft = Math.max(120, Math.min(drawerWidth - 220, Math.floor(drawerWidth * 0.36)));
+    var effProjLeft = Math.max(120, Math.min(projLeftW, maxProjLeft));
+    root.style.setProperty("--left-w", effLeft + "px");
+    root.style.setProperty("--right-w", effRight + "px");
+    root.style.setProperty("--bottom-h", effBottom + "px");
+    root.style.setProperty("--stage-left", stageLeft + "px");
+    root.style.setProperty("--stage-right", stageRight + "px");
+    root.style.setProperty("--stage-bottom", stageBottom + "px");
+    root.style.setProperty("--proj-left-w", effProjLeft + "px");
     root.classList.toggle("panel-left-hidden", !leftVisible);
     root.classList.toggle("panel-right-hidden", !rightVisible);
     root.classList.toggle("panel-bottom-hidden", !bottomVisible);
+    root.classList.toggle("project-drawer-narrow", narrowDrawer);
+    if (!leftVisible) releaseHiddenFocus("left");
+    if (!rightVisible) releaseHiddenFocus("right");
+    if (!bottomVisible) releaseHiddenFocus("bottom");
     updateToggle("left", leftVisible);
     updateToggle("right", rightVisible);
     updateToggle("bottom", bottomVisible);
   }
 
   function updateToggle(kind, visible) {
-    var button = document.querySelector('[data-toggle="' + kind + '"]');
-    if (!button) return;
-    var name = kind === "left" ? "左侧" : kind === "right" ? "右侧" : "底部";
-    var label = (visible ? "隐藏" : "显示") + name + "面板";
-    button.textContent = visible ? (kind === "left" ? "◀" : kind === "right" ? "▶" : "▼") : (kind === "left" ? "▶" : kind === "right" ? "◀" : "▲");
-    button.setAttribute("aria-label", label);
-    button.title = label;
-    button.setAttribute("aria-expanded", String(visible));
+    document.querySelectorAll('[data-toggle="' + kind + '"]').forEach(function (button) {
+      var name = kind === "left" ? "左侧" : kind === "right" ? "右侧" : "底部";
+      var label = (visible ? "隐藏" : "显示") + name + "面板";
+      button.classList.toggle("active", !!visible);
+      button.setAttribute("aria-label", label);
+      button.title = label;
+      button.setAttribute("aria-expanded", String(!!visible));
+    });
   }
 
   function togglePanel(kind) {
-    if (kind === "left") leftVisible = !leftVisible;
-    else if (kind === "right") rightVisible = !rightVisible;
-    else if (kind === "bottom") bottomVisible = !bottomVisible;
+    var opening = false;
+    if (kind === "left") { leftVisible = !leftVisible; opening = leftVisible; }
+    else if (kind === "right") { rightVisible = !rightVisible; opening = rightVisible; }
+    else if (kind === "bottom") { bottomVisible = !bottomVisible; opening = bottomVisible; }
     else return;
     persist();
     applySizes();
+    if (opening) keepSelectionVisible();
+  }
+
+  function setBottomVisible(visible) {
+    var next = !!visible;
+    if (bottomVisible === next) return;
+    bottomVisible = next;
+    persist();
+    applySizes();
+    if (next) keepSelectionVisible();
   }
 
   function applyView() {
@@ -136,15 +176,18 @@
   function keepSelectionVisible() {
     var box = selectionBox();
     if (!box) return;
+    var area = fitViewport(box.width, box.height);
     var pad = 24;
-    var maxX = preview.clientWidth - pad;
-    var maxY = preview.clientHeight - pad;
-    if (maxX <= pad || maxY <= pad) return;
+    var minX = area.left + pad;
+    var minY = area.top + pad;
+    var maxX = area.left + area.width - pad;
+    var maxY = area.top + area.height - pad;
+    if (maxX <= minX || maxY <= minY) return;
     var dx = 0;
     var dy = 0;
-    if (box.left < pad) dx = pad - box.left;
+    if (box.left < minX) dx = minX - box.left;
     else if (box.left + box.width > maxX) dx = maxX - (box.left + box.width);
-    if (box.top < pad) dy = pad - box.top;
+    if (box.top < minY) dy = minY - box.top;
     else if (box.top + box.height > maxY) dy = maxY - (box.top + box.height);
     if (!dx && !dy) return;
     panX += dx;
@@ -170,14 +213,16 @@
   }
 
   function bindSplit(el, kind) {
-    var toggle = el.querySelector("[data-toggle]");
-    if (toggle) {
-      toggle.addEventListener("click", function (event) {
-        event.preventDefault();
-        event.stopPropagation();
-        togglePanel(kind);
-      });
-    }
+    el.addEventListener("dblclick", function (event) {
+      event.preventDefault();
+      if (kind === "left") leftW = 272;
+      else if (kind === "right") rightW = 300;
+      else if (kind === "bottom") bottomH = DEFAULT_BOTTOM;
+      else if (kind === "project") projLeftW = 230;
+      else return;
+      persist();
+      applySizes();
+    });
     el.addEventListener("pointerdown", function (event) {
       if (event.target.closest && event.target.closest("[data-toggle]")) return;
       event.preventDefault();
@@ -218,6 +263,19 @@
   document.querySelectorAll(".split-v, .split-h").forEach(function (el) {
     bindSplit(el, el.getAttribute("data-split"));
   });
+  document.querySelectorAll("[data-toggle]").forEach(function (btn) {
+    btn.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      togglePanel(btn.getAttribute("data-toggle"));
+    });
+  });
+  var closeProjectBarBtn = document.getElementById("closeProjectBarBtn");
+  if (closeProjectBarBtn) {
+    closeProjectBarBtn.addEventListener("click", function () {
+      setBottomVisible(false);
+    });
+  }
 
   window.addEventListener("keydown", function (event) {
     if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
@@ -363,9 +421,13 @@
   }
 
   if (fitBtn) fitBtn.addEventListener("click", fitPreview);
+  var zoomInBtn = document.getElementById("zoomInBtn");
+  if (zoomInBtn) zoomInBtn.addEventListener("click", function () { window.UrhoxView.zoomBy(1.2); });
+  var zoomOutBtn = document.getElementById("zoomOutBtn");
+  if (zoomOutBtn) zoomOutBtn.addEventListener("click", function () { window.UrhoxView.zoomBy(1 / 1.2); });
   var resetBtn=document.getElementById("resetLayoutBtn");
   if (resetBtn) resetBtn.addEventListener("click",function () {
-    leftW=280; rightW=320; bottomH=DEFAULT_BOTTOM; projLeftW=240; leftVisible=true; rightVisible=!hostLayout.inspectorOnSelection; bottomVisible=true; persist(); applySizes(); fitPreview();
+    leftW=272; rightW=300; bottomH=DEFAULT_BOTTOM; projLeftW=230; leftVisible=true; rightVisible=!hostLayout.inspectorOnSelection; bottomVisible=false; persist(); applySizes(); fitPreview();
   });
   window.addEventListener("resize", function () { applySizes(); });
 
@@ -375,6 +437,7 @@
 
   window.UrhoxView = {
     fit: fitPreview,
+    setBottomVisible: setBottomVisible,
     setSelectionInspectorVisible: function (visible) {
       if (!hostLayout.inspectorOnSelection || rightVisible === visible) return;
       rightVisible = visible;

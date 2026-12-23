@@ -71,9 +71,16 @@
   function updateCheckStatus(report) {
     var button = el("checkUiBtn");
     var errors = report ? report.errors : 0;
+    var warnings = report ? report.warnings : 0;
     button.classList.toggle("has-ui-errors", errors > 0);
     button.setAttribute("aria-label", errors ? "检查 UI，" + errors + " 个错误" : "检查 UI");
     button.title = errors ? errors + " 个 UI 错误，点击查看详情" : "检查当前 UI 文档";
+    button.textContent = errors ? "检查 UI (" + errors + " 错误)" : "检查 UI";
+    var badge = el("moreToolsBadge");
+    if (badge) {
+      badge.classList.toggle("hidden", !errors && !warnings);
+      badge.classList.toggle("error", errors > 0);
+    }
   }
   var checkTimer = 0;
   function scheduleCheck() {

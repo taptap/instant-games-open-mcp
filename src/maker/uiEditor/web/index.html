@@ -10,115 +10,125 @@
 </head>
 <body>
   <div class="editor">
-    <header class="chrome">
+    <header class="chrome glass-surface">
       <div class="menubar">
         <div class="menubar-left">
-          <strong class="app-title">UI 编辑器</strong>
-          <a id="examplesHelp" class="examples-help" href="https://liangdong-ttm.github.io/UrhoxUIEditor/" target="_blank" rel="noopener noreferrer" aria-label="查看 UI 编辑器示例（新窗口）" title="查看 UI 编辑器示例">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4"/><circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"/></svg>
-          </a>
-          <button id="saveBtn" type="button" class="ghost" disabled>保存</button>
-          <button id="changesBtn" type="button" class="ghost">变更</button>
-          <button id="checkUiBtn" type="button" class="ghost">检查 UI</button>
-          <button id="adaptBtn" type="button" class="ghost" title="按游戏的屏幕方向，把当前 UI 在手机、iPhone、iPad 上各排一遍，检查越界、安全区和文字超框">适配检查</button>
-          <button id="skillHelpBtn" type="button" class="ghost">AI Skill</button>
-          <span id="currentDocument" class="muted truncate">正在读取当前项目的 UI 文档</span>
-          <span id="saveStatus" class="muted" role="status" aria-live="polite"></span>
-          <span id="sessionStatus" class="muted" role="status" aria-live="polite"></span>
-        </div>
-        <div class="menubar-right">
-          <label class="device-label">屏幕
-            <select id="deviceSelect">
-              <option value="720p">720p 720×1280 · DPR 1</option>
-              <option value="1080p" selected>1080p 1080×1920 · DPR 1.5</option>
-              <option value="2k">2K 1440×2560 · DPR 2</option>
-              <option value="4k">4K 2160×3840 · DPR 3</option>
-              <option value="iphone18">iPhone 18 Pro 1206×2622</option>
-              <option value="ipadpro">iPad Pro 13″ 2064×2752</option>
-              <option value="customize">自定义分辨率…</option>
-            </select>
-          </label>
-          <div class="orientation-control" role="radiogroup" aria-label="屏幕方向">
-            <label><input type="radio" name="orientation" value="portrait" checked />竖屏</label>
-            <label><input type="radio" name="orientation" value="landscape" />横屏</label>
-          </div>
-          <label id="componentPreviewLabel" class="hidden"><input id="componentPreview" type="checkbox" /> 在屏幕中预览组件</label>
-          <span id="scaleBadge" class="muted">1.00×</span>
-          <button id="resetLayoutBtn" type="button" class="ghost" title="恢复默认面板尺寸和显示状态">重置布局</button>
+          <button type="button" class="icon-btn panel-toggle-btn active" data-toggle="left" aria-expanded="true" aria-label="隐藏左侧面板" title="展开或收起图层面板">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2h12v12H2zM6 2v12"/></svg>
+          </button>
           <span class="sep"></span>
-          <span id="zoomLabel" class="muted">100%</span>
-          <button id="fitBtn" type="button" class="ghost">适应</button>
-          <button id="shortcutsBtn" type="button" class="ghost" title="快捷键" aria-label="快捷键" aria-haspopup="dialog" aria-expanded="false" aria-controls="editorShortcuts">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h1m4 0h1m4 0h1M6 12h1m4 0h1m4 0h1M7 15h10"/></svg>
+          <strong class="app-title">UI 编辑器</strong>
+          <span id="currentDocument" class="muted truncate">正在读取当前项目的 UI 文档</span>
+          <span id="saveStatus" class="muted status-chip" role="status" aria-live="polite"></span>
+          <span id="sessionStatus" class="muted status-chip" role="status" aria-live="polite"></span>
+        </div>
+
+        <div class="menubar-center">
+          <div class="device-group">
+            <label class="device-label" title="预览设备分辨率">
+              <svg class="device-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 1.5h6q1 0 1 1v11q0 1-1 1H5q-1 0-1-1v-11q0-1 1-1M7 12h2"/></svg>
+              <select id="deviceSelect" aria-label="预览分辨率">
+                <option value="720p">720p 720×1280 · DPR 1</option>
+                <option value="1080p" selected>1080p 1080×1920 · DPR 1.5</option>
+                <option value="2k">2K 1440×2560 · DPR 2</option>
+                <option value="4k">4K 2160×3840 · DPR 3</option>
+                <option value="iphone18">iPhone 18 Pro 1206×2622</option>
+                <option value="ipadpro">iPad Pro 13″ 2064×2752</option>
+                <option value="customize">自定义分辨率…</option>
+              </select>
+            </label>
+            <button id="orientationToggleBtn" type="button" class="icon-btn" aria-pressed="false" title="当前竖屏，点击切换为横屏" aria-label="切换横竖屏，当前竖屏">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6V2h4M13 10v4H9M3 2l3 3M13 14l-3-3M2 9l5 5 7-7-5-5z"/></svg>
+            </button>
+            <label id="componentPreviewLabel" class="hidden component-preview-toggle"><input id="componentPreview" type="checkbox" /> 屏幕中预览</label>
+          </div>
+
+          <span class="sep"></span>
+
+          <div class="deck-group">
+            <button type="button" class="icon-btn active" id="pickToolBtn" title="选择工具；按住空格并拖动可临时平移视图" aria-label="选择工具">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2l10 5-4.5 1.2L7 13z"/></svg>
+            </button>
+            <div class="add-menu" id="canvasAddMenu">
+              <button type="button" class="icon-btn add-toggle" id="canvasAddBtn" title="在当前选中控件内添加节点" aria-label="添加节点">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+              </button>
+              <div class="add-pop glass-surface hidden" id="canvasAddPop">
+                <button type="button" data-create="Panel">容器 Panel</button>
+                <button type="button" data-create="Image">图片 Image</button>
+                <button type="button" data-create="Button">按钮 Button</button>
+                <button type="button" data-create="Label">文字 Label</button>
+                <button type="button" data-create="NanoVG">矢量图 NanoVG</button>
+              </div>
+            </div>
+            <span class="sep subtle"></span>
+            <button type="button" class="icon-btn" id="undoBtn" title="撤销 (⌘Z)" aria-label="撤销">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3L2 7l4 4M2 7h7q5 0 5 6"/></svg>
+            </button>
+            <button type="button" class="icon-btn" id="redoBtn" title="重做 (⇧⌘Z)" aria-label="重做">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3l4 4-4 4M14 7H7q-5 0-5 6"/></svg>
+            </button>
+            <span class="sep subtle"></span>
+            <button type="button" class="icon-btn" id="groupBtn" title="编组 (⌘G)" aria-label="编组">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2" stroke-dasharray="2 2"/><rect x="4.5" y="4.5" width="4" height="4" rx="1"/><rect x="7.5" y="7.5" width="4" height="4" rx="1"/></svg>
+            </button>
+            <button type="button" class="icon-btn" id="ungroupBtn" title="解组 (⇧⌘G)" aria-label="解组">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="5" height="5" rx="1"/><rect x="8.5" y="8.5" width="5" height="5" rx="1"/><path d="M9.5 3.5h4M2.5 12.5h4"/></svg>
+            </button>
+            <span class="sep subtle"></span>
+            <button id="compareToggle" type="button" class="ghost top-chip-btn" aria-expanded="false" title="设计稿左右/重叠对照">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M8 2.5v11"/></svg>
+              <span>对照</span>
+            </button>
+            <span class="sep subtle"></span>
+            <div class="zoom-controls">
+              <button id="zoomOutBtn" type="button" class="icon-btn" title="缩小" aria-label="缩小">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+              </button>
+              <button id="fitBtn" type="button" class="zoom-pill" title="点击适应画布 (Shift+1)">
+                <span id="zoomLabel">100%</span>
+              </button>
+              <button id="zoomInBtn" type="button" class="icon-btn" title="放大" aria-label="放大">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+              </button>
+            </div>
+            <button id="canvasRefreshBtn" type="button" class="icon-btn refresh-btn" title="刷新项目与资源" aria-label="刷新">
+              <svg class="refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="menubar-right">
+          <button id="saveBtn" type="button" class="primary-btn" disabled>保存</button>
+          <div class="more-menu-wrap" id="moreMenuWrap">
+            <button id="moreToolsBtn" type="button" class="icon-btn" title="检查、适配与更多工具" aria-label="更多工具" aria-haspopup="menu" aria-expanded="false">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M3 8h.2M8 8h.2M13 8h.2"/></svg>
+              <span id="moreToolsBadge" class="more-badge hidden" aria-hidden="true"></span>
+            </button>
+            <div id="moreToolsPop" class="more-pop glass-surface hidden" role="menu">
+              <div class="more-section-title">质量与检查</div>
+              <button id="checkUiBtn" type="button" class="more-item" role="menuitem">检查 UI</button>
+              <button id="adaptBtn" type="button" class="more-item" role="menuitem" title="按游戏的屏幕方向，把当前 UI 在手机、iPhone、iPad 上各排一遍，检查越界、安全区和文字超框">多屏适配检查</button>
+              <button id="changesBtn" type="button" class="more-item" role="menuitem">查看当前变更</button>
+              <div class="more-sep"></div>
+              <div class="more-section-title">工作台与辅助</div>
+              <button id="overlapBtn" type="button" class="more-item" role="menuitem" title="列出选中位置的重叠节点">选择重叠节点</button>
+              <button id="skillHelpBtn" type="button" class="more-item" role="menuitem">AI Skill 指引</button>
+              <button id="resetLayoutBtn" type="button" class="more-item" role="menuitem" title="恢复默认面板尺寸和显示状态">重置面板布局</button>
+              <button id="shortcutsBtn" type="button" class="more-item" role="menuitem" title="快捷键" aria-haspopup="dialog" aria-expanded="false" aria-controls="editorShortcuts">操作与快捷键</button>
+              <a id="examplesHelp" class="more-item" role="menuitem" href="https://liangdong-ttm.github.io/UrhoxUIEditor/" target="_blank" rel="noopener noreferrer">查看示例文档 ↗</a>
+            </div>
+          </div>
+          <button type="button" class="icon-btn panel-toggle-btn active" data-toggle="right" aria-expanded="true" aria-label="隐藏右侧面板" title="展开或收起属性面板">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2h12v12H2zM10 2v12"/></svg>
           </button>
         </div>
       </div>
     </header>
 
     <div class="workspace">
-      <aside class="hierarchy">
-        <div class="panel-title">
-          <span>UI节点树</span>
-          <div class="add-menu" id="treeAddMenu">
-            <button type="button" class="add-toggle" id="treeAddBtn" title="在选中节点下添加子节点">＋ 添加</button>
-            <button type="button" class="add-toggle ghost" id="treeDeleteBtn" title="删除选中节点">删除</button>
-            <button type="button" class="add-toggle ghost refresh-icon-btn" id="treeRefreshBtn" title="刷新" aria-label="刷新"><svg class="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
-            <div class="add-pop hidden" id="treeAddPop">
-              <button type="button" data-create="Panel">容器 Panel</button>
-              <button type="button" data-create="Image">图片 Image</button>
-              <button type="button" data-create="Button">按钮 Button</button>
-              <button type="button" data-create="Label">文字 Label</button>
-              <button type="button" data-create="NanoVG">矢量图 NanoVG</button>
-            </div>
-          </div>
-        </div>
-        <div class="local-search"><input id="treeSearch" type="search" placeholder="搜索节点" aria-label="搜索节点" /><span id="treeSearchCount" class="muted" role="status"></span></div>
-        <div id="tree" class="tree"></div>
-      </aside>
-      <div class="split-v" data-split="left" title="拖动调整宽度"><button type="button" class="split-toggle" data-toggle="left" aria-expanded="true" aria-label="隐藏左侧面板" title="隐藏左侧面板">◀</button></div>
-
       <section class="canvas-pane">
-        <div class="canvas-toolbar">
-          <div class="tool-group" title="选择">
-            <button type="button" class="icon-btn" id="pickToolBtn" title="选择工具；按住空格并拖动可临时平移视图">选择</button>
-          </div>
-          <div class="add-menu" id="canvasAddMenu">
-            <button type="button" class="add-toggle" id="canvasAddBtn" title="在当前选中控件内添加">＋ 添加</button>
-            <div class="add-pop hidden" id="canvasAddPop">
-              <button type="button" data-create="Panel">容器 Panel</button>
-              <button type="button" data-create="Image">图片 Image</button>
-              <button type="button" data-create="Button">按钮 Button</button>
-              <button type="button" data-create="Label">文字 Label</button>
-              <button type="button" data-create="NanoVG">矢量图 NanoVG</button>
-            </div>
-          </div>
-          <div class="tool-group" title="对齐">
-            <button type="button" class="icon-btn" data-align="left" title="左对齐">⇤</button>
-            <button type="button" class="icon-btn" data-align="hcenter" title="水平居中">↔</button>
-            <button type="button" class="icon-btn" data-align="right" title="右对齐">⇥</button>
-            <button type="button" class="icon-btn" data-align="top" title="顶对齐">⤒</button>
-            <button type="button" class="icon-btn" data-align="vcenter" title="垂直居中">↕</button>
-            <button type="button" class="icon-btn" data-align="bottom" title="底对齐">⤓</button>
-          </div>
-          <div class="tool-group" title="分布">
-            <button type="button" class="icon-btn" data-dist="x" title="水平均分">||</button>
-            <button type="button" class="icon-btn" data-dist="y" title="垂直均分">=</button>
-          </div>
-          <div class="tool-group" title="编组">
-            <button type="button" class="icon-btn" id="groupBtn" title="编组 ⌘G">▢+</button>
-            <button type="button" class="icon-btn" id="ungroupBtn" title="解组 ⇧⌘G">▢−</button>
-          </div>
-          <button id="compareToggle" type="button" class="ghost" aria-expanded="false">设计稿对照</button>
-          <span id="meta" class="muted truncate meta-path"></span>
-          <button id="canvasRefreshBtn" type="button" class="ghost refresh-btn" title="刷新" aria-label="刷新"><svg class="refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>刷新</span></button>
-        </div>
-        <div class="transform-toolbar">
-          <button id="overlapBtn" type="button" class="ghost" title="列出选中位置的重叠节点">重叠节点</button>
-          <label>旋转 <input id="selectionRotation" type="number" step="1" aria-label="选择旋转角度" disabled /> °</label>
-          <label>缩放 <input id="selectionScale" type="number" min="1" max="1000" step="5" value="100" aria-label="选择等比缩放百分比" disabled /> %</label>
-          <span id="transformStatus" class="muted" role="status"></span>
-        </div>
-        <div id="comparisonTools" class="comparison-tools hidden">
+        <div id="comparisonTools" class="comparison-tools glass-surface hidden">
           <button id="compareImport" type="button">选择设计稿</button><input id="compareFile" type="file" accept="image/png,image/jpeg,image/webp" hidden />
           <select id="compareMode" aria-label="对照方式"><option value="side">左右对照</option><option value="overlay">重叠对照</option><option value="off">仅 UI</option></select>
           <label><input id="compareVisible" type="checkbox" checked />显示设计稿</label>
@@ -131,43 +141,132 @@
           </div></details><span id="compareStatus" role="status"></span>
         </div>
         <div class="comparison-workspace" id="comparisonWorkspace">
-        <aside id="referencePane" class="reference-pane hidden" aria-label="原始设计稿"><span class="comparison-caption">原始设计稿 · 缩放与平移同步</span><div id="referenceStage"><canvas id="referenceCanvas"></canvas></div></aside>
-        <main class="preview" id="preview">
-          <div class="preview-stage" id="previewStage">
-            <div class="artboard-label" id="artboardLabel">Frame</div>
-            <canvas id="stage" width="720" height="1280"></canvas>
+          <aside id="referencePane" class="reference-pane hidden" aria-label="原始设计稿"><span class="comparison-caption">原始设计稿 · 缩放与平移同步</span><div id="referenceStage"><canvas id="referenceCanvas"></canvas></div></aside>
+          <main class="preview" id="preview">
+            <div class="preview-stage" id="previewStage">
+              <div class="artboard-label" id="artboardLabel">Frame</div>
+              <canvas id="stage" width="720" height="1280"></canvas>
+            </div>
+          </main>
+          <div id="documentLoading" class="document-loading" hidden aria-hidden="true">
+            <div class="document-loading-card glass-surface">
+              <span class="document-loading-spinner"></span><span id="documentLoadingText"></span>
+            </div>
           </div>
-        </main>
-        <div id="documentLoading" class="document-loading" hidden aria-hidden="true">
-          <div class="document-loading-card">
-            <span class="document-loading-spinner"></span><span id="documentLoadingText"></span>
-          </div>
-        </div>
         </div>
       </section>
 
-      <div class="split-v" data-split="right" title="拖动调整宽度"><button type="button" class="split-toggle" data-toggle="right" aria-expanded="true" aria-label="隐藏右侧面板" title="隐藏右侧面板">▶</button></div>
-      <aside class="inspector">
-        <div class="panel-title">控件属性</div>
+      <aside class="hierarchy glass-surface">
+        <div class="panel-head">
+          <div class="panel-title-row">
+            <span class="panel-title-text">图层</span>
+            <div class="add-menu" id="treeAddMenu">
+              <button type="button" class="icon-btn panel-icon-btn" id="treeAddBtn" title="在选中节点下添加子节点" aria-label="添加子节点">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+              </button>
+              <button type="button" class="icon-btn panel-icon-btn" id="treeDeleteBtn" title="删除选中节点" aria-label="删除选中节点">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5"/></svg>
+              </button>
+              <button type="button" class="icon-btn panel-icon-btn refresh-icon-btn" id="treeRefreshBtn" title="刷新" aria-label="刷新">
+                <svg class="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              </button>
+              <div class="add-pop glass-surface hidden" id="treeAddPop">
+                <button type="button" data-create="Panel">容器 Panel</button>
+                <button type="button" data-create="Image">图片 Image</button>
+                <button type="button" data-create="Button">按钮 Button</button>
+                <button type="button" data-create="Label">文字 Label</button>
+                <button type="button" data-create="NanoVG">矢量图 NanoVG</button>
+              </div>
+            </div>
+          </div>
+          <div class="local-search">
+            <svg class="search-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+            <input id="treeSearch" type="search" placeholder="搜索图层、名称或文案" aria-label="搜索节点" />
+            <span id="treeSearchCount" class="muted" role="status"></span>
+          </div>
+          <div class="tree-filters">
+            <label><input id="treeOnlyVisible" type="checkbox" /> 仅可见</label>
+            <label><input id="treeHideShells" type="checkbox" /> 隐藏空壳</label>
+          </div>
+        </div>
+        <div id="tree" class="tree"></div>
+      </aside>
+      <div class="split-v split-left" data-split="left" title="拖动调整左侧宽度，双击复位" role="separator" aria-orientation="vertical"></div>
+
+      <div class="split-v split-right" data-split="right" title="拖动调整右侧宽度，双击复位" role="separator" aria-orientation="vertical"></div>
+      <aside class="inspector glass-surface">
+        <div class="panel-head inspector-head">
+          <div class="panel-title-row">
+            <span class="panel-title-text">属性</span>
+            <button id="selectParentBtn" type="button" class="subtle-pill-btn hidden" title="选中父级容器 (Shift+Enter)">↑ 父级</button>
+          </div>
+          <div class="inspector-align-bar" id="inspectorAlignBar" aria-label="对齐与分布">
+            <button type="button" class="align-icon-btn" data-align="left" title="左对齐" aria-label="左对齐">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 2v12"/><rect x="5" y="3.5" width="8" height="3.2" rx="1"/><rect x="5" y="9.3" width="5" height="3.2" rx="1"/></svg>
+            </button>
+            <button type="button" class="align-icon-btn" data-align="hcenter" title="水平居中" aria-label="水平居中">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 2v12"/><rect x="3.5" y="3.5" width="9" height="3.2" rx="1"/><rect x="5" y="9.3" width="6" height="3.2" rx="1"/></svg>
+            </button>
+            <button type="button" class="align-icon-btn" data-align="right" title="右对齐" aria-label="右对齐">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M13.5 2v12"/><rect x="3" y="3.5" width="8" height="3.2" rx="1"/><rect x="6" y="9.3" width="5" height="3.2" rx="1"/></svg>
+            </button>
+            <button type="button" class="align-icon-btn" data-align="top" title="顶对齐" aria-label="顶对齐">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2 2.5h12"/><rect x="3.5" y="5" width="3.2" height="8" rx="1"/><rect x="9.3" y="5" width="3.2" height="5" rx="1"/></svg>
+            </button>
+            <button type="button" class="align-icon-btn" data-align="vcenter" title="垂直居中" aria-label="垂直居中">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2 8h12"/><rect x="3.5" y="3.5" width="3.2" height="9" rx="1"/><rect x="9.3" y="5" width="3.2" height="6" rx="1"/></svg>
+            </button>
+            <button type="button" class="align-icon-btn" data-align="bottom" title="底对齐" aria-label="底对齐">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2 13.5h12"/><rect x="3.5" y="3" width="3.2" height="8" rx="1"/><rect x="9.3" y="6" width="3.2" height="5" rx="1"/></svg>
+            </button>
+            <button type="button" class="align-icon-btn" data-dist="x" title="水平均分" aria-label="水平均分">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 2.5v11M13.5 2.5v11"/><rect x="6.4" y="4" width="3.2" height="8" rx="1"/></svg>
+            </button>
+            <button type="button" class="align-icon-btn" data-dist="y" title="垂直均分" aria-label="垂直均分">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 2.5h11M2.5 13.5h11"/><rect x="4" y="6.4" width="8" height="3.2" rx="1"/></svg>
+            </button>
+          </div>
+          <div class="transform-toolbar">
+            <label><span>旋转</span><input id="selectionRotation" type="number" step="1" aria-label="选择旋转角度" disabled /><span class="unit">°</span></label>
+            <label><span>缩放</span><input id="selectionScale" type="number" min="1" max="1000" step="5" value="100" aria-label="选择等比缩放百分比" disabled /><span class="unit">%</span></label>
+            <span id="transformStatus" class="muted" role="status"></span>
+          </div>
+        </div>
         <div id="inspector" class="inspector-body">
-          <p class="muted">选中一个节点后显示属性</p>
+          <div class="inspector-empty">
+            <p class="muted">选中一个节点查看并微调属性</p>
+          </div>
         </div>
       </aside>
     </div>
 
-    <div class="split-h" data-split="bottom" title="拖动调整高度"><button type="button" class="split-toggle" data-toggle="bottom" aria-expanded="true" aria-label="隐藏底部面板" title="隐藏底部面板">▼</button></div>
+    <div class="stage-bottom-bar glass-surface" id="stageBottomBar">
+      <button type="button" class="drawer-toggle-btn" data-toggle="bottom" aria-expanded="false" aria-label="显示底部面板" title="展开或收起 UI 文档与项目资源">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>
+        <span>文档与资源</span>
+      </button>
+      <span class="sep subtle"></span>
+      <nav id="breadcrumbTrail" class="crumb-trail" aria-label="节点层级路径"></nav>
+      <span id="scaleBadge" class="muted scale-badge">1.00×</span>
+      <span id="meta" class="muted truncate meta-path"></span>
+    </div>
 
-    <footer class="project-bar">
+    <div class="split-h" data-split="bottom" title="拖动调整底部面板高度，双击复位" role="separator" aria-orientation="horizontal"></div>
+
+    <footer class="project-bar glass-surface">
       <div class="bottom-tabs">
         <button type="button" class="tab-btn active" data-tab="ui">UI 文档</button>
         <button type="button" class="tab-btn" data-tab="project">项目资源</button>
+        <button type="button" class="icon-btn bottom-close-btn" id="closeProjectBarBtn" title="收起面板" aria-label="收起底部面板">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+        </button>
       </div>
       <div class="bottom-body">
         <div class="project-dirs">
           <div class="panel-title" id="bottomDirTitle">项目目录</div>
           <div id="projectDirs" class="project-dir-tree"></div>
         </div>
-        <div class="split-v" data-split="project" title="拖动调整宽度"></div>
+        <div class="split-v split-project" data-split="project" title="拖动调整宽度"></div>
         <div class="project-files-pane">
           <div class="panel-title project-files-title">
             <span id="bottomListTitle">文件</span>

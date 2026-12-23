@@ -464,14 +464,16 @@ try {
   const nodeName = page.locator('[data-field="id"] input');
   await nodeName.fill('second');
   await nodeName.press('Tab');
-  await page.waitForSelector('#checkUiBtn.has-ui-errors');
+  await page.waitForSelector('#checkUiBtn.has-ui-errors', { state: 'attached' });
+  await page.waitForSelector('#moreToolsBadge.error');
   assert.match(await page.locator('#checkUiBtn').getAttribute('aria-label'), /个错误/);
+  await page.click('#moreToolsBtn');
   await page.click('#checkUiBtn');
   assert.match(await page.locator('#uiCheckSummary').textContent(), /[1-9] 个错误/);
   await page.click('#closeCheckReport');
   await nodeName.fill('hero');
   await nodeName.press('Tab');
-  await page.waitForSelector('#checkUiBtn:not(.has-ui-errors)');
+  await page.waitForSelector('#checkUiBtn:not(.has-ui-errors)', { state: 'attached' });
   assert.equal(await page.locator('#checkUiBtn').getAttribute('aria-label'), '检查 UI');
   await page.evaluate(() => {
     window.__originalSave = window.UrhoxConfig.save;
@@ -800,6 +802,7 @@ try {
   );
 
   // Bottom UI document right-click menu no longer includes legacy reload-from-disk item.
+  await page.locator('[data-toggle="bottom"]').click();
   await page.locator('.file-item').filter({ hasText: 'main.ui.json' }).click({ button: 'right' });
   assert.equal(
     await page.getByRole('menuitem', { name: '重新从磁盘加载', exact: true }).count(),

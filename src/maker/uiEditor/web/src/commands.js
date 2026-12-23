@@ -279,11 +279,16 @@
       this.setVisible(app, app.selected, app.selected.visible === false);
     },
 
+    setLocked: function (app, node, locked) {
+      if (!node) return;
+      app.pushHistory();
+      node.locked = !!locked;
+      afterChange(app);
+    },
+
     toggleLocked: function (app) {
       if (!app.selected) return;
-      app.pushHistory();
-      app.selected.locked = !app.selected.locked;
-      afterChange(app);
+      this.setLocked(app, app.selected, !app.selected.locked);
     },
 
     rename: function (app) {

@@ -1517,6 +1517,7 @@
     parts.forEach(function (_, index) {
       collapsedDirs[parts.slice(0, index + 1).join('/')] = false;
     });
+    if (window.UrhoxView && window.UrhoxView.setBottomVisible) window.UrhoxView.setBottomVisible(true);
     viewMode = 'icon';
     if (viewIconBtn) viewIconBtn.classList.add('active');
     if (viewListBtn) viewListBtn.classList.remove('active');
@@ -1567,6 +1568,7 @@
       );
       return;
     }
+    if (window.UrhoxView && window.UrhoxView.setBottomVisible) window.UrhoxView.setBottomVisible(true);
     setBottomTab('project');
     viewMode = 'icon';
     if (viewIconBtn) viewIconBtn.classList.add('active');
