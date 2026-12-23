@@ -31,6 +31,37 @@ test('a partial selection preserves its source template platform through another
   expect(model.instantiate(template, { x: 0, y: 0 }).section.templatePlatforms).toEqual(['web']);
 });
 
+test('an empty audio card keeps its generation options in a template but not its results', () => {
+  const document = fixture();
+  document.nodes.push({
+    id: createId(),
+    type: 'audio',
+    title: '雨声',
+    x: 0,
+    y: 0,
+    width: 380,
+    height: 82,
+    audioInfo: {
+      category: 'sfx',
+      duration: 0,
+      targetDuration: 3,
+      loopable: true,
+      vocals: true,
+      credits: 10,
+    },
+  });
+  const template = model.snapshot(
+    document,
+    document.nodes.map((node) => node.id),
+    'copy'
+  );
+  const audio = model
+    .instantiate(template, { x: 0, y: 0 })
+    .nodes.find((node) => node.type === 'audio');
+  expect(audio?.audioInfo).toMatchObject({ targetDuration: 3, loopable: true, vocals: true });
+  expect(audio?.audioInfo).not.toHaveProperty('credits');
+});
+
 test('a selection with mutually exclusive platform requirements cannot become a shared template', () => {
   const document = fixture();
   const ids = document.nodes.map((node) => node.id);

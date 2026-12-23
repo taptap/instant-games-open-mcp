@@ -342,7 +342,13 @@ ${M} #selection-toolbar .generation-action-primary::before { content: ''; positi
 ${M} #selection-toolbar .generation-action-primary:hover:not(:disabled) { border-color: var(--web-send-hover); background: var(--web-send-hover); }
 ${M} #selection-toolbar .generation-action:disabled { opacity: .48; cursor: not-allowed; }
 
-${M} #selection-toolbar .web-audio-fee { align-self: center; padding-left: 4px; color: var(--web-composer-muted); font-size: 12px; white-space: nowrap; }
+${M} #selection-toolbar .web-audio-length { display: inline-flex; align-items: center; height: 32px; margin: 0 0 0 12px; color: var(--web-composer-ink); font-size: 13px; white-space: nowrap; }
+${M} #selection-toolbar .web-audio-length input { -webkit-appearance: none; -moz-appearance: textfield; appearance: none; box-sizing: border-box; width: 48px; height: 26px; margin: 0 6px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: var(--web-composer-hover); color: var(--web-composer-ink); font: inherit; font-size: 13px; text-align: center; }
+${M} #selection-toolbar .web-audio-length input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+${M} #selection-toolbar .web-audio-length input::placeholder { color: var(--web-composer-muted); }
+${M} #selection-toolbar .web-audio-length input:focus { border-color: var(--web-accent); outline: none; }
+${M} #selection-toolbar .web-audio-length input:disabled { opacity: .45; }
+${M} #selection-toolbar .web-audio-note { align-self: center; padding-left: 4px; color: var(--web-composer-muted); font-size: 12px; white-space: nowrap; }
 ${M} #selection-toolbar .web-audio-composer [hidden] { display: none; }
 
 /* Generating = Mivo GeneratedMediaFx: quiet tinted frame with a slow sweep; status and stop live in a pill below. */
@@ -421,8 +427,9 @@ ${M} .card.video .canvas-card-content > * { display: none; }
 ${M} .card.video .canvas-card-content::before { content: ''; display: block; width: 22%; height: 22%; max-width: 48px; max-height: 48px; min-width: 28px; min-height: 28px; background: currentColor; -webkit-mask: ${VIDEO_ICON} center / contain no-repeat; mask: ${VIDEO_ICON} center / contain no-repeat; }
 ${M} .card.video.selected .canvas-card-content { outline-offset: 0; }
 ${M} .card.video > .card-state-overlay, ${M} .card.video-source > .card-state-overlay { top: 40px; }
-${M} .card.video-source > .generation-credits { height: 20px; padding: 0 8px; border: 1px solid var(--web-glass-edge); border-radius: 999px; background: var(--web-float-bg); color: var(--web-float-ink); box-shadow: 0 2px 8px rgba(0,0,0,.18); font-size: 11px; font-weight: 500; line-height: 18px; }
-${L} .card.video-source > .generation-credits { box-shadow: 0 2px 8px rgba(35,35,35,.12); }
+${M} .card.video-source > .generation-credits, ${M} .card.audio .generation-credits { height: 20px; padding: 0 8px; border: 1px solid var(--web-glass-edge); border-radius: 999px; background: var(--web-float-bg); color: var(--web-float-ink); box-shadow: 0 2px 8px rgba(0,0,0,.18); font-size: 11px; font-weight: 500; line-height: 18px; }
+${L} .card.video-source > .generation-credits, ${L} .card.audio .generation-credits { box-shadow: 0 2px 8px rgba(35,35,35,.12); }
+${M} .card.audio .generation-credits { position: static; flex: none; }
 /* Same zoom-invariant corner handles as images; video results keep their ratio, groups resize freely. */
 ${M} .card.web-media .web-node-handle { position: absolute; z-index: 9; box-sizing: border-box; width: calc(10px * var(--web-inv, 1)); height: calc(10px * var(--web-inv, 1)); min-height: 0; margin: 0; padding: 0; border: calc(2px * var(--web-inv, 1)) solid var(--web-accent); border-radius: 50%; background: #fffaf0; box-shadow: 0 1px 3px rgba(0,0,0,.25); opacity: 1; pointer-events: auto; -webkit-transform: translate(-50%, -50%); transform: translate(-50%, -50%); }
 ${M} .card.web-media .web-node-handle::after { content: ''; position: absolute; left: 50%; top: 50%; width: calc(20px * var(--web-inv, 1)); height: calc(20px * var(--web-inv, 1)); border-radius: 50%; -webkit-transform: translate(-50%, -50%); transform: translate(-50%, -50%); }
