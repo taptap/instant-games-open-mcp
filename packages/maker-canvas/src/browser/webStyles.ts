@@ -342,7 +342,7 @@ ${M} #selection-toolbar .generation-action-primary::before { content: ''; positi
 ${M} #selection-toolbar .generation-action-primary:hover:not(:disabled) { border-color: var(--web-send-hover); background: var(--web-send-hover); }
 ${M} #selection-toolbar .generation-action:disabled { opacity: .48; cursor: not-allowed; }
 
-${M} #selection-toolbar .web-audio-length { display: inline-flex; align-items: center; height: 32px; margin: 0 0 0 12px; color: var(--web-composer-muted); font-size: 13px; white-space: nowrap; }
+${M} #selection-toolbar .web-audio-length { display: inline-flex; align-items: center; height: 32px; margin: 0 0 0 12px; color: var(--web-composer-ink); font-size: 13px; white-space: nowrap; }
 ${M} #selection-toolbar .web-audio-length input { -webkit-appearance: none; -moz-appearance: textfield; appearance: none; box-sizing: border-box; width: 48px; height: 26px; margin: 0 6px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: var(--web-composer-hover); color: var(--web-composer-ink); font: inherit; font-size: 13px; text-align: center; }
 ${M} #selection-toolbar .web-audio-length input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 ${M} #selection-toolbar .web-audio-length input::placeholder { color: var(--web-composer-muted); }

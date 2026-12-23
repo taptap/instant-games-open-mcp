@@ -2488,6 +2488,8 @@ try {
     assert.equal(await pure.isVisible(), false);
     assert.equal(await length.inputValue(), '');
     await composer.getByText('实际生成时长可能略有出入').waitFor();
+    const color = (item) => item.evaluate((el) => getComputedStyle(el).color);
+    assert.equal(await color(composer.locator('.web-audio-length')), await color(kind));
     await composer.getByRole('textbox', { name: '音效描述' }).fill('开门');
     for (const bad of ['0', '121']) {
       await length.fill(bad);
