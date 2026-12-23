@@ -1,5 +1,6 @@
 import { consoleThemeStyles } from '../webTheme.js';
 import { architecturePreviewStyles } from './architecturePreview.js';
+import { projectAssetsStyles } from './projectAssetsUi.js';
 
 export const consoleStyles = String.raw`
 ${consoleThemeStyles}
@@ -932,4 +933,5 @@ dialog.check-dialog,dialog.asset-detail{box-sizing:border-box;width:720px;max-wi
 .motion-library-frame{display:block;width:100%;height:calc(100dvh - 120px);min-height:580px;border:0}
 @media(max-width:650px){.other-tabs button{flex:1;justify-content:center;padding:6px 10px;font-size:12px}#other-architecture{padding:14px}.motion-library-frame{height:calc(100dvh - 160px)}}
 ${architecturePreviewStyles}
+${projectAssetsStyles}
 `;

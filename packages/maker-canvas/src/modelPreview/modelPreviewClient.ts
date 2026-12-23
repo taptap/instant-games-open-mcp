@@ -62,23 +62,36 @@ async function main() {
   const canvas = parameters.get('canvas') || '';
   const node = parameters.get('node') || '';
   const template = parameters.get('template');
+  const asset = parameters.get('asset') || '';
   const revision = Number(parameters.get('revision'));
+  // TODO(web): Web 端若后续接入项目文件管理器的 .mdl 预览，可复用此 asset 参数模式。
+  const validAssetPath =
+    Boolean(asset) &&
+    !asset.includes('\\') &&
+    !asset.startsWith('/') &&
+    !asset.endsWith('/') &&
+    !asset.split('/').some((part) => !part || part === '.' || part === '..') &&
+    asset.toLowerCase().endsWith('.mdl');
   if (
     !previewHost &&
     (!/^[a-f0-9]{64}$/.test(project) ||
-      (template
-        ? !/^[a-f0-9-]{36}$/i.test(template) || !Number.isSafeInteger(revision) || revision < 1
-        : !/^[a-f0-9-]{36}$/i.test(canvas) || !/^[a-f0-9-]{36}$/i.test(node)))
+      (asset
+        ? !validAssetPath
+        : template
+          ? !/^[a-f0-9-]{36}$/i.test(template) || !Number.isSafeInteger(revision) || revision < 1
+          : !/^[a-f0-9-]{36}$/i.test(canvas) || !/^[a-f0-9-]{36}$/i.test(node)))
   )
     throw new Error('模型预览参数无效。');
-  const endpoint = template
-    ? '/api/projects/' +
-      project +
-      '/canvases/templates/' +
-      template +
-      '/model-preview?revision=' +
-      revision
-    : '/api/projects/' + project + '/canvases/' + canvas + '/models/preview?nodeId=' + node;
+  const endpoint = asset
+    ? '/api/projects/' + project + '/assets/model-preview?path=' + encodeURIComponent(asset)
+    : template
+      ? '/api/projects/' +
+        project +
+        '/canvases/templates/' +
+        template +
+        '/model-preview?revision=' +
+        revision
+      : '/api/projects/' + project + '/canvases/' + canvas + '/models/preview?nodeId=' + node;
   async function request(url: string) {
     if (previewHost) {
       if (abort.signal.aborted) throw new Error('模型加载已停止。');
@@ -132,17 +145,26 @@ async function main() {
   };
   const materialRefs: string[][] = [];
   for (const file of manifest.files.filter((item) => item.path.endsWith('.prefab'))) {
-    for (const component of Array.from(xml(file.path).querySelectorAll('component'))) {
-      const model = component.querySelector('attribute[name="Model"]')?.getAttribute('value');
-      if (!model || reference(model.split(';').slice(1).join(';')) !== manifest.model) continue;
-      const material = component.querySelector('attribute[name="Material"]')?.getAttribute('value');
-      if (material) materialRefs.push(material.split(';').slice(1).map(reference));
+    try {
+      for (const component of Array.from(xml(file.path).querySelectorAll('component'))) {
+        const model = component.querySelector('attribute[name="Model"]')?.getAttribute('value');
+        if (!model || reference(model.split(';').slice(1).join(';')) !== manifest.model) continue;
+        const material = component
+          .querySelector('attribute[name="Material"]')
+          ?.getAttribute('value');
+        if (material) materialRefs.push(material.split(';').slice(1).map(reference));
+      }
+    } catch (error) {
+      if (!asset) throw error;
     }
   }
-  if (materialRefs.length !== 1) throw new Error('模型材质关联不明确，请导出后在 Maker 中查看。');
+  if (materialRefs.length !== 1 && !asset)
+    throw new Error('模型材质关联不明确，请导出后在 Maker 中查看。');
   const meshes = readCanvasModelMesh(await (await request(fileUrl(manifest.model))).arrayBuffer());
   if (disposed) return;
-  if (materialRefs[0].length !== meshes.length) throw new Error('模型几何体与材质数量不匹配。');
+  const matchedMaterials =
+    materialRefs.length === 1 && materialRefs[0].length === meshes.length ? materialRefs[0] : null;
+  if (!matchedMaterials && !asset) throw new Error('模型几何体与材质数量不匹配。');
   renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x182022);
@@ -157,40 +179,46 @@ async function main() {
   let triangles = 0;
   for (let index = 0; index < meshes.length; index++) {
     const mesh = meshes[index];
-    const materialXml = xml(materialRefs[0][index]);
-    const material = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0 });
+    const material = new THREE.MeshStandardMaterial(
+      matchedMaterials
+        ? { roughness: 0.85, metalness: 0 }
+        : { color: 0xaab7bd, roughness: 0.78, metalness: 0.08 }
+    );
     owned.push(material);
-    const color = materialXml
-      .querySelector('parameter[name="MatDiffColor"]')
-      ?.getAttribute('value')
-      ?.trim()
-      .split(/\s+/)
-      .map(Number);
-    if (color && color.length === 4 && color.every(Number.isFinite)) {
-      material.color.setRGB(color[0], color[1], color[2]);
-      material.opacity = THREE.MathUtils.clamp(color[3], 0, 1);
-      material.transparent = material.opacity < 1;
-    }
-    const diffuse = materialXml
-      .querySelector('texture[unit="diffuse"], texture[unit="0"]')
-      ?.getAttribute('name');
-    if (diffuse) {
-      const texturePath = reference(diffuse);
-      if (!/\.(png|jpg|jpeg|webp)$/i.test(texturePath))
-        throw new Error('模型贴图格式暂不支持预览。');
-      const bitmap = await createImageBitmap(await (await request(fileUrl(texturePath))).blob());
-      if (disposed) {
-        bitmap.close();
-        return;
+    if (matchedMaterials) {
+      const materialXml = xml(matchedMaterials[index]);
+      const color = materialXml
+        .querySelector('parameter[name="MatDiffColor"]')
+        ?.getAttribute('value')
+        ?.trim()
+        .split(/\s+/)
+        .map(Number);
+      if (color && color.length === 4 && color.every(Number.isFinite)) {
+        material.color.setRGB(color[0], color[1], color[2]);
+        material.opacity = THREE.MathUtils.clamp(color[3], 0, 1);
+        material.transparent = material.opacity < 1;
       }
-      bitmaps.push(bitmap);
-      if (bitmap.width > 8192 || bitmap.height > 8192) throw new Error('模型贴图尺寸过大。');
-      const texture = new THREE.Texture(bitmap);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.flipY = false;
-      texture.needsUpdate = true;
-      owned.push(texture);
-      material.map = texture;
+      const diffuse = materialXml
+        .querySelector('texture[unit="diffuse"], texture[unit="0"]')
+        ?.getAttribute('name');
+      if (diffuse) {
+        const texturePath = reference(diffuse);
+        if (!/\.(png|jpg|jpeg|webp)$/i.test(texturePath))
+          throw new Error('模型贴图格式暂不支持预览。');
+        const bitmap = await createImageBitmap(await (await request(fileUrl(texturePath))).blob());
+        if (disposed) {
+          bitmap.close();
+          return;
+        }
+        bitmaps.push(bitmap);
+        if (bitmap.width > 8192 || bitmap.height > 8192) throw new Error('模型贴图尺寸过大。');
+        const texture = new THREE.Texture(bitmap);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.flipY = false;
+        texture.needsUpdate = true;
+        owned.push(texture);
+        material.map = texture;
+      }
     }
     const geometry = new THREE.BufferGeometry();
     owned.push(geometry);
@@ -241,7 +269,12 @@ async function main() {
     dispose();
     return;
   }
-  status.textContent = '真实 MDL · ' + triangles.toLocaleString() + ' 三角面 · 拖拽旋转 / 滚轮缩放';
+  status.textContent =
+    '真实 MDL · ' +
+    triangles.toLocaleString() +
+    ' 三角面' +
+    (asset && !matchedMaterials ? ' · 默认材质' : '') +
+    ' · 拖拽旋转 / 滚轮缩放';
   document.body.dataset.state = 'ready';
   renderer.domElement.addEventListener(
     'webglcontextlost',

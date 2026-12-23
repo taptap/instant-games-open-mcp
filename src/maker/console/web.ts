@@ -63,6 +63,7 @@ export function getConsoleHtml(): string {
       </div>
       <div class="nav-group">
         <span class="nav-group-label">资料与工具</span>
+        <button data-page="project-assets" data-nav-icon="folder" title="项目文件" disabled><span class="nav-label">项目文件</span></button>
         <button data-page="documents" data-nav-icon="bookOpen" title="文档 / Skill" disabled><span class="nav-label">文档 / Skill</span></button>
         <button data-page="other" data-nav-icon="compass" title="其他"><span class="nav-label">其他</span></button>
       </div>
