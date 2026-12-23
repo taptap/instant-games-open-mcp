@@ -53,7 +53,7 @@ export class CloudGitError extends Error {
 }
 
 const READ_TIMEOUT_MS = 15_000;
-const PRECHECK_TIMEOUT_MS = 5_000;
+const PRECHECK_TIMEOUT_MS = 3_000;
 const COMMIT_TIMEOUT_MS = 60_000;
 
 export function resolveCloudAppId(projectRoot: string): string {
@@ -90,6 +90,25 @@ export interface CloudUncommittedNotice {
   suggestion: string;
 }
 
+function normalizeCloudStatusFiles(raw: unknown): CloudGitStatusFile[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: CloudGitStatusFile[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Record<string, unknown>;
+    if (typeof candidate.path !== 'string' || !candidate.path.trim()) continue;
+    valid.push({
+      path: candidate.path,
+      indexStatus: typeof candidate.indexStatus === 'string' ? candidate.indexStatus : ' ',
+      worktreeStatus: typeof candidate.worktreeStatus === 'string' ? candidate.worktreeStatus : ' ',
+      ...(typeof candidate.originalPath === 'string' && candidate.originalPath.trim()
+        ? { originalPath: candidate.originalPath }
+        : {}),
+    });
+  }
+  return valid;
+}
+
 export function formatCloudStatusFile(file: CloudGitStatusFile): string {
   const code = `${file.indexStatus || ' '}${file.worktreeStatus || ' '}`;
   return file.originalPath
@@ -100,34 +119,51 @@ export function formatCloudStatusFile(file: CloudGitStatusFile): string {
 export function buildCloudUncommittedNotice(
   precheck: CloudWorkspacePrecheck
 ): CloudUncommittedNotice | null {
-  if (precheck.status !== 'dirty' || precheck.files.length === 0) return null;
-  const fileSummary = precheck.files.map(formatCloudStatusFile);
-  const previewList = precheck.files
-    .slice(0, 5)
-    .map((file) => file.path)
-    .join(', ');
-  const more = precheck.files.length > 5 ? ` 等共 ${precheck.files.length} 个文件` : '';
-  return {
-    status: 'dirty',
-    branch: precheck.branch,
-    head: precheck.head,
-    fileCount: precheck.files.length,
-    files: precheck.files,
-    fileSummary,
-    notice: `提示：Maker 云端工作区存在 ${precheck.files.length} 个未提交修改（${previewList}${more}），未包含在本次拉取的已提交版本中。`,
-    suggestion:
-      '如需拉取这些云端修改，可先用 `taptap-maker git cloud-diff` 查看差异，确认后由项目所有者在 Maker 网页端或通过 `taptap-maker git cloud-commit` 提交，再运行 `taptap-maker git sync`；如只需已提交版本则无需操作。',
-  };
+  try {
+    if (!precheck || precheck.status !== 'dirty') return null;
+    const files = normalizeCloudStatusFiles(precheck.files);
+    if (files.length === 0) return null;
+    const fileSummary = files.map(formatCloudStatusFile);
+    const previewList = files
+      .slice(0, 5)
+      .map((file) => file.path)
+      .join(', ');
+    const more = files.length > 5 ? ` 等共 ${files.length} 个文件` : '';
+    return {
+      status: 'dirty',
+      branch: precheck.branch ?? null,
+      head: precheck.head ?? null,
+      fileCount: files.length,
+      files,
+      fileSummary,
+      notice: `提示：当前 Maker 云端工作区存在 ${files.length} 个未提交修改（${previewList}${more}），可能未包含在本地已拉取的已提交版本中。`,
+      suggestion:
+        '如需拉取这些云端修改，可先用 `taptap-maker git cloud-diff` 查看差异，确认后由项目所有者在 Maker 网页端或通过 `taptap-maker git cloud-commit` 提交，再运行 `taptap-maker git sync`；如只需已提交版本则无需操作。',
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function inspectCloudWorkspaceBeforePull(
   appId: string,
-  options: { pat?: string; timeoutMs?: number } = {}
+  options: { pat?: string; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<CloudWorkspacePrecheck> {
+  if (options.signal?.aborted) {
+    return {
+      status: 'unavailable',
+      appId,
+      branch: null,
+      head: null,
+      files: [],
+      error: '云端 Git 状态检查已取消。',
+    };
+  }
   try {
     const status = await getCloudGitStatus(appId, {
       pat: options.pat,
       timeoutMs: options.timeoutMs ?? PRECHECK_TIMEOUT_MS,
+      signal: options.signal,
     });
     if (!status || typeof status.clean !== 'boolean') {
       return {
@@ -139,7 +175,7 @@ export async function inspectCloudWorkspaceBeforePull(
         error: '云端 Git 状态返回格式异常，无法确认是否存在未提交修改。',
       };
     }
-    const files = Array.isArray(status.files) ? status.files : [];
+    const files = normalizeCloudStatusFiles(status.files);
     if (!status.clean) {
       if (files.length === 0) {
         return {
@@ -149,7 +185,7 @@ export async function inspectCloudWorkspaceBeforePull(
           head: status.head ?? null,
           gitMode: status.gitMode,
           files: [],
-          error: '云端 Git 状态返回 clean=false 但未返回修改文件列表，无法确认云端改动。',
+          error: '云端 Git 状态返回 clean=false 但未返回有效的修改文件列表，无法确认云端改动。',
         };
       }
       return {
@@ -183,12 +219,13 @@ export async function inspectCloudWorkspaceBeforePull(
 
 export function getCloudGitStatus(
   appId: string,
-  options: { pat?: string; timeoutMs?: number } = {}
+  options: { pat?: string; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<CloudGitStatus> {
   return readJson(
     cloudGitUrl(appId, 'status'),
     options.pat,
-    options.timeoutMs
+    options.timeoutMs,
+    options.signal
   ) as Promise<CloudGitStatus>;
 }
 
@@ -255,21 +292,80 @@ function authHeaders(pat?: string): Record<string, string> {
   return { Authorization: `Bearer ${token}`, Accept: 'application/json' };
 }
 
-async function readJson(url: URL, pat?: string, timeoutMs = READ_TIMEOUT_MS): Promise<unknown> {
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(
-      fetch,
-      url.toString(),
-      { headers: authHeaders(pat) },
-      timeoutMs,
-      'Maker cloud git request'
-    );
-  } catch (error) {
-    throw new CloudGitError(error instanceof Error ? error.message : String(error), 0);
+async function readJson(
+  url: URL,
+  pat?: string,
+  timeoutMs = READ_TIMEOUT_MS,
+  parentSignal?: AbortSignal
+): Promise<unknown> {
+  if (parentSignal?.aborted) {
+    throw new CloudGitError('Maker cloud git request aborted', 0);
   }
-  if (!response.ok) throw await responseError(response);
-  return response.json();
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => controller.abort();
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const raceWithAbort = <T>(promise: Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        reject(
+          new CloudGitError(
+            timedOut
+              ? `Maker cloud git request timed out after ${timeoutMs}ms`
+              : 'Maker cloud git request aborted',
+            0
+          )
+        );
+      };
+      if (controller.signal.aborted) {
+        onAbort();
+        return;
+      }
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        (value) => {
+          controller.signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (error) => {
+          controller.signal.removeEventListener('abort', onAbort);
+          reject(error);
+        }
+      );
+    });
+
+  try {
+    let response: Response;
+    try {
+      response = await raceWithAbort(
+        fetch(url.toString(), {
+          headers: authHeaders(pat),
+          signal: controller.signal,
+        })
+      );
+    } catch (error) {
+      if (error instanceof CloudGitError) throw error;
+      if (controller.signal.aborted) {
+        throw new CloudGitError(
+          timedOut
+            ? `Maker cloud git request timed out after ${timeoutMs}ms`
+            : 'Maker cloud git request aborted',
+          0
+        );
+      }
+      throw new CloudGitError(error instanceof Error ? error.message : String(error), 0);
+    }
+    if (!response.ok) throw await raceWithAbort(responseError(response));
+    return await raceWithAbort(response.json());
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
+  }
 }
 
 async function responseError(response: Response, outcomeUnknown = false): Promise<CloudGitError> {

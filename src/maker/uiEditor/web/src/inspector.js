@@ -830,8 +830,13 @@
 
   function bindLabelScrub(labelEl, control, opts) {
     if (!labelEl || !control || control.disabled) return;
+    function getControl() {
+      if (control.isConnected) return control;
+      return (opts.resolveControl && opts.resolveControl()) || control;
+    }
     function syncCursor() {
-      var canScrub = !control.disabled && Number.isFinite(opts.readStart());
+      var target = getControl();
+      var canScrub = !target.disabled && Number.isFinite(opts.readStart(target));
       labelEl.classList.toggle('scrubbable', canScrub);
       if (canScrub) labelEl.title = '按住左右拖动快速微调数值（Shift ×10，Alt ×0.1，Esc 取消）';
       else labelEl.removeAttribute('title');
@@ -842,12 +847,20 @@
     labelEl.addEventListener('pointerenter', syncCursor);
     labelEl.addEventListener('pointerdown', function (event) {
       if (event.button !== 0 || control.disabled) return;
-      var startVal = opts.readStart();
-      if (!Number.isFinite(startVal)) return;
       var active = document.activeElement;
       if (active && active !== document.body && typeof active.blur === 'function') active.blur();
+      var liveTarget = getControl();
+      if (!liveTarget || liveTarget.disabled) return;
+      var startVal = opts.readStart(liveTarget);
+      if (!Number.isFinite(startVal)) return;
       if (typeof window.focus === 'function') window.focus();
       event.preventDefault();
+      var captureEl = labelEl.isConnected
+        ? labelEl
+        : (liveTarget.closest &&
+            liveTarget.closest('.insp-cell') &&
+            liveTarget.closest('.insp-cell').querySelector('.insp-key')) ||
+          labelEl;
       var pointerId = event.pointerId;
       var trackPrimaryButton =
         event.pointerType === 'mouse' && typeof event.buttons === 'number' && (event.buttons & 1) === 1;
@@ -870,16 +883,16 @@
         window.removeEventListener('pointercancel', onCancel);
         window.removeEventListener('blur', onCancel);
         window.removeEventListener('keydown', onKey, true);
-        labelEl.removeEventListener('lostpointercapture', onCancel);
-        if (typeof labelEl.releasePointerCapture === 'function') {
+        captureEl.removeEventListener('lostpointercapture', onCancel);
+        if (typeof captureEl.releasePointerCapture === 'function') {
           try {
-            if (labelEl.hasPointerCapture && labelEl.hasPointerCapture(pointerId)) {
-              labelEl.releasePointerCapture(pointerId);
+            if (captureEl.hasPointerCapture && captureEl.hasPointerCapture(pointerId)) {
+              captureEl.releasePointerCapture(pointerId);
             }
           } catch (_) {}
         }
         if (!started) return;
-        if (abort) opts.onCancel();
+        if (abort) opts.onCancel(getControl());
         else opts.onEnd();
       }
       function onKey(ev) {
@@ -903,7 +916,7 @@
         }
         var mult = ev.shiftKey ? 10 : ev.altKey ? 0.1 : 1;
         var next = clampVal(startVal + Math.round(dx / 2) * step * mult);
-        opts.onPreview(next);
+        opts.onPreview(next, getControl());
       }
       function onUp(ev) {
         if (ev.pointerId !== pointerId) return;
@@ -913,9 +926,9 @@
         if (ev && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
         finish(true);
       }
-      if (typeof labelEl.setPointerCapture === 'function') {
+      if (captureEl.isConnected && typeof captureEl.setPointerCapture === 'function') {
         try {
-          labelEl.setPointerCapture(pointerId);
+          captureEl.setPointerCapture(pointerId);
         } catch (_) {}
       }
       window.addEventListener('pointermove', onMove);
@@ -923,7 +936,7 @@
       window.addEventListener('pointercancel', onCancel);
       window.addEventListener('blur', onCancel);
       window.addEventListener('keydown', onKey, true);
-      labelEl.addEventListener('lostpointercapture', onCancel);
+      captureEl.addEventListener('lostpointercapture', onCancel);
     });
   }
 
@@ -942,13 +955,21 @@
     if (field.kind === 'number' || field.kind === 'length') {
       var unitRange = field.min === 0 && field.max === 1;
       var savedValue;
+      function resolveFieldControl() {
+        if (control.isConnected) return control;
+        var rootEl = document.getElementById('inspector');
+        var liveCell = rootEl && rootEl.querySelector('.insp-cell[data-field="' + field.key + '"]');
+        return (liveCell && liveCell.querySelector('input, textarea, select')) || control;
+      }
       bindLabelScrub(name, control, {
         step: field.step || (unitRange ? 0.01 : 1),
         min: field.min,
         max: field.max,
         positive: !!field.positive,
-        readStart: function () {
-          var raw = String(control.value == null ? '' : control.value).trim();
+        resolveControl: resolveFieldControl,
+        readStart: function (target) {
+          var el = target || resolveFieldControl();
+          var raw = String(el.value == null ? '' : el.value).trim();
           if (raw !== '') {
             if (field.kind === 'length' && !/^-?\d+(?:\.\d+)?$/.test(raw)) return NaN;
             var explicit = Number(raw);
@@ -974,7 +995,8 @@
           savedValue = node[field.key];
           emitChange(onChange, { phase: 'start' });
         },
-        onPreview: function (next) {
+        onPreview: function (next, target) {
+          var el = target || resolveFieldControl();
           var rawStr = String(next);
           if (
             node.previewFit &&
@@ -985,19 +1007,20 @@
             applyField(candidate, field, rawStr);
             if (root.UrhoxUICheck.previewFitError(candidate, true)) return;
           }
-          control.setCustomValidity('');
-          control.value = rawStr;
+          el.setCustomValidity('');
+          el.value = rawStr;
           applyField(node, field, rawStr);
           emitChange(onChange, { live: true });
         },
         onEnd: function () {
           emitChange(onChange, { phase: 'end' });
         },
-        onCancel: function () {
+        onCancel: function (target) {
+          var el = target || resolveFieldControl();
           if (savedValue === undefined) delete node[field.key];
           else node[field.key] = savedValue;
-          control.value = formatValue(savedValue);
-          control.setCustomValidity('');
+          el.value = formatValue(savedValue);
+          el.setCustomValidity('');
           emitChange(onChange, { phase: 'end', live: true });
         },
       });
@@ -1198,6 +1221,7 @@
     fields.forEach(function (field) {
       var cell = document.createElement('label');
       cell.className = 'insp-cell';
+      cell.dataset.field = field.key;
       var caption = document.createElement('span');
       caption.className = 'insp-key';
       caption.textContent = field.label;
@@ -1267,13 +1291,21 @@
       cell.appendChild(input);
       if (field.type === 'number' && !meta.blocked) {
         var savedMulti = null;
+        function resolveMultiControl() {
+          if (input.isConnected) return input;
+          var rootEl = document.getElementById('inspector');
+          var liveCell = rootEl && rootEl.querySelector('.insp-cell[data-field="' + field.key + '"]');
+          return (liveCell && liveCell.querySelector('input')) || input;
+        }
         bindLabelScrub(caption, input, {
           step: 0.01,
           min: 0,
           max: 1,
-          readStart: function () {
+          resolveControl: resolveMultiControl,
+          readStart: function (target) {
             if (meta.isCurrent && !meta.isCurrent()) return NaN;
-            var raw = input.value.trim();
+            var el = target || resolveMultiControl();
+            var raw = el.value.trim();
             var parsed = raw === '' ? field.fallback : Number(raw);
             return Number.isFinite(parsed) ? parsed : field.fallback;
           },
@@ -1283,10 +1315,11 @@
             });
             emitChange(onChange, { phase: 'start' });
           },
-          onPreview: function (next) {
+          onPreview: function (next, target) {
             if (meta.blocked || (meta.isCurrent && !meta.isCurrent())) return;
-            input.setCustomValidity('');
-            input.value = String(next);
+            var el = target || resolveMultiControl();
+            el.setCustomValidity('');
+            el.value = String(next);
             nodes.forEach(function (n) {
               n[field.key] = next;
             });
@@ -1295,15 +1328,16 @@
           onEnd: function () {
             emitChange(onChange, { phase: 'end' });
           },
-          onCancel: function () {
+          onCancel: function (target) {
+            var el = target || resolveMultiControl();
             if (savedMulti) {
               nodes.forEach(function (n, idx) {
                 if (savedMulti[idx] === undefined) delete n[field.key];
                 else n[field.key] = savedMulti[idx];
               });
             }
-            input.value = initial;
-            input.setCustomValidity('');
+            el.value = initial;
+            el.setCustomValidity('');
             emitChange(onChange, { phase: 'end', live: true });
           },
         });
@@ -1350,7 +1384,13 @@
   var selectionTransforms = null;
   function inspectorTransforms() {
     var layout = root.UrhoxHost && root.UrhoxHost.layout;
-    var enabled = root.UrhoxHost ? !!(layout && layout.inspectorTransforms) : true;
+    var enabled = root.UrhoxHost
+      ? !!(
+          layout &&
+          (layout.inspectorTransforms === true ||
+            (layout.unifiedChrome === true && layout.inspectorTransforms !== false))
+        )
+      : true;
     if (!enabled) return null;
     if (!selectionTransforms) {
       selectionTransforms = document.createElement('div');

@@ -956,6 +956,72 @@ try {
     screenProxyDisabled: true,
     orientProxyDisabled: true,
   });
+
+  // Verify topbar popovers are unclipped on document.body, tree click preserves focus and context menu,
+  // unifiedChrome-only hosts keep transform inputs visible, and scrubbing after unblurred edit updates live input.
+  await unifiedPage.locator('.ui-doc-toggle').click();
+  const docMenuHit = await unifiedPage.evaluate(() => {
+    const item = document.querySelector('.ui-doc-menu .ui-doc-item');
+    if (!item) return false;
+    const r = item.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!(r.height > 10 && hit && item.contains(hit));
+  });
+  await unifiedPage.keyboard.press('Escape');
+  await unifiedPage.locator('.ui-more-toggle').click();
+  const moreMenuHit = await unifiedPage.evaluate(() => {
+    const item = document.querySelector('.ui-more-menu #resetLayoutBtn');
+    if (!item) return false;
+    const r = item.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!(r.height > 10 && hit && item.contains(hit));
+  });
+  await unifiedPage.keyboard.press('Escape');
+  assert.equal(docMenuHit, true, 'document switcher popover must not be clipped by .chrome');
+  assert.equal(moreMenuHit, true, 'more-tools popover must not be clipped by .chrome');
+
+  await unifiedPage.locator('.tree-row').nth(1).click();
+  const leftBeforeArrow = await unifiedPage.evaluate(() => ({
+    focusedRow: !!(document.activeElement && document.activeElement.classList.contains('tree-row')),
+    left: window.UrhoxPreview.tree.children[0].left,
+  }));
+  await unifiedPage.keyboard.press('ArrowRight');
+  const leftAfterArrow = await unifiedPage.evaluate(() => window.UrhoxPreview.tree.children[0].left);
+  assert.equal(leftBeforeArrow.focusedRow, true, 'clicking a tree row must keep focus on the rebuilt row');
+  assert.equal(leftAfterArrow, leftBeforeArrow.left, 'ArrowRight in focused tree row must not nudge canvas');
+
+  await unifiedPage.locator('.tree-row').nth(1).click({ button: 'right' });
+  const treeContextMenuVisible = await unifiedPage.locator('.context-menu').isVisible();
+  await unifiedPage.keyboard.press('Escape');
+  assert.equal(treeContextMenuVisible, true, 'right-clicking a tree row must open node context menu');
+
+  const transformVisibleInUnified = await unifiedPage.evaluate(() => {
+    const rot = document.getElementById('selectionRotation');
+    const scale = document.getElementById('selectionScale');
+    return !!(
+      rot &&
+      scale &&
+      rot.getBoundingClientRect().width > 20 &&
+      scale.getBoundingClientRect().width > 20
+    );
+  });
+  assert.equal(transformVisibleInUnified, true, 'unifiedChrome-only host must keep rotation/scale inputs visible');
+
+  const leftInput = unifiedPage.locator('#inspector [data-field="left"] input');
+  await leftInput.click();
+  await leftInput.fill('50');
+  const scrubAfterTyping = await unifiedPage.evaluate(() => {
+    const label = document.querySelector('#inspector [data-field="left"] .insp-key');
+    label.dispatchEvent(new PointerEvent('pointerdown', { button: 0, buttons: 1, clientX: 100, pointerId: 11, pointerType: 'mouse', bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { buttons: 1, clientX: 120, pointerId: 11, pointerType: 'mouse', bubbles: true }));
+    const liveInput = document.querySelector('#inspector [data-field="left"] input');
+    const midValue = liveInput ? liveInput.value : null;
+    const midModel = window.UrhoxPreview.tree.children[0].left;
+    window.dispatchEvent(new PointerEvent('pointerup', { buttons: 0, clientX: 120, pointerId: 11, pointerType: 'mouse', bubbles: true }));
+    return { midValue, midModel, finalModel: window.UrhoxPreview.tree.children[0].left };
+  });
+  assert.deepEqual(scrubAfterTyping, { midValue: '60', midModel: 60, finalModel: 60 });
+
   assert.deepEqual(unifiedErrors, []);
   await unifiedPage.close();
 

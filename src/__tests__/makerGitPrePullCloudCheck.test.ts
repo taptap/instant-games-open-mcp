@@ -8,7 +8,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { executeGitCommand } from '../maker/cli/git';
 import { pullConsoleGit } from '../maker/console/gitPull';
-import { cloneMakerProject, inspectCloudWorkspaceBeforePull } from '../maker/git';
+import { formatBuildResult } from '../maker/server/mcp';
+import {
+  buildCloudUncommittedNotice,
+  cloneMakerProject,
+  inspectCloudWorkspaceBeforePull,
+  pushMakerProject,
+} from '../maker/git';
 import { saveProjectConfig } from '../maker/storage';
 
 function git(cwd: string, args: string[]): string {
@@ -169,8 +175,9 @@ describe('Maker non-blocking cloud workspace notice on Git pulls', () => {
     expect(res.outcome).toBe('updated');
     expect(cloudCalls).toEqual(['status']);
     expect(res.message).toContain('Maker 云端工作区存在 1 个未提交修改');
+    expect(res.message).not.toContain('`taptap-maker');
     expect(res.cloudUncommittedFiles).toEqual(['?? scripts/sword.lua']);
-    expect(res.cloudSuggestion).toContain('taptap-maker git cloud-diff');
+    expect(res.cloudSuggestion).toContain('Maker 网页端');
   });
 
   test('console pullConsoleGit stays unaffected when cloud status is unavailable', async () => {
@@ -234,5 +241,135 @@ describe('Maker non-blocking cloud workspace notice on Git pulls', () => {
     const precheck = await inspectCloudWorkspaceBeforePull('app-1', { pat: 'tmpct_test_pat' });
     expect(precheck.status).toBe('unavailable');
     expect(precheck.error).toContain('clean=false');
+  });
+
+  test('inspectCloudWorkspaceBeforePull bounds hanging response.json() by timeoutMs and rejects malformed files safely', async () => {
+    global.fetch = jest.fn(
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: () => new Promise(() => {}),
+        }) as unknown as Response
+    ) as unknown as typeof fetch;
+
+    const started = Date.now();
+    const timedOut = await inspectCloudWorkspaceBeforePull('app-1', {
+      pat: 'tmpct_test_pat',
+      timeoutMs: 40,
+    });
+    expect(timedOut.status).toBe('unavailable');
+    expect(Date.now() - started).toBeLessThan(1000);
+
+    global.fetch = jest.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            gitMode: 'standard',
+            branch: 'main',
+            head: 'abc1234',
+            clean: false,
+            files: [null, { bad: true }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+    ) as unknown as typeof fetch;
+
+    const malformed = await inspectCloudWorkspaceBeforePull('app-1', { pat: 'tmpct_test_pat' });
+    expect(malformed.status).toBe('unavailable');
+    expect(
+      buildCloudUncommittedNotice({
+        status: 'dirty',
+        appId: 'app-1',
+        branch: 'main',
+        head: 'abc1234',
+        files: [null as unknown as { path: string; indexStatus: string; worktreeStatus: string }],
+      })
+    ).toBeNull();
+  });
+
+  test('console pullConsoleGit respects AbortSignal and ensureProject when cloud status is slow', async () => {
+    const controller = new AbortController();
+    let active = true;
+    global.fetch = jest.fn(
+      async (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          setTimeout(() => controller.abort(), 30);
+        })
+    ) as unknown as typeof fetch;
+
+    const res = await pullConsoleGit({
+      projectPath: local,
+      signal: controller.signal,
+      previewBlocks: async () => false,
+      ensureProject: () => {
+        if (!active) throw new Error('project switched');
+      },
+    });
+    expect(res.outcome).toBe('up_to_date');
+    expect(res.cloudUncommittedFiles).toBeUndefined();
+
+    // Switching projects mid-flight discards notice without failing pull
+    let switchCheckCalls = 0;
+    global.fetch = jest.fn(async () => {
+      active = false;
+      return new Response(
+        JSON.stringify({
+          gitMode: 'standard',
+          branch: 'main',
+          head: 'abc',
+          clean: false,
+          files: [{ path: 'scripts/a.lua', indexStatus: '?', worktreeStatus: '?' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+    active = true;
+    const switched = await pullConsoleGit({
+      projectPath: local,
+      previewBlocks: async () => false,
+      ensureProject: () => {
+        switchCheckCalls += 1;
+        if (!active) throw new Error('project switched');
+      },
+    });
+    expect(switchCheckCalls).toBeGreaterThanOrEqual(2);
+    expect(switched.outcome).toBe('up_to_date');
+    expect(switched.cloudUncommittedFiles).toBeUndefined();
+  });
+
+  test('pushMakerProject attaches read-only cloud notice when fast-forwarding remote commits', async () => {
+    fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- v2 committed\n');
+    git(server, ['add', '-A']);
+    git(server, ['commit', '-m', 'v2']);
+    fs.writeFileSync(path.join(server, 'scripts', 'uncommitted.lua'), '-- cloud draft\n');
+
+    const res = await pushMakerProject({ cwd: local, pat: 'tmpct_test_pat' });
+    expect(res.status).toBe('clean');
+    expect(res.failure).toBeUndefined();
+    expect(res.cloudWorkspace?.status).toBe('dirty');
+    expect(res.cloudWorkspace?.fileSummary).toEqual(['?? scripts/uncommitted.lua']);
+    expect(cloudCalls).toEqual(['status']);
+
+    const formatted = formatBuildResult(
+      {
+        projectRoot: local,
+        projectId: 'app-1',
+        projectPath: local,
+        timeoutMs: 30000,
+        buildArgs: {},
+        resultText: 'ok',
+        submitResult: res,
+      },
+      {
+        startedAt: Date.now(),
+        totalEvents: 0,
+        lastMessage: 'done',
+      } as never
+    );
+    expect(formatted).toContain('cloud_workspace_notice:');
+    expect(formatted).toContain('scripts/uncommitted.lua');
+    expect(formatted).toContain('cloud_workspace_suggestion:');
   });
 });

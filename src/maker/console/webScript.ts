@@ -3756,6 +3756,16 @@ function renderGitPullNote() {
     box.setAttribute('aria-label','交给 AI 的提示词');
     note.append(box,button('复制给 AI',() => void copyGitPrompt(gitPull.prompt),{icon:'copy'}));
   }
+  if (Array.isArray(gitPull.cloudUncommittedFiles) && gitPull.cloudUncommittedFiles.length > 0) {
+    const details = node('details');
+    details.dataset.key = 'git-pull-cloud-uncommitted';
+    details.append(
+      node('summary','云端未提交修改（' + gitPull.cloudUncommittedFiles.length + ' 个文件）'),
+      ...(gitPull.cloudSuggestion ? [node('p',gitPull.cloudSuggestion)] : []),
+      node('pre',gitPull.cloudUncommittedFiles.join('\n'))
+    );
+    note.append(details);
+  }
   if (gitPull.detail) {
     const details = node('details');
     details.dataset.key = 'git-pull-detail';

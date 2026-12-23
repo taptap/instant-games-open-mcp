@@ -56,7 +56,7 @@ export async function pullConsoleGit(
 ): Promise<ConsoleGitPullResult> {
   try {
     const result = await pullConsoleGitUnsafe(options);
-    return await appendCloudWorkspaceNotice(options.projectPath, result);
+    return await appendCloudWorkspaceNotice(options, result);
   } catch (error) {
     if (!(error instanceof GitCommandError)) throw error;
     return {
@@ -72,22 +72,35 @@ export async function pullConsoleGit(
   }
 }
 
+const CONSOLE_CLOUD_SUGGESTION =
+  '如需同步这些云端改动，请先在 Maker 网页端提交或让本地 AI 检查云端差异后再拉取。';
+
 async function appendCloudWorkspaceNotice(
-  projectPath: string,
+  options: PullConsoleGitOptions,
   result: ConsoleGitPullResult
 ): Promise<ConsoleGitPullResult> {
   if (!['updated', 'up_to_date', 'ahead'].includes(result.outcome)) return result;
-  const appId = loadProjectConfig(projectPath)?.project_id;
-  if (!appId) return result;
-  const precheck = await inspectCloudWorkspaceBeforePull(appId);
-  const notice = buildCloudUncommittedNotice(precheck);
-  if (!notice) return result;
-  return {
-    ...result,
-    message: `${result.message} ${notice.notice}${notice.suggestion}`,
-    cloudUncommittedFiles: notice.fileSummary,
-    cloudSuggestion: notice.suggestion,
-  };
+  if (options.signal?.aborted) return result;
+  try {
+    options.ensureProject?.();
+    const appId = loadProjectConfig(options.projectPath)?.project_id;
+    if (!appId) return result;
+    const precheck = await inspectCloudWorkspaceBeforePull(appId, {
+      signal: options.signal,
+    });
+    if (options.signal?.aborted) return result;
+    options.ensureProject?.();
+    const notice = buildCloudUncommittedNotice(precheck);
+    if (!notice) return result;
+    return {
+      ...result,
+      message: `${result.message} ${notice.notice}`,
+      cloudUncommittedFiles: notice.fileSummary,
+      cloudSuggestion: CONSOLE_CLOUD_SUGGESTION,
+    };
+  } catch {
+    return result;
+  }
 }
 
 async function pullConsoleGitUnsafe(options: PullConsoleGitOptions): Promise<ConsoleGitPullResult> {

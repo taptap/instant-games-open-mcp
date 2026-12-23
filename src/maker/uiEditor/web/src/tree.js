@@ -210,16 +210,28 @@
 
     toggle.addEventListener("click", function (event) {
       event.stopPropagation();
-      if (children.length && !opts.searching) opts.onToggle(key);
+      if (children.length && !opts.searching) {
+        opts.onToggle(key);
+        focusKey(key);
+      }
     });
     row.addEventListener("click", function (event) {
+      event.preventDefault();
       opts.onSelect(node, event.shiftKey || event.metaKey || event.ctrlKey);
+      focusKey(key);
     });
     row.addEventListener("dblclick", function (event) {
       if (children.length && !opts.searching) {
         event.stopPropagation();
         opts.onToggle(key);
+        focusKey(key);
       }
+    });
+    row.addEventListener("contextmenu", function (event) {
+      if (!root.UrhoxContextMenu) return;
+      event.preventDefault();
+      event.stopPropagation();
+      root.UrhoxContextMenu.nodes([node], event.clientX, event.clientY);
     });
     function focusKey(targetKey) {
       var found = Array.from(container.children).find(function (el) { return el.dataset.nodeKey === targetKey; });

@@ -9,7 +9,14 @@
 import path from 'node:path';
 import { loadProjectConfig } from '../storage.js';
 import { ensureGitAvailable } from '../system/git.js';
-import { CloudGitError, commitCloudGit, getCloudGitStatus } from './cloud.js';
+import {
+  CloudGitError,
+  buildCloudUncommittedNotice,
+  commitCloudGit,
+  getCloudGitStatus,
+  inspectCloudWorkspaceBeforePull,
+  type CloudUncommittedNotice,
+} from './cloud.js';
 import {
   createGitFailure,
   gitLockGuidance,
@@ -74,6 +81,8 @@ export interface PushMakerProjectResult {
   transientRetries?: number;
   /** Present when a push was blocked by the Maker cloud workspace. */
   cloudRepair?: MakerCloudRepairResult;
+  /** Read-only notice when push fast-forwarded remote commits while cloud still has uncommitted edits. */
+  cloudWorkspace?: CloudUncommittedNotice;
 }
 
 export const CLOUD_REPAIR_COMMIT_MESSAGE = [
@@ -115,6 +124,7 @@ export async function pushMakerProject(
     message: 'Authenticated Maker git origin ready',
   });
 
+  let pulledFromRemote = false;
   const remoteSyncStatus = await inspectMakerRemoteSyncStatus(cwd);
   if (remoteSyncStatus.status === 'needs_pull') {
     options.onProgress?.({
@@ -129,6 +139,7 @@ export async function pushMakerProject(
       if (options.preserveQrcodeChoices)
         await withQrcodeFastForward(cwd, remoteSyncStatus.remoteRef, fastForward);
       else await fastForward(remoteSyncStatus.remoteRef);
+      pulledFromRemote = true;
     } catch (error) {
       const failure = toMakerGitFailure(error, 'pull');
       const failedBecauseLocalChangesWouldBeOverwritten =
@@ -165,10 +176,23 @@ export async function pushMakerProject(
     };
   }
 
+  const readPullCloudNotice = async (): Promise<CloudUncommittedNotice | undefined> => {
+    if (!pulledFromRemote || !project.project_id) return undefined;
+    try {
+      const precheck = await inspectCloudWorkspaceBeforePull(project.project_id, {
+        pat: options.pat,
+      });
+      return buildCloudUncommittedNotice(precheck) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const statusBefore = await readGit(['status', '--porcelain'], cwd);
   const branch = await currentBranch(cwd, options.branch);
   const unpushed = await readUnpushedCommitState(cwd, branch);
   if (!statusBefore.trim() && !options.allowEmpty && !unpushed.hasUnpushedCommits) {
+    const cloudWorkspace = await readPullCloudNotice();
     options.onProgress?.({
       progress: 100,
       total: 100,
@@ -181,6 +205,7 @@ export async function pushMakerProject(
       message: undefined,
       pushed: false,
       status: 'clean',
+      ...(cloudWorkspace ? { cloudWorkspace } : {}),
     };
   }
 
@@ -330,6 +355,7 @@ export async function pushMakerProject(
       cloudRepair,
     };
   }
+  const cloudWorkspace = await readPullCloudNotice();
   options.onProgress?.({
     progress: 100,
     total: 100,
@@ -345,6 +371,7 @@ export async function pushMakerProject(
     pushed: true,
     status: 'pushed',
     transientRetries,
+    ...(cloudWorkspace ? { cloudWorkspace } : {}),
   };
 }
 

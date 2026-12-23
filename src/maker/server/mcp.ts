@@ -4520,6 +4520,7 @@ export function formatBuildResult(
         ? `- transient_git_retries: ${result.submitResult.transientRetries}`
         : '',
       ...formatCloudRepairLines(result.submitResult),
+      ...formatCloudWorkspaceNoticeLines(result.submitResult),
       ...formatProgressSummary(progressSummary),
       '',
       'note: Maker build was not started because submit did not produce a pushed state.',
@@ -4585,6 +4586,7 @@ export function formatBuildResult(
       result.submitResult ? `- status: ${result.submitResult.status}` : '',
       result.submitResult ? `- committed: ${result.submitResult.committed ? 'yes' : 'no'}` : '',
       result.submitResult?.commitHash ? `- commit_hash: ${result.submitResult.commitHash}` : '',
+      ...formatCloudWorkspaceNoticeLines(result.submitResult),
       ...formatProgressSummary(progressSummary),
       '',
       ...formatMakerBuildFailureLines(result.buildFailure),
@@ -4611,6 +4613,7 @@ export function formatBuildResult(
       result.submitResult.transientRetries
         ? `- transient_git_retries: ${result.submitResult.transientRetries}`
         : '',
+      ...formatCloudWorkspaceNoticeLines(result.submitResult),
       ...formatProgressSummary(progressSummary),
       '',
       ...formatMakerBuildFailureLines(result.buildFailure),
@@ -4636,6 +4639,7 @@ export function formatBuildResult(
           ? `  - transient_git_retries: ${result.submitResult.transientRetries}`
           : '',
         ...formatCloudRepairLines(result.submitResult).map((line) => `  ${line}`),
+        ...formatCloudWorkspaceNoticeLines(result.submitResult).map((line) => `  ${line}`),
         '',
       ].filter(Boolean)
     : [];
@@ -4730,6 +4734,18 @@ function formatLocalShellCommand(parts: string[]): string {
   return parts
     .map((part) => (/\s/.test(part) ? `"${part.replace(/(["\\$`])/g, '\\$1')}"` : part))
     .join(' ');
+}
+
+function formatCloudWorkspaceNoticeLines(submitResult?: PushMakerProjectResult): string[] {
+  const notice = submitResult?.cloudWorkspace;
+  if (!notice) return [];
+  return [
+    `- cloud_workspace_notice: ${notice.notice}`,
+    `- cloud_workspace_suggestion: ${notice.suggestion}`,
+    notice.fileSummary.length > 0
+      ? `- cloud_uncommitted_files: ${notice.fileSummary.slice(0, 10).join(', ')}`
+      : '',
+  ].filter(Boolean);
 }
 
 function formatCloudRepairLines(submitResult: PushMakerProjectResult): string[] {

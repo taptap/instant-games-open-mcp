@@ -695,24 +695,6 @@ async function runInit(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
   });
   ensureInitTargetCanRecordProject(targetDir, existingProjectConfig?.project_id, selected.id);
 
-  // Best-effort, read-only cloud workspace notice: never blocks init or modifies remote state.
-  const cloudPrecheck = selection.created
-    ? null
-    : await inspectCloudWorkspaceBeforePull(selected.id, { pat });
-  const cloudNotice = cloudPrecheck ? buildCloudUncommittedNotice(cloudPrecheck) : null;
-  if (cloudNotice) {
-    emit(
-      ctx,
-      'cloud_workspace_notice',
-      `${cloudNotice.notice}${cloudNotice.suggestion}`,
-      {
-        app_id: selected.id,
-        ...cloudNotice,
-      },
-      'warning'
-    );
-  }
-
   saveProjectConfig(targetDir, {
     project_id: selected.id,
     user_id: selected.user_id || existingProjectConfig?.user_id,
@@ -736,6 +718,31 @@ async function runInit(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
     throw appendPatRecoveryUrl(error, parsed);
   });
   emit(ctx, 'clone', 'Maker project cloned or fetched', cloneResult);
+
+  // Best-effort, read-only cloud workspace notice after clone/fetch succeeds.
+  let cloudPrecheck: CloudWorkspacePrecheck | null = null;
+  let cloudNotice: CloudUncommittedNotice | null = null;
+  if (!selection.created) {
+    try {
+      cloudPrecheck = await inspectCloudWorkspaceBeforePull(selected.id, { pat });
+      cloudNotice = buildCloudUncommittedNotice(cloudPrecheck);
+      if (cloudNotice) {
+        emit(
+          ctx,
+          'cloud_workspace_notice',
+          String(sanitizeDiagnosticValue(`${cloudNotice.notice}${cloudNotice.suggestion}`)),
+          sanitizeDiagnosticValue({
+            app_id: selected.id,
+            ...cloudNotice,
+          }),
+          'warning'
+        );
+      }
+    } catch {
+      cloudPrecheck = null;
+      cloudNotice = null;
+    }
+  }
   await prepareDevKit(targetDir, ctx, {
     finalizeGitignore: true,
     forceInstall: true,
@@ -820,8 +827,8 @@ async function runInit(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
   emit(ctx, 'done', doneMessage, {
     target_dir: targetDir,
     app_id: selected.id,
-    sync_verification: syncVerification,
-    ...(cloudNotice ? { cloud_workspace: cloudNotice } : {}),
+    sync_verification: sanitizeDiagnosticValue(syncVerification),
+    ...(cloudNotice ? { cloud_workspace: sanitizeDiagnosticValue(cloudNotice) } : {}),
     ...(workbenchResult ? { workbench: workbenchResult } : {}),
     next_step:
       'Restart or reload the AI client MCP session when you want MCP tools/resources to appear.',
@@ -834,7 +841,7 @@ function buildInitSyncVerification(
     branch?: string | null;
     localHead?: string | null;
     remoteHead?: string | null;
-    headMatchesRemote?: boolean;
+    headMatchesRemote?: boolean | null;
   },
   cloudPrecheck: CloudWorkspacePrecheck | null,
   cloudNotice: CloudUncommittedNotice | null
@@ -844,7 +851,7 @@ function buildInitSyncVerification(
     branch: cloneResult.branch ?? null,
     local_head: cloneResult.localHead ?? null,
     remote_head: cloneResult.remoteHead ?? null,
-    head_matches_remote: Boolean(cloneResult.headMatchesRemote),
+    head_matches_remote: cloneResult.headMatchesRemote ?? null,
     cloud_workspace_status: cloudPrecheck ? cloudPrecheck.status : 'new_project',
     ...(cloudNotice
       ? {
@@ -3265,13 +3272,11 @@ function emit(
   data?: unknown,
   status: 'ok' | 'warning' | 'action_required' | 'error' = 'ok'
 ): void {
-  const safeMessage = String(sanitizeDiagnosticValue(message));
-  const safeData = data === undefined ? undefined : sanitizeDiagnosticValue(data);
   if (ctx.json) {
-    writeJson({ step, status, message: safeMessage, data: safeData });
+    writeJson({ step, status, message, data });
     return;
   }
-  process.stdout.write(`${safeMessage}\n`);
+  process.stdout.write(`${message}\n`);
 }
 
 function emitProgress(ctx: CliContext, step: string, progress: MakerProjectProgress): void {

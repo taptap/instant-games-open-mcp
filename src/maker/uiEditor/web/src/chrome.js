@@ -108,6 +108,7 @@
   );
 
   function installPopover(wrap, button, menu, initialFocus, alignRight) {
+    if (menu.parentElement !== document.body) document.body.appendChild(menu);
     button.setAttribute('aria-haspopup', 'menu');
     button.setAttribute('aria-expanded', 'false');
     function close(restore) {
@@ -117,6 +118,7 @@
       if (restore) button.focus();
     }
     function open() {
+      if (menu.parentElement !== document.body) document.body.appendChild(menu);
       menu.hidden = false;
       button.setAttribute('aria-expanded', 'true');
       var box = button.getBoundingClientRect();
@@ -208,7 +210,6 @@
     docMenu.appendChild(docSearchRow);
     docMenu.appendChild(docList);
     docWrap.appendChild(docBtn);
-    docWrap.appendChild(docMenu);
 
     var docPop = installPopover(docWrap, docBtn, docMenu, docSearch, false);
 
@@ -360,7 +361,6 @@
       }
     });
     moreWrap.appendChild(moreBtn);
-    moreWrap.appendChild(moreMenu);
     right.appendChild(moreWrap);
     var morePop = installPopover(moreWrap, moreBtn, moreMenu, null, true);
     moreMenu.addEventListener('click', function (event) {
@@ -610,7 +610,11 @@
     if (pickBtn && pickBtn.parentElement && pickBtn.parentElement.classList.contains('tool-group')) {
       pickBtn.parentElement.hidden = true;
     }
-    if (transformBar) transformBar.hidden = true;
+    var inspectorTransformsEnabled =
+      !host ||
+      hostLayout.inspectorTransforms === true ||
+      (hostLayout.unifiedChrome === true && hostLayout.inspectorTransforms !== false);
+    if (transformBar && inspectorTransformsEnabled) transformBar.hidden = true;
 
     // Replace canvas toolbar buttons with crisp Lucide SVG icons
     var iconMap = [
@@ -836,7 +840,6 @@
       deviceLabel.setAttribute('aria-hidden', 'true');
       screenWrap.appendChild(deviceLabel);
       screenWrap.appendChild(screenBtn);
-      screenWrap.appendChild(screenMenu);
       viewControls.appendChild(screenWrap);
     }
 
@@ -933,7 +936,6 @@
         zoomBtn.textContent = zoomLabel.textContent || '100%';
       }).observe(zoomLabel, { childList: true, characterData: true, subtree: true });
       zoomWrap.appendChild(zoomBtn);
-      zoomWrap.appendChild(zoomMenu);
       viewControls.appendChild(zoomWrap);
     }
 

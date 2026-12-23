@@ -71,8 +71,18 @@ export async function executeGitCommand(
       const appId = loadProjectConfig(projectRoot)?.project_id;
       if (appId) await ensureAuthenticatedOrigin({ cwd: projectRoot, appId });
       const sync = await syncMakerProject(projectRoot);
-      const precheck = appId ? await inspectCloudWorkspaceBeforePull(appId) : null;
-      const cloudNotice = precheck ? buildCloudUncommittedNotice(precheck) : null;
+      const syncOk = ['updated', 'up_to_date', 'ahead'].includes(sync.outcome);
+      let precheck = null;
+      let cloudNotice = null;
+      if (appId && syncOk) {
+        try {
+          precheck = await inspectCloudWorkspaceBeforePull(appId);
+          cloudNotice = buildCloudUncommittedNotice(precheck);
+        } catch {
+          precheck = null;
+          cloudNotice = null;
+        }
+      }
       const cloudWorkspace = cloudNotice
         ? cloudNotice
         : precheck
@@ -84,7 +94,7 @@ export async function executeGitCommand(
             }
           : undefined;
       return {
-        ok: ['updated', 'up_to_date', 'ahead'].includes(sync.outcome),
+        ok: syncOk,
         projectRoot,
         ...(appId ? { appId } : {}),
         ...sync,

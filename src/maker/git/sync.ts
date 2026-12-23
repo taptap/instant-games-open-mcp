@@ -22,7 +22,7 @@ export interface MakerGitSyncResult {
   conflictFiles: string[];
   localHead?: string | null;
   remoteHead?: string | null;
-  headMatchesRemote?: boolean;
+  headMatchesRemote?: boolean | null;
 }
 
 const INSPECT_TIMEOUT_MS = 15000;
@@ -88,7 +88,7 @@ export async function syncMakerProject(cwd: string): Promise<MakerGitSyncResult>
     return {
       localHead,
       remoteHead,
-      headMatchesRemote: Boolean(localHead && remoteHead && localHead === remoteHead),
+      headMatchesRemote: localHead && remoteHead ? localHead === remoteHead : null,
     };
   };
 

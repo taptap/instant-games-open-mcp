@@ -59,6 +59,7 @@ export async function executeQrcodeCommand(
     }
     const preflight = deps.preflight(project, orientation);
     if (!preflight.ok) return { ok: false, requiresSync, error: preflight.message };
+    let cloudWorkspace: Awaited<ReturnType<QrcodeDependencies['submit']>>['cloudWorkspace'];
     if (options.confirmedBuild) {
       // Push's post-receive hook updates the server workspace. QR performs its own build/upload.
       const submission = await deps.submit({
@@ -67,6 +68,7 @@ export async function executeQrcodeCommand(
         onProgress: (progress) =>
           process.stderr.write(JSON.stringify(sanitizeDiagnosticValue(progress)) + '\n'),
       });
+      cloudWorkspace = submission.cloudWorkspace;
       if (submission.failure || (!submission.pushed && submission.status !== 'clean'))
         return {
           ok: false,
@@ -110,6 +112,7 @@ export async function executeQrcodeCommand(
     return sanitizeDiagnosticValue({
       ok: !result.isError,
       result,
+      ...(cloudWorkspace ? { cloudWorkspace } : {}),
       ...(result.isError ? { error: summary || '测试二维码生成失败，请查看完整结果。' } : {}),
       ...(interaction ? { interaction, unknown: true } : {}),
       ...(recovery ? { recovery, unknown: true } : {}),

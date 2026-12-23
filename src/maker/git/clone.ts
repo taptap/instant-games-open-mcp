@@ -49,7 +49,7 @@ export interface CloneMakerProjectResult {
   branch?: string | null;
   localHead?: string | null;
   remoteHead?: string | null;
-  headMatchesRemote?: boolean;
+  headMatchesRemote?: boolean | null;
 }
 
 const MAKER_FIRST_CLONE_WAIT_MESSAGE =
@@ -248,7 +248,7 @@ async function inspectPostCloneHeads(target: string): Promise<{
   branch: string | null;
   localHead: string | null;
   remoteHead: string | null;
-  headMatchesRemote: boolean;
+  headMatchesRemote: boolean | null;
 }> {
   const branch = await readOptionalGit(target, ['branch', '--show-current']);
   const localHead = await readOptionalSha(target, ['rev-parse', '--verify', '--quiet', 'HEAD']);
@@ -263,7 +263,7 @@ async function inspectPostCloneHeads(target: string): Promise<{
     branch: branch || remoteBranch || null,
     localHead,
     remoteHead,
-    headMatchesRemote: Boolean(localHead && remoteHead && localHead === remoteHead),
+    headMatchesRemote: localHead && remoteHead ? localHead === remoteHead : null,
   };
 }
 
