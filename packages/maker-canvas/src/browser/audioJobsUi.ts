@@ -1143,8 +1143,8 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     fields.className = 'generation-fields';
     const fee = document.createElement('span');
     fee.className = 'web-audio-fee';
-    fee.textContent = '按实际时长扣费';
-    fee.title = '按生成音效的实际时长扣费；协作者提交使用项目所有者积分。';
+    fee.textContent = '生成成功后扣除积分';
+    fee.title = '协作者提交使用项目所有者积分。';
     fields.append(fee);
     const actions = document.createElement('div');
     actions.className = 'generation-actions';
@@ -1274,8 +1274,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     const status = document.createElement('p');
     status.setAttribute('aria-live', 'polite');
     const fee = document.createElement('p');
-    fee.textContent =
-      '按拆出的各音轨实际总时长扣费。至少一轨写入项目后扣费，协作者提交使用项目所有者积分。';
+    fee.textContent = '至少一轨写入项目后扣除积分，协作者提交使用项目所有者积分。';
     panel.body.append(fee, prompt, status);
     const submit = button('确认提交', () => {
       void run();
