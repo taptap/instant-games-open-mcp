@@ -152,4 +152,59 @@ describe('CanvasDocumentStore port', () => {
     expect(overwritten).not.toHaveProperty('baseLayout');
     expect(overwritten).not.toHaveProperty('overwrite');
   });
+
+  test('enables fetch keepalive on small saves while the page is hiding or hidden', async () => {
+    const calls: Array<RequestInit | undefined> = [];
+    const fetcher = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(init);
+      return new Response(
+        JSON.stringify({
+          id: '00000000-0000-4000-8000-000000000001',
+          title: '测试',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 1 },
+          nodes: [],
+          edges: [],
+        })
+      );
+    });
+    const store = createBrowserCanvasDocumentStore('project', fetcher);
+    const baseDoc = {
+      id: '00000000-0000-4000-8000-000000000001',
+      title: '测试',
+      revision: 0,
+      viewport: { x: 0, y: 0, scale: 1 },
+      nodes: [],
+      edges: [],
+    };
+    const globals = globalThis as { __makerCanvasPageHiding?: boolean };
+    try {
+      globals.__makerCanvasPageHiding = false;
+      await store.save(baseDoc);
+      expect(calls[0]?.keepalive).toBeUndefined();
+
+      globals.__makerCanvasPageHiding = true;
+      await store.save(baseDoc);
+      expect(calls[1]?.keepalive).toBe(true);
+
+      await store.save({
+        ...baseDoc,
+        nodes: [
+          {
+            id: '00000000-0000-4000-8000-000000000002',
+            type: 'note',
+            x: 0,
+            y: 0,
+            width: 240,
+            height: 180,
+            title: '大便签',
+            text: 'x'.repeat(70 * 1024),
+          },
+        ],
+      });
+      expect(calls[2]?.keepalive).toBeUndefined();
+    } finally {
+      delete globals.__makerCanvasPageHiding;
+    }
+  });
 });

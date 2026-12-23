@@ -183,6 +183,7 @@ export async function executePreviewOperation(
   let result: Record<string, unknown>;
   try {
     if (controller.signal.aborted) throw new Error('CANCELLED');
+    if (action === 'ui' && positionals[0] === 'screenshot') action = 'screenshot';
     if (!action || !ACTIONS.includes(action))
       throw new Error(
         'Use preview install|prepare|start|run|player|web|status|refresh|stop|logs|screenshot|validate|check|ui.'
@@ -349,6 +350,7 @@ export async function executePreviewOperation(
           action,
           {
             cursor,
+            ...(action === 'screenshot' ? { tab: options.tab } : {}),
             limit: options.limit === undefined ? 100 : Number(options.limit),
             reload_id: options.reload_id === undefined ? undefined : Number(options.reload_id),
             expectation: typeof options.expectation === 'string' ? options.expectation : undefined,

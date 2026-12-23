@@ -6,6 +6,10 @@ export type {
 } from './browser/exportDelivery.js';
 export { dispatchCanvasStoreRequest } from './browser/store.js';
 export type {
+  CanvasAudioJobOperation,
+  CanvasAudioJobInput,
+  CanvasAudioJobTask,
+  CanvasAudioJobs,
   CanvasDocumentStore,
   CanvasStoreResponse,
   CanvasTemplateStore,
@@ -156,6 +160,10 @@ export type {
   CanvasEditorHandle,
   CanvasEditorDraft,
   CanvasSpriteGenStart,
+  CanvasMarkupOverlayPoint,
+  CanvasMarkupOverlayMark,
+  CanvasMarkupOverlayState,
+  CanvasMarkupOverlayCallbacks,
 } from './browser/pageHost.js';
 export { restoreCanvasEditorDraft } from './browser/editorLifecycle.js';
 

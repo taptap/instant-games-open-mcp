@@ -66,9 +66,13 @@ export function removeNodes(document: CanvasDocument, nodeIds: readonly string[]
   const deletedGenerationIds = [
     ...new Set([
       ...(document.deletedGenerationIds || []),
-      ...document.nodes.flatMap((node) =>
-        removed.has(node.id) && node.generation?.attemptId ? [node.generation.attemptId] : []
-      ),
+      ...document.nodes.flatMap((node) => {
+        if (!removed.has(node.id)) return [];
+        return [
+          ...(node.generation?.attemptId ? [node.generation.attemptId] : []),
+          ...(node.audioInfo?.audioJobId ? ['audio:' + node.audioInfo.audioJobId] : []),
+        ];
+      }),
     ]),
   ];
   return {

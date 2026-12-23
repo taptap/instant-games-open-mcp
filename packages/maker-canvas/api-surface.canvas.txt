@@ -10,6 +10,10 @@ CANVAS_PAGE_MARKER
 CANVAS_THEME_STYLES
 CANVAS_WIRE_STYLES
 CANVAS_WORKSPACE_STYLES
+CanvasAudioJobInput
+CanvasAudioJobOperation
+CanvasAudioJobTask
+CanvasAudioJobs
 CanvasBundleValidation
 CanvasCapability
 CanvasCardStatus
@@ -23,6 +27,10 @@ CanvasGenerationUiOptions
 CanvasHostCapabilities
 CanvasImageAtlasHost
 CanvasLogLevel
+CanvasMarkupOverlayCallbacks
+CanvasMarkupOverlayMark
+CanvasMarkupOverlayPoint
+CanvasMarkupOverlayState
 CanvasPageFeature
 CanvasPageFeatures
 CanvasPageHost

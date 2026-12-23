@@ -116,6 +116,12 @@ jest.mock('../maker/storage', () => ({
   loadTapAuth: jest.fn(() => undefined),
 }));
 
+jest.mock('../maker/cli/projects.js', () => ({
+  ...jest.requireActual('../maker/cli/projects.js'),
+  getMakerProjectKind: jest.fn(async () => 'regular'),
+  requireRegularMakerProject: jest.fn(async () => undefined),
+}));
+
 jest.mock('../maker/git', () => ({
   inspectMakerDirectoryGitStatus: jest.fn(() => ({
     isUsableMakerGitRepo: false,

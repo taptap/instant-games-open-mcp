@@ -157,9 +157,11 @@ ${M} #board.grabbing, ${M} #board.grabbing * { cursor: grabbing !important; }
 ${M} #board { background-image: radial-gradient(rgba(255,255,255,.12) 1px, transparent 1.2px); }
 ${L} #board { background-image: radial-gradient(rgba(0,0,0,.13) 1px, transparent 1.2px); }
 ${M} .workspace-menu-panel { padding: 6px; border: 1px solid var(--web-line); border-radius: 12px; background: var(--web-panel); box-shadow: var(--web-shadow); }
-${M} .workspace-menu-panel button { border: 0; border-radius: 8px; background: transparent; color: var(--web-text); padding: 8px 10px; }
+${M} .workspace-menu-panel .web-file-label { display: block; box-sizing: border-box; width: 100%; min-height: 32px; margin: 0; font: inherit; text-align: left; }
+${M} .web-file-label { cursor: pointer; }
+${M} .workspace-menu-panel button, ${M} .workspace-menu-panel .web-file-label { border: 0; border-radius: 8px; background: transparent; color: var(--web-text); padding: 8px 10px; }
 ${M} .workspace-menu-panel select { box-sizing: border-box; width: 100%; height: 32px; margin: 0; padding: 0 8px; border: 1px solid var(--web-line); border-radius: 8px; background: transparent; color: var(--web-text); font: inherit; font-size: 12px; line-height: 20px; }
-${M} .workspace-menu-panel button:hover:not(:disabled) { background: var(--web-wash); }
+${M} .workspace-menu-panel button:hover:not(:disabled), ${M} .workspace-menu-panel .web-file-label:hover { background: var(--web-wash); }
 ${M} .workspace-view-controls { gap: 0; }
 ${M} .workspace-view-controls > * + * { margin-left: 4px; }
 ${M} .workspace-view-controls button { height: 28px; min-height: 28px; padding: 0 10px; border: 0; border-radius: 14px; background: transparent; color: var(--web-muted); }
@@ -199,7 +201,8 @@ ${M} .card.image.web-empty .canvas-card-content { background: transparent; box-s
 ${M} .card.image.web-empty.selected .canvas-card-content { box-shadow: none; }
 ${M} .card.image.web-empty.selected::before { border-radius: 12px; opacity: .1; }
 ${M} .web-multi-selection .card.image.selected .canvas-card-content { box-shadow: none; }
-${M} .web-multi-selection .card.selected:not(.image) { outline: calc(2px * var(--web-inv, 1)) solid var(--web-accent); outline-offset: 0; }
+/* Cards that outline their own frame must not get a second box around the title. */
+${M} .web-multi-selection .card.selected:not(.image):not(.audio):not(.video):not(.video-source):not(.sequence):not(.animation) { outline: calc(2px * var(--web-inv, 1)) solid var(--web-accent); outline-offset: 0; }
 ${M} .web-multi-selection .card.image.selected::before { opacity: .14; }
 /* Small round corner handles; all four resize, each with its diagonal cursor and a wider hit area. */
 ${M} .card.image .web-node-handle { position: absolute; z-index: 6; box-sizing: border-box; width: calc(10px * var(--web-inv, 1)); height: calc(10px * var(--web-inv, 1)); min-height: 0; margin: 0; padding: 0; border: calc(2px * var(--web-inv, 1)) solid var(--web-accent); border-radius: 50%; background: #fffaf0; box-shadow: 0 1px 3px rgba(0,0,0,.25); opacity: 1; pointer-events: auto; -webkit-transform: translate(-50%, -50%); transform: translate(-50%, -50%); }
@@ -234,9 +237,9 @@ ${L} .card .port.canvas-port::before { background: rgba(255,255,255,.9); }
 ${M} .card.image .image-empty { left: 0; top: 0; width: 100%; height: 100%; -webkit-transform: none; transform: none; box-sizing: border-box; border: 1px solid var(--web-slot-line); border-radius: 12px; background: var(--web-slot-bg); color: var(--web-slot-glyph); opacity: 1; pointer-events: none; }
 ${M} .card.image .image-empty > * { display: none; }
 ${M} .card.image .image-empty::before { content: ''; display: block; width: 22%; height: 22%; max-width: 48px; max-height: 48px; min-width: 28px; min-height: 28px; background: currentColor; -webkit-mask: ${IMAGE_ICON} center / contain no-repeat; mask: ${IMAGE_ICON} center / contain no-repeat; }
-${M} .card.image .web-slot-upload { position: absolute; z-index: 7; display: inline-flex; align-items: center; box-sizing: border-box; height: 32px; min-height: 32px; margin: 0; padding: 0 12px 0 10px; border: 1px solid var(--web-pill-line); border-radius: 999px; background: var(--web-pill-bg); color: var(--web-pill-ink); box-shadow: 0 18px 48px rgba(35,35,35,.12); font-size: 12px; font-weight: 700; line-height: 1; white-space: nowrap; cursor: pointer; -webkit-transform-origin: center bottom; transform-origin: center bottom; }
-${M} .card.image .web-slot-upload svg { flex: none; margin-right: 6px; }
-${M} .card.image .web-slot-upload:hover, ${M} .card.image .web-slot-upload:focus-visible { background: var(--web-pill-hover); }
+${M} .card .web-slot-upload { position: absolute; z-index: 7; display: inline-flex; align-items: center; box-sizing: border-box; height: 32px; min-height: 32px; margin: 0; padding: 0 12px 0 10px; border: 1px solid var(--web-pill-line); border-radius: 999px; background: var(--web-pill-bg); color: var(--web-pill-ink); box-shadow: 0 18px 48px rgba(35,35,35,.12); font-size: 12px; font-weight: 700; line-height: 1; white-space: nowrap; cursor: pointer; -webkit-transform-origin: center bottom; transform-origin: center bottom; }
+${M} .card .web-slot-upload svg { flex: none; margin-right: 6px; }
+${M} .card .web-slot-upload:hover, ${M} .card .web-slot-upload:focus-visible { background: var(--web-pill-hover); }
 ${M} .wire { stroke: var(--web-wire); stroke-width: 2; opacity: .88; }
 ${M} #board .wire[data-flow-state=running] { stroke: var(--flow-running, #e9bb4f); opacity: .55; }
 ${M} #board .wire[data-flow-state=success] { stroke: var(--flow-success, var(--web-accent)); opacity: .9; }
@@ -339,6 +342,9 @@ ${M} #selection-toolbar .generation-action-primary::before { content: ''; positi
 ${M} #selection-toolbar .generation-action-primary:hover:not(:disabled) { border-color: var(--web-send-hover); background: var(--web-send-hover); }
 ${M} #selection-toolbar .generation-action:disabled { opacity: .48; cursor: not-allowed; }
 
+${M} #selection-toolbar .web-audio-fee { align-self: center; padding-left: 4px; color: var(--web-composer-muted); font-size: 12px; white-space: nowrap; }
+${M} #selection-toolbar .web-audio-composer [hidden] { display: none; }
+
 /* Generating = Mivo GeneratedMediaFx: quiet tinted frame with a slow sweep; status and stop live in a pill below. */
 ${M} .card-state-overlay.card-state-loading { gap: 0; padding: 0; border: 1px solid var(--web-line); border-radius: 12px; background-color: var(--web-panel); background-image: linear-gradient(100deg, transparent 30%, var(--web-sweep) 50%, transparent 70%); background-size: 220% 100%; -webkit-backdrop-filter: none; backdrop-filter: none; color: var(--web-muted); overflow: visible; -webkit-animation: web-gen-sweep 2.4s linear infinite; animation: web-gen-sweep 2.4s linear infinite; }
 ${M} .card.image > .card-state-overlay { top: 40px; }
@@ -360,9 +366,9 @@ ${M} .web-state-tip .card-state-query:hover:not(:disabled), ${M} .web-state-tip 
 
 /* Context menu = Mivo .node-action-menu: 236px, 34px rows, 6px radius, weight 500. */
 ${M} #canvas-context-menu { box-sizing: border-box; min-width: 0; width: 236px; padding: 6px; border: 1px solid var(--web-menu-line); border-radius: 8px; background: var(--web-menu-bg); color: var(--web-menu-ink); box-shadow: var(--web-shadow); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-${M} #canvas-context-menu button { display: flex; align-items: center; box-sizing: border-box; width: 100%; height: 34px; min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--web-menu-ink); font: inherit; font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; }
-${M} #canvas-context-menu button + button { margin-top: 2px; }
-${M} #canvas-context-menu button[hidden] { display: none; }
+${M} #canvas-context-menu button, ${M} #canvas-context-menu .web-file-label { display: flex; align-items: center; box-sizing: border-box; width: 100%; height: 34px; min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--web-menu-ink); font: inherit; font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; }
+${M} #canvas-context-menu button + button, ${M} #canvas-context-menu button + .web-file-label, ${M} #canvas-context-menu .web-file-label + button { margin-top: 2px; }
+${M} #canvas-context-menu button[hidden], ${M} #canvas-context-menu .web-file-label[hidden] { display: none; }
 ${M} #canvas-context-menu button:hover:not(:disabled), ${M} #canvas-context-menu button:focus-visible { background: var(--web-menu-hover); color: var(--web-text); }
 
 /* Canvas tabs = Maker Web TabsList: slim board-toned bar, pill tabs, ghost + and 全部画布 on the right. */
@@ -574,6 +580,9 @@ ${K} .card .port.canvas-port:focus { opacity: 1; pointer-events: auto; }
 ${K} .card .port.canvas-port:focus::before { box-shadow: 0 0 0 1.5px var(--web-focus-ring); }
 /* Video result: no native controls (they swallowed the drag); a 28px round play chip sits bottom-left, sized like the bar beside it. */
 ${M} .card.video-source .web-video-play { position: absolute; left: calc(10px * var(--web-inv, 1)); bottom: calc(10px * var(--web-inv, 1)); z-index: 4; display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: calc(28px * var(--web-inv, 1)); height: calc(28px * var(--web-inv, 1)); min-height: 0; margin: 0; padding: 0; border: 1px solid var(--web-glass-edge); border-radius: 50%; background: var(--web-float-bg); color: var(--web-float-ink); box-shadow: 0 2px 8px rgba(0,0,0,.24); cursor: pointer; opacity: .92; transition: opacity .12s; }
+${M} .card.video-source .web-video-play, ${M} .card.video-source .web-video-bar { --web-inv: var(--web-player-inv); }
+${M} .card.video-source[data-player="compact"] .web-video-time { display: none; }
+${M} .card.video-source[data-player="mini"] .web-video-bar { display: none; }
 ${M} .card.video-source .web-video-play:hover { opacity: 1; }
 ${M} .card.video-source .web-video-play svg { display: block; flex: none; width: calc(14px * var(--web-inv, 1)); height: calc(14px * var(--web-inv, 1)); }
 ${M} .card.video-source .web-video-play[data-playing="false"] svg { margin-left: 2px; }
@@ -595,9 +604,9 @@ ${M} .web-video-mute:hover { opacity: 1; background: var(--web-pill-hover); }
 ${M} .web-video-mute svg { width: calc(14px * var(--web-inv, 1)); height: calc(14px * var(--web-inv, 1)); }
 /* Side + chooser = the context menu rows at a compact 148px width. */
 ${M} .web-slot-chooser { position: fixed; z-index: 60; box-sizing: border-box; width: 148px; padding: 6px; border: 1px solid var(--web-menu-line); border-radius: 8px; background: var(--web-menu-bg); color: var(--web-menu-ink); box-shadow: var(--web-shadow); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-${M} .web-slot-chooser button { display: flex; align-items: center; box-sizing: border-box; width: 100%; height: 34px; min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--web-menu-ink); font: inherit; font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; cursor: pointer; }
-${M} .web-slot-chooser button + button { margin-top: 2px; }
-${M} .web-slot-chooser button svg { flex: none; margin-right: 8px; }
+${M} .web-slot-chooser button, ${M} .web-slot-chooser .web-file-label { display: flex; align-items: center; box-sizing: border-box; width: 100%; height: 34px; min-height: 34px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--web-menu-ink); font: inherit; font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; cursor: pointer; }
+${M} .web-slot-chooser button + button, ${M} .web-slot-chooser button + .web-file-label, ${M} .web-slot-chooser .web-file-label + button { margin-top: 2px; }
+${M} .web-slot-chooser button svg, ${M} .web-slot-chooser .web-file-label svg { flex: none; margin-right: 8px; }
 ${M} .web-slot-chooser button:hover, ${M} .web-slot-chooser button:focus { background: var(--web-menu-hover); color: var(--web-text); }
 
 /* Text glyph buttons drawn as lucide icons (same set and stroke as the Maker shell). */

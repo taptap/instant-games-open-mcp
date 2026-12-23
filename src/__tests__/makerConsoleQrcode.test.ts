@@ -1,4 +1,7 @@
 import { executeQrcodeCommand } from '../maker/cli/qrcode.js';
+import { requireRegularMakerProject } from '../maker/cli/projects.js';
+
+jest.mock('../maker/cli/projects.js', () => ({ requireRegularMakerProject: jest.fn() }));
 
 jest.mock('../maker/preview/protocol.js', () => ({
   previewProject: (directory: string) => directory,
@@ -39,6 +42,22 @@ describe('console test QR command', () => {
       pushed: true,
       status: 'pushed' as const,
     })),
+  });
+
+  it('rejects slices before publishing choices or submitting code without marking requiresSync', async () => {
+    const deps = dependencies();
+    jest.mocked(requireRegularMakerProject).mockRejectedValueOnce(new Error('切片项目'));
+    const result = await executeQrcodeCommand('/project/a', 'portrait', deps, {
+      confirmedBuild: true,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      requiresSync: false,
+      error: expect.stringContaining('切片项目'),
+    });
+    expect(deps.prepare).not.toHaveBeenCalled();
+    expect(deps.submit).not.toHaveBeenCalled();
+    expect(deps.call).not.toHaveBeenCalled();
   });
 
   it.each(['needs_initialization', 'blocked'])(

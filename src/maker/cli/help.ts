@@ -61,6 +61,7 @@ export function formatMakerCliHelp(): string {
     '                       [--player | --auth guest|player] [--no-open] [--duration-ms 1000..600000]',
     '                       [--runtime ABSOLUTE_EXECUTABLE] [--expectation TEXT] [--update]',
     '                       [--cursor N --session-id ID --reload-id N] [--limit 1..500] [--tail]',
+    '  preview ui screenshot [--tab ID]: save the running Web game canvas as a PNG (alias: preview screenshot)',
     '  preview ui: edits [--clear] | tree [--tab ID] [--nvg] [--visible-only] [--filter TEXT] [--after-file PATH --revision SHA256]',
     '  preview ui apply: temporary changes [--tab ID] [--node ID --left/--top/--width/--height/--text/--visible] [--viewport PRESET] [--orientation portrait|landscape] [--edit-mode on|off] [--reset]',
     '  preview validate: [--mode validate|screenshot|both] [--entry SCRIPT.lua]',

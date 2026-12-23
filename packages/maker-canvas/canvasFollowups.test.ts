@@ -355,6 +355,12 @@ test('Web canvas syncs existing UI splits even when starting new runs is disable
   assert.equal(syncs, 2);
 });
 
+test('canvas boots only once', async () => {
+  const { getCanvasPageHtml } = await import('./src/browser/page.ts');
+  const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
+  assert.equal(html.match(/void boot\(\)/gu)?.length, 1);
+});
+
 test('host sync requested while hidden resumes both mirrors on visibility', async () => {
   const { getCanvasPageHtml } = await import('./src/browser/page.ts');
   const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
@@ -382,4 +388,259 @@ test('host sync requested while hidden resumes both mirrors on visibility', asyn
     ['sprite', true],
     ['ui', true],
   ]);
+});
+
+test('unload save reconciles after reload only when a save was in flight and still stale', async () => {
+  const { getCanvasPageHtml } = await import('./src/browser/page.ts');
+  const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
+  const block = html.match(
+    / {2}const UNLOAD_SAVE_KEY = 'maker-canvas:unload-save';[^]*?(?= {2}function markDirty\(options\))/u
+  )?.[0];
+  assert.ok(block);
+  assert.equal((html.match(/void boot\(\)\./gu) ?? []).length, 1);
+  assert.match(html, /checkUnloadSaveAfterBoot\(\);/u);
+
+  const storage = new Map<string, string>();
+  const timers: Array<() => void> = [];
+  let reconcileCalls = 0;
+  let serverRevision = 2;
+  let warning = '';
+  const state = {
+    documentState: { id: 'canvas-1', revision: 2 },
+    dirty: false,
+    saveConflict: false,
+  };
+  const controls = runInNewContext(
+    block + '\n({ recordUnloadSave, checkUnloadSaveAfterBoot, readUnloadSave });',
+    {
+      Date,
+      window: {
+        sessionStorage: {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => storage.set(key, value),
+          removeItem: (key: string) => storage.delete(key),
+        },
+      },
+      setTimeout: (fn: () => void) => {
+        timers.push(fn);
+        return timers.length;
+      },
+      clearTimeout: () => {},
+      get documentState() {
+        return state.documentState;
+      },
+      dirty: () => state.dirty,
+      get saveConflict() {
+        return state.saveConflict;
+      },
+      setError(message: string) {
+        warning = message;
+      },
+      reconcileCanvasFile: async () => {
+        reconcileCalls += 1;
+        state.documentState.revision = serverRevision;
+      },
+    }
+  );
+
+  // Normal boot without unload marker schedules zero extra fetches.
+  controls.checkUnloadSaveAfterBoot();
+  assert.equal(timers.length, 0);
+
+  // Reload where initial GET already returned the new revision clears marker with zero fetches.
+  controls.recordUnloadSave('canvas-1', 2);
+  state.documentState = { id: 'canvas-1', revision: 3 };
+  controls.checkUnloadSaveAfterBoot();
+  assert.equal(timers.length, 0);
+  assert.equal(controls.readUnloadSave(), null);
+
+  // Reload where initial GET returned stale revision reconciles and stops once updated.
+  controls.recordUnloadSave('canvas-1', 2);
+  state.documentState = { id: 'canvas-1', revision: 2 };
+  serverRevision = 2;
+  controls.checkUnloadSaveAfterBoot();
+  assert.equal(timers.length, 1);
+  timers.shift()!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(reconcileCalls, 1);
+  assert.equal(timers.length, 1);
+
+  serverRevision = 3;
+  timers.shift()!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(reconcileCalls, 2);
+  assert.equal(state.documentState.revision, 3);
+  assert.equal(timers.length, 0);
+
+  controls.recordUnloadSave('canvas-1', 2, [], true);
+  controls.checkUnloadSaveAfterBoot();
+  assert.equal(timers.length, 1);
+  serverRevision = 4;
+  timers.shift()!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(state.documentState.revision, 4);
+  assert.equal(timers.length, 0);
+  assert.equal(warning, '');
+  controls.recordUnloadSave('canvas-1', 3, [], true);
+  controls.checkUnloadSaveAfterBoot();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    timers.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  assert.equal(timers.length, 0);
+  assert.match(warning, /未确认/u);
+});
+
+test('pagehide submits pending text, additions and deletions only against the in-flight layout', async () => {
+  const { getCanvasPageHtml } = await import('./src/browser/page.ts');
+  const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
+  const helpers = html.slice(
+    html.indexOf('  const UNLOAD_SAVE_KEY'),
+    html.indexOf('  function markDirty(options)')
+  );
+  const handler = html.slice(
+    html.indexOf("  window.addEventListener('pagehide'"),
+    html.indexOf("  window.addEventListener('pageshow'")
+  );
+  const snapshot = {
+    id: 'canvas',
+    revision: 7,
+    nodes: [{ id: 'note', text: '初稿' }, { id: 'removed' }],
+  };
+  const current = { ...snapshot, nodes: [{ id: 'note', text: '最终内容' }, { id: 'added' }] };
+  const writes: unknown[] = [];
+  let stored = '';
+  const host = { readOnly: false };
+  const context = {
+    window: {
+      addEventListener(_event: string, callback: (event: { persisted: boolean }) => void) {
+        callback({ persisted: false });
+        callback({ persisted: false });
+      },
+      sessionStorage: {
+        setItem(_key: string, value: string) {
+          stored = value;
+        },
+      },
+    },
+    host,
+    store: {
+      platform: 'local',
+      async save(value: unknown) {
+        writes.push(value);
+      },
+    },
+    layout: JSON.stringify,
+    structuredClone,
+    keptViewport: null,
+    documentState: current,
+    inFlightSnapshot: snapshot,
+    pendingSave: Promise.resolve(),
+    saveConflict: false,
+    peerBlock: () => '',
+    clearTimeout() {},
+    canvasSaveSchedule: { flushNow: () => false },
+  };
+  const hide = () =>
+    runInNewContext(helpers + handler, { ...context, window: { ...context.window } });
+  hide();
+  assert.deepEqual(writes, [{ ...current, revision: 8, baseLayout: JSON.stringify(snapshot) }]);
+  assert.equal(JSON.parse(stored).followUp, true);
+  assert.ok(!stored.includes('最终内容'));
+  host.readOnly = true;
+  hide();
+  host.readOnly = false;
+  context.saveConflict = true;
+  hide();
+  context.saveConflict = false;
+  context.store.platform = 'web';
+  hide();
+  context.store.platform = 'local';
+  context.inFlightSnapshot = current;
+  hide();
+  assert.equal(writes.length, 1);
+});
+
+test('restore only unacknowledged card positions after the in-flight save lands', async () => {
+  const { getCanvasPageHtml } = await import('./src/browser/page.ts');
+  const html = getCanvasPageHtml({ hostScript: 'function createCanvasHost() {}' });
+  const block = html.slice(
+    html.indexOf('  const UNLOAD_SAVE_KEY'),
+    html.indexOf('  function markDirty(options)')
+  );
+  const card = { id: 'image', type: 'image', x: 340, y: 50 };
+  const submitted = { id: 'canvas', revision: 1, nodes: [card] };
+  const latest = { ...submitted, nodes: [{ ...card, x: 395 }] };
+  const loaded = { ...submitted, revision: 2, nodes: [{ ...card }] };
+  let stored = '';
+  const timers: Array<() => void> = [];
+  const host = { readOnly: false };
+  let dirty = false;
+  const controls = runInNewContext(
+    block + '\n({ pendingCanvasMoves, recordUnloadSave, checkUnloadSaveAfterBoot });',
+    {
+      window: {
+        sessionStorage: {
+          setItem: (_key: string, value: string) => {
+            stored = value;
+          },
+          getItem: () => stored,
+          removeItem: () => {
+            stored = '';
+          },
+        },
+      },
+      documentState: loaded,
+      host,
+      dirty: () => dirty,
+      setTimeout: (callback: () => void) => timers.push(callback),
+      clearTimeout() {},
+      async reconcileCanvasFile() {
+        loaded.revision = 2;
+        loaded.nodes[0].x = card.x;
+      },
+      saveConflict: false,
+      peerReason: '',
+      hostEditBlocked: () => false,
+      setStatus() {},
+      setError() {},
+      render() {},
+    }
+  );
+  const moves = controls.pendingCanvasMoves(submitted, latest);
+  const reload = () => {
+    controls.recordUnloadSave(submitted.id, submitted.revision, moves);
+    controls.checkUnloadSaveAfterBoot();
+  };
+  reload();
+  assert.equal(loaded.nodes[0].x, 395);
+  assert.equal(stored, '');
+  loaded.nodes[0].x = 480;
+  reload();
+  assert.equal(loaded.nodes[0].x, 480);
+  loaded.nodes[0].x = card.x;
+  host.readOnly = true;
+  reload();
+  assert.equal(loaded.nodes[0].x, 340);
+  host.readOnly = false;
+  dirty = true;
+  reload();
+  assert.equal(loaded.nodes[0].x, 340);
+  dirty = false;
+  loaded.revision = 3;
+  reload();
+  assert.equal(loaded.nodes[0].x, 340);
+  loaded.revision = 1;
+  loaded.nodes[0].x = 300;
+  reload();
+  assert.equal(timers.length, 1);
+  timers.shift()!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(loaded.nodes[0].x, 395);
+  assert.equal(timers.length, 0);
 });

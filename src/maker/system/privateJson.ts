@@ -3,9 +3,12 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 export function writePrivateJson(filename: string, value: unknown): void {
+  writePrivateFile(filename, JSON.stringify(value, null, 2));
+}
+
+export function writePrivateFile(filename: string, contents: string | Buffer): void {
   fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
   const temporary = filename + '.' + randomUUID() + '.tmp';
-  const contents = JSON.stringify(value, null, 2);
   let descriptor: number | undefined;
   let owned = false;
   try {

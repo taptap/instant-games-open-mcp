@@ -365,11 +365,7 @@ try {
     'second'
   );
   assert.equal(await editor.locator('#demoBtn').count(), 0);
-  const help = editor.locator('#examplesHelp');
-  assert.equal(await help.getAttribute('href'), 'https://liangdong-ttm.github.io/UrhoxUIEditor/');
-  assert.equal(await help.getAttribute('target'), '_blank');
-  assert.equal(await help.getAttribute('rel'), 'noopener noreferrer');
-  assert.equal(await help.isVisible(), true);
+  assert.equal(await editor.locator('#examplesHelp').count(), 0);
   await page.locator('#project-picker').selectOption(empty.key);
   await editor.locator('#missingUiDialog[open]').waitFor();
   assert.match(await editor.locator('#skillPrompt').inputValue(), /maker-ui-workflow/);

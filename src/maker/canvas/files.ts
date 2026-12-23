@@ -266,6 +266,8 @@ function audioFailureMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : '音频任务失败。';
 }
 
+const inFlightCanvasSaves = new Map<string, Promise<unknown>>();
+
 export class MakerCanvasFiles {
   readonly root: string;
 
@@ -961,7 +963,13 @@ export class MakerCanvasFiles {
     };
   }
 
+  private saveQueueKey(id: string): string {
+    return `${path.resolve(this.root)}\0${id.toLowerCase()}`;
+  }
+
   async load(id: string): Promise<CanvasDocument> {
+    const pending = inFlightCanvasSaves.get(this.saveQueueKey(id));
+    if (pending) await pending.catch(() => {});
     const document = this.read(id, false);
     for (const node of document.nodes)
       if (node.type === 'image' && node.assetPath)
@@ -1021,6 +1029,25 @@ export class MakerCanvasFiles {
     }
   }
   async save(id: string, input: unknown, baseRevision: number): Promise<CanvasDocument> {
+    const key = this.saveQueueKey(id);
+    const previous = inFlightCanvasSaves.get(key);
+    const run = (async () => {
+      if (previous) await previous.catch(() => {});
+      return this.saveUnlocked(id, input, baseRevision);
+    })();
+    inFlightCanvasSaves.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (inFlightCanvasSaves.get(key) === run) inFlightCanvasSaves.delete(key);
+    }
+  }
+
+  private async saveUnlocked(
+    id: string,
+    input: unknown,
+    baseRevision: number
+  ): Promise<CanvasDocument> {
     this.assertStorageShape();
     await this.assertIgnored();
     const current = this.read(id);

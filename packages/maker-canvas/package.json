@@ -1,6 +1,6 @@
 {
   "name": "@taptap/maker-canvas",
-  "version": "0.3.2",
+  "version": "0.5.2",
   "license": "MIT",
   "private": true,
   "type": "module",

@@ -37,7 +37,7 @@ export interface CanvasEditorHandle {
   /** Human asset selection may extend a dirty document; automation keeps its dirty guard. */
   importProjectAsset(input: {
     assetPath: string;
-    kind: 'image' | 'video';
+    kind: 'image' | 'video' | 'audio';
     title: string;
   }): Promise<void>;
   /**
@@ -86,6 +86,39 @@ export interface CanvasEditorHandle {
   worldToScreen?(point: { x: number; y: number }): { x: number; y: number };
   /** Page client coordinates inside the canvas frame to a canvas (world) point. */
   screenToWorld?(point: { x: number; y: number }): { x: number; y: number };
+  /** Mark cards (e.g. Agent-created empty image slots) with the native generating overlay. */
+  setAgentBusyNodes?(nodeIds: string[]): void;
+  /** Sync native #world markup strokes, badges, and draw mode inside the canvas frame. */
+  setMarkupOverlay?(
+    state: CanvasMarkupOverlayState,
+    callbacks?: CanvasMarkupOverlayCallbacks
+  ): void;
+}
+
+export interface CanvasMarkupOverlayPoint {
+  x: number;
+  y: number;
+}
+
+export interface CanvasMarkupOverlayMark {
+  id: string;
+  kind: 'pin' | 'lasso';
+  points: CanvasMarkupOverlayPoint[];
+  bbox: { x: number; y: number; width: number; height: number };
+  number: number;
+  emphasized?: boolean;
+}
+
+export interface CanvasMarkupOverlayState {
+  active: boolean;
+  marks: CanvasMarkupOverlayMark[];
+  pending?: Omit<CanvasMarkupOverlayMark, 'id' | 'emphasized'> | null;
+}
+
+export interface CanvasMarkupOverlayCallbacks {
+  onStroke?: (stroke: { kind: 'pin' | 'lasso'; points: CanvasMarkupOverlayPoint[] }) => void;
+  onSelect?: (id: string) => void;
+  onPointerStart?: () => void;
 }
 
 /**
@@ -297,10 +330,17 @@ export interface CanvasPageHost {
   ): boolean;
   /**
    * @platform web
-   * Optional: shows 「从素材库添加」 in the blank-canvas menu; paths go through prepareCanvasImportedNode.
+   * Optional: shows 「从素材库添加」 in the blank-canvas menu. Audio selections use the store probe action.
    * `kind` absent means image, except paths under assets/video/.
    */
-  pickProjectImages?(): Promise<{ path: string; name: string; kind?: 'image' | 'video' }[]>;
+  pickProjectImages?(): Promise<
+    { path: string; name: string; kind?: 'image' | 'video' | 'audio' }[]
+  >;
+  /**
+   * @platform web
+   * Optional: picks project images as references for a sound effect. Falls back to `pickProjectImages`.
+   */
+  pickReferenceImages?(): Promise<{ path: string; name: string; kind?: string }[]>;
   /**
    * @platform web
    * Optional (Web appearance): shows a 资产 button at the start of the tab row that opens or closes the host's

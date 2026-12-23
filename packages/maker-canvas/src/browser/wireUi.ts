@@ -307,7 +307,7 @@ export function createCanvasWireUi(options: {
     (event) => {
       if (moving || options.panning() || event.button !== 0) return;
       const target = event.target as HTMLElement;
-      if (target.closest('.wire-controls')) return;
+      if (target.closest('.wire-controls, #maker-winter')) return;
       if (overCard(target)) {
         if (selectedId) {
           selectedId = '';
@@ -332,7 +332,7 @@ export function createCanvasWireUi(options: {
     options.board.addEventListener('pointermove', (event) => {
       if (moving || event.buttons) return;
       const target = event.target as HTMLElement;
-      if (target.closest('.wire-controls')) return;
+      if (target.closest('.wire-controls, #maker-winter')) return;
       const doc = options.current();
       const next = doc && !overCard(target) ? nearest(doc, event, curved) : '';
       if (next === hoverId) return;
@@ -401,6 +401,8 @@ export function createCanvasWireUi(options: {
   window.addEventListener(
     'keydown',
     (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('#maker-winter')) return;
       if (moving) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -410,7 +412,6 @@ export function createCanvasWireUi(options: {
         selectedId = '';
         sync();
       }
-      const target = event.target as HTMLElement | null;
       const item = edge();
       if (
         (event.key === 'Delete' || event.key === 'Backspace') &&

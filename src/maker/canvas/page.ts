@@ -1,4 +1,3 @@
-import { applyAudioPagePatch } from './audioPagePatch.js';
 import { deliverCanvasExport } from './exportDelivery.js';
 import { createCanvasTemplateUi } from './templateUi.js';
 import { getCanvasPageHtml as createSharedCanvasPage } from '../../../packages/maker-canvas/src/browser/page.js';
@@ -81,7 +80,5 @@ export function getCanvasPageHtml(): string {
     'return createLocalCanvasHost(projectKey);',
     '}',
   ].join('\n');
-  return applyAudioPagePatch(
-    createSharedCanvasPage({ platform: 'local', hostScript, themeScript: consoleThemeScript })
-  );
+  return createSharedCanvasPage({ platform: 'local', hostScript, themeScript: consoleThemeScript });
 }

@@ -5,6 +5,13 @@
 面向团队介绍的功能总览见
 [`docs/MAKER_CLI_MCP_SKILL_REWORK_OVERVIEW.md`](MAKER_CLI_MCP_SKILL_REWORK_OVERVIEW.md)。
 
+## 切片项目
+
+默认的 `maker_status_lite` 和 `maker://status` 不请求项目列表，已绑定项目的 `project_kind` 显示为 `unchecked`。
+详细诊断（`detail=true`）和执行常规提交构建、测试二维码、测试白名单、广告位前，MCP 从 `GET /api/v1/apps`
+按绑定 ID 读取 `isSlice` 判定项目类型：明确为 `true` 时判定 `slice` 并拦截，引导使用切片插件（仍可拉取和单独保存代码）；
+服务端尚未返回 `isSlice` 字段时按普通项目（`regular`）兼容；查询失败或未匹配时记为 `unknown` 并保持 fail-open，不阻断普通项目。
+
 ## 目标
 
 CLI 布尔开关支持 --flag、--flag=true、--flag=false；需要值的参数缺值会立即报错。
