@@ -12,7 +12,8 @@ import { hasMakerPluginDistribution } from './pluginDistribution.js';
 import { getMakerHome } from './storage.js';
 
 const DEFAULT_POLICY_URL =
-  'https://raw.githubusercontent.com/taptap/instant-games-open-mcp/main/config/maker-version-policy.json';
+  'https://raw.githubusercontent.com/taptap/maker-mcp/main/config/maker-version-policy.json';
+const UPGRADE_NPM_PACKAGE = '@taptap/maker-mcp';
 const POLICY_URL_ENV = 'TAPTAP_MAKER_VERSION_POLICY_URL';
 
 export const DEFAULT_PACKAGE_VERSION_CHECK_TIMEOUT_MS = 3000;
@@ -117,23 +118,23 @@ export function decideMakerPackageUpdate(
 
   const isPrerelease = current.prerelease.length > 0;
   if (policy.blacklist.includes(currentVersion)) {
+    const targetVersion = isPrerelease ? policy.latest_beta : policy.latest;
     return buildDecision('required_upgrade', currentVersion, policy, {
       reason: 'blacklisted',
-      target_version: isPrerelease ? policy.latest_beta : policy.latest,
+      target_version: targetVersion,
       blacklist_match: currentVersion,
       restart_required: true,
-      next_action:
-        'Ask the user for approval, then run `taptap-maker upgrade --target-dir <PROJECT_DIR>`.',
+      next_action: `Ask the user for approval, then run \`npx -y -p "${UPGRADE_NPM_PACKAGE}@${targetVersion}" taptap-maker upgrade --target-dir "<PROJECT_DIR>"\`.`,
     });
   }
 
   if (compareVersions(current, minimumSupported) < 0) {
+    const targetVersion = isPrerelease ? policy.latest_beta : policy.latest;
     return buildDecision('required_upgrade', currentVersion, policy, {
       reason: 'below_minimum_supported',
-      target_version: isPrerelease ? policy.latest_beta : policy.latest,
+      target_version: targetVersion,
       restart_required: true,
-      next_action:
-        'Ask the user for approval, then run `taptap-maker upgrade --target-dir <PROJECT_DIR>`.',
+      next_action: `Ask the user for approval, then run \`npx -y -p "${UPGRADE_NPM_PACKAGE}@${targetVersion}" taptap-maker upgrade --target-dir "<PROJECT_DIR>"\`.`,
     });
   }
 
@@ -142,8 +143,7 @@ export function decideMakerPackageUpdate(
       reason: 'beta_outdated',
       target_version: policy.latest_beta,
       restart_required: true,
-      next_action:
-        'Ask the user for approval, then run `taptap-maker upgrade --target-dir <PROJECT_DIR>`.',
+      next_action: `Ask the user for approval, then run \`npx -y -p "${UPGRADE_NPM_PACKAGE}@${policy.latest_beta}" taptap-maker upgrade --target-dir "<PROJECT_DIR>"\`.`,
     });
   }
 
@@ -151,8 +151,7 @@ export function decideMakerPackageUpdate(
     return buildDecision('update_available', currentVersion, policy, {
       target_version: policy.latest,
       restart_required: false,
-      next_action:
-        'Tell the user an update is available. Only run `taptap-maker upgrade` after approval.',
+      next_action: `Tell the user an update is available. Only run \`npx -y -p "${UPGRADE_NPM_PACKAGE}@${policy.latest}" taptap-maker upgrade\` after approval.`,
     });
   }
 

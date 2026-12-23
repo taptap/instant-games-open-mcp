@@ -153,4 +153,58 @@ describe('console package updates', () => {
     expect(updates.job).toMatchObject({ status: 'failed', message: 'network unavailable' });
     expect(upgrade).toHaveBeenCalledTimes(1);
   });
+
+  it('queries @taptap/maker-mcp registry, filters 0.0.0 placeholders, and upgrades via @taptap/maker-mcp', async () => {
+    const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        versions: {
+          '0.0.0-stage': {},
+          '1.0.0-beta.1': {},
+          '1.0.0-beta.2': {},
+          '1.0.0': {},
+        },
+        'dist-tags': { latest: '1.0.0', beta: '1.0.0-beta.2' },
+      }),
+    } as Response);
+
+    const fetched = await fetchConsoleVersions();
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://registry.npmjs.org/@taptap%2fmaker-mcp',
+      expect.any(Object)
+    );
+    expect(fetched).toEqual({
+      latest: '1.0.0',
+      beta: '1.0.0-beta.2',
+      versions: ['1.0.0', '1.0.0-beta.2', '1.0.0-beta.1'],
+    });
+
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'darwin' });
+    jest.spyOn(fs, 'mkdirSync').mockReturnValue(undefined);
+    jest.spyOn(fs, 'statSync').mockReturnValue({ isFile: () => true } as fs.Stats);
+    jest
+      .spyOn(fs, 'readFileSync')
+      .mockReturnValue(JSON.stringify({ version: '1.0.0' }) as unknown as Buffer);
+    const child = Object.assign(new EventEmitter(), {
+      pid: 43211,
+      exitCode: null,
+      signalCode: null,
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: jest.fn(),
+      unref: jest.fn(),
+    });
+    jest.mocked(spawn).mockReturnValueOnce(child as unknown as ReturnType<typeof spawn>);
+
+    const upgradePromise = runConsoleUpgrade('1.0.0');
+    child.stdout.end(`${JSON.stringify({ ok: true })}\n`);
+    child.emit('close', 0);
+    await upgradePromise;
+
+    expect(spawn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.arrayContaining(['--package', '@taptap/maker-mcp@1.0.0', 'taptap-maker', 'upgrade']),
+      expect.any(Object)
+    );
+  });
 });

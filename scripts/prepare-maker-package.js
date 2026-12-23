@@ -156,15 +156,18 @@ function createPackageJson(version) {
       url: 'git+https://github.com/taptap/instant-games-open-mcp.git',
       directory: 'packages/maker',
     },
-    homepage: 'https://github.com/taptap/instant-games-open-mcp/tree/main/packages/maker#readme',
+    homepage: 'https://github.com/taptap/maker-mcp#readme',
     bugs: {
-      url: 'https://github.com/taptap/instant-games-open-mcp/issues',
+      url: 'https://github.com/taptap/maker-mcp/issues',
     },
   };
 }
 
 function createReadme(version) {
   return `# @taptap/maker
+
+> **Package & repository migrated:** TapTap Maker MCP has moved to [\`@taptap/maker-mcp\`](https://www.npmjs.com/package/@taptap/maker-mcp) and [\`taptap/maker-mcp\`](https://github.com/taptap/maker-mcp).
+> Upgrade existing installations with \`npx -y "@taptap/maker-mcp" upgrade\` (keeps your login and project bindings), or start fresh with \`npx -y "@taptap/maker-mcp" init\`.
 
 TapTap Maker local development CLI and MCP server.
 

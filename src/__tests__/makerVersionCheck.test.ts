@@ -745,6 +745,32 @@ describe('maker package version check', () => {
     expect(output).toContain('- next_action: Ask the user for approval');
     expect(output).toContain('- restart_required: yes');
   });
+
+  test('defaults to taptap/maker-mcp policy URL and recommends @taptap/maker-mcp upgrades', async () => {
+    delete process.env.TAPTAP_MAKER_VERSION_POLICY_URL;
+    const migratedPolicy: MakerPackageVersionPolicy = {
+      ...policy,
+      latest: '1.0.0',
+      latest_beta: '1.0.0-beta.2',
+      minimum_supported: '1.0.0-beta.1',
+    };
+    const fetchImpl = jest.fn<typeof fetch>(async () => jsonResponse(migratedPolicy));
+
+    const status = await checkMakerPackageUpdate({
+      currentVersion: '0.0.49',
+      fetchImpl,
+    });
+
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://raw.githubusercontent.com/taptap/maker-mcp/main/config/maker-version-policy.json',
+      expect.any(Object)
+    );
+    expect(status.status).toBe('required_upgrade');
+    expect(status.target_version).toBe('1.0.0');
+    expect(status.next_action).toContain(
+      'npx -y -p "@taptap/maker-mcp@1.0.0" taptap-maker upgrade'
+    );
+  });
 });
 
 function getCachePath(): string {

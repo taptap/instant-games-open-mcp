@@ -102,6 +102,7 @@ import { formatMakerSkillStatus } from './skill.js';
 import { formatMakerPackageUpdateStatus, getMakerPackageUpdateStatus } from '../versionCheck.js';
 import {
   formatMakerPluginUpdateAction,
+  hasMakerPluginDistribution,
   resolveMakerPluginDistribution,
 } from '../pluginDistribution.js';
 import {
@@ -165,6 +166,8 @@ const VERSION = typeof __MAKER_VERSION__ !== 'undefined' ? __MAKER_VERSION__ : '
 
 const DEFAULT_MCP_NAME = 'taptap-maker';
 const MAKER_NPM_PACKAGE = '@taptap/maker';
+const MAKER_MIGRATION_NPM_PACKAGE = '@taptap/maker-mcp';
+const MAKER_GITHUB_NEW_ISSUE_URL = 'https://github.com/taptap/maker-mcp/issues/new';
 const TWO_PART_COMMANDS = new Set([
   'project-check',
   'image',
@@ -471,7 +474,7 @@ export async function runMakerCli(argv: string[]): Promise<void> {
   }
 
   if (command === 'upgrade') {
-    await runUpgrade(parsed, ctx);
+    await runUpgrade(parsed, ctx, argv);
     return;
   }
 
@@ -1632,7 +1635,7 @@ async function runMcpReport(parsed: ParsedArgs, ctx: CliContext): Promise<void> 
     const payload = {
       status: 'invalid_context' as const,
       reason: contextValidation.reason,
-      issue_url: 'https://github.com/taptap/instant-games-open-mcp/issues/new',
+      issue_url: MAKER_GITHUB_NEW_ISSUE_URL,
     };
     if (ctx.json) {
       writeJson(payload);
@@ -1711,7 +1714,7 @@ async function runMcpReport(parsed: ParsedArgs, ctx: CliContext): Promise<void> 
     ? submitMakerMcpIssue(issue)
     : {
         status: 'consent_required' as const,
-        issue_url: 'https://github.com/taptap/instant-games-open-mcp/issues/new',
+        issue_url: MAKER_GITHUB_NEW_ISSUE_URL,
         ...issue,
       };
 
@@ -1757,15 +1760,178 @@ async function runAgentsUpdate(parsed: ParsedArgs, ctx: CliContext): Promise<voi
   );
 }
 
-async function runUpgrade(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
+export function shouldRedirectLegacyUpgrade(
+  version = VERSION,
+  pluginManaged?: boolean,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  const isPluginManaged =
+    pluginManaged ?? hasMakerPluginDistribution(env.TAPTAP_MAKER_DISTRIBUTION);
+  if (isPluginManaged) {
+    return false;
+  }
+  if (env.TAPTAP_MAKER_UPGRADE_NO_REDIRECT === '1') {
+    return false;
+  }
+  return version !== 'dev';
+}
+
+function parseJsonObjectLine(line: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(line);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Ignore non-JSON lines.
+  }
+  return undefined;
+}
+
+function extractLastJsonObjectLine(output: string):
+  | {
+      line: string;
+      value: Record<string, unknown>;
+    }
+  | undefined {
+  const lines = output.trim().split(/\r?\n/).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const value = parseJsonObjectLine(lines[i]);
+    if (value) {
+      return { line: lines[i], value };
+    }
+  }
+  return undefined;
+}
+
+function extractTrailingFailedJsonLine(output: string): string | undefined {
+  const lines = output.trim().split(/\r?\n/).filter(Boolean);
+  const lastLine = lines[lines.length - 1];
+  if (!lastLine) {
+    return undefined;
+  }
+  const parsed = parseJsonObjectLine(lastLine);
+  return parsed && parsed.ok === false ? lastLine : undefined;
+}
+
+export function runLegacyUpgradeRedirect(rawArgs: string[], ctx: CliContext): void {
+  const packageSpec = `${MAKER_MIGRATION_NPM_PACKAGE}@latest`;
+  let launcher: MakerMcpLauncher;
+  try {
+    launcher = resolveMakerMcpLauncher({ packageName: packageSpec });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.exitCode = 1;
+    if (ctx.json) {
+      writeJson({ ok: false, migrated_package: packageSpec, error: message });
+      return;
+    }
+    process.stderr.write(
+      `${message}\nRun \`npx -y "${MAKER_MIGRATION_NPM_PACKAGE}" upgrade\` manually once Node/npm is available.\n`
+    );
+    return;
+  }
+
+  const cacheDir = path.join(getMakerHome(), 'cache', 'npm');
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.exitCode = 1;
+    if (ctx.json) {
+      writeJson({ ok: false, migrated_package: packageSpec, error: message });
+      return;
+    }
+    process.stderr.write(`Failed to prepare Maker npm cache for upgrade: ${message}\n`);
+    return;
+  }
+
+  const result = spawnSync(launcher.command, [...launcher.args, ...rawArgs], {
+    cwd: process.cwd(),
+    shell: false,
+    windowsHide: true,
+    encoding: 'utf8',
+    timeout: 10 * 60_000,
+    env: {
+      ...process.env,
+      npm_config_cache: cacheDir,
+      PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter),
+      TAPTAP_MAKER_UPGRADE_NO_REDIRECT: '1',
+    },
+  });
+
+  if (result.stderr) {
+    process.stderr.write(result.stderr);
+  }
+
+  const failed = Boolean(result.error || result.signal || result.status !== 0);
+  if (failed) {
+    process.exitCode = typeof result.status === 'number' && result.status !== 0 ? result.status : 1;
+  }
+
+  if (ctx.json) {
+    if (failed) {
+      const failedJsonLine = result.stdout
+        ? extractTrailingFailedJsonLine(result.stdout)
+        : undefined;
+      if (failedJsonLine) {
+        process.stdout.write(`${failedJsonLine}\n`);
+        return;
+      }
+      const detail = result.error
+        ? result.error.message
+        : result.signal
+          ? `Upgrade process terminated by signal ${result.signal}.`
+          : `Upgrade process exited with code ${result.status ?? 1}.`;
+      writeJson({ ok: false, migrated_package: packageSpec, error: detail });
+      return;
+    }
+    const matched = result.stdout ? extractLastJsonObjectLine(result.stdout) : undefined;
+    if (matched) {
+      process.stdout.write(`${matched.line}\n`);
+      return;
+    }
+    process.exitCode = 1;
+    writeJson({
+      ok: false,
+      migrated_package: packageSpec,
+      error: 'Upgrade process did not return valid JSON output.',
+    });
+    return;
+  }
+
+  if (result.stdout) {
+    process.stdout.write(result.stdout);
+  }
+  if (failed && !result.stdout && !result.stderr) {
+    const detail = result.error
+      ? result.error.message
+      : result.signal
+        ? `Upgrade process terminated by signal ${result.signal}.`
+        : `Upgrade process exited with code ${result.status ?? 1}.`;
+    process.stderr.write(
+      `Failed to upgrade to ${packageSpec}: ${detail}\nTry running \`npx -y "${MAKER_MIGRATION_NPM_PACKAGE}" upgrade\` directly.\n`
+    );
+  }
+}
+
+async function runUpgrade(parsed: ParsedArgs, ctx: CliContext, rawArgs: string[]): Promise<void> {
   rejectPackageOption(parsed);
   const explicitTargetDir = stringOption(parsed, 'target_dir');
   const targetDir = path.resolve(explicitTargetDir || process.cwd());
   const env = makerEnvOption(parsed);
   const ides = parseIdeList(stringOption(parsed, 'ide') || stringOption(parsed, 'ides') || '');
   const pluginDistribution = resolveMakerPluginDistribution();
+  const pluginManaged = hasMakerPluginDistribution();
+  const pluginDistributionId =
+    pluginDistribution?.id ??
+    (pluginManaged ? process.env.TAPTAP_MAKER_DISTRIBUTION?.trim() : undefined);
+  if (shouldRedirectLegacyUpgrade(VERSION, pluginManaged)) {
+    runLegacyUpgradeRedirect(rawArgs, ctx);
+    return;
+  }
   let installResults: ReturnType<typeof installMcpConfigs> = [];
-  if (!pluginDistribution) {
+  if (!pluginManaged) {
     const prepared = await prepareMcpLauncher({ env, mode: mcpLauncherOption(parsed) });
     if (!prepared.ok) {
       writeMcpLauncherFailure(ctx, prepared);
@@ -1792,7 +1958,7 @@ async function runUpgrade(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
     restart_required: false,
     apply_mode: 'next_mcp_start',
     current_session: 'preserved',
-    plugin_distribution: pluginDistribution?.id,
+    plugin_distribution: pluginDistributionId,
   };
   if (!payload.ok) {
     process.exitCode = 1;
@@ -1802,16 +1968,23 @@ async function runUpgrade(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
     return;
   }
 
+  const pluginUpdateAction = pluginDistribution
+    ? formatMakerPluginUpdateAction(pluginDistribution)
+    : 'Update this plugin through its host plugin manager; do not install or upgrade the standalone npm package.';
+  const pluginDisplayLabel = pluginDistribution
+    ? `${pluginDistribution.displayName} plugin`
+    : `${pluginDistributionId || 'external'} plugin`;
+
   process.stdout.write(
     [
-      pluginDistribution
+      pluginManaged
         ? 'TapTap Maker project policy update completed'
         : payload.ok
           ? 'TapTap Maker upgrade completed'
           : 'TapTap Maker upgrade completed with errors',
       '',
-      ...(pluginDistribution
-        ? [`✓ Standalone MCP registration unchanged (${pluginDistribution.displayName} plugin)`]
+      ...(pluginManaged
+        ? [`✓ Standalone MCP registration unchanged (${pluginDisplayLabel})`]
         : installResults.map((result) => result.message)),
       '',
       agentsResult
@@ -1824,10 +1997,10 @@ async function runUpgrade(parsed: ParsedArgs, ctx: CliContext): Promise<void> {
           ].join('\n')
         : 'AGENTS.md managed policy skipped: current directory is not bound to a Maker project.',
       '',
-      pluginDistribution
-        ? formatMakerPluginUpdateAction(pluginDistribution)
+      pluginManaged
+        ? pluginUpdateAction
         : 'Current MCP session remains unchanged and continues using the existing version.',
-      pluginDistribution
+      pluginManaged
         ? 'The updated AGENTS.md policy is available to the current project.'
         : 'The updated package and AGENTS.md will take effect on the next MCP start or user-requested reconnect.',
       '',

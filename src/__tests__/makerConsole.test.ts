@@ -213,7 +213,7 @@ describe('Maker console project isolation', () => {
     finish({
       ok: true,
       status: 'created',
-      issue_url: 'https://github.com/taptap/instant-games-open-mcp/issues/123',
+      issue_url: 'https://github.com/taptap/maker-mcp/issues/123',
     });
     await tasks.settled();
     expect(tasks.get(task.id).report?.status).toBe('created');

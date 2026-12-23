@@ -16,13 +16,13 @@ type Job = {
 };
 
 export async function fetchConsoleVersions(): Promise<Catalog> {
-  const response = await fetch('https://registry.npmjs.org/@taptap%2fmaker', {
+  const response = await fetch('https://registry.npmjs.org/@taptap%2fmaker-mcp', {
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error('暂时无法获取版本，请稍后重试');
   const data = await response.json();
   const published = Object.keys(data.versions || {})
-    .filter((v) => VERSION.test(v))
+    .filter((v) => VERSION.test(v) && !/^0\.0\.0(?:-|$)/.test(v))
     .sort((a, b) => compareMakerVersionStrings(b, a));
   if (!published.length) throw new Error('未找到可用版本');
   const tag = (name: string): string | undefined => {
@@ -45,7 +45,7 @@ export function runConsoleUpgrade(version: string): Promise<void> {
   if (!VERSION.test(version)) throw new Error('无效版本号');
   let launcher: ReturnType<typeof resolveMakerMcpLauncher>;
   try {
-    launcher = resolveConsoleUpgradeLauncher(`@taptap/maker@${version}`);
+    launcher = resolveConsoleUpgradeLauncher(`@taptap/maker-mcp@${version}`);
   } catch {
     throw new Error('未找到可用的 Node/npm/npx 启动器。请先安装带 npm 的 Node.js，再重试升级。');
   }

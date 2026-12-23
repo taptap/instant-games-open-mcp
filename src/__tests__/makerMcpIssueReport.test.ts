@@ -795,7 +795,7 @@ describe('Maker MCP issue report', () => {
       {
         run: () => ({
           status: 0,
-          stdout: 'https://github.com/taptap/instant-games-open-mcp/issues/123\n',
+          stdout: 'https://github.com/taptap/maker-mcp/issues/123\n',
           stderr: '',
         }),
       }
@@ -803,7 +803,7 @@ describe('Maker MCP issue report', () => {
 
     expect(result).toEqual({
       status: 'created',
-      issue_url: 'https://github.com/taptap/instant-games-open-mcp/issues/123',
+      issue_url: 'https://github.com/taptap/maker-mcp/issues/123',
     });
   });
 
@@ -993,7 +993,7 @@ describe('Maker MCP issue report', () => {
 
     for (const result of [missing, unavailable]) {
       expect(result.status).toBe('manual_required');
-      expect(result.issue_url).toBe('https://github.com/taptap/instant-games-open-mcp/issues/new');
+      expect(result.issue_url).toBe('https://github.com/taptap/maker-mcp/issues/new');
       expect(result).toMatchObject(issue);
       expect(JSON.stringify(result)).not.toContain('network unavailable');
       expect(JSON.stringify(result)).not.toContain('secret');

@@ -55,10 +55,12 @@ Node.js。插件运行时仍完全来自自身 `dist/maker.js`，不下载或调
 
 ## 独立 CLI
 
-不使用插件时，可以通过独立包启动 Maker CLI：
+独立包与仓库已迁移至 [`@taptap/maker-mcp`](https://github.com/taptap/maker-mcp)（问题反馈请提交至 [Issues](https://github.com/taptap/maker-mcp/issues)）：
 
 ```bash
-npx -y @taptap/maker init
+npx -y "@taptap/maker-mcp" init
+# 旧包 @taptap/maker 用户平滑升级：
+npx -y "@taptap/maker-mcp" upgrade
 ```
 
 常用命令：
