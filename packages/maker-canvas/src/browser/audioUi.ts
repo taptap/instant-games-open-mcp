@@ -825,7 +825,11 @@ function createCanvasAudioUi(ctx) {
   // Horizontal space around the waveform. Web audio keeps the time in its own right column.
   function wavePads(node) {
     if (node.type === 'voice') return { left: 28, right: 8 };
-    return local ? { left: 34, right: 8 } : { left: 56, right: 98 };
+    if (local) return { left: 34, right: 8 };
+    // Two times need the wide gap; a single one sits right after the waveform.
+    const range = effectiveRangeFor(node);
+    const single = uiState.editNodeId !== node.id && !range.seg && range.start <= 0 && range.end >= nodeDuration(node);
+    return { left: 56, right: single ? 64 : 98 };
   }
 
   function drawWaveCanvas(node, canvas, curTime) {
@@ -972,7 +976,7 @@ function createCanvasAudioUi(ctx) {
     }
     if (view.timeEl) {
       if (loading && loading.nodes.some(function (item) { return item.id === nodeId; })) {
-        view.timeEl.textContent = '正在加载音频…';
+        view.timeEl.textContent = local ? '正在加载音频…' : '加载中…';
       } else if (dur <= 0) {
         view.timeEl.textContent = '未知时长';
       } else if (uiState.editNodeId === nodeId) {
@@ -989,7 +993,7 @@ function createCanvasAudioUi(ctx) {
             ? formatSec(elapsed) + ' / ' + formatSec(span)
             : formatSec(range.start) + '–' + formatSec(range.end);
         } else if (isPlaying || timeSec > 0.05) {
-          view.timeEl.textContent = formatSec(timeSec) + ' / ' + formatSec(dur);
+          view.timeEl.textContent = local ? formatSec(timeSec) + ' / ' + formatSec(dur) : formatSec(timeSec);
         } else {
           view.timeEl.textContent = formatSec(dur);
         }
@@ -2262,7 +2266,7 @@ function createCanvasAudioUi(ctx) {
     const busyMsg = uiState.busy[node.id];
     if (!node.assetPath) {
       const skel = document.createElement('div');
-      const slot = !local ? ctx.slotState(node) || { text: info.pendingOperation ? '正在生成音效' : '请导入音频文件', busy: Boolean(info.pendingOperation) } : null;
+      const slot = !local ? ctx.slotState(node) || { text: info.pendingOperation ? (info.category === 'bgm' ? '正在生成音乐' : '正在生成音效') : '请导入音频文件', busy: Boolean(info.pendingOperation) } : null;
       skel.className = 'ma-skeleton' + ((slot ? !slot.busy : !busyMsg && !info.pendingOperation) ? ' ma-static' : '');
       skel.title = slot ? slot.text : '';
       if (slot && slot.busy) { skel.classList.add('ma-loading'); skel.setAttribute('role', 'status'); skel.setAttribute('aria-label', slot.text); }

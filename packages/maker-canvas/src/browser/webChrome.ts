@@ -546,6 +546,26 @@ export function canvasWebFileLabel(label: HTMLLabelElement, inputId: string, rol
   });
 }
 
+/** Enter sends, Shift+Enter adds a line; Enter that confirms an input method choice does neither. */
+export function canvasWebSendOnEnter(input: HTMLElement, send: () => void) {
+  input.addEventListener('keydown', (event) => {
+    if (
+      event.defaultPrevented ||
+      event.key !== 'Enter' ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) send();
+  });
+}
+
 export function decorateCanvasWebCards(options: {
   world: HTMLElement;
   doc: CanvasDocument;

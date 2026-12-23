@@ -48,7 +48,12 @@ import type { CanvasModelSettings } from '../contracts.js';
 import { videoInputSources, videoAttemptMatchesSources } from '../features/videoInputs.js';
 import { withCanvasTimeout } from '../browser/requestTimeout.js';
 import { designPngData } from './designPng.js';
-import { canvasComposerKey, canvasWebIconAction, openCanvasWebSlotChooser } from './webChrome.js';
+import {
+  canvasComposerKey,
+  canvasWebIconAction,
+  canvasWebSendOnEnter,
+  openCanvasWebSlotChooser,
+} from './webChrome.js';
 import { isUiCutoutSource, uiCutoutPrompt, type UiCutoutColor } from '../features/uiCutout.js';
 
 export interface CanvasWorkflowEdit {
@@ -3428,22 +3433,7 @@ export function createCanvasGenerationUiWithHost(options: CanvasGenerationUiOpti
       panel.append(actions);
     }
     if (options.web) {
-      input.addEventListener('keydown', (event: KeyboardEvent) => {
-        if (
-          event.defaultPrevented ||
-          event.key !== 'Enter' ||
-          event.isComposing ||
-          event.keyCode === 229 ||
-          event.shiftKey ||
-          event.ctrlKey ||
-          event.metaKey ||
-          event.altKey
-        )
-          return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat) panel.querySelector('.generation-action-primary')?.click();
-      });
+      canvasWebSendOnEnter(input, () => panel.querySelector('.generation-action-primary')?.click());
     }
     renderAttemptStatus(panel, node);
     card.append(panel);

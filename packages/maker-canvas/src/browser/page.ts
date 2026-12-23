@@ -93,6 +93,7 @@ import {
   canvasWebFileLabel,
   canvasWebSyncVideoPlay,
   canvasWebVideoBar,
+  canvasWebSendOnEnter,
   openCanvasWebSlotChooser,
 } from './webChrome.js';
 import { canvasCropRatioRect, canvasTransformedImage } from './webImageTools.js';
@@ -3095,6 +3096,7 @@ export function getCanvasPageHtml(integration: CanvasPageIntegration): string {
     canvasWebFileLabel.toString(),
     canvasWebSyncVideoPlay.toString(),
     canvasWebVideoBar.toString(),
+    canvasWebSendOnEnter.toString(),
     openCanvasWebSlotChooser.toString(),
     canvasCachedImage.toString(),
     canvasWhenImageReady.toString(),

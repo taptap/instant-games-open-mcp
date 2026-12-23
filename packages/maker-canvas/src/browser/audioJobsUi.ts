@@ -1,6 +1,6 @@
 import type { CanvasDocument, CanvasNode } from '../contracts.js';
 import type { CanvasAudioJobInput, CanvasAudioJobs, CanvasAudioJobTask } from './store.js';
-import { openCanvasWebSlotChooser } from './webChrome.js';
+import { canvasWebSendOnEnter, openCanvasWebSlotChooser } from './webChrome.js';
 
 interface AudioJobsUiContext {
   jobs: CanvasAudioJobs;
@@ -43,9 +43,16 @@ interface AudioJobsUiContext {
 }
 
 export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
-  const labels = { text_sfx: '文字生音效', image_sfx: '生成音效', separate: '分离音轨' };
+  const labels = {
+    text_sfx: '文字生音效',
+    image_sfx: '生成音效',
+    separate: '分离音轨',
+    text_music: '生成音乐',
+  };
   const jobs = ctx.jobs;
   let capable = false;
+  // Also gates the sound effect options, which backends gained together with music.
+  let musicCapable = false;
   let session: { canvasId: string; controller: AbortController; dialog: HTMLDialogElement } | null =
     null;
   const unresolved = new Map<string, Set<string>>();
@@ -71,11 +78,17 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     requestId: string;
     canvasId: string;
     nodeId: string;
+    operation: CanvasAudioJobInput['operation'];
     controller: AbortController;
     /** Set once polling gives up. The request stays on the card until it is queried again. */
     stopped?: string;
   }
   const SLOT_TITLE = '音效生成槽 · 待生成';
+  const MUSIC_SLOT_TITLE = '音乐生成槽 · 待生成';
+  const MUSIC_PROMPT_LIMIT = 500;
+  const SFX_MAX_SECONDS = 120;
+  const validLength = (seconds?: number) =>
+    seconds === undefined || (seconds > 0 && seconds <= SFX_MAX_SECONDS);
   const slots = new Map<string, SlotRun>();
   const slotErrors = new Map<string, string>();
   /** Separations being saved, before their placeholder exists. */
@@ -156,7 +169,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
         node.audioInfo?.receiptId !== run.requestId
       ) {
         // Undo restored a snapshot from before the submission.
-        setPending(node, run.requestId, slotReference(node) ? 'image_sfx' : 'text_sfx');
+        setPending(node, run.requestId, run.operation);
         changed = true;
       }
       const id = node.audioInfo?.receiptId;
@@ -173,7 +186,10 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       if (operation === 'separate') {
         if (node.assetPath && !separations.has(id) && !starting.has(id))
           void trackSeparation(addSeparation(id, doc.id, node));
-      } else if (isSlot(node) && !run) void trackSlot(addSlotRun(id, doc.id, node.id));
+      } else if (isSlot(node) && !run)
+        void trackSlot(
+          addSlotRun(id, doc.id, node.id, operation as CanvasAudioJobInput['operation'])
+        );
     }
     if (changed) queueMicrotask(ctx.changed);
   }
@@ -352,7 +368,8 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   void Promise.resolve()
     .then(() => jobs.capabilities())
     .then((value) => {
-      capable = value === true;
+      capable = value === true || (Array.isArray(value) && value.length > 0);
+      musicCapable = Array.isArray(value) && value.includes('text_music');
       if (capable) ctx.ready();
     })
     .catch(() => {
@@ -401,7 +418,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   function sourcePath(
     task: Pick<CanvasAudioJobTask, 'operation' | 'audioAssetPath' | 'imageAssetPath'>
   ) {
-    return task.operation === 'image_sfx' ? task.imageAssetPath : task.audioAssetPath;
+    return task.operation === 'separate' ? task.audioAssetPath : task.imageAssetPath;
   }
 
   function stableId(taskId: string, key: string) {
@@ -454,6 +471,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     if (applied(doc, task.id)) return;
     checkAssets(task);
     const isStem = task.operation === 'separate';
+    const isMusic = task.operation === 'text_music';
     const groupId = stableId(task.id, 'section');
     const ids = task.assets.map((asset) => stableId(task.id, 'node:' + asset.outputKey));
     const signal = panel.signal;
@@ -498,7 +516,9 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       live.nodes.push({
         id,
         type: 'audio',
-        title: (asset.label || (isStem ? '音轨 ' + (index + 1) : '生成音效')).slice(0, 80),
+        title: (
+          asset.label || (isStem ? '音轨 ' + (index + 1) : isMusic ? '生成音乐' : '生成音效')
+        ).slice(0, 80),
         assetPath: asset.path,
         x: at.x + (index % 2) * 400,
         y: at.y + Math.floor(index / 2) * 108,
@@ -508,8 +528,10 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
         audioInfo: {
           ...meta,
           duration: meta.duration || 0,
-          category: isStem ? 'stem' : 'sfx',
+          category: isStem ? 'stem' : isMusic ? 'bgm' : 'sfx',
           audioJobId: task.id,
+          // Separation is charged per task, so its total stays in the task message.
+          ...(isStem || task.credits === undefined ? {} : { credits: task.credits }),
           ...(isStem && source ? { sourceAudioId: source.id } : {}),
         },
       });
@@ -544,6 +566,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       status +
       (task.assets.length ? ' · 成功 ' + task.assets.length + ' 条' : '') +
       (task.failedTracks ? ' · 失败 ' + task.failedTracks + ' 条' : '') +
+      (task.credits === undefined ? '' : ' · 积分 ' + task.credits.toLocaleString('zh-CN')) +
       (task.errorCode ? ' · ' + task.errorCode : '')
     );
   }
@@ -565,10 +588,11 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   async function follow(
     watch: { canvasId: string; signal: AbortSignal; active(): boolean; alive?(): boolean },
     requestId: string,
-    task?: CanvasAudioJobTask
+    task?: CanvasAudioJobTask,
+    minutes = 20
   ) {
     const alive = watch.alive || watch.active;
-    let deadline = Date.now() + 20 * 60 * 1000;
+    let deadline = Date.now() + minutes * 60 * 1000;
     let misses = 0;
     for (let tries = 0; alive() && Date.now() < deadline; tries++) {
       if (task) {
@@ -749,8 +773,12 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       node.type === 'audio' &&
       !node.assetPath &&
       !node.mirror &&
-      (!node.audioInfo || node.audioInfo.category === 'sfx')
+      (!node.audioInfo || ['sfx', 'bgm'].includes(node.audioInfo.category))
     );
+  }
+
+  function isMusicSlot(node: CanvasNode) {
+    return node.audioInfo?.category === 'bgm';
   }
 
   function findSlot(canvasId: string, nodeId: string) {
@@ -793,7 +821,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     if (!capable || !doc || !slot) return false;
     if (slots.has(nodeId)) return true;
     if (!IMAGE_PATH.test(path)) {
-      fail(nodeId, '音效只能参考项目内的 PNG、JPG 或 WebP 图片。');
+      fail(nodeId, '只能参考项目内的 PNG、JPG 或 WebP 图片。');
       return true;
     }
     ctx.remember();
@@ -808,11 +836,14 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
   /** Saves a local picture and uses it as the reference. Returns false for other targets. */
   function addImage(nodeId: string, file: File) {
     const doc = ctx.current();
-    if (!capable || !doc || !findSlot(doc.id, nodeId)) return false;
+    const slot = doc && findSlot(doc.id, nodeId);
+    if (!capable || !doc || !slot) return false;
+    const limit = isMusicSlot(slot) ? 10 : 5;
     if (slots.has(nodeId) || importing.has(nodeId)) return true;
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
       fail(nodeId, '参考图只接受 PNG、JPG 或 WebP。');
-    else if (file.size > 5 * 1024 * 1024) fail(nodeId, '参考图不能超过 5 MiB。');
+    else if (file.size > limit * 1024 * 1024)
+      fail(nodeId, '参考图不能超过 ' + limit + ' MiB，请压缩后重试。');
     else {
       importing.add(nodeId);
       slotErrors.delete(nodeId);
@@ -870,7 +901,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
               const images = picked.filter((entry) => !entry.kind || entry.kind === 'image');
               if (!images.length || ctx.current()?.id !== canvasId) return;
               addImagePath(nodeId, images[0].path);
-              if (images.length > 1) ctx.message('音效只支持一张参考图，已使用第一张。');
+              if (images.length > 1) ctx.message('只支持一张参考图，已使用第一张。');
             })
             .catch((error) =>
               ctx.message(error instanceof Error ? error.message : '素材库读取失败。', 'error')
@@ -919,8 +950,8 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     if (!capable || !doc || !slot) return false;
     const image = doc.nodes.find((node) => node.id === fromId);
     if (!image || !canGenerateFromImage(image))
-      ctx.message('音效只能参考项目内的 PNG、JPG 或 WebP 图片。', 'warning');
-    else if (slots.has(slot.id)) ctx.message('音效正在生成，请稍后再连线。', 'warning');
+      ctx.message('只能参考项目内的 PNG、JPG 或 WebP 图片。', 'warning');
+    else if (slots.has(slot.id)) ctx.message('正在生成，请稍后再连线。', 'warning');
     else if (slotImage(slot)?.id !== image.id) {
       ctx.remember();
       // The service takes one image, so a new wire replaces the old one.
@@ -975,8 +1006,19 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     document.addEventListener('keydown', key, true);
   }
 
-  function addSlotRun(requestId: string, canvasId: string, nodeId: string) {
-    const run: SlotRun = { requestId, canvasId, nodeId, controller: new AbortController() };
+  function addSlotRun(
+    requestId: string,
+    canvasId: string,
+    nodeId: string,
+    operation: SlotRun['operation']
+  ) {
+    const run: SlotRun = {
+      requestId,
+      canvasId,
+      nodeId,
+      operation,
+      controller: new AbortController(),
+    };
     slots.set(nodeId, run);
     return run;
   }
@@ -995,22 +1037,39 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     if (!capable || !slot || slots.has(nodeId)) return;
     const prompt = (slot.audioInfo?.prompt || '').trim();
     const image = slotReference(slot);
+    const music = isMusicSlot(slot);
     const problem = !prompt
-      ? '请先描述需要的音效。'
-      : importing.has(nodeId)
-        ? '参考图还在上传，请稍候。'
-        : image && !IMAGE_PATH.test(image.path || '')
-          ? '参考图片需是项目内的 PNG、JPG 或 WebP，请更换。'
-          : ctx.blocked()
-            ? '请先完成当前画布操作。'
-            : '';
+      ? music
+        ? '请先描述需要的音乐。'
+        : '请先描述需要的音效。'
+      : music && !musicCapable
+        ? '当前暂未开放音乐生成。'
+        : music && prompt.length > MUSIC_PROMPT_LIMIT
+          ? '音乐描述不能超过 ' + MUSIC_PROMPT_LIMIT + ' 字。'
+          : importing.has(nodeId)
+            ? '参考图还在上传，请稍候。'
+            : !music && musicCapable && !validLength(slot.audioInfo?.targetDuration)
+              ? '音效时长请填 ' + SFX_MAX_SECONDS + ' 秒以内的正数，或留空。'
+              : image && !IMAGE_PATH.test(image.path || '')
+                ? '参考图片需是项目内的 PNG、JPG 或 WebP，请更换。'
+                : ctx.blocked()
+                  ? '请先完成当前画布操作。'
+                  : '';
     if (problem) {
       slotErrors.set(nodeId, problem);
       ctx.render();
       return;
     }
-    const operation = image ? 'image_sfx' : 'text_sfx';
-    const run = addSlotRun(crypto.randomUUID(), canvasId, nodeId);
+    const operation = music ? 'text_music' : image ? 'image_sfx' : 'text_sfx';
+    const instrumental = !image && !slot.audioInfo?.vocals;
+    const { targetDuration, loopable } = slot.audioInfo || {};
+    const effect = musicCapable
+      ? {
+          ...(targetDuration ? { durationSeconds: targetDuration } : {}),
+          ...(loopable ? { loop: true } : {}),
+        }
+      : {};
+    const run = addSlotRun(crypto.randomUUID(), canvasId, nodeId, operation);
     slotErrors.delete(nodeId);
     setPending(slot, run.requestId, operation);
     ctx.changed();
@@ -1028,6 +1087,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
           requestId: run.requestId,
           operation,
           prompt,
+          ...(music ? { instrumental } : effect),
           ...(image ? { sourceNodeId: image.nodeId, imageAssetPath: image.path } : {}),
         },
         run.controller.signal
@@ -1056,7 +1116,13 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       active: () => alive() && ctx.visible() && ctx.current()?.id === run.canvasId,
     };
     try {
-      task = await follow(watch, run.requestId, task);
+      // The service keeps a music task open for up to 55 minutes.
+      task = await follow(
+        watch,
+        run.requestId,
+        task,
+        run.operation === 'text_music' ? 60 : undefined
+      );
       if (!alive()) return;
       if (!task) return endSlot(run, '没有找到这次提交，请重新生成。');
       if (task.status === 'running' || task.status === 'unknown')
@@ -1074,7 +1140,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       }
     } catch (error) {
       if (!alive()) return;
-      run.stopped = error instanceof Error ? error.message : '音效读取失败';
+      run.stopped = error instanceof Error ? error.message : '音频读取失败';
       if (ctx.current()?.id === run.canvasId) ctx.render();
     }
   }
@@ -1089,29 +1155,38 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     // Before the snapshot, so undo returns to an idle slot instead of refilling it.
     release(run.requestId);
     ctx.remember();
-    if (slot.title === SLOT_TITLE) slot.title = (asset.label || prompt || '生成音效').slice(0, 40);
+    const music = isMusicSlot(slot);
+    if (slot.title === SLOT_TITLE || slot.title === MUSIC_SLOT_TITLE)
+      slot.title = (asset.label || prompt || (music ? '生成音乐' : '生成音效')).slice(0, 40);
     slot.assetPath = asset.path;
     slot.audioInfo = {
       ...meta,
       duration: meta.duration || 0,
-      category: 'sfx',
+      category: music ? 'bgm' : 'sfx',
       audioJobId: task.id,
       prompt,
+      ...(task.credits === undefined ? {} : { credits: task.credits }),
     };
     ctx.changed();
     ctx.render();
     if (!(await ctx.save().catch(() => false)))
-      ctx.message('音效已添加，画布保存失败。请手动保存。', 'error');
+      ctx.message('音频已添加，画布保存失败。请手动保存。', 'error');
   }
 
   function slotState(node: CanvasNode) {
     const run = slots.get(node.id);
-    if (run && !run.stopped) return { text: '正在生成音效', busy: true };
+    if (run && !run.stopped)
+      return { text: isMusicSlot(node) ? '正在生成音乐' : '正在生成音效', busy: true };
     if (ctx.uploading(node.id)) return { text: '正在上传音频', busy: true };
     const problem = run?.stopped || slotErrors.get(node.id);
     if (problem) return { text: problem, busy: false };
     return capable && isSlot(node)
-      ? { text: '选中后描述音效即可生成，也可拖入音频文件', busy: false }
+      ? {
+          text: isMusicSlot(node)
+            ? '选中后描述音乐即可生成，也可拖入音频文件'
+            : '选中后描述音效即可生成，也可拖入音频文件',
+          busy: false,
+        }
       : undefined;
   }
 
@@ -1125,7 +1200,6 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     const prompt = document.createElement('textarea');
     prompt.className = 'generation-prompt';
     prompt.rows = 4;
-    prompt.setAttribute('aria-label', '音效描述');
     prompt.addEventListener('pointerdown', (event) => event.stopPropagation());
     let remembered = false;
     prompt.addEventListener('focus', () => (remembered = false));
@@ -1141,11 +1215,94 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     });
     const fields = document.createElement('div');
     fields.className = 'generation-fields';
-    const fee = document.createElement('span');
-    fee.className = 'web-audio-fee';
-    fee.textContent = '生成成功后扣除积分';
-    fee.title = '协作者提交使用项目所有者积分。';
-    fields.append(fee);
+    const note = document.createElement('span');
+    note.className = 'web-audio-note';
+    note.textContent = '实际生成时长可能略有出入';
+    // Same pill select and toggle as the image and video composers.
+    const pick = (label: string, options: HTMLOptionElement[], change: (value: string) => void) => {
+      const field = document.createElement('label');
+      field.className = 'generation-field';
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      const select = document.createElement('select');
+      select.className = 'generation-mode';
+      select.setAttribute('aria-label', label);
+      select.append(...options);
+      select.addEventListener('pointerdown', (event) => event.stopPropagation());
+      select.addEventListener('change', () => change(select.value));
+      field.append(caption, select);
+      return { field, select };
+    };
+    const { field: kinds, select: kind } = pick(
+      '生成类型',
+      [new Option('音效', 'sfx'), new Option('音乐', 'bgm')],
+      (value) => setKind(value === 'bgm' ? 'bgm' : 'sfx')
+    );
+    kinds.classList.add('web-audio-kind');
+    const lengths = document.createElement('label');
+    lengths.className = 'web-audio-length';
+    const length = document.createElement('input');
+    length.type = 'number';
+    length.min = '0';
+    length.max = String(SFX_MAX_SECONDS);
+    length.step = 'any';
+    length.placeholder = '自动';
+    length.setAttribute('aria-label', '音效时长（秒）');
+    lengths.title = '留空则自动决定，最长 ' + SFX_MAX_SECONDS + ' 秒';
+    lengths.append('时长', length, '秒');
+    length.addEventListener('pointerdown', (event) => event.stopPropagation());
+    let lengthRemembered = false;
+    length.addEventListener('focus', () => (lengthRemembered = false));
+    length.addEventListener('input', () => {
+      const slot = findSlot(canvasId, nodeId);
+      if (!slot || slots.has(nodeId)) return;
+      if (!lengthRemembered) ctx.remember();
+      lengthRemembered = true;
+      slot.audioInfo = { category: 'sfx', duration: 0, ...slot.audioInfo };
+      if (length.value) slot.audioInfo.targetDuration = Number(length.value);
+      else delete slot.audioInfo.targetDuration;
+      slotErrors.delete(nodeId);
+      refresh(slot);
+      ctx.edited();
+    });
+    length.addEventListener('blur', () => {
+      const slot = findSlot(canvasId, nodeId);
+      if (slot) length.value = String(slot.audioInfo?.targetDuration ?? '');
+    });
+    const loop = button('循环', () =>
+      edit((slot) => {
+        slot.audioInfo = { category: 'sfx', duration: 0, ...slot.audioInfo };
+        if (slot.audioInfo.loopable) delete slot.audioInfo.loopable;
+        else slot.audioInfo.loopable = true;
+      })
+    );
+    loop.className = 'generation-asset-constraints';
+    loop.title = '让开头和结尾更平顺，适合循环播放';
+    const instrumental = button('纯音乐', () =>
+      edit((slot) => {
+        slot.audioInfo = { category: 'bgm', duration: 0, ...slot.audioInfo };
+        if (slot.audioInfo.vocals) delete slot.audioInfo.vocals;
+        else slot.audioInfo.vocals = true;
+      })
+    );
+    instrumental.className = 'generation-asset-constraints web-audio-instrumental';
+    fields.append(kinds, lengths, loop, instrumental, note);
+    function edit(change: (slot: CanvasNode) => void) {
+      const slot = findSlot(canvasId, nodeId);
+      if (!slot || slots.has(nodeId)) return;
+      ctx.remember();
+      change(slot);
+      slotErrors.delete(nodeId);
+      ctx.changed();
+      ctx.render();
+    }
+    function setKind(category: 'sfx' | 'bgm') {
+      edit((slot) => {
+        slot.audioInfo = { duration: 0, ...slot.audioInfo, category };
+        if (slot.title === SLOT_TITLE || slot.title === MUSIC_SLOT_TITLE)
+          slot.title = category === 'bgm' ? MUSIC_SLOT_TITLE : SLOT_TITLE;
+      });
+    }
     const actions = document.createElement('div');
     actions.className = 'generation-actions';
     const query = button('重新查询', () => {
@@ -1159,6 +1316,8 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
     const send = button('生成音效', () => void generateSlot(canvasId, nodeId));
     send.className = 'generation-action generation-action-primary';
     actions.append(query, send);
+    canvasWebSendOnEnter(prompt, () => send.click());
+    canvasWebSendOnEnter(length, () => send.click());
     const status = document.createElement('small');
     status.className = 'generation-status';
     status.setAttribute('aria-live', 'polite');
@@ -1209,7 +1368,7 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       const add = button('+', () => chooseReference(add, canvasId, nodeId));
       add.className = 'generation-reference-add';
       add.setAttribute('aria-label', '添加参考图');
-      add.title = image ? '音效只支持一张参考图' : '添加参考图（可上传、粘贴或从画布选择）';
+      add.title = image ? '只支持一张参考图' : '添加参考图（可上传、粘贴或从画布选择）';
       add.disabled = busy || Boolean(image);
       strip.append(add);
     }
@@ -1221,18 +1380,45 @@ export function createCanvasAudioJobsUi(ctx: AudioJobsUiContext) {
       refreshImage(image, Boolean(run) || loading);
       const value = slot.audioInfo?.prompt || '';
       if (prompt.value !== value) prompt.value = value;
-      prompt.placeholder = image
-        ? '描述这张图片需要的音效，例如：宝箱打开，金币洒落'
-        : '描述需要的音效，例如：木门缓慢打开；可上传、粘贴或连入一张图片作参考';
+      const music = isMusicSlot(slot);
+      const noun = music ? '音乐' : '音效';
+      prompt.setAttribute('aria-label', noun + '描述');
+      prompt.placeholder = music
+        ? image
+          ? '描述这张图片适合的音乐，例如：温馨的小镇清晨，木吉他'
+          : '描述需要的音乐，例如：紧张的战斗音乐，管弦乐，节奏快'
+        : image
+          ? '描述这张图片需要的音效，例如：宝箱打开，金币洒落'
+          : '描述需要的音效，例如：木门缓慢打开；可上传、粘贴或连入一张图片作参考';
+      kinds.hidden = !musicCapable && !music;
+      kind.value = music ? 'bgm' : 'sfx';
+      kind.disabled = Boolean(run);
+      lengths.hidden = loop.hidden = note.hidden = music || !musicCapable;
+      // Rewriting a focused number input would drop a half-typed value such as "1.".
+      if (document.activeElement !== length)
+        length.value = String(slot.audioInfo?.targetDuration ?? '');
+      loop.setAttribute('aria-pressed', String(Boolean(slot.audioInfo?.loopable)));
+      length.disabled = loop.disabled = Boolean(run);
+      instrumental.hidden = !music;
+      instrumental.setAttribute('aria-pressed', String(!image && !slot.audioInfo?.vocals));
+      instrumental.disabled = Boolean(run || image);
+      instrumental.title = image ? '使用参考图时可能带人声' : '关闭后可能带人声，歌词由 AI 编写';
       prompt.readOnly = Boolean(run);
       send.disabled = Boolean(run) || loading || !value.trim();
-      send.title = value.trim() ? '在当前卡片中生成音效' : '请先描述需要的音效';
+      send.textContent = '生成' + noun;
+      send.title = value.trim() ? '在当前卡片中生成' + noun : '请先描述需要的' + noun;
       query.hidden = !run?.stopped;
-      status.textContent = run
-        ? run.stopped || ''
-        : loading
-          ? '参考图上传中…'
-          : slotErrors.get(nodeId) || '';
+      const problem = run ? run.stopped : loading ? undefined : slotErrors.get(nodeId);
+      status.className = problem ? 'generation-error' : 'generation-status';
+      status.textContent =
+        problem ||
+        (run
+          ? ''
+          : loading
+            ? '参考图上传中…'
+            : music && image
+              ? '使用参考图时，音乐可能带人声。'
+              : '');
       status.hidden = !status.textContent;
     }
     return { canvasId, nodeId, element, refresh };

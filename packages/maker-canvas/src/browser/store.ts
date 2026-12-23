@@ -16,7 +16,7 @@ import type {
   CanvasTemplateCoverAnimation,
 } from '../contracts.js';
 
-export type CanvasAudioJobOperation = 'text_sfx' | 'image_sfx' | 'separate';
+export type CanvasAudioJobOperation = 'text_sfx' | 'image_sfx' | 'separate' | 'text_music';
 
 export interface CanvasAudioJobInput {
   requestId: string;
@@ -25,6 +25,12 @@ export interface CanvasAudioJobInput {
   prompt?: string;
   imageAssetPath?: string;
   audioAssetPath?: string;
+  /** Required by text_music; always false together with imageAssetPath. */
+  instrumental?: boolean;
+  /** Sound effects only: approximate target length in seconds. */
+  durationSeconds?: number;
+  /** Sound effects only: asks for a start and end that suit looping. */
+  loop?: boolean;
 }
 
 export interface CanvasAudioJobTask extends CanvasAudioJobInput {
@@ -44,7 +50,8 @@ export interface CanvasAudioJobTask extends CanvasAudioJobInput {
 }
 
 export interface CanvasAudioJobs {
-  capabilities(): Promise<boolean>;
+  /** `true` means sound effects and separation; a list names every supported operation. */
+  capabilities(): Promise<boolean | readonly CanvasAudioJobOperation[]>;
   /** Before dispatch, reject with operationNotStarted: true and a user-facing message. */
   submit(
     canvasId: string,

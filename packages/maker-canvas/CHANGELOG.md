@@ -4,6 +4,17 @@
 
 0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.canvas.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
+## 0.6.0
+
+- 网页画布的空音频卡可在「音效」与「音乐」之间切换，音乐默认生成纯音乐，可关闭或附一张参考图。宿主让 `store.audioJobs.capabilities()` 返回包含 `text_music` 的操作列表后启用；仍返回 `true` 的宿主不受影响。
+- 音效可填写期望时长（120 秒以内，留空为自动）并选择「循环」，与音乐用同一个开关启用。
+- 音频卡的生成面板不再提示扣除积分，分轨面板不变。
+- `CanvasAudioJobOperation` 新增 `text_music`，`CanvasAudioJobInput` 新增 `instrumental`、`durationSeconds` 和 `loop`，`CanvasAudioInfo` 新增 `vocals`、`targetDuration`、`loopable` 和 `credits`。
+- AI 生成的音效和音乐卡在标题旁显示宿主返回的积分，分轨的积分显示在完成提示和任务历史中。
+- 音频卡的描述框与图片、视频一致：回车发送，Shift+回车换行。
+- 音频卡的时长紧跟波形，未裁切的音频播放时只显示已播放时间。
+- 音乐参考图上限为 10 MiB（音效仍为 5 MiB），上传被拒时以错误样式提示。
+
 ## 0.5.2
 
 - 修复协作者更新画布时，正在进行的音频加载、试听和多选合播被中止的问题。

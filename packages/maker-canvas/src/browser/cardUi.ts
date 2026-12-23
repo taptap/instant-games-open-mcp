@@ -122,6 +122,13 @@ export function decorateCanvasCard(
     openMenu(event);
   });
   header.append(heading, more);
+  if (node.assetPath && node.audioInfo?.credits !== undefined) {
+    const credits = document.createElement('small');
+    credits.className = 'generation-credits';
+    credits.textContent = '积分：' + node.audioInfo.credits.toLocaleString('zh-CN');
+    credits.title = '生成这条音频的积分';
+    header.insertBefore(credits, more);
+  }
   if (node.type === 'section') {
     const count = card.querySelector(':scope > p');
     if (count) {

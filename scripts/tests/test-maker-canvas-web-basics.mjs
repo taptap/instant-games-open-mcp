@@ -213,6 +213,8 @@ function testHostScript() {
                 await new Promise((resolve) => {
                   window.__enableAudioJobs = resolve;
                 });
+              if (config.audioJobs === 'music')
+                return ['text_sfx', 'image_sfx', 'separate', 'text_music'];
               return config.audioJobs !== 'unavailable';
             },
             async submit(canvasId, input) {
@@ -238,6 +240,7 @@ function testHostScript() {
                   },
                 ],
                 ...(input.operation === 'separate' ? { failedTracks: 1 } : {}),
+                ...(input.operation === 'text_music' ? { credits: 84 } : {}),
               };
               if (input.operation === 'separate')
                 task.assets.push({
@@ -918,7 +921,7 @@ try {
       });
     });
     await card(reference).locator('.ma-wave').click();
-    await page.getByText('正在加载音频…', { exact: true }).waitFor();
+    await page.getByText('加载中…', { exact: true }).waitFor();
     await page.evaluate((id) => {
       const select = document.getElementById('canvases');
       select.value = id;
@@ -968,10 +971,7 @@ try {
     const toggle = readonly.page.locator('.card.audio button[data-ma-toggle]');
     const click = () => toggle.evaluate((button) => button.click());
     await click();
-    assert.equal(
-      await readonly.page.locator('.card.audio .ma-time').textContent(),
-      '正在加载音频…'
-    );
+    assert.equal(await readonly.page.locator('.card.audio .ma-time').textContent(), '加载中…');
     await click();
     await readonly.page.evaluate(() => window.__releaseAudio());
     assert.equal(await readonly.page.evaluate(() => window.__audioCalls.plays.length), 0);
@@ -1323,7 +1323,7 @@ try {
       });
     });
     await card('first').locator('.ma-wave').click();
-    await page.getByText('正在加载音频…', { exact: true }).waitFor();
+    await page.getByText('加载中…', { exact: true }).waitFor();
     assert.equal(await remote('note', { x: 140 }), true);
     await page.evaluate(() => window.__releaseAudio());
     await page.waitForFunction(() => window.__audioCalls.plays.length === 1);
@@ -1420,6 +1420,18 @@ try {
     assert.equal(light.boundary.length, 2);
     assert.ok(light.boundary[0] > 200);
     const untrimmed = await read(waves.nth(1));
+    const gap = await waves.nth(1).evaluate((el) => {
+      const canvas = el.querySelector('.ma-wave-canvas');
+      const { data, width, height } = canvas
+        .getContext('2d')
+        .getImageData(0, 0, canvas.width, canvas.height);
+      let last = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i]) last = Math.max(last, (i >> 2) % width);
+      const box = canvas.getBoundingClientRect();
+      const time = el.querySelector('.ma-time').getBoundingClientRect();
+      return height && time.left - box.left - (last / width) * box.width;
+    });
+    assert.ok(gap > 4 && gap < 40, '时长紧跟波形：' + gap);
     assert.equal(untrimmed.text, '6.0s');
     assert.deepEqual(untrimmed.boundary, []);
     assert.deepEqual(untrimmed.colors, ['101,110,107']);
@@ -1731,9 +1743,8 @@ try {
       (await active()).nodes.filter((node) => node.type === 'audio' && !node.assetPath);
     await prompt.waitFor();
     assert.equal(await page.locator('dialog[open]').count(), 0);
-    const fee = composer.locator('.web-audio-fee');
-    assert.equal(await fee.textContent(), '生成成功后扣除积分');
-    assert.match(await fee.getAttribute('title'), /所有者积分/);
+    assert.equal(await composer.locator('.web-audio-note').isVisible(), false);
+    assert.equal(await composer.getByText('扣除积分').count(), 0);
     assert.equal(await send.isDisabled(), true);
     const [slot] = await slotNodes();
     await prompt.pressSequentially('开门');
@@ -2108,7 +2119,7 @@ try {
         mimeType: 'image/png',
         buffer: Buffer.alloc(5 * 1024 * 1024 + 1),
       });
-      await composer.getByText('参考图不能超过 5 MiB。').waitFor();
+      await composer.locator('.generation-error', { hasText: '参考图不能超过 5 MiB' }).waitFor();
       await choose({ name: 'a.png', mimeType: 'image/png', buffer: png });
       await hasReference('slot');
       const uploaded = (await node('slot')).audioInfo.referenceImage;
@@ -2412,6 +2423,174 @@ try {
     );
     assert.deepEqual(errors, []);
     await page.close();
+  });
+
+  await check('Web 音乐：空卡切换到音乐后生成，参考图关闭纯音乐', async () => {
+    const image = {
+      id: 'pic',
+      type: 'image',
+      title: 'pic',
+      assetPath: 'assets/image/pic.png',
+      x: 160,
+      y: 160,
+      width: 220,
+      height: 180,
+    };
+    const slot = (id, y) => ({
+      id,
+      type: 'audio',
+      title: '音效生成槽 · 待生成',
+      x: 620,
+      y,
+      width: 380,
+      height: 82,
+      audioInfo: { category: 'sfx', duration: 0 },
+    });
+    const config = {
+      appearance: 'web',
+      audioStore: true,
+      audioJobs: 'music',
+      features: { ...webFeatures, audio: true },
+      seedMedia: { 'assets/image/pic.png': '#c96' },
+      seedDocuments: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          title: '音乐',
+          revision: 1,
+          viewport: { x: 0, y: 0, scale: 1 },
+          nodes: [image, slot('one', 160), slot('two', 420)],
+          edges: [{ id: 'wire', from: 'pic', to: 'two', kind: 'audio-source' }],
+        },
+      ],
+    };
+    const { page, errors } = await openCanvas(config, true);
+    const composer = page.locator('#selection-toolbar');
+    const open = (id) =>
+      page.locator('.card[data-id="' + id + '"]').click({ position: { x: 80, y: 55 } });
+    const node = (id) =>
+      page.evaluate(
+        (key) => window.__canvasEditor.current().nodes.find((item) => item.id === key),
+        id
+      );
+    const post = (index) => page.evaluate((at) => window.__jobPosts[at].input, index);
+    const shot = (name) =>
+      process.env.CANVAS_SCREENSHOT_DIR &&
+      page.screenshot({ path: path.join(process.env.CANVAS_SCREENSHOT_DIR, name + '.png') });
+    const kind = composer.getByRole('combobox', { name: '生成类型' });
+    const pure = composer.getByRole('button', { name: '纯音乐' });
+    const pressed = () => pure.getAttribute('aria-pressed');
+    const prompt = composer.getByRole('textbox', { name: '音乐描述' });
+    const send = composer.getByRole('button', { name: '生成音乐' });
+
+    await open('one');
+    const length = composer.getByRole('spinbutton', { name: '音效时长（秒）' });
+    const loop = composer.getByRole('button', { name: '循环', exact: true });
+    assert.equal(await pure.isVisible(), false);
+    assert.equal(await length.inputValue(), '');
+    await composer.getByText('实际生成时长可能略有出入').waitFor();
+    await composer.getByRole('textbox', { name: '音效描述' }).fill('开门');
+    for (const bad of ['0', '121']) {
+      await length.fill(bad);
+      await length.press('Enter');
+      await composer.locator('.generation-error', { hasText: '120 秒以内的正数' }).waitFor();
+    }
+    await length.fill('');
+    assert.equal((await node('one')).audioInfo.targetDuration, undefined);
+    await length.pressSequentially('2.5');
+    assert.equal(await length.inputValue(), '2.5');
+    await loop.click();
+    assert.equal(await loop.getAttribute('aria-pressed'), 'true');
+    const chosen = (await node('one')).audioInfo;
+    assert.deepEqual([chosen.targetDuration, chosen.loopable], [2.5, true]);
+    await shot('music-slot-sfx');
+    await kind.click();
+    await shot('music-slot-kinds');
+    await page.getByRole('listbox').getByRole('option', { name: '音乐' }).click();
+    assert.equal(await kind.inputValue(), 'bgm');
+    assert.equal(await length.isVisible(), false);
+    assert.equal(await loop.isVisible(), false);
+    assert.equal(await composer.locator('.web-audio-note').isVisible(), false);
+    assert.equal(await pressed(), 'true');
+    assert.equal((await node('one')).title, '音乐生成槽 · 待生成');
+    await prompt.fill('第一行');
+    await prompt.press('Shift+Enter');
+    await prompt.pressSequentially('第二行');
+    assert.equal(await prompt.inputValue(), '第一行\n第二行');
+    await prompt.fill('战'.repeat(501));
+    await prompt.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    assert.equal(await composer.locator('.generation-error').count(), 0, '输入法确认不发送');
+    await prompt.press('Enter');
+    await composer.getByText('音乐描述不能超过 500 字。').waitFor();
+    await prompt.fill('紧张的战斗音乐');
+    await shot('music-slot');
+    await page.evaluate(() => (window.__jobStaysUnknown = true));
+    await prompt.press('Enter');
+    await page.waitForFunction(() => window.__finishJob);
+    const first = await post(0);
+    assert.deepEqual(
+      [first.operation, first.instrumental, first.imageAssetPath],
+      ['text_music', true, undefined]
+    );
+    assert.equal('durationSeconds' in first || 'loop' in first, false);
+    assert.equal(await kind.isDisabled(), true);
+    await page
+      .locator('.card[data-id="one"]')
+      .getByRole('status', { name: '正在生成音乐' })
+      .waitFor();
+    assert.equal((await node('one')).audioInfo.pendingOperation, 'text_music');
+    await page.evaluate(() => {
+      window.__finishJob();
+      window.__jobStaysUnknown = false;
+    });
+    await page.waitForFunction(
+      () =>
+        window.__canvasEditor.current().nodes.find((item) => item.id === 'one').audioInfo.audioJobId
+    );
+    assert.equal((await node('one')).audioInfo.category, 'bgm');
+    assert.equal((await node('one')).title, '紧张的战斗音乐');
+    assert.equal((await node('one')).audioInfo.credits, 84);
+    await page.locator('.card[data-id="one"] .generation-credits').getByText('积分：84').waitFor();
+    await shot('music-card');
+
+    await open('two');
+    await kind.selectOption('bgm');
+    assert.equal(await pressed(), 'false');
+    assert.equal(await pure.isDisabled(), true);
+    await composer.getByText('使用参考图时，音乐可能带人声。').waitFor();
+    await prompt.fill('小镇清晨');
+    await shot('music-slot-image');
+    await composer.locator('.generation-reference').hover();
+    await composer.getByRole('button', { name: '移除参考图' }).click();
+    assert.equal(await pressed(), 'true');
+    const attach = async (bytes) => {
+      await composer.getByRole('button', { name: '添加参考图' }).click();
+      const waiting = page.waitForEvent('filechooser');
+      await page.getByRole('menuitem', { name: '上传本地图片' }).click();
+      const buffer = Buffer.alloc(bytes);
+      await (await waiting).setFiles({ name: 'big.png', mimeType: 'image/png', buffer });
+    };
+    await attach(10 * 1024 * 1024 + 1);
+    await composer.locator('.generation-error', { hasText: '参考图不能超过 10 MiB' }).waitFor();
+    await attach(8 * 1024 * 1024);
+    await composer.locator('.generation-reference').hover();
+    assert.match((await node('two')).audioInfo.referenceImage, /^assets\/image\//);
+    await composer.getByRole('button', { name: '移除参考图' }).click();
+    await pure.click();
+    assert.equal(await pressed(), 'false');
+    assert.equal((await node('two')).audioInfo.vocals, true);
+    await send.click();
+    await page.waitForFunction(() => window.__jobPosts.length === 2);
+    assert.equal((await post(1)).instrumental, false);
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // Without the capability the card keeps its previous form.
+    const plain = await openCanvas({ ...config, audioJobs: 'ready' }, true);
+    await plain.page.locator('.card[data-id="one"]').click({ position: { x: 80, y: 55 } });
+    await plain.page.getByRole('textbox', { name: '音效描述' }).waitFor();
+    assert.equal(await plain.page.locator('.web-audio-kind').isVisible(), false);
+    assert.deepEqual(plain.errors, []);
+    await plain.page.close();
   });
 
   await check('Web 3D：结果待确认时在卡片内显示防重复生成提示', async () => {
