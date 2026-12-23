@@ -85,6 +85,8 @@ export interface PreviewAssetServer {
   close(): Promise<void>;
 }
 
+export class PreviewRestartRequired extends Error {}
+
 export interface WebPreviewAssetOptions {
   hostname: string;
   port: number;
@@ -97,17 +99,12 @@ export interface WebPreviewAssetOptions {
   enableLiveDev?: boolean;
   screenOrientation?: 'portrait' | 'landscape';
   onAllClientsClosed?: () => void;
+  rebuild?: (activate: (source: string) => void) => Promise<void>;
   clientCloseGraceMs?: number;
 }
 
-// Only the prepared client manifest and its local files are exposed, never source or credentials.
-export async function startPreviewAssetServer(
-  source: string,
-  signal?: AbortSignal,
-  web?: WebPreviewAssetOptions,
-  projectRoot?: string
-): Promise<PreviewAssetServer> {
-  if (signal?.aborted) throw new Error('CANCELLED');
+// Resolve the complete allowlist again after each build. Never expose a directory tree.
+function loadPreparedAssets(source: string, web?: WebPreviewAssetOptions, projectRoot?: string) {
   const root = fs.realpathSync(path.join(source, 'dist'));
   const assetMap = readPreparedAssetMap(root);
   const mappedProjectRoot = resolveMappedProjectRoot(source, projectRoot ?? web?.projectRoot);
@@ -180,8 +177,7 @@ export async function startPreviewAssetServer(
   if (fs.existsSync(path.join(root, 'project.json'))) allow('project.json');
 
   let engineManifestKey: string | undefined;
-  let webRuntimeBundle: LoadedWebRuntimeBundle | undefined;
-  let liveDevHub: LiveDevHub | undefined;
+  // Web previews also serve the engine and version manifests.
   if (web) {
     if (typeof latest.engine !== 'string' || !/^[a-f0-9]+$/i.test(latest.engine))
       throw new Error('Invalid Web preview engine manifest.');
@@ -191,13 +187,30 @@ export async function startPreviewAssetServer(
     allow(engineManifestKey);
     allow(latest.version + '/version.json');
     allow(latest.version + '/project.json');
-    if (web.webRuntimeDir) {
-      webRuntimeBundle = loadLocalWebRuntimeBundle(web.webRuntimeDir);
-    }
-    if (web.enableLiveDev !== false && mappedProjectRoot) {
-      liveDevHub = createLiveDevHub(mappedProjectRoot, files.values());
-    }
   }
+  return { files, engineManifestKey, mappedProjectRoot };
+}
+
+// Only the prepared client manifest and its local files are exposed, never source or credentials.
+export async function startPreviewAssetServer(
+  source: string,
+  signal?: AbortSignal,
+  web?: WebPreviewAssetOptions,
+  projectRoot?: string
+): Promise<PreviewAssetServer> {
+  if (signal?.aborted) throw new Error('CANCELLED');
+  const prepared = loadPreparedAssets(source, web, projectRoot);
+  const { mappedProjectRoot } = prepared;
+  let { files, engineManifestKey } = prepared;
+  const webRuntimeBundle: LoadedWebRuntimeBundle | undefined = web?.webRuntimeDir
+    ? loadLocalWebRuntimeBundle(web.webRuntimeDir)
+    : undefined;
+  const liveDevHub: LiveDevHub | undefined =
+    web && web.enableLiveDev !== false && mappedProjectRoot
+      ? createLiveDevHub(mappedProjectRoot, files.values())
+      : undefined;
+  let rebuilding: Promise<void> | undefined;
+  let buildNumber = 0;
   const prefix = web ? '/game/' : '/' + randomBytes(32).toString('hex') + '/';
   let host = '';
   let playerSearch = '';
@@ -336,6 +349,7 @@ export async function startPreviewAssetServer(
           (pathname === '/ui-live/edits' ||
             pathname === '/ui-live/snapshot' ||
             pathname === '/ui-live/cmd' ||
+            pathname === '/ui-live/rebuild' ||
             pathname === '/ui-live/screenshot')));
     const allowLiveDelete =
       Boolean(web && liveDevHub) && request.method === 'DELETE' && pathname === '/ui-live/edits';
@@ -463,6 +477,48 @@ export async function startPreviewAssetServer(
         response.writeHead(204).end();
         return;
       }
+      if (liveDevHub && !closing && pathname === '/ui-live/rebuild') {
+        if (request.method !== 'POST') return sendJson({ ok: false }, 405);
+        if (origin !== 'http://' + host || request.headers['x-maker-rebuild'] !== '1')
+          return sendJson({ ok: false }, 403);
+        if (!web.rebuild || !mappedProjectRoot) return sendJson({ ok: false }, 409);
+        if (!rebuilding) {
+          const rebuild = web.rebuild;
+          const baseline = liveDevHub.beginBuild();
+          rebuilding = Promise.resolve()
+            .then(() =>
+              rebuild((stagedSource) => {
+                if (closing || signal?.aborted) throw new Error('CANCELLED');
+                const next = loadPreparedAssets(stagedSource, web, projectRoot);
+                if (!next.mappedProjectRoot || next.mappedProjectRoot !== mappedProjectRoot)
+                  throw new Error('Preview project changed.');
+                liveDevHub.activateBuild(baseline, next.files.values());
+                files = next.files;
+                engineManifestKey = next.engineManifestKey;
+                buildNumber++;
+              })
+            )
+            .finally(() => {
+              rebuilding = undefined;
+            });
+        }
+        response.setTimeout(360000);
+        void rebuilding.then(
+          () => sendJson({ ok: true }),
+          (error) =>
+            error instanceof PreviewRestartRequired
+              ? sendJson(
+                  {
+                    ok: false,
+                    restartRequired: true,
+                    error: '预览配置已变更，请从控制台重新启动 Web 预览。',
+                  },
+                  409
+                )
+              : sendJson({ ok: false, error: '重新构建失败，请查看本地预览日志后重试。' }, 500)
+        );
+        return;
+      }
       if (liveDevHub && !closing && pathname === '/ui-live/events') {
         const parsedUrl = new URL(request.url || '/ui-live/events', 'http://localhost');
         const tabId = readClientTabId(request.url);
@@ -478,6 +534,7 @@ export async function startPreviewAssetServer(
         const cmdSince = rawCmdSince === null ? undefined : Number(rawCmdSince);
         sendJson({
           ...liveDevHub.eventsSince(since, cmdSince, tabId),
+          ...(web.rebuild ? { buildNumber, rebuilding: Boolean(rebuilding) } : {}),
           captureId: capture && capture.tabId === tabId ? capture.id : undefined,
         });
         return;
@@ -739,10 +796,11 @@ export async function startPreviewAssetServer(
       lastClientPollByTab.clear();
       signal?.removeEventListener('abort', onAbort);
       liveDevHub?.close();
-      closing = new Promise<void>((resolve) => {
+      const drained = new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();
       });
+      closing = Promise.allSettled([drained, rebuilding]).then(() => undefined);
     }
     return closing;
   };

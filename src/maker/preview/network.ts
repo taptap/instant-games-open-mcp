@@ -65,9 +65,9 @@ export async function preparePreviewServer(
   source: string,
   projectPath: string,
   signal?: AbortSignal,
-  networkRequired = false
+  networkRequired = false,
+  project = previewNetworkProject(source)
 ): Promise<PreviewServer | undefined> {
-  const project = previewNetworkProject(source);
   if (!project) {
     if (networkRequired)
       throw new Error('项目已识别为联机/server 项目，但准备副本未保留有效联机配置。');

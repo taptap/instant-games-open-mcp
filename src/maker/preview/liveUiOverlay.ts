@@ -213,6 +213,13 @@ html.mlui-editing .fab-overlay {
   font-variant-numeric: tabular-nums;
 }
 .mlui-pill-label.is-hot { color: var(--mlui-green); }
+#mlui-root .mlui-rebuild.pending { color: var(--mlui-amber); background: rgba(255,181,58,.13); }
+#mlui-root .mlui-rebuild:disabled { opacity:.75; cursor:progress; }
+@media (max-width: 480px) {
+  #mlui-pill .mlui-tool-label { display:none; }
+  #mlui-pill .mlui-rebuild.pending .mlui-tool-label { display:inline; }
+  #mlui-pill .mlui-btn { padding-inline: 4px; }
+}
 .mlui-topbar-hot { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; }
 #mlui-root :is(#mlui-topbar,#mlui-pill) :is(.mlui-btn,.mlui-topbar-hot,.mlui-pill-label) {
   height: 30px; display: inline-flex; align-items: center; line-height: 18px; padding-block: 0; font-size: 12px;
@@ -1108,6 +1115,9 @@ html.mlui-playing #mlui-rulers, html.mlui-playing #mlui-deck { display:none; }
   #mlui-topbar .mlui-modes .mlui-tool-label { display: inline; }
   #mlui-root .mlui-device-name { max-width: 90px; }
 }
+@media (min-width: 601px) {
+  #mlui-topbar .mlui-rebuild .mlui-tool-label { display: inline; }
+}
 @media (max-width: 1020px) {
   #mlui-topbar .mlui-device-name, #mlui-topbar #mlui-help-btn, #mlui-breadcrumb .mlui-panel-toggle { display: none; }
   #mlui-topbar .mlui-modes .mlui-tool-label { display: none; }
@@ -1189,6 +1199,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     text: 'M3 5V3h10v2M8 3v10M6 13h4', image: 'M2 2h12v12H2zM2 12l4-5 4 4 2-2 2 2M11 5h.1',
     more: 'M3 8h.2M8 8h.2M13 8h.2', fold: 'M4 5l4 4 4-4',
     bars: 'M2 4h12M2 8h8M2 12h12',
+    hammer: 'M3 5l4-4h3l5 5-3 3-2-2-7 8-2-2 8-7-2-2-2 2z',
   };
   for (const [name,path] of Object.entries(paths)) {
     icons[name] = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="' + (name === 'grip' || name === 'more' ? 2.6 : 1.5) + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + path + '"/></svg>';
@@ -1732,9 +1743,14 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   function setStatusDot(kind, label, opts) {
+    if (rebuildReason && kind !== 'err') {
+      kind = 'warn';
+      label = rebuildReason === restartReason ? '需从控制台重启' : '需重新构建';
+      opts = { title: rebuildReason };
+    }
     state.lastHotStatus = kind;
     const dotCls = 'mlui-dot' + (kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '');
-    const title = (opts && opts.title) || '保存 scripts/**/*.lua 或 **/*.ui.json 将自动热加载，无需重启';
+    const title = (opts && opts.title) || hotTip;
     const isHot = Boolean(opts && opts.isHot);
     if (pillDot) {
       pillDot.className = dotCls;
@@ -1771,7 +1787,12 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     body.appendChild(el('div', { className: 'mlui-toast-msg' }, message));
     item.appendChild(dot);
     item.appendChild(body);
-    if (opts && opts.reloadAction) {
+    if (opts && opts.rebuildAction) {
+      item.classList.add('mlui-rebuild-toast');
+      const btn = el('button', { className: 'mlui-btn primary', type: 'button' }, '重新构建');
+      btn.addEventListener('click', rebuildPreview);
+      item.appendChild(btn);
+    } else if (opts && opts.reloadAction) {
       const reloadBtn = el('button', { className: 'mlui-btn primary', type: 'button' }, '刷新重开');
       reloadBtn.addEventListener('click', reloadPreview);
       item.appendChild(reloadBtn);
@@ -1909,18 +1930,82 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     }
   }
 
+  const hotTip = '已加载的 Lua 和 UI 布局支持热更新。入口脚本、UI 结构或资源变更需要重新构建。';
+  const restartReason = '预览配置已变更，请从控制台重新启动 Web 预览';
+  const rebuildButtons = [];
+  let rebuildReason = '';
   let reloading = false;
-  async function reloadPreview() {
-    if (reloading) return;
-    reloading = true;
+  let rebuilding = false;
+  let buildNumber;
+  function updateRebuildButtons() {
+    const label = rebuilding ? '构建中…' : rebuildReason === restartReason ? '需从控制台重启' : rebuildReason ? '需重新构建' : '重新构建';
+    for (const btn of rebuildButtons) {
+      btn.disabled = rebuilding;
+      btn.classList.toggle('pending', Boolean(rebuildReason));
+      btn.title = (rebuildReason ? rebuildReason + ' · ' : '') + '重新构建本地预览，游戏将从头运行';
+      btn.setAttribute('aria-label', label);
+      btn.setAttribute('aria-busy', String(rebuilding));
+      btn.querySelector('.mlui-tool-label').textContent = label;
+    }
+  }
+  function rebuildButton() {
+    const btn = action('hammer','重新构建','重新构建本地预览',rebuildPreview);
+    btn.classList.add('mlui-rebuild');
+    rebuildButtons.push(btn);
+    updateRebuildButtons();
+    return btn;
+  }
+  function requireRebuild(reason) {
+    if (reason === rebuildReason || rebuilding) return;
+    rebuildReason = reason;
+    updateRebuildButtons();
+    setStatusDot('warn', '需重新构建');
+    showToast('warn', reason, { title: '需重新构建', rebuildAction: true });
+  }
+  async function saveBeforeReload() {
     while (savedRevision !== editRevision) {
       if (!await saveEditsToServer(true)) {
-        reloading = false;
-        showToast('err', 'UI调整记录保存失败，请再次点击刷新重试');
-        return;
+        showToast('err', 'UI 调整记录保存失败，已保留当前页面，请重试');
+        return false;
       }
     }
-    window.location.reload();
+    return true;
+  }
+  async function reloadPreview() {
+    if (reloading || rebuilding) return;
+    reloading = true;
+    if (await saveBeforeReload()) window.location.reload();
+    else reloading = false;
+  }
+  async function rebuildPreview() {
+    if (reloading || rebuilding) return;
+    rebuilding = true;
+    updateRebuildButtons();
+    try {
+      if (!await saveBeforeReload()) return;
+      const res = await fetch('/ui-live/rebuild', {
+        method: 'POST', headers: { 'X-Maker-Rebuild': '1' }, cache: 'no-store',
+      });
+      if (res.status === 409 && (await res.json()).restartRequired) {
+        rebuildReason = restartReason;
+        toastContainer?.querySelectorAll('.mlui-rebuild-toast').forEach(item => item.remove());
+        setStatusDot('err', '需从控制台重启', { title: rebuildReason });
+        showToast('err', rebuildReason);
+        return;
+      }
+      if (!res.ok || !(await res.json()).ok) throw new Error('rebuild failed');
+      // Edits made while the builder was running must also survive the reload.
+      if (!await saveBeforeReload()) return;
+      reloading = true;
+      window.location.reload();
+    } catch {
+      rebuildReason = '重新构建失败，请查看本地预览日志后重试';
+      setStatusDot('err', '构建失败', { title: rebuildReason });
+      showToast('err', rebuildReason, { rebuildAction: true });
+    } finally {
+      rebuilding = false;
+      updateRebuildButtons();
+    }
   }
 
   function indexTree(node, parent, depth) {
@@ -4089,13 +4174,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       const clock = formatClockTime(new Date());
       const fileLabel = ev.relPath || '脚本';
       if (ev.mode === 'requires_restart') {
-        setStatusDot('warn', '需刷新重开 ' + clock, {
-          title: clock + ' · ' + fileLabel + ' 需刷新生效',
-        });
-        showToast('warn', ev.message || (fileLabel + ' 已保存，点击刷新重开生效'), {
-          title: '代码已保存（需刷新）· ' + clock,
-          reloadAction: true,
-        });
+        if (fileLabel === lastRebuildPath && rebuildReason) continue;
+        requireRebuild(fileLabel + (ev.kind === 'ui_json'
+          ? ' 的 UI 结构无法热更新'
+          : ' 是入口或尚未加载的脚本，需重新构建后生效'));
       } else if (ev.mode === 'no_matching_widgets' || ev.mode === 'no_layout_change') {
         const detail = ev.mode === 'no_matching_widgets' ? '当前画面无匹配控件' : '布局属性未变化';
         setStatusDot('warn', detail, { title: fileLabel + ' 已保存' });
@@ -4362,6 +4444,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     document.body.appendChild(mask);
     stoppedOverlayEl = mask;
   }
+  let lastRebuildPath;
   async function pollFileEventsLoop() {
     if (eventsPollActive) return;
     eventsPollActive = true;
@@ -4382,6 +4465,27 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
           hideStoppedOverlay();
         }
         const data = await res.json();
+        if (typeof data.buildNumber === 'number') {
+          if (buildNumber !== undefined && buildNumber !== data.buildNumber) {
+            rebuildReason = '';
+            toastContainer?.querySelectorAll('.mlui-rebuild-toast').forEach(item => item.remove());
+            updateRebuildButtons();
+            setStatusDot('ready', '已重新构建', { title: '刷新当前页以使用最新版本' });
+            if (!rebuilding && !reloading)
+              showToast('warn', '其他标签页已重新构建，刷新以使用最新版本', { reloadAction: true });
+            // This response was filtered with the old generation's cursors.
+            buildNumber = data.buildNumber;
+            state.eventSeq = 0;
+            state.serverCmdSeq = 0;
+            lastRebuildPath = undefined;
+            return;
+          }
+          buildNumber = data.buildNumber;
+        }
+        if (!rebuilding && data.rebuildPath !== lastRebuildPath) {
+          lastRebuildPath = data.rebuildPath;
+          if (lastRebuildPath) requireRebuild(lastRebuildPath + ' 已变更，需重新构建后生效');
+        }
         captureGameFrame(data.captureId);
         if (typeof data.seq === 'number' && data.seq > state.eventSeq) {
           state.eventSeq = data.seq;
@@ -4599,7 +4703,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
 
     // Play-mode pill
     pillEl = el('div', {id:'mlui-pill',className:'mlui-glass'});
-    const hotTip = '保存 scripts/**/*.lua 或 **/*.ui.json 将自动热加载，无需重启';
+    const quickRebuild = rebuildButton();
     pillDot = el('span', { className: 'mlui-dot', title: hotTip });
     pillLabel = el('span', { className: 'mlui-pill-label', title: hotTip }, '热更新就绪');
     editBtn = el('button', { id: 'mlui-open-btn', className: 'mlui-btn primary', type: 'button', title: '打开三栏 UI调整工作台 (Alt+U)' }, 'UI调整');
@@ -4608,7 +4712,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     editBtn.addEventListener('click', () => setEditing(true));
     const quickPause = action('pause','暂停','暂停游戏',toggleFreeze);
     quickPause.dataset.pause = 'true';
-    pillEl.append(pillDot,quickPause);
+    pillEl.append(pillDot,quickPause,quickRebuild);
     pillEl.appendChild(createViewportControlPair('mlui-pill'));
     pillEl.appendChild(el('span', { className: 'mlui-pill-sep' }));
     pillEl.appendChild(editBtn);
@@ -4685,7 +4789,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       ]]
     ]));
     const exit = action('close','','收起工作台 (Alt+U)',()=>setEditing(false));
-    rightGroup.append(topHotEl,copyPromptBtn,tools,installPanel('right','展开或收起属性',wb),exit);
+    rightGroup.append(topHotEl,rebuildButton(),copyPromptBtn,tools,installPanel('right','展开或收起属性',wb),exit);
     topbar.append(leftGroup,device,rightGroup);
     wb.appendChild(topbar);
     const deck = el('div',{id:'mlui-deck'});

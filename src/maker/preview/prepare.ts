@@ -419,7 +419,7 @@ export async function preparePreviewProject(
   signal?: AbortSignal,
   entry?: string,
   privateWorkspace?: string,
-  liveDev = false
+  liveDev: boolean | 'rebuild' = false
 ): Promise<Record<string, unknown>> {
   let result: Record<string, unknown> | undefined;
   try {
@@ -443,7 +443,7 @@ async function prepareProjectCopy(
   signal?: AbortSignal,
   entry?: string,
   privateWorkspace?: string,
-  liveDev = false
+  liveDev: boolean | 'rebuild' = false
 ): Promise<Record<string, unknown>> {
   if (signal?.aborted) throw new Error('CANCELLED');
   const projectConfig = readPreviewConfiguration(project, 'project');
@@ -529,7 +529,7 @@ async function prepareProjectCopy(
   const fingerprint = hash.digest('hex');
   const log = path.join(directory, 'prepare.log');
 
-  const cached = readCachedPrepareFingerprint(source);
+  const cached = liveDev === 'rebuild' ? undefined : readCachedPrepareFingerprint(source);
   if (cached && cached.fingerprint === fingerprint) {
     try {
       const reused = validatePreparedPreview(source, project);

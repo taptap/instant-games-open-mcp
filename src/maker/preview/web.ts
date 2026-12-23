@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { UNVERIFIED_CLEANUP_MARKER } from './cache.js';
 import { writePrivateFile } from '../system/privateJson.js';
 import { isCompleteValidationPng } from './validationHistory.js';
 import { ValidationScreenshot } from './validationScreenshot.js';
@@ -10,8 +13,12 @@ import {
 } from './configuration.js';
 import { type PreviewIdentity } from './protocol.js';
 import { preparePreviewProject, previewPreparationDirectory } from './prepare.js';
-import { preparePreviewServer } from './network.js';
-import { startPreviewAssetServer, type PreviewAssetServer } from './assets.js';
+import { preparePreviewServer, previewNetworkProject } from './network.js';
+import {
+  PreviewRestartRequired,
+  startPreviewAssetServer,
+  type PreviewAssetServer,
+} from './assets.js';
 import { loadLocalWebRuntimeBundle } from './webRuntime.js';
 import { previewWindow } from './windowSettings.js';
 import { PreviewLogs } from './evidence.js';
@@ -138,6 +145,7 @@ export function webPreviewAddress(project: string) {
 
 export class WebPreviewRuntime {
   private assets?: PreviewAssetServer;
+  private activeBuild?: string;
   private stopping = false;
   private running = false;
   private readonly abort = new AbortController();
@@ -195,10 +203,11 @@ export class WebPreviewRuntime {
       this.preparation = preparation;
       if (this.stopping) throw new Error('CANCELLED');
       const source = String(this.preparation.source_directory);
-      const server =
-        authMode === 'guest' && classification.network_required
-          ? await preparePreviewServer(source, project, this.abort.signal, true)
-          : undefined;
+      const guestNetwork = authMode === 'guest' && classification.network_required;
+      const room = guestNetwork ? previewNetworkProject(source) : undefined;
+      const server = guestNetwork
+        ? await preparePreviewServer(source, project, this.abort.signal, true, room)
+        : undefined;
       if (server) {
         this.logs.append('已获取线上测试服连接信息，Web 免登录客户端将通过直连参数接入。');
       }
@@ -213,6 +222,52 @@ export class WebPreviewRuntime {
         authMode,
         projectRoot: project,
         enableLiveDev: true,
+        rebuild: async (activate) => {
+          let staging: string | undefined;
+          try {
+            const current = classifyPreviewProject(project);
+            if (
+              current.network_required !== classification.network_required ||
+              requireWebPreviewProject(project, authMode, current) !== game ||
+              previewWindow(project).orientation !== screenOrientation
+            )
+              throw new PreviewRestartRequired(
+                '预览身份、联机模式或方向已改变，请从控制台重新启动 Web 预览。'
+              );
+            // The builder removes dist before writing. Never give it the served directory.
+            staging = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'maker-web-rebuild-'));
+            const preparation = await preparePreviewProject(
+              project,
+              previewPreparationDirectory(project),
+              this.abort.signal,
+              undefined,
+              staging,
+              'rebuild'
+            );
+            if (this.stopping || this.abort.signal.aborted) throw new Error('CANCELLED');
+            const candidate = String(preparation.source_directory);
+            if (authMode === 'guest') {
+              // Compare the prepared client, not the potentially newer project on disk.
+              const nextRoom = previewNetworkProject(candidate);
+              if (room?.projectId !== nextRoom?.projectId || room?.version !== nextRoom?.version)
+                throw new PreviewRestartRequired(
+                  '联机项目或版本已改变，请从控制台重新启动 Web 预览。'
+                );
+            }
+            activate(candidate);
+            const previous = this.activeBuild;
+            this.activeBuild = staging;
+            staging = undefined;
+            this.preparation = preparation;
+            this.logs.append('已重新构建 Web 预览。');
+            await this.releaseBuild(previous);
+          } catch (error) {
+            this.logs.append(String(sanitizeDiagnosticValue(String(error))));
+            throw error;
+          } finally {
+            await this.releaseBuild(staging);
+          }
+        },
         screenOrientation,
         onAllClientsClosed: () => {
           if (this.stopping || !this.running) return;
@@ -277,12 +332,23 @@ export class WebPreviewRuntime {
     await this.cleanupResources();
   }
 
+  private async releaseBuild(directory?: string): Promise<void> {
+    if (!directory || fs.existsSync(path.join(directory, UNVERIFIED_CLEANUP_MARKER))) return;
+    try {
+      await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      this.logs.append('本轮 Web 预览临时文件清理失败。');
+    }
+  }
+
   private async cleanupResources(): Promise<void> {
     this.running = false;
     const assets = this.assets;
     this.assets = undefined;
     if (assets) {
       await assets.close();
+      await this.releaseBuild(this.activeBuild);
+      this.activeBuild = undefined;
     }
   }
 
