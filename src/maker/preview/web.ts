@@ -13,8 +13,12 @@ import {
 } from './configuration.js';
 import { type PreviewIdentity } from './protocol.js';
 import { preparePreviewProject, previewPreparationDirectory } from './prepare.js';
-import { preparePreviewServer } from './network.js';
-import { startPreviewAssetServer, type PreviewAssetServer } from './assets.js';
+import { preparePreviewServer, previewNetworkProject } from './network.js';
+import {
+  PreviewRestartRequired,
+  startPreviewAssetServer,
+  type PreviewAssetServer,
+} from './assets.js';
 import { loadLocalWebRuntimeBundle } from './webRuntime.js';
 import { previewWindow } from './windowSettings.js';
 import { PreviewLogs } from './evidence.js';
@@ -199,10 +203,11 @@ export class WebPreviewRuntime {
       this.preparation = preparation;
       if (this.stopping) throw new Error('CANCELLED');
       const source = String(this.preparation.source_directory);
-      const server =
-        authMode === 'guest' && classification.network_required
-          ? await preparePreviewServer(source, project, this.abort.signal, true)
-          : undefined;
+      const guestNetwork = authMode === 'guest' && classification.network_required;
+      const room = guestNetwork ? previewNetworkProject(source) : undefined;
+      const server = guestNetwork
+        ? await preparePreviewServer(source, project, this.abort.signal, true, room)
+        : undefined;
       if (server) {
         this.logs.append('已获取线上测试服连接信息，Web 免登录客户端将通过直连参数接入。');
       }
@@ -226,7 +231,9 @@ export class WebPreviewRuntime {
               requireWebPreviewProject(project, authMode, current) !== game ||
               previewWindow(project).orientation !== screenOrientation
             )
-              throw new Error('预览身份、联机模式或方向已改变，请从控制台重新启动 Web 预览。');
+              throw new PreviewRestartRequired(
+                '预览身份、联机模式或方向已改变，请从控制台重新启动 Web 预览。'
+              );
             // The builder removes dist before writing. Never give it the served directory.
             staging = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'maker-web-rebuild-'));
             const preparation = await preparePreviewProject(
@@ -238,7 +245,16 @@ export class WebPreviewRuntime {
               'rebuild'
             );
             if (this.stopping || this.abort.signal.aborted) throw new Error('CANCELLED');
-            activate(String(preparation.source_directory));
+            const candidate = String(preparation.source_directory);
+            if (authMode === 'guest') {
+              // Compare the prepared client, not the potentially newer project on disk.
+              const nextRoom = previewNetworkProject(candidate);
+              if (room?.projectId !== nextRoom?.projectId || room?.version !== nextRoom?.version)
+                throw new PreviewRestartRequired(
+                  '联机项目或版本已改变，请从控制台重新启动 Web 预览。'
+                );
+            }
+            activate(candidate);
             const previous = this.activeBuild;
             this.activeBuild = staging;
             staging = undefined;

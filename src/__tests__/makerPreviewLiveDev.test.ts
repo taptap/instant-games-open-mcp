@@ -25,6 +25,7 @@ import { handlePreviewUiCommand } from '../maker/preview/liveUiCli.js';
 import { LIVE_UI_OVERLAY_CSS, LIVE_UI_OVERLAY_JS } from '../maker/preview/liveUiOverlay.js';
 import * as assets from '../maker/preview/assets.js';
 import * as prepare from '../maker/preview/prepare.js';
+import * as network from '../maker/preview/network.js';
 import * as previewSession from '../maker/preview/session.js';
 import { injectWebLiveUiOverlay, WebPreviewRuntime } from '../maker/preview/web.js';
 
@@ -569,7 +570,7 @@ describe('Maker preview live UI & hot reload', () => {
       json: async () => responses.shift(),
     }));
     const responses = [
-      { buildNumber: 0, seq: 10, cmdSeq: 9 },
+      { buildNumber: 0, seq: 10, cmdSeq: 9, rebuildPath: 'assets/old.png' },
       { buildNumber: 1, seq: 1, cmdSeq: 2, events: [], commands: [] },
       { buildNumber: 1, seq: 1, cmdSeq: 2, rebuildPath: 'assets/new.png' },
     ];
@@ -590,7 +591,10 @@ describe('Maker preview live UI & hot reload', () => {
       }
     );
     await overlay.pollFileEventsLoop();
+    expect(overlay.reason()).toContain('assets/old.png');
     await overlay.pollFileEventsLoop();
+    expect(overlay.reason()).toBe('');
+    expect(overlay.state.lastHotStatus).toBe('ready');
     expect(fetch.mock.calls[1][0]).toContain('since=10&cmdSince=9');
     await overlay.pollFileEventsLoop();
     expect(fetch.mock.calls[2][0]).toContain('since=0&cmdSince=0');
@@ -674,10 +678,75 @@ describe('Maker preview live UI & hot reload', () => {
     }
   });
 
+  test.each([
+    ['p_changed', '1.0.0'],
+    ['p_game', '1.0.1'],
+  ])(
+    'guest network retains the active preview when the prepared room changes to %s %s',
+    async (id, version) => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maker-room-')));
+      dirs.push(root);
+      const { source } = createMinimalWebDistProject(root);
+      const { source: staged } = createMinimalWebDistProject(path.join(root, 'other'));
+      for (const dir of [root, source, staged]) {
+        const config = path.join(dir, '.project');
+        fs.mkdirSync(config, { recursive: true });
+        fs.writeFileSync(
+          path.join(config, 'project.json'),
+          JSON.stringify({ project_id: dir === staged ? id : 'p_game' })
+        );
+        fs.writeFileSync(
+          path.join(config, 'settings.json'),
+          JSON.stringify({ '@runtime': { multiplayer: { enabled: true } } })
+        );
+      }
+      fs.writeFileSync(
+        path.join(staged, 'dist/latest.json'),
+        JSON.stringify({ version, client: 'aaa111', engine: 'bbb222' })
+      );
+      const room = jest.spyOn(network, 'preparePreviewServer').mockResolvedValue({
+        userId: 1,
+        connectInfo: { pod_ip: '127.0.0.1', server_port: 0, ws_port: 1234 },
+      });
+      const prepareMock = jest
+        .spyOn(prepare, 'preparePreviewProject')
+        .mockResolvedValueOnce({ source_directory: source })
+        .mockResolvedValueOnce({ source_directory: staged });
+      const runtime = new WebPreviewRuntime(
+        { protocol_version: 1, project_realpath: root, session_id: 'room-test', reload_id: 0 },
+        path.join(root, 'evidence'),
+        jest.fn(),
+        async () => '<html></html>'
+      );
+      try {
+        await runtime.start('guest');
+        expect(room).toHaveBeenCalledWith(source, root, expect.anything(), true, {
+          projectId: 'p_game',
+          version: '1.0.0',
+        });
+        const origin = new URL(runtime.url!).origin;
+        const res = await requestHttp(origin + '/ui-live/rebuild', {
+          method: 'POST',
+          headers: { Origin: origin, 'X-Maker-Rebuild': '1' },
+        });
+        expect(res.status).toBe(409);
+        expect(JSON.parse(res.body)).toMatchObject({ restartRequired: true });
+        expect(runtime.preparation?.source_directory).toBe(source);
+        expect((await requestHttp(origin + '/game/latest.json')).status).toBe(200);
+        expect(room).toHaveBeenCalledTimes(1);
+      } finally {
+        await runtime.stop();
+        prepareMock.mockRestore();
+        room.mockRestore();
+      }
+    }
+  );
+
   test('rebuild is same-origin, deduplicated, retryable and replaces the served manifest', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maker-live-rebuild-'));
     dirs.push(root);
     const { source } = createMinimalWebDistProject(root);
+    fs.mkdirSync(path.join(root, 'assets'));
     const { source: staged } = createMinimalWebDistProject(path.join(root, 'staging'));
     const dist = path.join(staged, 'dist');
     let finish!: () => void;
@@ -732,9 +801,18 @@ describe('Maker preview live UI & hot reload', () => {
       const current = await requestHttp(server.url + 'latest.json');
       expect(current.status).toBe(200);
       expect(JSON.parse(current.body).client).toBe('aaa111');
+      const readEvents = async () =>
+        JSON.parse((await requestHttp(origin + '/ui-live/events')).body);
+      fs.writeFileSync(path.join(root, 'assets/late.png'), 'late');
+      const deadline = Date.now() + 2500;
+      while (!(await readEvents()).rebuildPath && Date.now() < deadline) await delay(50);
+      expect((await readEvents()).rebuildPath).toBe('assets/late.png');
       finish();
       expect((await pending).map((r) => r.status)).toEqual([200, 200]);
       expect(rebuild).toHaveBeenCalledTimes(2);
+      expect(await readEvents()).toMatchObject({ buildNumber: 1, rebuildPath: 'assets/late.png' });
+      expect((await post()).status).toBe(200);
+      expect((await readEvents()).rebuildPath).toBeUndefined();
       expect((await requestHttp(server.url + '1.0.0/manifest-aaa111.json')).status).toBe(404);
       expect((await requestHttp(server.url + '1.0.0/manifest-abc123.json')).status).toBe(200);
     } finally {

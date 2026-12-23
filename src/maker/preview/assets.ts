@@ -85,6 +85,8 @@ export interface PreviewAssetServer {
   close(): Promise<void>;
 }
 
+export class PreviewRestartRequired extends Error {}
+
 export interface WebPreviewAssetOptions {
   hostname: string;
   port: number;
@@ -203,7 +205,7 @@ export async function startPreviewAssetServer(
   const webRuntimeBundle: LoadedWebRuntimeBundle | undefined = web?.webRuntimeDir
     ? loadLocalWebRuntimeBundle(web.webRuntimeDir)
     : undefined;
-  let liveDevHub: LiveDevHub | undefined =
+  const liveDevHub: LiveDevHub | undefined =
     web && web.enableLiveDev !== false && mappedProjectRoot
       ? createLiveDevHub(mappedProjectRoot, files.values())
       : undefined;
@@ -482,6 +484,7 @@ export async function startPreviewAssetServer(
         if (!web.rebuild || !mappedProjectRoot) return sendJson({ ok: false }, 409);
         if (!rebuilding) {
           const rebuild = web.rebuild;
+          const baseline = liveDevHub.beginBuild();
           rebuilding = Promise.resolve()
             .then(() =>
               rebuild((stagedSource) => {
@@ -489,9 +492,7 @@ export async function startPreviewAssetServer(
                 const next = loadPreparedAssets(stagedSource, web, projectRoot);
                 if (!next.mappedProjectRoot || next.mappedProjectRoot !== mappedProjectRoot)
                   throw new Error('Preview project changed.');
-                const hub = createLiveDevHub(next.mappedProjectRoot, next.files.values());
-                liveDevHub?.close();
-                liveDevHub = hub;
+                liveDevHub.activateBuild(baseline, next.files.values());
                 files = next.files;
                 engineManifestKey = next.engineManifestKey;
                 buildNumber++;
@@ -504,7 +505,17 @@ export async function startPreviewAssetServer(
         response.setTimeout(360000);
         void rebuilding.then(
           () => sendJson({ ok: true }),
-          () => sendJson({ ok: false, error: '重新构建失败，请查看本地预览日志后重试。' }, 500)
+          (error) =>
+            error instanceof PreviewRestartRequired
+              ? sendJson(
+                  {
+                    ok: false,
+                    restartRequired: true,
+                    error: '预览配置已变更，请从控制台重新启动 Web 预览。',
+                  },
+                  409
+                )
+              : sendJson({ ok: false, error: '重新构建失败，请查看本地预览日志后重试。' }, 500)
         );
         return;
       }

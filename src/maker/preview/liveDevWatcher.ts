@@ -55,6 +55,8 @@ export type LiveDevQueuedCommand = {
 };
 
 export interface LiveDevHub {
+  beginBuild(): number;
+  activateBuild(baseline: number, files: Iterable<string>): void;
   eventsSince(
     since: number,
     cmdSince?: number,
@@ -212,39 +214,57 @@ export function createLiveDevHub(
   const lastFileByPath = new Map<string, { content: string; event?: LiveDevFileRevision }>();
   const editsFile = path.join(realRoot, '.maker-preview', 'live-ui-edits.json');
   let rebuildPath: string | undefined;
-  const preparedPaths = new Set<string>();
-  const entry = String(
-    previewEntryName(
-      readPreviewConfiguration(realRoot, 'project'),
-      readPreviewConfiguration(realRoot, 'resources')
-    )
-  )
-    .replace(/\\/g, '/')
-    .replace(/^(?:\.\/)?(?:scripts\/)?/, '');
+  let inputRevision = 0;
+  let lastInput: string | undefined;
+  function markInput(relative: string) {
+    inputRevision++;
+    lastInput = relative;
+  }
+  function requireRebuild(relative: string) {
+    markInput(relative);
+    rebuildPath = relative;
+  }
 
-  // Seed the authored baseline from this round's manifest files before a tab can mount them.
-  for (const filename of preparedFiles) {
-    const relative = path.relative(realRoot, filename).split(path.sep).join('/');
-    preparedPaths.add(relative);
-    if (!relative.startsWith('assets/') || classifyWatchedFile(relative) !== 'ui_json') continue;
-    try {
-      const stat = fs.lstatSync(filename);
-      if (
-        stat.isFile() &&
-        stat.size <= MAX_WATCHED_FILE_BYTES &&
-        fs.realpathSync(filename) === filename
+  const preparedPaths = new Set<string>();
+  let entry: string;
+  function seedManifest(files: Iterable<string>) {
+    entry = String(
+      previewEntryName(
+        readPreviewConfiguration(realRoot, 'project'),
+        readPreviewConfiguration(realRoot, 'resources')
       )
-        lastFileByPath.set(relative, { content: fs.readFileSync(filename, 'utf8') });
-    } catch {
-      // A missing baseline will require a refresh for this document.
+    )
+      .replace(/\\/g, '/')
+      .replace(/^(?:\.\/)?(?:scripts\/)?/, '');
+
+    preparedPaths.clear();
+    lastFileByPath.clear();
+    // Seed the authored baseline from this round's manifest files before a tab can mount them.
+    for (const filename of files) {
+      const relative = path.relative(realRoot, filename).split(path.sep).join('/');
+      preparedPaths.add(relative);
+      if (!relative.startsWith('assets/') || classifyWatchedFile(relative) !== 'ui_json') continue;
+      try {
+        const stat = fs.lstatSync(filename);
+        if (
+          stat.isFile() &&
+          stat.size <= MAX_WATCHED_FILE_BYTES &&
+          fs.realpathSync(filename) === filename
+        )
+          lastFileByPath.set(relative, { content: fs.readFileSync(filename, 'utf8') });
+      } catch {
+        // A missing baseline will require a refresh for this document.
+      }
     }
   }
+  seedManifest(preparedFiles);
 
   const recordEvent = (
     kind: 'lua' | 'ui_json',
     relPath: string,
     content: string
   ): LiveDevFileEvent => {
+    markInput(relPath);
     seq += 1;
     const ev: LiveDevFileEvent = {
       seq,
@@ -287,7 +307,7 @@ export function createLiveDevHub(
           relPosix.startsWith('.project/') ||
           relPosix.startsWith('i18n/')
         )
-          rebuildPath = relPosix;
+          requireRebuild(relPosix);
         return;
       }
       if (stat.isSymbolicLink() || !stat.isFile()) return;
@@ -300,7 +320,7 @@ export function createLiveDevHub(
         !preparedPaths.has(relPosix) ||
         stat.size > MAX_WATCHED_FILE_BYTES
       )
-        rebuildPath = relPosix;
+        requireRebuild(relPosix);
       if (!kind || stat.size > MAX_WATCHED_FILE_BYTES) return;
       const content = fs.readFileSync(resolved, 'utf8');
       if (lastFileByPath.get(relPosix)?.content === content) return;
@@ -336,7 +356,7 @@ export function createLiveDevHub(
         if (stat?.isDirectory() && previous.ino === stat.ino) return;
         previous.watcher.close();
         watchers.delete(sub);
-        rebuildPath = sub + '/';
+        requireRebuild(sub + '/');
       }
       if (!stat?.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(dir) !== dir) return;
       const watcher = fs.watch(dir, { recursive: true }, (_type, filename) => {
@@ -348,7 +368,7 @@ export function createLiveDevHub(
       });
       watchers.set(sub, { watcher, ino: stat.ino });
       // The initial files may have been created before this recursive watch was installed.
-      if (!initial) rebuildPath = sub + '/';
+      if (!initial) requireRebuild(sub + '/');
     } catch {
       // File watching is best-effort on platforms with watch limits.
     }
@@ -365,7 +385,31 @@ export function createLiveDevHub(
   }
   for (const sub of roots) watchRoot(sub, true);
 
+  function flushInputChanges() {
+    for (const [filename, timer] of timers) {
+      clearTimeout(timer);
+      handleFileChange(filename);
+    }
+    timers.clear();
+  }
+
   return {
+    beginBuild() {
+      flushInputChanges();
+      return inputRevision;
+    },
+    activateBuild(baseline, files) {
+      // Compare pending saves against the old baseline before seeding the new one.
+      // Keep OS watches alive across the switch, including same-path edits.
+      flushInputChanges();
+      seedManifest(files);
+      rebuildPath = inputRevision === baseline ? undefined : lastInput;
+      events.length = 0;
+      commands.length = 0;
+      seq = 0;
+      cmdSeq = 0;
+      snapshots.clear();
+    },
     eventsSince(since, cmdSince, tabId) {
       const safeSince = Number.isFinite(since) && since >= 0 ? since : 0;
       const base = {

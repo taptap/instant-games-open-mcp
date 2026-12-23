@@ -1745,7 +1745,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   function setStatusDot(kind, label, opts) {
     if (rebuildReason && kind !== 'err') {
       kind = 'warn';
-      label = '需重新构建';
+      label = rebuildReason === restartReason ? '需从控制台重启' : '需重新构建';
       opts = { title: rebuildReason };
     }
     state.lastHotStatus = kind;
@@ -1788,6 +1788,7 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
     item.appendChild(dot);
     item.appendChild(body);
     if (opts && opts.rebuildAction) {
+      item.classList.add('mlui-rebuild-toast');
       const btn = el('button', { className: 'mlui-btn primary', type: 'button' }, '重新构建');
       btn.addEventListener('click', rebuildPreview);
       item.appendChild(btn);
@@ -1930,13 +1931,14 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
   }
 
   const hotTip = '已加载的 Lua 和 UI 布局支持热更新。入口脚本、UI 结构或资源变更需要重新构建。';
+  const restartReason = '预览配置已变更，请从控制台重新启动 Web 预览';
   const rebuildButtons = [];
   let rebuildReason = '';
   let reloading = false;
   let rebuilding = false;
   let buildNumber;
   function updateRebuildButtons() {
-    const label = rebuilding ? '构建中…' : rebuildReason ? '需重新构建' : '重新构建';
+    const label = rebuilding ? '构建中…' : rebuildReason === restartReason ? '需从控制台重启' : rebuildReason ? '需重新构建' : '重新构建';
     for (const btn of rebuildButtons) {
       btn.disabled = rebuilding;
       btn.classList.toggle('pending', Boolean(rebuildReason));
@@ -1984,6 +1986,13 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
       const res = await fetch('/ui-live/rebuild', {
         method: 'POST', headers: { 'X-Maker-Rebuild': '1' }, cache: 'no-store',
       });
+      if (res.status === 409 && (await res.json()).restartRequired) {
+        rebuildReason = restartReason;
+        toastContainer?.querySelectorAll('.mlui-rebuild-toast').forEach(item => item.remove());
+        setStatusDot('err', '需从控制台重启', { title: rebuildReason });
+        showToast('err', rebuildReason);
+        return;
+      }
       if (!res.ok || !(await res.json()).ok) throw new Error('rebuild failed');
       // Edits made while the builder was running must also survive the reload.
       if (!await saveBeforeReload()) return;
@@ -4458,6 +4467,10 @@ export const LIVE_UI_OVERLAY_JS = `(() => {
         const data = await res.json();
         if (typeof data.buildNumber === 'number') {
           if (buildNumber !== undefined && buildNumber !== data.buildNumber) {
+            rebuildReason = '';
+            toastContainer?.querySelectorAll('.mlui-rebuild-toast').forEach(item => item.remove());
+            updateRebuildButtons();
+            setStatusDot('ready', '已重新构建', { title: '刷新当前页以使用最新版本' });
             if (!rebuilding && !reloading)
               showToast('warn', '其他标签页已重新构建，刷新以使用最新版本', { reloadAction: true });
             // This response was filtered with the old generation's cursors.
