@@ -32,6 +32,9 @@ Maker Git CLI (all commands print JSON; `--target-dir` defaults to the current d
 
 - `taptap-maker git status` - local state and ahead/behind against `origin/main` (fetches).
 - `taptap-maker git sync` - fetch, then fast-forward or merge `origin/main`; aborts on conflicts.
+  Also performs a best-effort read-only check of the Maker cloud workspace and reports `localHead` /
+  `remoteHead`. If uncommitted cloud edits exist, sync still completes normally and attaches a
+  notice + suggestion; remind the user without automatically committing cloud edits.
 - `taptap-maker git push [--message MSG]` - the same sync/commit/push/cloud-repair flow as the
   build tool, without the remote build.
 - `taptap-maker git cloud-status` - read the Maker cloud workspace state and changed files.

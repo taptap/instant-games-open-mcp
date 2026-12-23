@@ -47,9 +47,13 @@
     try { localStorage.setItem(STORAGE,JSON.stringify({left:leftW,right:rightW,bottom:bottomH,project:projLeftW,leftVisible:leftVisible,rightVisible:rightVisible,bottomVisible:bottomVisible})); } catch (_) {}
   }
 
+  function hasRootClass(name) {
+    return !!(root.classList && typeof root.classList.contains === "function" && root.classList.contains(name));
+  }
+
   function applySizes() {
     rightW = Math.min(rightW, MAX_RIGHT);
-    var chromeReserve = root.classList.contains("ui-unified") ? 44 : 12;
+    var chromeReserve = hasRootClass("ui-unified") ? 44 : 12;
     var sideMax=Math.max(120,(window.innerWidth-MIN_PREVIEW-chromeReserve)/2);
     root.style.setProperty("--left-w", leftVisible ? Math.min(leftW,sideMax) + "px" : "0px");
     root.style.setProperty("--right-w", rightVisible ? Math.min(rightW,sideMax) + "px" : "0px");
@@ -91,7 +95,7 @@
     stageWrap.style.transform = "translate(" + panX + "px," + panY + "px) scale(" + zoom + ")";
     var label = document.getElementById("artboardLabel");
     if (label && canvas) {
-      var labelGap = root.classList.contains("ui-rulers-on") ? 44 : 22;
+      var labelGap = hasRootClass("ui-rulers-on") ? 44 : 22;
       label.style.transformOrigin = "left top";
       label.style.transform = "scale(" + (1 / zoom) + ")";
       label.style.top = (Number(canvas.dataset.originY || 0) - labelGap / zoom) + "px";
@@ -101,7 +105,7 @@
       var gy = (panY % GRID) + "px";
       preview.style.setProperty("--grid-x", gx);
       preview.style.setProperty("--grid-y", gy);
-      if (root.classList.contains("ui-unified")) {
+      if (hasRootClass("ui-unified")) {
         var editorEl = document.querySelector(".editor");
         if (editorEl) {
           editorEl.style.setProperty("--grid-x", gx);

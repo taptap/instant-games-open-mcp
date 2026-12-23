@@ -3272,11 +3272,13 @@ function emit(
   data?: unknown,
   status: 'ok' | 'warning' | 'action_required' | 'error' = 'ok'
 ): void {
+  const safeMessage = String(sanitizeDiagnosticValue(message));
+  const safeData = data === undefined ? undefined : sanitizeDiagnosticValue(data);
   if (ctx.json) {
-    writeJson({ step, status, message, data });
+    writeJson({ step, status, message: safeMessage, data: safeData });
     return;
   }
-  process.stdout.write(`${message}\n`);
+  process.stdout.write(`${safeMessage}\n`);
 }
 
 function emitProgress(ctx: CliContext, step: string, progress: MakerProjectProgress): void {
