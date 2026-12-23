@@ -795,6 +795,39 @@
     return wrap;
   }
 
+  var SCRUB_DEFAULTS = {
+    fontSize: 16,
+    borderRadius: 0,
+    borderWidth: 0,
+    flexGrow: 0,
+    flexShrink: 1,
+    zIndex: 0,
+    padding: 0,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    paddingTop: 0,
+    paddingRight: 0,
+    paddingBottom: 0,
+    paddingLeft: 0,
+    margin: 0,
+    marginHorizontal: 0,
+    marginVertical: 0,
+    marginTop: 0,
+    marginRight: 0,
+    marginBottom: 0,
+    marginLeft: 0,
+    gap: 0,
+    rowGap: 0,
+    columnGap: 0,
+  };
+
+  var LAYOUT_SCRUB_KEYS = {
+    width: 'w',
+    height: 'h',
+    left: 'x',
+    top: 'y',
+  };
+
   function bindLabelScrub(labelEl, control, opts) {
     if (!labelEl || !control || control.disabled) return;
     labelEl.classList.add('scrubbable');
@@ -804,9 +837,12 @@
       var startVal = opts.readStart();
       if (!Number.isFinite(startVal)) return;
       event.preventDefault();
+      var pointerId = event.pointerId;
+      var trackPrimaryButton =
+        event.pointerType === 'mouse' && typeof event.buttons === 'number' && (event.buttons & 1) === 1;
       var startX = event.clientX;
       var started = false;
-      var cancelled = false;
+      var finished = false;
       var step = Number.isFinite(opts.step) && opts.step > 0 ? opts.step : 1;
       var min = opts.min != null ? opts.min : opts.positive ? 1 : -Infinity;
       var max = opts.max != null ? opts.max : Infinity;
@@ -815,14 +851,38 @@
         if (opts.positive && clamped <= 0) clamped = step;
         return Number(clamped.toFixed(3));
       }
+      function finish(abort) {
+        if (finished) return;
+        finished = true;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('blur', onCancel);
+        window.removeEventListener('keydown', onKey, true);
+        labelEl.removeEventListener('lostpointercapture', onCancel);
+        if (typeof labelEl.releasePointerCapture === 'function') {
+          try {
+            if (labelEl.hasPointerCapture && labelEl.hasPointerCapture(pointerId)) {
+              labelEl.releasePointerCapture(pointerId);
+            }
+          } catch (_) {}
+        }
+        if (!started) return;
+        if (abort) opts.onCancel();
+        else opts.onEnd();
+      }
       function onKey(ev) {
         if (ev.key !== 'Escape') return;
         ev.preventDefault();
         ev.stopPropagation();
-        cancelled = true;
         finish(true);
       }
       function onMove(ev) {
+        if (ev.pointerId !== pointerId) return;
+        if (trackPrimaryButton && typeof ev.buttons === 'number' && (ev.buttons & 1) === 0) {
+          finish(false);
+          return;
+        }
         var dx = ev.clientX - startX;
         if (!started && Math.abs(dx) < 3) return;
         if (!started) {
@@ -833,25 +893,25 @@
         var next = clampVal(startVal + Math.round(dx / 2) * step * mult);
         opts.onPreview(next);
       }
-      function finish(abort) {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onCancel);
-        window.removeEventListener('keydown', onKey, true);
-        if (!started) return;
-        if (abort || cancelled) opts.onCancel();
-        else opts.onEnd();
-      }
-      function onUp() {
+      function onUp(ev) {
+        if (ev.pointerId !== pointerId) return;
         finish(false);
       }
-      function onCancel() {
+      function onCancel(ev) {
+        if (ev && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
         finish(true);
+      }
+      if (typeof labelEl.setPointerCapture === 'function') {
+        try {
+          labelEl.setPointerCapture(pointerId);
+        } catch (_) {}
       }
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('blur', onCancel);
       window.addEventListener('keydown', onKey, true);
+      labelEl.addEventListener('lostpointercapture', onCancel);
     });
   }
 
@@ -877,9 +937,22 @@
         positive: !!field.positive,
         readStart: function () {
           var raw = String(control.value == null ? '' : control.value).trim();
-          if (field.kind === 'length' && raw !== '' && !/^-?\d+(?:\.\d+)?$/.test(raw)) return NaN;
-          var parsed = raw === '' ? (field.placeholder !== undefined && Number.isFinite(Number(field.placeholder)) ? Number(field.placeholder) : 0) : Number(raw);
-          return Number.isFinite(parsed) ? parsed : NaN;
+          if (raw !== '') {
+            if (field.kind === 'length' && !/^-?\d+(?:\.\d+)?$/.test(raw)) return NaN;
+            var explicit = Number(raw);
+            return Number.isFinite(explicit) ? explicit : NaN;
+          }
+          if (field.placeholder !== undefined && field.placeholder !== '' && Number.isFinite(Number(field.placeholder))) {
+            return Number(field.placeholder);
+          }
+          if (Object.prototype.hasOwnProperty.call(SCRUB_DEFAULTS, field.key)) {
+            return SCRUB_DEFAULTS[field.key];
+          }
+          var layoutProp = LAYOUT_SCRUB_KEYS[field.key];
+          if (layoutProp && node._layout && Number.isFinite(node._layout[layoutProp])) {
+            return Math.round(node._layout[layoutProp]);
+          }
+          return NaN;
         },
         onStart: function () {
           savedValue = node[field.key];

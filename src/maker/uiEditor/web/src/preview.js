@@ -588,6 +588,13 @@
     app.metaEl.textContent = mode + " · " + window.UrhoxDoc.count(app.sourceTree || app.tree) + " 个节点" + warning;
   }
 
+  function syncHistoryButtons() {
+    var undoBtn = document.getElementById("undoBtn");
+    if (undoBtn) undoBtn.disabled = !app.history || !app.history.undoStack || !app.history.undoStack.length;
+    var redoBtn = document.getElementById("redoBtn");
+    if (redoBtn) redoBtn.disabled = !app.history || !app.history.redoStack || !app.history.redoStack.length;
+  }
+
   function updateToolbarState() {
     var count = (app.selectedNodes || []).length;
     document.querySelectorAll("[data-align]").forEach(function (btn) {
@@ -628,10 +635,7 @@
     var status = document.getElementById("transformStatus");
     if (status) status.textContent = count && !allEligible ? window.UrhoxTransform.disabledReason(app) :
       count > 1 ? count + " 个节点 · 旋转为增量，缩放为相对比例" : "";
-    var undoBtn = document.getElementById("undoBtn");
-    if (undoBtn) undoBtn.disabled = !app.history || !app.history.undoStack || !app.history.undoStack.length;
-    var redoBtn = document.getElementById("redoBtn");
-    if (redoBtn) redoBtn.disabled = !app.history || !app.history.redoStack || !app.history.redoStack.length;
+    syncHistoryButtons();
     var parentBtn = document.getElementById("selectParentBtn");
     if (parentBtn) {
       var rootNode = app.sourceTree || app.tree;
@@ -819,6 +823,7 @@
   function pushHistory() {
     app.history.snapshot(app.sourceTree || app.tree, selectedEditorId(), selectedEditorIds());
     markDirty();
+    syncHistoryButtons();
   }
 
   function beginHistory() {
@@ -828,6 +833,7 @@
   function commitHistory() {
     app.history.commit(app.sourceTree || app.tree);
     markDirty();
+    syncHistoryButtons();
   }
 
   function restoreSnapshot(snap) {
@@ -1296,6 +1302,7 @@
       app.lockedFromTree = false;
       renderTreePanel();
       renderInspector();
+      renderBreadcrumb();
       draw();
       updateMeta();
       updateToolbarState();
