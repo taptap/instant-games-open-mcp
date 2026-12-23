@@ -349,6 +349,7 @@ function cleanupProjectAssets() {
   pa.dirRequest++;
   pa.previewRequest++;
   pa.treeLoading.clear();
+  pa.dirLoading = false;
   if (pa.thumbObserver) {
     pa.thumbObserver.disconnect();
     pa.thumbObserver = null;
@@ -611,15 +612,18 @@ function paOpenMkdirDialog(targetDir) {
   const submit = button('创建', async () => {
     const name = input.value.trim();
     if (!name) { err.textContent = '请输入文件夹名称。'; input.focus(); return; }
+    const reqKey = selected;
     submit.disabled = true;
     err.textContent = '';
     try {
-      await api(projectPath(selected, '/assets/mkdir'), { method: 'POST', body: { dir: targetDir, name } });
+      await api(projectPath(reqKey, '/assets/mkdir'), { method: 'POST', body: { dir: targetDir, name } });
+      if (reqKey !== selected) return;
       dialog.close();
       notify('已创建文件夹：' + name, 'success');
       pa.expanded.add(targetDir);
       paRefreshDirs([targetDir]);
     } catch (error) {
+      if (reqKey !== selected) return;
       err.textContent = error.message || '创建失败';
       submit.disabled = false;
     }
@@ -648,13 +652,15 @@ function paOpenRenameDialog(entry) {
     const newName = input.value.trim();
     if (!newName) { err.textContent = '请输入新名称。'; input.focus(); return; }
     if (newName === entry.name) { dialog.close(); return; }
+    const reqKey = selected;
     submit.disabled = true;
     err.textContent = '';
     try {
-      const res = await api(projectPath(selected, '/assets/rename'), {
+      const res = await api(projectPath(reqKey, '/assets/rename'), {
         method: 'POST',
         body: { path: entry.path, newName, withMeta: true },
       });
+      if (reqKey !== selected) return;
       dialog.close();
       notify('已重命名为 ' + newName + (res.metaRenamed ? '（含 .meta）' : ''), 'success');
       const parent = paParentDir(entry.path);
@@ -668,6 +674,7 @@ function paOpenRenameDialog(entry) {
       paRefreshDirs([parent, paParentDir(res.to)]);
       if (pa.previewFile) paRenderMain();
     } catch (error) {
+      if (reqKey !== selected) return;
       err.textContent = error.message || '重命名失败';
       submit.disabled = false;
     }
@@ -693,6 +700,7 @@ function paOpenMoveDialog(entries) {
   const treeHost = node('div', undefined, 'pa-picker-tree');
   const pickerExpanded = new Set(['']);
   const pickerCache = new Map();
+  const pickerLoading = new Set();
   const err = node('p', '', 'pa-dialog-note');
   err.style.color = 'var(--red)';
 
@@ -706,15 +714,26 @@ function paOpenMoveDialog(entries) {
     submit.disabled = isInvalidTarget(chosenDir, chosenReadOnly);
   };
 
-  async function loadPickerDir(dir) {
-    if (pickerCache.has(dir)) return;
-    try {
-      const res = await paFetchList(dir, { offset: 0, limit: 200, dirsOnly: true, sort: 'name', order: 'asc' });
-      pickerCache.set(dir, res.items);
-    } catch (_) {
-      pickerCache.set(dir, []);
-    }
+  async function loadPickerDir(dir, append = false) {
+    const reqKey = selected;
+    if (pickerLoading.has(dir)) return;
+    const cached = pickerCache.get(dir);
+    if (!append && cached) return;
+    const offset = append && cached ? cached.items.length : 0;
+    pickerLoading.add(dir);
     renderPickerTree();
+    try {
+      const res = await paFetchList(dir, { offset, limit: 200, dirsOnly: true, sort: 'name', order: 'asc' });
+      if (reqKey !== selected || !dialog.isConnected) return;
+      const merged = append && cached ? cached.items.concat(res.items) : res.items;
+      pickerCache.set(dir, { items: merged, total: res.total, hasMore: Boolean(res.hasMore) });
+    } catch (_) {
+      if (reqKey !== selected || !dialog.isConnected) return;
+      if (!cached) pickerCache.set(dir, { items: [], total: 0, hasMore: false });
+    } finally {
+      pickerLoading.delete(dir);
+      if (reqKey === selected && dialog.isConnected) renderPickerTree();
+    }
   }
 
   function renderPickerTree() {
@@ -732,7 +751,7 @@ function paOpenMoveDialog(entries) {
         if (pickerExpanded.has(dir)) pickerExpanded.delete(dir);
         else {
           pickerExpanded.add(dir);
-          void loadPickerDir(dir);
+          void loadPickerDir(dir, false);
         }
         renderPickerTree();
       });
@@ -747,13 +766,23 @@ function paOpenMoveDialog(entries) {
       });
       frag.append(row);
       if (pickerExpanded.has(dir)) {
-        const kids = pickerCache.get(dir);
-        if (!kids) {
+        const cached = pickerCache.get(dir);
+        if (!cached) {
           const loading = node('div', '读取中…', 'pa-dialog-note');
           loading.style.paddingLeft = (26 + depth * 16) + 'px';
           frag.append(loading);
         } else {
-          kids.forEach(child => renderNode(child.path, child.name, depth + 1, child.hasChildren, child.readonly));
+          cached.items.forEach(child => renderNode(child.path, child.name, depth + 1, child.hasChildren, child.readonly));
+          if (cached.hasMore) {
+            const moreBtn = button(
+              pickerLoading.has(dir) ? '加载中…' : '加载更多（' + cached.items.length + ' / ' + cached.total + '）',
+              () => void loadPickerDir(dir, true),
+              { className: 'pa-tree-more' }
+            );
+            moreBtn.style.marginLeft = (26 + depth * 16) + 'px';
+            moreBtn.disabled = pickerLoading.has(dir);
+            frag.append(moreBtn);
+          }
         }
       }
     };
@@ -763,13 +792,15 @@ function paOpenMoveDialog(entries) {
 
   const submit = button('移动到此处', async () => {
     if (isInvalidTarget(chosenDir, chosenReadOnly)) return;
+    const reqKey = selected;
     submit.disabled = true;
     err.textContent = '';
     try {
-      const res = await api(projectPath(selected, '/assets/move'), {
+      const res = await api(projectPath(reqKey, '/assets/move'), {
         method: 'POST',
         body: { paths, targetDir: chosenDir, withMeta: true },
       });
+      if (reqKey !== selected) return;
       dialog.close();
       const movedCount = (res.moved || []).length;
       const errCount = (res.errors || []).length;
@@ -793,6 +824,7 @@ function paOpenMoveDialog(entries) {
       pa.selecting = false;
       paRefreshDirs(Array.from(affected));
     } catch (error) {
+      if (reqKey !== selected) return;
       err.textContent = error.message || '移动失败';
       submit.disabled = false;
     }
@@ -803,8 +835,8 @@ function paOpenMoveDialog(entries) {
   dialog.append(treeHost, chosenLabel, err, actions);
   updateChosenLabel();
   renderPickerTree();
-  void loadPickerDir('');
   dialog.showModal();
+  void loadPickerDir('', false);
 }
 
 function paOpenDeleteDialog(entries) {
@@ -835,13 +867,15 @@ function paOpenDeleteDialog(entries) {
   const err = node('p', '', 'pa-dialog-note');
   err.style.color = 'var(--red)';
   const submit = button('确认永久删除', async () => {
+    const reqKey = selected;
     submit.disabled = true;
     err.textContent = '';
     try {
-      const res = await api(projectPath(selected, '/assets/delete'), {
+      const res = await api(projectPath(reqKey, '/assets/delete'), {
         method: 'POST',
         body: { paths, withMeta: true },
       });
+      if (reqKey !== selected) return;
       dialog.close();
       const deleted = res.deleted || [];
       const errors = res.errors || [];
@@ -870,6 +904,7 @@ function paOpenDeleteDialog(entries) {
       pa.selecting = false;
       paRefreshDirs(Array.from(affected));
     } catch (error) {
+      if (reqKey !== selected) return;
       err.textContent = error.message || '删除失败';
       submit.disabled = false;
     }
@@ -1430,6 +1465,7 @@ function paRenderDirectory(mainHost) {
 
   const content = node('div', undefined, 'pa-content');
   content.id = 'pa-content';
+  content.dataset.dir = pa.dir;
   content.style.setProperty('--pa-card-min', pa.cardMin + 'px');
   content.addEventListener('contextmenu', e => {
     if (e.target === content || e.target.classList.contains('pa-grid') || e.target.classList.contains('pa-empty')) {
@@ -1635,6 +1671,14 @@ function paRenderMain() {
   const shell = $('pa-shell');
   const mainHost = $('pa-main');
   if (!shell || !mainHost) return;
+  const activeEl = document.activeElement;
+  const wasSearchFocused = Boolean(
+    activeEl && activeEl.classList && activeEl.classList.contains('pa-search') && mainHost.contains(activeEl)
+  );
+  const searchSelStart = wasSearchFocused ? activeEl.selectionStart : null;
+  const searchSelEnd = wasSearchFocused ? activeEl.selectionEnd : null;
+  const prevScrollHost = $('pa-content');
+  const prevScrollTop = prevScrollHost && prevScrollHost.dataset.dir === pa.dir ? prevScrollHost.scrollTop : null;
   shell.classList.toggle('is-selecting', pa.selecting || pa.selectedPaths.size > 0);
   shell.classList.toggle('is-tree-hidden', pa.treeHidden);
   const treeMkdir = $('pa-tree-mkdir');
@@ -1685,8 +1729,25 @@ function paRenderMain() {
   topbar.append(toggleTreeBtn, crumbWrap, topActions);
   mainHost.append(topbar);
 
-  if (pa.previewFile) paRenderPreview(mainHost);
-  else paRenderDirectory(mainHost);
+  if (pa.previewFile) {
+    paRenderPreview(mainHost);
+  } else {
+    paRenderDirectory(mainHost);
+    const nextScrollHost = $('pa-content');
+    if (nextScrollHost) {
+      const targetScroll = prevScrollTop !== null ? prevScrollTop : (pa.scrollByDir.get(pa.dir) || 0);
+      if (targetScroll > 0) nextScrollHost.scrollTop = targetScroll;
+    }
+    if (wasSearchFocused) {
+      const nextSearch = mainHost.querySelector('.pa-search');
+      if (nextSearch) {
+        nextSearch.focus({ preventScroll: true });
+        if (searchSelStart !== null && searchSelEnd !== null) {
+          try { nextSearch.setSelectionRange(searchSelStart, searchSelEnd); } catch (_) {}
+        }
+      }
+    }
+  }
 }
 
 function paBindGlobalEvents() {

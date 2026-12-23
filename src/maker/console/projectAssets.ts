@@ -175,8 +175,26 @@ export function validateEntryName(raw: unknown): string {
   return name;
 }
 
-const STATIC_READONLY_TOP_LEVEL = new Set<string>([
-  ...DEV_KIT_MANAGED_ENTRY_CANDIDATES,
+const FALLBACK_DEV_KIT_ENTRIES = [
+  '.claude',
+  '.cli',
+  '.codex',
+  '.cursor',
+  '.emmylua',
+  '.gemini',
+  '.installer',
+  'AGENTS.md',
+  'CLAUDE.md',
+  'engine-docs',
+  'examples',
+  'schemas',
+  'skills',
+  'templates',
+  'tools',
+  'urhox-libs',
+];
+
+const EXTRA_READONLY_TOP_LEVEL = [
   '.agents',
   '.build',
   '.DS_Store',
@@ -194,7 +212,7 @@ const STATIC_READONLY_TOP_LEVEL = new Set<string>([
   'logs',
   'lua-tools',
   'node_modules',
-]);
+];
 
 const MAX_GITIGNORE_BYTES = 64 * 1024;
 
@@ -209,8 +227,11 @@ export function isProtectedAssetPath(rel: string): boolean {
 }
 
 function loadReadOnlyPrefixes(rootReal: string): Set<string> {
+  const devKitEntries = Array.isArray(DEV_KIT_MANAGED_ENTRY_CANDIDATES)
+    ? DEV_KIT_MANAGED_ENTRY_CANDIDATES
+    : FALLBACK_DEV_KIT_ENTRIES;
   const prefixes = new Set<string>(
-    Array.from(STATIC_READONLY_TOP_LEVEL, (entry) => entry.toLowerCase())
+    [...devKitEntries, ...EXTRA_READONLY_TOP_LEVEL].map((entry) => entry.toLowerCase())
   );
   const gitignorePath = path.join(rootReal, '.gitignore');
   try {
@@ -247,6 +268,24 @@ export function isReadOnlyAssetPath(rel: string, prefixes: ReadonlySet<string>):
     if (prefixes.has(acc)) return true;
   }
   return false;
+}
+
+function containsReadOnlyDescendant(dirRel: string, prefixes: ReadonlySet<string>): boolean {
+  const folderPrefix = dirRel.toLowerCase() + '/';
+  for (const prefix of prefixes) {
+    if (prefix.startsWith(folderPrefix)) return true;
+  }
+  return false;
+}
+
+function isSameFsEntry(a: string, b: string): boolean {
+  try {
+    const sa = fs.lstatSync(a, { bigint: true });
+    const sb = fs.lstatSync(b, { bigint: true });
+    return sa.dev === sb.dev && sa.ino === sb.ino;
+  } catch {
+    return false;
+  }
 }
 
 function realRoot(root: string): string {
@@ -843,6 +882,9 @@ export function renameProjectAsset(
   }
   const srcAbs = resolveExisting(rootReal, rel);
   const stat = fs.statSync(srcAbs);
+  if (stat.isDirectory() && containsReadOnlyDescendant(rel, readOnlyPrefixes)) {
+    throw new ConsoleError('目录内包含只读或远端忽略子路径，不允许重命名该目录。', 403);
+  }
   const parentRel = path.posix.dirname(rel) === '.' ? '' : path.posix.dirname(rel);
   const parentAbs = parentRel ? path.join(rootReal, ...parentRel.split('/')) : rootReal;
   const dstRel = parentRel ? parentRel + '/' + newName : newName;
@@ -855,7 +897,8 @@ export function renameProjectAsset(
     return { from: rel, to: dstRel, metaRenamed: false };
   }
   const caseOnlyChange = dstRel.toLowerCase() === rel.toLowerCase();
-  if (!caseOnlyChange && pathExists(dstAbs)) {
+  const sameTargetEntry = caseOnlyChange && isSameFsEntry(srcAbs, dstAbs);
+  if (pathExists(dstAbs) && !sameTargetEntry) {
     throw new ConsoleError(`目标名称已存在：${newName}`, 409);
   }
 
@@ -868,7 +911,8 @@ export function renameProjectAsset(
     !rel.toLowerCase().endsWith('.meta') &&
     isRegularExistingNonSymlink(srcMetaAbs, rootReal);
 
-  if (hasMeta && !caseOnlyChange && pathExists(dstMetaAbs)) {
+  const sameMetaEntry = caseOnlyChange && isSameFsEntry(srcMetaAbs, dstMetaAbs);
+  if (hasMeta && pathExists(dstMetaAbs) && !sameMetaEntry) {
     throw new ConsoleError(`目标配对 .meta 已存在：${newName}.meta`, 409);
   }
 
@@ -941,6 +985,9 @@ export function moveProjectAssets(
       }
       const srcAbs = resolveExisting(rootReal, rel);
       const stat = fs.statSync(srcAbs);
+      if (stat.isDirectory() && containsReadOnlyDescendant(rel, readOnlyPrefixes)) {
+        throw new ConsoleError('目录内包含只读或远端忽略子路径，不允许移动该目录。', 403);
+      }
       const parentRel = path.posix.dirname(rel) === '.' ? '' : path.posix.dirname(rel);
       if (parentRel === targetDir) {
         throw new ConsoleError('已在目标目录中，无需移动。', 400);
@@ -1022,6 +1069,9 @@ export function deleteProjectAssets(
       const abs = resolveExisting(rootReal, rel);
       const stat = fs.statSync(abs);
       const isDir = stat.isDirectory();
+      if (isDir && containsReadOnlyDescendant(rel, readOnlyPrefixes)) {
+        throw new ConsoleError('目录内包含只读或远端忽略子路径，不允许整目录删除。', 403);
+      }
       const metaAbs = abs + '.meta';
       const hasMeta =
         withMeta &&

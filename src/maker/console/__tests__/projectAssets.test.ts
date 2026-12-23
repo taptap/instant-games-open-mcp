@@ -14,6 +14,7 @@ import {
   serveProjectAssetFile,
 } from '../projectAssets.js';
 import { getConsoleHtml } from '../web.js';
+import { consoleScript } from '../webScript.js';
 import { isWorkbenchPage } from '../workbenchState.js';
 
 // Minimal valid 1x1 PNG
@@ -218,9 +219,8 @@ test('getConsoleHtml includes project-assets navigation and valid inline console
   const html = getConsoleHtml();
   expect(html).toContain('data-page="project-assets"');
   expect(html).toContain('项目文件');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? '';
-  expect(script.length).toBeGreaterThan(1000);
-  expect(() => new Function(script)).not.toThrow();
+  expect(consoleScript.length).toBeGreaterThan(1000);
+  expect(() => new Function(consoleScript)).not.toThrow();
 });
 
 test('blocks .project and .project/ subpaths across all read and write operations and hides dot entries by default', () => {
@@ -330,4 +330,21 @@ test('marks ai-dev-kit and .gitignore directories read-only and blocks all mutat
   expect(fs.existsSync(path.join(root, 'urhox-libs', 'UI', 'init.lua'))).toBe(true);
   expect(fs.existsSync(path.join(root, 'AGENTS.md'))).toBe(true);
   expect(fs.existsSync(path.join(root, 'custom-ignored', 'note.txt'))).toBe(true);
+});
+
+test('blocks renaming, moving, or deleting a parent directory that contains a nested read-only entry', () => {
+  fs.mkdirSync(path.join(root, 'assets', 'generated'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'assets', 'generated', 'cache.bin'), 'cache');
+  fs.writeFileSync(path.join(root, '.gitignore'), 'assets/generated/\n');
+
+  expect(() => renameProjectAsset(root, { path: 'assets', newName: 'assets-renamed' })).toThrow();
+
+  const moveRes = moveProjectAssets(root, { paths: ['assets'], targetDir: 'scripts' });
+  expect(moveRes.moved).toHaveLength(0);
+  expect(moveRes.errors).toHaveLength(1);
+
+  const delRes = deleteProjectAssets(root, { paths: ['assets'] });
+  expect(delRes.deleted).toHaveLength(0);
+  expect(delRes.errors).toHaveLength(1);
+  expect(fs.existsSync(path.join(root, 'assets', 'generated', 'cache.bin'))).toBe(true);
 });

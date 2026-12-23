@@ -1117,23 +1117,31 @@ export async function startConsoleServer(options: {
       }
       if (suffix?.startsWith('assets/')) {
         const root = options.registry.resolve(key).path;
-        const handled = await read(
-          () =>
-            handleProjectAssetsRoute({
-              request,
-              response,
-              method: request.method || 'GET',
-              suffix,
-              searchParams: url.searchParams,
-              root,
-              readBody: () => bodyForMutation(65536),
-              sendJson: json,
-            }),
-          false
-        );
-        if (handled) {
-          if (request.method !== 'GET') touch();
-          return;
+        const mutatesProjectFiles =
+          request.method === 'POST' &&
+          ['assets/mkdir', 'assets/rename', 'assets/move', 'assets/delete'].includes(suffix);
+        const release = mutatesProjectFiles ? tasks.occupy(key) : undefined;
+        try {
+          const handled = await read(
+            () =>
+              handleProjectAssetsRoute({
+                request,
+                response,
+                method: request.method || 'GET',
+                suffix,
+                searchParams: url.searchParams,
+                root,
+                readBody: () => bodyForMutation(65536),
+                sendJson: json,
+              }),
+            false
+          );
+          if (handled) {
+            if (request.method !== 'GET') touch();
+            return;
+          }
+        } finally {
+          release?.();
         }
         throw new ConsoleError('Not found.', 404);
       }
