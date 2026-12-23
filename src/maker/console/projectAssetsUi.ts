@@ -1040,7 +1040,7 @@ function paRenderTree() {
         });
       }
       row.append(chev, paKindIcon(entry, false, open), node('span', entry.name, 'pa-tree-label'));
-      if (entry.readonly && depth === 1) row.append(node('span', '只读', 'pa-ro-badge'));
+      if (entry.readonly) row.append(node('span', '只读', 'pa-ro-badge'));
       row.addEventListener('click', () => {
         if (entry.isDir) paOpenDir(entry.path);
         else paOpenFile(entry);
