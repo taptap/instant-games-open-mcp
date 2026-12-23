@@ -109,7 +109,7 @@ Web 宿主 ─┘                                                └─ Host / S
 `audioAction(canvasId, 'export', { items, normalizeLufs: false }, signal)`，Maker Web 宿主逐轨另存 PCM16 WAV 到 `assets/audio/canvas/` 下的画布目录，使用唯一文件名并保留原素材。画布展示宿主返回的实际项目相对路径。部分写入后失败时，宿主可在 `Error` 文案列出已写入路径，画布将原样显示。
 有编辑权限的 Web 宿主可提供 `store.audioJobs`，包含 capabilities、submit、get 和 list。只有
 `capabilities()` 返回 true 时，画布才显示文字生音效、图片卡生成音效、音频卡分轨和任务历史。
-文生与图生必须填写提示词，按生成音效的实际时长扣费。分轨提示词可选，按各音轨总时长扣费，至少一轨
+文生与图生必须填写提示词，分轨提示词可选。计费规则由宿主决定，画布只提示成功后扣除积分，不写价格；分轨至少一轨
 写入项目才扣费。协作者使用项目所有者的积分。完全失败、部分成功和未知状态由宿主任务返回。
 
 音效在音频空卡中生成。参考图可从图片卡连线，也可上传、粘贴、拖入或由 `host.pickReferenceImages` 从项目素材

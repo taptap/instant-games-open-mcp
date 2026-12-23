@@ -1649,10 +1649,9 @@ try {
       (await active()).nodes.filter((node) => node.type === 'audio' && !node.assetPath);
     await prompt.waitFor();
     assert.equal(await page.locator('dialog[open]').count(), 0);
-    assert.match(
-      await composer.locator('.web-audio-fee').getAttribute('title'),
-      /实际时长扣费.*所有者/
-    );
+    const fee = composer.locator('.web-audio-fee');
+    assert.equal(await fee.textContent(), '生成成功后扣除积分');
+    assert.match(await fee.getAttribute('title'), /所有者积分/);
     assert.equal(await send.isDisabled(), true);
     const [slot] = await slotNodes();
     await prompt.pressSequentially('开门');
@@ -1807,7 +1806,7 @@ try {
       .locator('#selection-menu')
       .getByRole('button', { name: '分离音轨', exact: true })
       .click();
-    await panel.getByText(/时长扣费.*至少一轨/).waitFor();
+    await panel.getByText(/至少一轨写入项目后扣除积分/).waitFor();
     await page.evaluate(() => {
       window.__jobSubmitGate = new Promise((resolve) => {
         window.__releaseJob = resolve;
@@ -2135,7 +2134,7 @@ try {
         .locator('#canvas-context-menu')
         .getByRole('button', { name: '分离音轨', exact: true })
         .click();
-      await page.getByText(/按拆出的各音轨实际总时长扣费/).waitFor();
+      await page.getByText(/至少一轨写入项目后扣除积分/).waitFor();
       await page.getByRole('button', { name: '确认提交' }).click();
       const pending = page.locator('.web-audio-pending');
       await pending.waitFor();

@@ -4,6 +4,10 @@
 
 0.x 阶段的约定：`package.json` 的 `exports` 与 `api-surface.canvas.txt` 快照内的导出就是公开契约。新增导出或入口升 minor；破坏性变更在 0.x 同样升 minor，并在本文件逐条注明；仅修复升 patch。
 
+## 0.5.1
+
+- 网页画布的音效与分轨面板只提示成功后扣除积分，不再写明按时长计费，计费规则由宿主决定。
+
 ## 0.5.0
 
 - 网页画布支持音频卡：可导入或引用项目内音频，并裁切、调整音量与倍速、合播和导出；宿主通过可选的 `store.audioJobs`、`audioExport`、`audioFormats` 接入，并受 `features.audio` 控制。
