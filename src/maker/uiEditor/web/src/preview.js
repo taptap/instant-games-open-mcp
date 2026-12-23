@@ -454,20 +454,31 @@
 
   function draw() {
     window.UrhoxCanvas.draw(app);
+    if (window.UrhoxChrome && window.UrhoxChrome.syncRulers) window.UrhoxChrome.syncRulers();
   }
 
   function renderTreePanel() {
     var tree = app.sourceTree || app.tree;
     if (!app.treeEl || !tree) return;
     var search = document.getElementById("treeSearch");
+    app.treeFilters = app.treeFilters || { onlyVisible: false, hideShells: false };
     app.searchMatches = window.UrhoxTree.render(app.treeEl, tree, {
       query: search ? search.value : "",
+      onlyVisible: !!app.treeFilters.onlyVisible,
+      hideShells: !!app.treeFilters.hideShells,
       collapsed: app.collapsed,
       selectedNodes: app.selectedNodes,
       nodeKey: window.UrhoxDoc.nodeKey,
       modifiedNodes: app.modifiedNodes,
       onVisible: function (node, visible) {
         window.UrhoxCommands.setVisible(app, node, visible);
+      },
+      onLock: function (node, locked) {
+        if (!node) return;
+        pushHistory();
+        if (locked) node.locked = true;
+        else delete node.locked;
+        refresh();
       },
       onToggle: function (key) {
         if (search && search.value.trim()) return;
@@ -580,13 +591,53 @@
     app.metaEl.textContent = mode + " · " + window.UrhoxDoc.count(app.sourceTree || app.tree) + " 个节点" + warning;
   }
 
+  function syncHistoryButtons() {
+    var undoBtn = document.getElementById("undoBtn");
+    if (undoBtn) undoBtn.disabled = !app.history || !app.history.undoStack || !app.history.undoStack.length;
+    var redoBtn = document.getElementById("redoBtn");
+    if (redoBtn) redoBtn.disabled = !app.history || !app.history.redoStack || !app.history.redoStack.length;
+  }
+
+  function renderBreadcrumb() {
+    var trail = document.getElementById("breadcrumbTrail");
+    if (!trail) return;
+    trail.innerHTML = "";
+    var rootNode = app.sourceTree || app.tree;
+    if (!rootNode) return;
+    var target = app.selected || rootNode;
+    var chain = window.UrhoxDoc.ancestors(rootNode, target).slice().reverse();
+    chain.push(target);
+    chain.forEach(function (node, index) {
+      if (index > 0) {
+        var sep = document.createElement("span");
+        sep.className = "crumb-sep";
+        sep.textContent = "›";
+        trail.appendChild(sep);
+      }
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "crumb-item" + (index === chain.length - 1 ? " current" : "");
+      btn.textContent = node.id || node.type || "Node";
+      btn.title = (node.type || "Node") + (node.id ? " · " + node.id : "");
+      btn.addEventListener("click", function () {
+        selectNode(node, true);
+      });
+      trail.appendChild(btn);
+    });
+    trail.scrollLeft = trail.scrollWidth;
+  }
+
   function updateToolbarState() {
     var count = (app.selectedNodes || []).length;
     document.querySelectorAll("[data-align]").forEach(function (btn) {
+      if (!btn.dataset.baseTitle) btn.dataset.baseTitle = btn.title || btn.getAttribute("aria-label") || "对齐";
       btn.disabled = count < 2;
+      btn.title = btn.disabled ? btn.dataset.baseTitle + "（需按住 Shift 或框选 ≥2 个控件）" : btn.dataset.baseTitle;
     });
     document.querySelectorAll("[data-dist]").forEach(function (btn) {
+      if (!btn.dataset.baseTitle) btn.dataset.baseTitle = btn.title || btn.getAttribute("aria-label") || "均分";
       btn.disabled = count < 3;
+      btn.title = btn.disabled ? btn.dataset.baseTitle + "（需按住 Shift 或框选 ≥3 个控件）" : btn.dataset.baseTitle;
     });
     var groupBtn = document.getElementById("groupBtn");
     var ungroupBtn = document.getElementById("ungroupBtn");
@@ -620,12 +671,38 @@
     var status = document.getElementById("transformStatus");
     if (status) status.textContent = count && !allEligible ? window.UrhoxTransform.disabledReason(app) :
       count > 1 ? count + " 个节点 · 旋转为增量，缩放为相对比例" : "";
+    syncHistoryButtons();
+    var parentBtn = document.getElementById("selectParentBtn");
+    if (parentBtn) {
+      var rootNode = app.sourceTree || app.tree;
+      var hasParent = !!(app.selected && rootNode && app.selected !== rootNode && window.UrhoxDoc.parentOf(rootNode, app.selected));
+      parentBtn.classList.toggle("hidden", !hasParent);
+    }
+    var badge = document.getElementById("inspectorNodeBadge");
+    if (badge) {
+      if (count > 1) {
+        badge.textContent = "已选 " + count + " 项";
+        badge.removeAttribute("data-type");
+        badge.title = badge.textContent;
+      } else if (app.selected) {
+        var t = app.selected.type || "Node";
+        var id = app.selected.id || "";
+        badge.textContent = id ? t + " · " + id : t;
+        badge.dataset.type = t;
+        badge.title = badge.textContent;
+      } else {
+        badge.textContent = "控件属性";
+        badge.removeAttribute("data-type");
+        badge.removeAttribute("title");
+      }
+    }
   }
 
   function refresh() {
     if (window.UrhoxProject && window.UrhoxProject.validateImageTarget) window.UrhoxProject.validateImageTarget();
     renderTreePanel();
     renderInspector();
+    renderBreadcrumb();
     draw();
     updateMeta();
     updateToolbarState();
@@ -772,6 +849,7 @@
   function pushHistory() {
     app.history.snapshot(app.sourceTree || app.tree, selectedEditorId(), selectedEditorIds());
     markDirty();
+    syncHistoryButtons();
   }
 
   function beginHistory() {
@@ -781,6 +859,7 @@
   function commitHistory() {
     app.history.commit(app.sourceTree || app.tree);
     markDirty();
+    syncHistoryButtons();
   }
 
   function restoreSnapshot(snap) {
@@ -1242,6 +1321,7 @@
       app.lockedFromTree = false;
       renderTreePanel();
       renderInspector();
+      renderBreadcrumb();
       draw();
       updateMeta();
       updateToolbarState();
@@ -1254,6 +1334,7 @@
     assetUrl: function (path) { return window.UrhoxAssets.resolve(path); },
     bindImage: function (img, path) { window.UrhoxAssets.bindSrc(img, path); },
     contentTransform: contentTransform,
+    designSize: designSize,
     draw: draw,
     hasMarquee: function () { return !!app.marquee; },
     markClean: markClean,
@@ -1362,6 +1443,12 @@
     get orientationInfo() { return app.orientationInfo || { orientation: app.orientation || "portrait", source: "unset" }; },
     get currentScene() { return { id: app.device.id, orientation: app.orientation || "portrait", name: app.device.name }; },
     setProjectConfig: setProjectConfig,
+    setTreeFilter: function (key, value) {
+      app.treeFilters = app.treeFilters || { onlyVisible: false, hideShells: false };
+      if (key !== "onlyVisible" && key !== "hideShells") return;
+      app.treeFilters[key] = !!value;
+      renderTreePanel();
+    },
     getProjectConfig: function () { return app.projectConfig; },
     align: function (mode) { Cmd.align(app, mode); },
     distribute: function (axis) { Cmd.distribute(app, axis); },

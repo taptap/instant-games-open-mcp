@@ -391,6 +391,9 @@
     updateReplaceUi();
     var host = hostPicker();
     if (host && typeof host.cancelPick === 'function') host.cancelPick();
+    if (window.UrhoxChrome && window.UrhoxChrome.active && window.UrhoxChrome.showSidebarTab) {
+      window.UrhoxChrome.showSidebarTab('layers');
+    }
     return true;
   }
 
@@ -1504,6 +1507,9 @@
       return;
     }
     setBottomTab('project');
+    if (window.UrhoxChrome && window.UrhoxChrome.active && window.UrhoxChrome.showSidebarTab) {
+      window.UrhoxChrome.showSidebarTab('assets');
+    }
     entryQueries.project = '';
     if (!found) return;
     selectedAsset = found.path;
@@ -1568,6 +1574,9 @@
       return;
     }
     setBottomTab('project');
+    if (window.UrhoxChrome && window.UrhoxChrome.active && window.UrhoxChrome.showSidebarTab) {
+      window.UrhoxChrome.showSidebarTab('assets');
+    }
     viewMode = 'icon';
     if (viewIconBtn) viewIconBtn.classList.add('active');
     if (viewListBtn) viewListBtn.classList.remove('active');

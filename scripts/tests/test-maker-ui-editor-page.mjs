@@ -845,9 +845,138 @@ try {
   await page.evaluate(() => window.__emitExternalChange({ assetsChanged: false }));
   await page.locator('.external-change').waitFor({ state: 'visible' });
   assert.equal(await page.evaluate(() => window.UrhoxPreview.tree.children[0].left), 70);
+
+  // Multi-select opacity scrubbing supports live preview, Esc cancel, and single-step undo.
+  const multiScrub = await page.evaluate(() => {
+    const api = window.UrhoxPreview;
+    api.selectNode(api.tree.children[0], true);
+    api.selectNode(api.tree.children[1], true, true);
+    const caption = Array.from(document.querySelectorAll('#inspector .insp-key')).find(
+      (el) => el.textContent === '透明度'
+    );
+    const hasScrub = !!(caption && caption.classList.contains('scrubbable'));
+    const orig0 = api.tree.children[0].opacity;
+    const orig1 = api.tree.children[1].opacity;
+    if (caption) {
+      caption.dispatchEvent(new PointerEvent('pointerdown', { button: 0, buttons: 1, clientX: 100, pointerId: 7, pointerType: 'mouse', bubbles: true }));
+      window.dispatchEvent(new PointerEvent('pointermove', { buttons: 1, clientX: 80, pointerId: 7, pointerType: 'mouse', bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }
+    const afterEsc0 = api.tree.children[0].opacity;
+    const afterEsc1 = api.tree.children[1].opacity;
+    if (caption) {
+      caption.dispatchEvent(new PointerEvent('pointerdown', { button: 0, buttons: 1, clientX: 100, pointerId: 8, pointerType: 'mouse', bubbles: true }));
+      window.dispatchEvent(new PointerEvent('pointermove', { buttons: 1, clientX: 60, pointerId: 8, pointerType: 'mouse', bubbles: true }));
+      window.dispatchEvent(new PointerEvent('pointerup', { buttons: 0, clientX: 60, pointerId: 8, pointerType: 'mouse', bubbles: true }));
+    }
+    const committed0 = api.tree.children[0].opacity;
+    const committed1 = api.tree.children[1].opacity;
+    api.undo();
+    return {
+      hasScrub,
+      escRestored: afterEsc0 === orig0 && afterEsc1 === orig1,
+      committedBoth: committed0 === committed1 && committed0 < 1,
+      undoneBoth: api.tree.children[0].opacity === orig0 && api.tree.children[1].opacity === orig1,
+    };
+  });
+  assert.deepEqual(multiScrub, {
+    hasScrub: true,
+    escRestored: true,
+    committedBoth: true,
+    undoneBoth: true,
+  });
+
+  // Unified chrome opt-in avoids horizontal overflow at 592px, removes hidden sources from Tab order,
+  // syncs disabled state to proxy controls, and yields when legacy .web-view-controls already exists.
+  const unifiedHtml = await buildUiEditorPageHtml({
+    hostScript: hostScript.replace('inspectorOnSelection: verifyDocumentLoading', 'unifiedChrome: true'),
+    themeStyles: ':root{--bg:#121516;--top:#181b1e;--soft:#23272c;--border:#2d3138;--text:#eee;--muted:#9aa0a6;--primary:#10a37f;--on-primary:#fff}',
+  });
+  const unifiedPage = await browser.newPage({ viewport: { width: 592, height: 760 } });
+  const unifiedErrors = [];
+  unifiedPage.on('pageerror', (e) => unifiedErrors.push(e.message));
+  await unifiedPage.route('http://127.0.0.1:' + server.address().port + '/unified', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: unifiedHtml })
+  );
+  await unifiedPage.goto('http://127.0.0.1:' + server.address().port + '/unified');
+  await unifiedPage.waitForFunction(() => window.UrhoxPreview && window.UrhoxPreview.tree && window.UrhoxChrome && window.UrhoxChrome.active);
+  const unifiedState = await unifiedPage.evaluate(() => {
+    const dev = document.getElementById('deviceSelect');
+    const radios = Array.from(document.querySelectorAll('input[name="orientation"]'));
+    dev.disabled = true;
+    radios.forEach((r) => { r.disabled = true; });
+    const vc = document.querySelector('.ui-view-controls');
+    const pane = document.querySelector('.canvas-pane');
+    const vcRect = vc && vc.getBoundingClientRect();
+    const paneRect = pane && pane.getBoundingClientRect();
+    const lastVcChild = vc && vc.lastElementChild && vc.lastElementChild.getBoundingClientRect();
+    const alignBtn = document.querySelector('[data-align="left"]');
+    const distBtn = document.querySelector('[data-dist="x"]');
+    const shortcutsText = (document.getElementById('editorShortcuts') || {}).textContent || '';
+    const firstChild = window.UrhoxPreview.tree.children[0];
+    window.UrhoxPreview.selectNode(firstChild);
+    const prevPos = firstChild.position;
+    const posSelect = document.querySelector('#inspector [data-field="position"] select');
+    let undoFromNonTextControl = false;
+    if (posSelect) {
+      const nextVal = posSelect.value === 'absolute' ? 'relative' : 'absolute';
+      posSelect.value = nextVal;
+      posSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      const liveSelect = document.querySelector('#inspector [data-field="position"] select') || document.body;
+      liveSelect.focus();
+      liveSelect.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true }));
+      undoFromNonTextControl = window.UrhoxPreview.tree.children[0].position === prevPos;
+    }
+    return new Promise((resolve) => setTimeout(() => {
+      resolve({
+        noOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+        vcFits: !!(vcRect && paneRect && lastVcChild && vcRect.right <= paneRect.right + 1 && lastVcChild.right <= vcRect.right + 1),
+        rulersOn: document.documentElement.classList.contains('ui-rulers-on'),
+        alignHintOk: !!(alignBtn && alignBtn.disabled && alignBtn.title.includes('≥2')),
+        distHintOk: !!(distBtn && distBtn.disabled && distBtn.title.includes('≥3')),
+        shortcutsDocOk: shortcutsText.includes('对齐') && shortcutsText.includes('Shift + R'),
+        undoFromNonTextControl,
+        selectTabIndex: dev.tabIndex,
+        radiosTabIndexOk: radios.every((r) => r.tabIndex === -1),
+        screenProxyDisabled: document.querySelector('.ui-screen-toggle').disabled,
+        orientProxyDisabled: document.getElementById('orientationToggleBtn').disabled,
+      });
+    }, 30));
+  });
+  assert.deepEqual(unifiedState, {
+    noOverflow: true,
+    vcFits: true,
+    rulersOn: true,
+    alignHintOk: true,
+    distHintOk: true,
+    shortcutsDocOk: true,
+    undoFromNonTextControl: true,
+    selectTabIndex: -1,
+    radiosTabIndexOk: true,
+    screenProxyDisabled: true,
+    orientProxyDisabled: true,
+  });
+  assert.deepEqual(unifiedErrors, []);
+  await unifiedPage.close();
+
+  const legacyCoexistHtml = await buildUiEditorPageHtml({
+    hostScript:
+      'var stub=document.createElement("div");stub.className="web-view-controls";document.body.appendChild(stub);\n' +
+      hostScript.replace('inspectorOnSelection: verifyDocumentLoading', 'unifiedChrome: true'),
+    themeStyles: ':root{--bg:#121516}',
+  });
+  const legacyPage = await browser.newPage();
+  await legacyPage.route('http://127.0.0.1:' + server.address().port + '/legacy-coexist', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: legacyCoexistHtml })
+  );
+  await legacyPage.goto('http://127.0.0.1:' + server.address().port + '/legacy-coexist');
+  await legacyPage.waitForFunction(() => window.UrhoxChrome !== undefined);
+  assert.equal(await legacyPage.evaluate(() => window.UrhoxChrome.active), false);
+  await legacyPage.close();
+
   assert.deepEqual(errors, []);
   console.log(
-    'PASS: single-page host, document loading and recovery, inspector visibility, document snapshots, inspector transforms, NanoVG blur/validation/undo, safe fit, asset URLs, dual-platform auto-sync & context-menu refresh'
+    'PASS: single-page host, document loading and recovery, inspector visibility, document snapshots, inspector transforms, NanoVG blur/validation/undo, safe fit, asset URLs, dual-platform auto-sync, unified chrome & context-menu refresh'
   );
 } finally {
   await browser.close();

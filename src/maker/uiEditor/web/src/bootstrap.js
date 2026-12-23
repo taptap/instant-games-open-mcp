@@ -6,9 +6,9 @@ try {
   for (const name of [
     "config", "project-config", "yoga-lite", "geom", "history", "doc", "assets", "ui-tools", "tree",
     "inspector", "nanovg", "canvas", "commands", "layout", "transform", "input", "preview", "save",
-    "comparison", "workbench", "context-menu", "hotkeys", "guidance", "adapt", "adapt-ui", "editor",
+    "comparison", "workbench", "context-menu", "hotkeys", "guidance", "adapt", "adapt-ui", "editor", "chrome",
   ]) {
-    if (rendering && ["editor", "save", "comparison", "workbench", "context-menu", "hotkeys", "guidance", "adapt", "adapt-ui", "layout"].includes(name)) continue;
+    if (rendering && ["editor", "chrome", "save", "comparison", "workbench", "context-menu", "hotkeys", "guidance", "adapt", "adapt-ui", "layout"].includes(name)) continue;
     await import("./" + name + ".js?" + cacheVersion);
   }
   await import("./automation.js?" + cacheVersion);
