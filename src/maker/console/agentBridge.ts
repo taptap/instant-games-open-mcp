@@ -39,12 +39,17 @@ export interface AgentBridgeProjectView {
   session: AgentBridgeSession | null;
 }
 
+export type AgentBridgeDispatchAction = 'fix_build_failure' | 'project_check' | 'git_prompt';
+
 export interface AgentBridgeDispatchInput {
   projectKey: unknown;
   sessionId: unknown;
   requestKey: unknown;
   action: unknown;
-  taskId: unknown;
+  taskId?: unknown;
+  mode?: unknown;
+  prompt?: unknown;
+  title?: unknown;
 }
 
 export interface AgentBridgeDispatchResult {
@@ -211,6 +216,38 @@ function buildFailureDetails(task: ConsoleTask): string {
   return lines.join('\n').trim();
 }
 
+const MAX_GIT_PROMPT_CHARS = 8_000;
+
+function fitContextPayload(
+  text: string,
+  header: string,
+  rawDetails: string
+): { text: string; context: string } {
+  let detailBudget = Math.max(
+    512,
+    Math.min(
+      MAX_BRIDGE_CONTEXT_CHARS - header.length - 8,
+      MAX_BRIDGE_COMBINED_CHARS - text.length - header.length - 8
+    )
+  );
+  const maxPayloadJsonBytes = MAX_OUTBOUND_FRAME_BYTES - 4096;
+  let context = `${header}\n${trimMiddle(rawDetails, detailBudget)}`.slice(
+    0,
+    MAX_BRIDGE_CONTEXT_CHARS
+  );
+  while (
+    detailBudget > 256 &&
+    Buffer.byteLength(JSON.stringify({ text, context }), 'utf8') > maxPayloadJsonBytes
+  ) {
+    detailBudget = Math.max(256, Math.floor(detailBudget * 0.7));
+    context = `${header}\n${trimMiddle(rawDetails, detailBudget)}`.slice(
+      0,
+      MAX_BRIDGE_CONTEXT_CHARS
+    );
+  }
+  return { text, context };
+}
+
 export function buildFixBuildFailurePayload(
   task: ConsoleTask,
   projectName: string
@@ -235,29 +272,68 @@ export function buildFixBuildFailurePayload(
     '',
     '报错日志：',
   ].join('\n');
-  let detailBudget = Math.max(
-    512,
-    Math.min(
-      MAX_BRIDGE_CONTEXT_CHARS - header.length - 8,
-      MAX_BRIDGE_COMBINED_CHARS - text.length - header.length - 8
-    )
-  );
-  const maxPayloadJsonBytes = MAX_OUTBOUND_FRAME_BYTES - 4096;
-  let context = `${header}\n${trimMiddle(rawDetails, detailBudget)}`.slice(
-    0,
-    MAX_BRIDGE_CONTEXT_CHARS
-  );
-  while (
-    detailBudget > 256 &&
-    Buffer.byteLength(JSON.stringify({ text, context }), 'utf8') > maxPayloadJsonBytes
-  ) {
-    detailBudget = Math.max(256, Math.floor(detailBudget * 0.7));
-    context = `${header}\n${trimMiddle(rawDetails, detailBudget)}`.slice(
+  return fitContextPayload(text, header, rawDetails);
+}
+
+export function buildProjectCheckPayload(
+  projectName: string,
+  projectPath: string,
+  mode: 'initial' | 'update' = 'update'
+): { text: string; context: string } {
+  const safeProject = sanitizeShortLabel(projectName, '当前项目');
+  const safePath = String(sanitizeDiagnosticValue(projectPath))
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+  const verb = mode === 'initial' ? '生成' : '更新';
+  const text =
+    `请使用 Maker 内置 maker-project-check Skill 为项目「${safeProject}」${verb}项目检查与素材整理建议。`.slice(
       0,
-      MAX_BRIDGE_CONTEXT_CHARS
+      MAX_BRIDGE_TEXT_CHARS
     );
-  }
-  return { text, context };
+  const details = [
+    `项目绝对路径：${safePath}`,
+    '执行要求：',
+    '1. 先用 project-check collect 收集依据，再阅读真实源码，整理模块职责、模块关系和有源码依据的业务流程。',
+    '2. 检查未被引用的资源候选、完全重复资源、超过 2K/4K 的图片，以及目录分类是否符合素材用途。',
+    '3. 区分运行资源、创作原稿、历史文件和活动画布，说明动态引用与未核实项。',
+    '4. 按 capabilities 的 organization 契约补充用途分组、逐项用途与保留/核实/迁移建议；看图和实际使用位置后分类，不确定的保留待分类。',
+    '5. 核对生成注册表与画布来源/使用关系，画布缓存不随原图搬迁。',
+    '6. 使用 project-check publish 保存结果到该项目的制造工作台「其他 → 项目检查」。不要自动删除、移动或压缩素材。',
+  ].join('\n');
+  const header = [
+    '来源：TapTap 制造工作台（项目检查与素材整理）',
+    `项目：${safeProject}`,
+    '',
+    '检查指令：',
+  ].join('\n');
+  return fitContextPayload(text, header, details);
+}
+
+export function buildGitPromptPayload(
+  projectName: string,
+  projectPath: string,
+  rawPrompt: string,
+  rawTitle?: unknown
+): { text: string; context: string } {
+  const safeProject = sanitizeShortLabel(projectName, '当前项目');
+  const safeTitle = sanitizeShortLabel(rawTitle, 'Git 工作区处理');
+  const safePath = String(sanitizeDiagnosticValue(projectPath))
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+  const cleanedPrompt = String(sanitizeDiagnosticValue(rawPrompt)).trim();
+  const text =
+    `我在 TapTap 制造工作台需要处理项目「${safeProject}」的 ${safeTitle}，请按下方指令协助处理。`.slice(
+      0,
+      MAX_BRIDGE_TEXT_CHARS
+    );
+  const header = [
+    `来源：TapTap 制造工作台（${safeTitle}）`,
+    `项目：${safeProject}`,
+    `项目路径：${safePath}`,
+    '',
+    '处理指令：',
+  ].join('\n');
+  return fitContextPayload(text, header, cleanedPrompt);
 }
 
 function defaultBridgeDir(): string {
@@ -509,17 +585,33 @@ export class ConsoleAgentBridge {
     if (typeof input.requestKey !== 'string' || !REQUEST_KEY_PATTERN.test(input.requestKey)) {
       throw new ConsoleError('requestKey 参数无效。', 400);
     }
-    if (input.action !== 'fix_build_failure') {
+    const action = input.action;
+    if (action !== 'fix_build_failure' && action !== 'project_check' && action !== 'git_prompt') {
       throw new ConsoleError('不支持的桥接动作。', 400);
     }
-    if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128) {
-      throw new ConsoleError('taskId 参数无效。', 400);
+    let taskId: string | undefined;
+    if (action === 'fix_build_failure') {
+      if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128) {
+        throw new ConsoleError('taskId 参数无效。', 400);
+      }
+      taskId = input.taskId.trim();
     }
+    let rawGitPrompt = '';
+    if (action === 'git_prompt') {
+      if (
+        typeof input.prompt !== 'string' ||
+        !input.prompt.trim() ||
+        input.prompt.length > MAX_GIT_PROMPT_CHARS
+      ) {
+        throw new ConsoleError('prompt 参数无效或超过长度限制。', 400);
+      }
+      rawGitPrompt = input.prompt.trim();
+    }
+    const checkMode: 'initial' | 'update' = input.mode === 'initial' ? 'initial' : 'update';
 
     const projectKey = input.projectKey.trim();
     const sessionId = input.sessionId;
     const requestKey = input.requestKey;
-    const taskId = input.taskId.trim();
 
     this.pruneRecentRequests();
 
@@ -592,18 +684,30 @@ export class ConsoleAgentBridge {
       };
     }
 
-    const task = this.tasks.get(taskId);
-    if (task.projectKey !== project.key) {
-      throw new ConsoleError('任务不属于当前项目。', 400);
-    }
-    if (task.action !== 'build' || task.status !== 'failed') {
-      throw new ConsoleError('仅支持发送失败的构建任务。', 400);
+    let payload: { text: string; context: string };
+    let frameTaskId: string | undefined;
+    if (action === 'fix_build_failure') {
+      const task = this.tasks.get(taskId!);
+      if (task.projectKey !== project.key) {
+        throw new ConsoleError('任务不属于当前项目。', 400);
+      }
+      if (task.action !== 'build' || task.status !== 'failed') {
+        throw new ConsoleError('仅支持发送失败的构建任务。', 400);
+      }
+      payload = buildFixBuildFailurePayload(task, project.name || project.path);
+      frameTaskId = task.id;
+    } else if (action === 'project_check') {
+      payload = buildProjectCheckPayload(project.name || project.path, project.path, checkMode);
+    } else {
+      payload = buildGitPromptPayload(
+        project.name || project.path,
+        project.path,
+        rawGitPrompt,
+        input.title
+      );
     }
 
-    const { text, context: rawContext } = buildFixBuildFailurePayload(
-      task,
-      project.name || project.path
-    );
+    const { text, context: rawContext } = payload;
     const encodeFrame = (ctx: string): string =>
       `${JSON.stringify({
         type: 'dispatch',
@@ -611,8 +715,8 @@ export class ConsoleAgentBridge {
         sessionId,
         projectKey: project.key,
         delivery: 'queue',
-        action: 'fix_build_failure',
-        taskId: task.id,
+        action,
+        ...(frameTaskId ? { taskId: frameTaskId } : {}),
         text,
         context: ctx,
       })}\n`;

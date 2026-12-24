@@ -1519,4 +1519,331 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
     expect(activityBodies).toHaveLength(1);
     expect(activityBodies[0].kind).toBe('user');
   });
+
+  test('dispatches project_check and git_prompt actions through IPC with server-side validation', async () => {
+    const root = createTempRoot();
+    const projectDir = makeFakeMakerProject(root, 'game-prompts', 'proj_prompts');
+    const registry = new ConsoleProjects(path.join(root, 'projects.json'));
+    const project = registry.add(projectDir);
+
+    const server = await startConsoleServer({
+      registry,
+      execute: async () => ({ ok: true }),
+      html: '<!doctype html><html><body>ok</body></html>',
+      version: '0.0.48-test',
+      instanceId: 'inst-prompts-1',
+      agentBridgeDir: path.join(root, 'bridge'),
+    });
+
+    const client = await connectIpc(server.agentBridge.ipcPath!);
+    try {
+      await client.nextMessage((m) => m.type === 'hello');
+      client.send({
+        type: 'register',
+        sessionId: 'sess-prompts',
+        projectKey: project.key,
+        label: '检查对话',
+        hostKind: 'cindy',
+      });
+      await client.nextMessage((m) => m.type === 'registered');
+
+      // 1. project_check builds prompt on the server using verified project path
+      const checkDispatch = fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-prompts',
+          requestKey: 'req-check-1',
+          action: 'project_check',
+          mode: 'update',
+        }),
+      });
+      const checkMsg = await client.nextMessage((m) => m.type === 'dispatch');
+      expect(checkMsg.action).toBe('project_check');
+      expect(String(checkMsg.text)).toContain('maker-project-check');
+      expect(String(checkMsg.context)).toContain(project.path);
+      client.send({ type: 'ack', requestKey: 'req-check-1', status: 'accepted' });
+      const checkRes = (await (await checkDispatch).json()) as { ok: boolean; status: string };
+      expect(checkRes.ok).toBe(true);
+      expect(checkRes.status).toBe('accepted');
+
+      // 2. git_prompt delivers sanitized prompt and rejects empty prompt
+      const badGitRes = await fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-prompts',
+          requestKey: 'req-git-bad',
+          action: 'git_prompt',
+          prompt: '   ',
+        }),
+      });
+      expect(badGitRes.status).toBe(400);
+
+      const gitDispatch = fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-prompts',
+          requestKey: 'req-git-1',
+          action: 'git_prompt',
+          title: 'Git 冲突处理',
+          prompt: '请帮我合并 scripts/main.lua 的冲突。',
+        }),
+      });
+      const gitMsg = await client.nextMessage((m) => m.type === 'dispatch');
+      expect(gitMsg.action).toBe('git_prompt');
+      expect(String(gitMsg.text)).toContain('Git 冲突处理');
+      expect(String(gitMsg.context)).toContain('scripts/main.lua');
+      expect(String(gitMsg.context)).toContain(project.path);
+      client.send({ type: 'ack', requestKey: 'req-git-1', status: 'accepted' });
+      const gitRes = (await (await gitDispatch).json()) as { ok: boolean; status: string };
+      expect(gitRes.ok).toBe(true);
+      expect(gitRes.status).toBe('accepted');
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  test('renders top-right connection badge with host name and green/yellow/red tones and wires project check prompt', async () => {
+    interface MockEl {
+      tagName: string;
+      textContent: string;
+      className: string;
+      title: string;
+      hidden: boolean;
+      disabled: boolean;
+      open: boolean;
+      value: string;
+      rows: number;
+      isConnected: boolean;
+      attrs: Record<string, string>;
+      dataset: Record<string, string>;
+      children: MockEl[];
+      listeners: Record<string, Array<() => Promise<void> | void>>;
+      classList: { add: (cls: string) => void; remove: (cls: string) => void };
+      append: (...items: MockEl[]) => void;
+      prepend: (...items: MockEl[]) => void;
+      replaceChildren: (...items: MockEl[]) => void;
+      setAttribute: (k: string, v: string) => void;
+      addEventListener: (event: string, fn: () => Promise<void> | void) => void;
+      querySelectorAll: () => MockEl[];
+    }
+    const makeEl = (tag: string): MockEl => {
+      const el: MockEl = {
+        tagName: tag,
+        textContent: '',
+        className: '',
+        title: '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        value: '',
+        rows: 0,
+        isConnected: true,
+        attrs: {},
+        dataset: {},
+        children: [],
+        listeners: {},
+        classList: {
+          add: (cls: string) => {
+            el.className = `${el.className} ${cls}`.trim();
+          },
+          remove: () => {},
+        },
+        append: (...items: MockEl[]) => {
+          el.children.push(...items);
+        },
+        prepend: (...items: MockEl[]) => {
+          el.children.unshift(...items);
+        },
+        replaceChildren: (...items: MockEl[]) => {
+          el.children = [...items];
+        },
+        setAttribute: (k: string, v: string) => {
+          el.attrs[k] = v;
+        },
+        addEventListener: (event, fn) => {
+          (el.listeners[event] ||= []).push(fn);
+        },
+        querySelectorAll: () => [],
+      };
+      return el;
+    };
+
+    const connectionEl = makeEl('span');
+    const dispatchedBodies: Array<Record<string, unknown>> = [];
+    let releaseProjectCheckDispatch!: (resp: {
+      ok: boolean;
+      status: number;
+      json: () => Promise<Record<string, unknown>>;
+    }) => void;
+    const fetchMock = jest.fn(async (url: string, init?: { body?: string }) => {
+      if (url === '/api/agent-bridge/dispatch') {
+        dispatchedBodies.push(JSON.parse(String(init?.body || '{}')));
+        return await new Promise((resolve) => {
+          releaseProjectCheckDispatch = resolve;
+        });
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    });
+
+    const exposed = consoleScript.replace(
+      /\}\)\(\);\s*$/,
+      `return {
+        renderConnectionBadge,
+        projectCheckPrompt,
+        setEnv: (opts) => {
+          selected = opts.selected ?? selected;
+          connectionState = opts.connectionState ?? connectionState;
+          connectionLastAt = opts.connectionLastAt ?? connectionLastAt;
+          bridgeSyncingProject = opts.bridgeSyncingProject ?? bridgeSyncingProject;
+          offline = opts.offline ?? offline;
+          state = {
+            projects: [{ key: 'proj-ui', name: 'UI测试项目', path: '/tmp/ui-test', valid: true }],
+            tasks: [],
+            agentBridge: opts.agentBridge ?? null,
+          };
+          notify = () => {};
+        },
+      };})();`
+    );
+
+    const win: Record<string, unknown> = {
+      setTimeout,
+      clearTimeout,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    };
+    win.parent = win;
+
+    const api = runInNewContext(exposed, {
+      Date,
+      URL,
+      URLSearchParams,
+      TextDecoder,
+      Event,
+      AbortController,
+      matchMedia: jest.fn(() => ({ matches: false, addEventListener: jest.fn() })),
+      requestAnimationFrame: jest.fn(() => 0),
+      cancelAnimationFrame: jest.fn(),
+      setTimeout,
+      clearTimeout,
+      setInterval: jest.fn(() => 1),
+      clearInterval: jest.fn(),
+      console,
+      fetch: fetchMock,
+      location: { hash: '', search: '', href: 'http://127.0.0.1:1234/' },
+      history: { replaceState: jest.fn() },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        hidden: false,
+        documentElement: { dataset: { theme: 'dark' } },
+        addEventListener: jest.fn(),
+        createElement: makeEl,
+        createElementNS: (_ns: string, tag: string) => makeEl(tag),
+        createTextNode: (v: string) => ({ textContent: v }),
+        createDocumentFragment: () => makeEl('fragment'),
+        getElementById: (id: string) => (id === 'connection' ? connectionEl : makeEl('div')),
+        querySelectorAll: () => [],
+      },
+      window: win,
+    }) as {
+      renderConnectionBadge: () => void;
+      projectCheckPrompt: (hasResult: boolean) => MockEl;
+      setEnv: (opts: Record<string, unknown>) => void;
+    };
+
+    // 1. Connecting -> yellow pending + 本地服务
+    api.setEnv({ selected: 'proj-ui', connectionState: 'pending', agentBridge: null });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('本地服务');
+    expect(connectionEl.className).toBe('pending');
+
+    // 2. Local server connected without Cindy -> green good + 本地服务
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      connectionLastAt: '15:40:00',
+      agentBridge: null,
+    });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('本地服务');
+    expect(connectionEl.className).toBe('good');
+
+    // Project check without Cindy renders copy button only
+    const offlineGuide = api.projectCheckPrompt(true);
+    const offlineActions = offlineGuide.children.find((c) => c.className === 'actions')!;
+    expect(offlineActions.children).toHaveLength(1);
+    expect(offlineActions.children[0].textContent).toContain('复制给 AI');
+
+    // 3. Cindy connected -> green good + Cindy
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      agentBridge: {
+        projectKey: 'proj-ui',
+        session: { sessionId: 'sess-cindy', label: '铁壁要塞开发', hostKind: 'cindy' },
+      },
+    });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('Cindy');
+    expect(connectionEl.className).toBe('good');
+    expect(connectionEl.title).toContain('铁壁要塞开发');
+
+    // Project check with Cindy renders Send to Cindy + Copy, and re-rendering while inflight shares the sending lock
+    const onlineGuide = api.projectCheckPrompt(true);
+    const onlineActions = onlineGuide.children.find((c) => c.className === 'actions')!;
+    expect(onlineActions.children).toHaveLength(2);
+    expect(onlineActions.children[0].textContent).toContain('发送到 Cindy');
+    expect(onlineActions.children[1].textContent).toContain('复制给 AI');
+    const inflightSend = onlineActions.children[0].listeners.click[0]();
+    expect(dispatchedBodies).toHaveLength(1);
+    expect(dispatchedBodies[0].action).toBe('project_check');
+    expect(dispatchedBodies[0].mode).toBe('update');
+    expect(onlineActions.children[0].disabled).toBe(true);
+
+    // Re-open / re-render project check prompt while first dispatch is still inflight -> must inherit lock and not re-dispatch
+    const rerenderedGuide = api.projectCheckPrompt(true);
+    const rerenderedActions = rerenderedGuide.children.find((c) => c.className === 'actions')!;
+    const rerenderedSendBtn = rerenderedActions.children[0];
+    expect(rerenderedSendBtn.disabled).toBe(true);
+    expect(rerenderedSendBtn.textContent).toContain('正在发送');
+    await rerenderedSendBtn.listeners.click[0]();
+    expect(dispatchedBodies).toHaveLength(1);
+
+    // Settling the inflight dispatch updates the re-rendered button to sent and keeps it locked
+    releaseProjectCheckDispatch({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, status: 'accepted', message: '已发送到 Cindy 对话' }),
+    });
+    await inflightSend;
+    expect(rerenderedSendBtn.disabled).toBe(true);
+    expect(rerenderedSendBtn.textContent).toContain('已发送到 Cindy');
+    await rerenderedSendBtn.listeners.click[0]();
+    expect(dispatchedBodies).toHaveLength(1);
+
+    // 4. Cindy disconnected after previously connected -> red bad + Cindy
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      agentBridge: { projectKey: 'proj-ui', session: null },
+    });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('Cindy');
+    expect(connectionEl.className).toBe('bad');
+
+    // 5. Local server failed -> red bad + 本地服务
+    api.setEnv({ selected: 'proj-ui', connectionState: 'bad', agentBridge: null });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('本地服务');
+    expect(connectionEl.className).toBe('bad');
+  });
 });

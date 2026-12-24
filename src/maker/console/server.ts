@@ -1017,6 +1017,9 @@ export async function startConsoleServer(options: {
           requestKey: body.requestKey,
           action: body.action,
           taskId: body.taskId,
+          mode: body.mode,
+          prompt: body.prompt,
+          title: body.title,
         });
         touch();
         json(200, result);
