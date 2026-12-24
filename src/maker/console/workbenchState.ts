@@ -16,6 +16,7 @@ export const WORKBENCH_PAGES = [
   'build',
   'git',
   'project-assets',
+  'particles',
   'documents',
   'settings',
   'other',
