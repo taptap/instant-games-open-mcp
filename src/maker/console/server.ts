@@ -83,6 +83,7 @@ import {
   isValidWorkbenchSessionId,
   isWorkbenchPage,
 } from './workbenchState.js';
+import { ConsoleAgentBridge } from './agentBridge.js';
 
 import { SVG_BOARD_RUNTIME_PATH } from '../svgEditor/boardRuntime.js';
 import { SVG_PARTICLE_RUNTIME_PATH } from '../svgEditor/particleContract.js';
@@ -199,6 +200,7 @@ export async function startConsoleServer(options: {
   isIsolatedHome?: boolean;
   readPrimarySession?: () => { origin: string; instanceId: string; pid: number } | undefined;
   idleMs?: number;
+  maxInactiveMs?: number;
   hasActivePreview?: () => boolean;
   now?: () => number;
   drainMs?: number;
@@ -215,13 +217,24 @@ export async function startConsoleServer(options: {
   plugins?: readonly ConsolePlugin[];
   remoteProxyManager?: MakerRemoteProxyManager;
   preferredPort?: number;
+  agentBridgeIpcPath?: string;
+  agentBridgeDir?: string;
+  agentBridgeAckTimeoutMs?: number;
+  disableAgentBridge?: boolean;
 }) {
   const now = options.now || Date.now;
   const idleMs = options.idleMs ?? 30 * 60 * 1000;
+  const maxInactiveMs = options.maxInactiveMs ?? 2 * 60 * 60 * 1000;
   const runtimeCheckIntervalMs = options.runtimeCheckIntervalMs ?? 30 * 60 * 1000;
   const periodicChecks = options.periodicChecks ?? new PeriodicChecks({ now });
   let lastActivity = now();
+  let lastMeaningfulActivity = now();
   const touch = (): void => {
+    const ts = now();
+    lastActivity = ts;
+    lastMeaningfulActivity = ts;
+  };
+  const touchHeartbeat = (): void => {
     lastActivity = now();
   };
   const tasks = new ConsoleTasks(options.registry, options.execute, options.historyFile, touch);
@@ -239,6 +252,17 @@ export async function startConsoleServer(options: {
     now,
     settingsFile: options.workbenchSettingsFile,
     openGuardFile: options.openGuardFile,
+  });
+  const agentBridge = new ConsoleAgentBridge({
+    instanceId: options.instanceId,
+    registry: options.registry,
+    tasks,
+    onActivity: touch,
+    ipcPath: options.agentBridgeIpcPath,
+    bridgeDir: options.agentBridgeDir,
+    ackTimeoutMs: options.agentBridgeAckTimeoutMs,
+    now,
+    enabled: options.disableAgentBridge !== true,
   });
   const uiRender = new UiRenderBridge();
   const urhoxWasmSessions = new UrhoXWasmSessionManager();
@@ -671,6 +695,7 @@ export async function startConsoleServer(options: {
           shutdownError,
           tabsCount: presence.tabsCount,
           autoOpenWorkbench: presence.autoOpenWorkbench,
+          ...(agentBridge.ipcPath ? { bridgeIpcPath: agentBridge.ipcPath } : {}),
         });
         return;
       }
@@ -792,7 +817,8 @@ export async function startConsoleServer(options: {
             pathname: url.pathname,
           })
         ) {
-          touch();
+          if (request.method !== 'GET' && request.method !== 'HEAD') touch();
+          else touchHeartbeat();
           return;
         }
         throw new ConsoleError('Not found.', 404);
@@ -938,7 +964,8 @@ export async function startConsoleServer(options: {
           page: body.page,
           visible: body.visible,
         });
-        touch();
+        if (body.kind === 'heartbeat') touchHeartbeat();
+        else touch();
         json(200, { ok: true, ...(heartbeat.command ? { command: heartbeat.command } : {}) });
         return;
       }
@@ -954,6 +981,19 @@ export async function startConsoleServer(options: {
           url.searchParams.get('tabId') ||
           (typeof headerTabId === 'string' ? headerTabId : undefined);
         const pendingCommand = tabId ? workbenchPresence.consumeCommand(tabId) : undefined;
+        const headerProjectKey = request.headers['x-maker-project-key'];
+        const requestedProject =
+          url.searchParams.get('project') ||
+          (typeof headerProjectKey === 'string' ? headerProjectKey : undefined);
+        let agentBridgeView: ReturnType<ConsoleAgentBridge['getSessionForProject']> | undefined;
+        if (requestedProject && requestedProject.trim()) {
+          try {
+            const resolved = options.registry.resolve(requestedProject.trim());
+            agentBridgeView = agentBridge.getSessionForProject(resolved.key);
+          } catch {
+            // Invalid/unregistered project simply omits agentBridge view.
+          }
+        }
         json(200, {
           version: options.version,
           distribution: options.distribution || 'standalone',
@@ -965,7 +1005,21 @@ export async function startConsoleServer(options: {
           luaLsp: luaLspStatus(),
           update: updates.job,
           ...(pendingCommand ? { pendingCommand } : {}),
+          ...(agentBridgeView ? { agentBridge: agentBridgeView } : {}),
         });
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/agent-bridge/dispatch') {
+        const body = await bodyForMutation();
+        const result = await agentBridge.dispatch({
+          projectKey: body.projectKey,
+          sessionId: body.sessionId,
+          requestKey: body.requestKey,
+          action: body.action,
+          taskId: body.taskId,
+        });
+        touch();
+        json(200, result);
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/versions') {
@@ -1094,7 +1148,8 @@ export async function startConsoleServer(options: {
             registry: options.registry,
           })
         ) {
-          touch();
+          if (request.method !== 'GET' && request.method !== 'HEAD') touch();
+          else touchHeartbeat();
           return;
         }
         throw new ConsoleError('Not found.', 404);
@@ -1439,10 +1494,13 @@ export async function startConsoleServer(options: {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Console failed to bind loopback.');
   origin = `http://127.0.0.1:${address.port}`;
+  await agentBridge.start();
   const idleTimer = setInterval(
     () => {
+      const idleExceeded =
+        now() - lastActivity >= idleMs || now() - lastMeaningfulActivity >= maxInactiveMs;
       if (
-        now() - lastActivity >= idleMs &&
+        idleExceeded &&
         !selectingFolder &&
         updates.job.status !== 'running' &&
         !tasks.active &&
@@ -1452,7 +1510,7 @@ export async function startConsoleServer(options: {
       )
         void close().catch(() => {});
     },
-    Math.min(30000, idleMs)
+    Math.min(30000, idleMs, maxInactiveMs)
   );
   idleTimer.unref();
   async function close(): Promise<void> {
@@ -1468,6 +1526,7 @@ export async function startConsoleServer(options: {
     }
     closePromise = (async () => {
       await periodicChecks.stop();
+      await agentBridge.close();
       await plugins.close();
       await tasks.settled();
       // Paid canvas generation is not a console task. Wait for it before closing proxy connections.
@@ -1516,7 +1575,7 @@ export async function startConsoleServer(options: {
     });
     return closePromise;
   }
-  return { origin, tasks, periodicChecks, close, closed };
+  return { origin, tasks, periodicChecks, close, closed, agentBridge };
 }
 
 async function readBody(

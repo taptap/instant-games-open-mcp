@@ -721,7 +721,12 @@ button.document-entry.document-featured{color:var(--text);font-weight:500}
 .build-error-log{margin:0;padding:12px 14px;border-radius:var(--radius-sm);background:var(--soft);border:1px solid var(--border);font-family:"SFMono-Regular",Consolas,monospace;font-size:12px;line-height:1.55;max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
 .build-error-copy-btn{width:100%;min-height:46px;padding:10px 18px;border-radius:var(--radius-sm);font-size:15px;font-weight:700;justify-content:center}
 .build-error-copy-btn.is-copied{background:var(--green,#16a34a);border-color:var(--green,#16a34a);color:#fff}
-.build-error-inline-actions{display:flex;justify-content:flex-end;margin-top:8px}
+.build-error-actions{display:grid;gap:8px}
+.build-error-bridge-status{margin:0;font-size:12px;line-height:1.5;color:var(--muted)}
+.build-error-bridge-status.is-ok{color:var(--green,#16a34a)}
+.build-error-bridge-status.is-warn{color:var(--amber,#d97706)}
+.build-error-bridge-status.is-err{color:var(--red)}
+.build-error-inline-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:8px}
 
 #ui-vision-settings{max-width:780px;padding:24px 28px;background:var(--surface);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:var(--radius-md)}
 #ui-vision-settings>h2{margin:0 0 8px;font-size:18px}
