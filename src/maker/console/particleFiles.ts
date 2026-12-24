@@ -79,6 +79,19 @@ export async function unpackParticle(
   return { entry, files, duration };
 }
 
+const xmlEntities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+// One pass keeps literal entity-like filenames such as "&amp;" intact.
+function decodeXmlReference(value: string): string {
+  return value.replace(/&(amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);/g, (entity, key: string) => {
+    if (key[0] !== '#') return xmlEntities[key];
+    const code = key[1] === 'x' ? parseInt(key.slice(2), 16) : Number(key.slice(1));
+    return code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+      ? String.fromCodePoint(code)
+      : entity;
+  });
+}
+
 // Keep preview dependency discovery and import path rewriting on the same UrhoX reference rules.
 function mapReferences(name: string, data: Buffer, map: (ref: string) => string): Buffer {
   if (/\.shader(inc)?$/i.test(name)) {
@@ -110,7 +123,16 @@ function mapReferences(name: string, data: Buffer, map: (ref: string) => string)
             ].includes(tag + '.' + key)
           )
             return attr;
-          return space + key + eq + quote + map(ref) + quote;
+          const decoded = decodeXmlReference(ref);
+          const mapped = map(decoded);
+          if (mapped === decoded) return attr;
+          const escaped = mapped
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&apos;');
+          return space + key + eq + quote + escaped + quote;
         }
       );
     })

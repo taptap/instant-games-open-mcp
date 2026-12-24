@@ -100,3 +100,20 @@ test('a plain file called assets has no project particles', () => {
   fs.writeFileSync(path.join(root, 'assets'), '');
   expect(listProjectParticles(root).effects).toEqual([]);
 });
+
+test('XML particle references round-trip once through import and local preview', async () => {
+  const zip = await archive({
+    'flash.effect': '<Required material="spark&amp;glow.material"/>',
+    'spark&glow.material': "<texture name='glow&#x26;it&apos;s&#38;amp;.png'/>",
+    "glow&it's&amp;.png": 'texture',
+  });
+  const result = importParticle(root, 'burst', await unpackParticle(zip, 'flash.effect', 1));
+  expect(fs.readFileSync(path.join(root, result.path), 'utf8')).toContain(
+    'material="particle/burst/spark&amp;glow.material"'
+  );
+  const { files } = projectParticleBundle(root, result.path);
+  expect(files.get('particle/burst/spark&glow.material')?.toString()).toContain(
+    "name='particle/burst/glow&amp;it&apos;s&amp;amp;.png'"
+  );
+  expect(files.get("particle/burst/glow&it's&amp;.png")?.toString()).toBe('texture');
+});
