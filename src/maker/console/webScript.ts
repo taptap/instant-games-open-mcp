@@ -1063,69 +1063,147 @@ async function copyBuildErrorForAi(task, targetButton) {
     notify('自动复制失败，请手动选中上方报错日志复制。', 'warning');
   }
 }
+const SUPPORTED_AGENT_HOSTS = new Set(['cindy']);
+function sanitizeAgentHostName(raw) {
+  const cleaned = typeof raw === 'string' ? raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 32) : '';
+  return cleaned;
+}
+let requestedAgentHost = sanitizeAgentHostName(initialQuery.get('agent_host') || initialQuery.get('host') || '');
+let requestedAgentSupport = (initialQuery.get('agent_support') || '').trim().toLowerCase();
 let connectionState = 'pending';
 let connectionLastAt = '';
 let bridgeSyncingProject = '';
 let consoleClosing = false;
+let agentConnectGracePending = false;
+let agentConnectGraceStarted = false;
+let agentConnectGraceTimer;
 const knownAgentHosts = new Map();
 
-function agentHostTitle(hostKind) {
-  if (hostKind === 'cindy') return 'Cindy';
+function agentHostTitle(hostKind, hostName) {
+  const explicit = sanitizeAgentHostName(hostName);
+  if (explicit) return explicit;
+  const normalized = typeof hostKind === 'string' ? hostKind.trim().toLowerCase() : '';
+  if (normalized === 'cindy') return 'Cindy';
+  if (normalized === 'workbuddy') return 'WorkBuddy';
+  if (normalized === 'codex') return 'Codex';
+  if (normalized === 'claude') return 'Claude';
   const raw = text(hostKind, '').trim();
   return raw || 'AI';
+}
+function isSupportedAgentHost(nameOrKind) {
+  if (requestedAgentSupport === 'unsupported') return false;
+  return SUPPORTED_AGENT_HOSTS.has(String(nameOrKind || '').trim().toLowerCase());
+}
+function clearAgentConnectGrace() {
+  clearTimeout(agentConnectGraceTimer);
+  agentConnectGraceTimer = undefined;
+  agentConnectGracePending = false;
+}
+function scheduleAgentConnectGraceIfNeeded() {
+  if (agentConnectGraceStarted || !requestedAgentHost || !isSupportedAgentHost(requestedAgentHost)) return;
+  if (selected && agentBridgeSessionForProject(selected)) return;
+  agentConnectGraceStarted = true;
+  agentConnectGracePending = true;
+  agentConnectGraceTimer = setTimeout(() => {
+    agentConnectGraceTimer = undefined;
+    agentConnectGracePending = false;
+    renderConnectionBadge();
+    if (!offline && !disposed && !polling && selected && !agentBridgeSessionForProject(selected)) {
+      void pollState().catch(() => {});
+    }
+  }, 1200);
 }
 function agentBridgeSessionForProject(projectKey) {
   const bridge = state.agentBridge;
   if (!bridge || bridge.projectKey !== projectKey || !bridge.session?.sessionId) return null;
   return bridge.session;
 }
-function renderConnectionBadge() {
+function renderWorkbenchConnectionBadge() {
   const el = $('connection');
   if (!el) return;
-  let name = '本地服务';
+  const name = 'Maker工作台';
   let tone = 'pending';
-  let detailTitle = '正在连接本地制造工作台服务…';
+  let detailTitle = '正在连接 Maker工作台…';
   if (shutdownPending || consoleClosing) {
-    name = '本地服务';
     tone = 'pending';
-    detailTitle = '正在关闭制造工作台…';
+    detailTitle = '正在关闭 Maker工作台…';
   } else if (offline || connectionState === 'bad') {
-    name = '本地服务';
     tone = 'bad';
-    detailTitle = offline ? '已离线，无法连接本地制造工作台服务' : '本地制造工作台服务连接失败';
+    detailTitle = offline ? 'Maker工作台已离线' : 'Maker工作台连接失败';
   } else if (connectionState === 'pending') {
-    name = (selected && knownAgentHosts.get(selected)) || '本地服务';
     tone = 'pending';
-    detailTitle = '正在连接 ' + name + '…';
+    detailTitle = '正在连接 Maker工作台…';
   } else {
-    const session = selected ? agentBridgeSessionForProject(selected) : null;
-    if (session) {
-      const hostTitle = agentHostTitle(session.hostKind);
-      knownAgentHosts.set(selected, hostTitle);
-      name = hostTitle;
-      tone = 'good';
-      detailTitle = '已连接 ' + hostTitle + '（' + text(session.label, '当前对话') + '）' +
-        (connectionLastAt ? ' · 最近同步：' + connectionLastAt : '');
-    } else if (bridgeSyncingProject && bridgeSyncingProject === selected) {
-      name = (selected && knownAgentHosts.get(selected)) || '本地服务';
-      tone = 'pending';
-      detailTitle = '正在同步当前项目的连接状态…';
-    } else if (selected && knownAgentHosts.has(selected)) {
-      const hostTitle = knownAgentHosts.get(selected);
-      name = hostTitle;
-      tone = 'bad';
-      detailTitle = hostTitle + ' 连接已断开（本地服务仍在线，基础功能正常；在 ' + hostTitle + ' 重新打开控制台可恢复直连）';
-    } else {
-      name = '本地服务';
-      tone = 'good';
-      detailTitle = '已连接本地制造工作台服务（未连接 Cindy 对话，从 Cindy 插件打开控制台即可直连）' +
-        (connectionLastAt ? ' · 最近同步：' + connectionLastAt : '');
-    }
+    tone = 'good';
+    detailTitle = 'Maker工作台已连接' + (connectionLastAt ? ' · 最近同步：' + connectionLastAt : '');
   }
   el.textContent = name;
   el.className = tone;
   el.title = detailTitle;
   el.setAttribute?.('aria-label', name + '：' + (tone === 'good' ? '已连接' : tone === 'pending' ? '连接中' : '连接失败'));
+}
+function renderAgentConnectionBadge() {
+  const el = $('agent-connection');
+  if (!el) return;
+  const session = selected ? agentBridgeSessionForProject(selected) : null;
+  let name = '未连接AI';
+  let tone = 'bad';
+  let detailTitle = '未连接 AI 客户端（支持 Cindy 直连，其他客户端可使用「复制给 AI」按钮）';
+  let statusWord = '未连接';
+  if (session) {
+    const hostTitle = agentHostTitle(session.hostKind, session.hostName);
+    knownAgentHosts.set(selected, hostTitle);
+    clearAgentConnectGrace();
+    name = hostTitle;
+    if (offline || connectionState === 'bad') {
+      tone = 'bad';
+      statusWord = '连接失败';
+      detailTitle = 'Maker工作台连接断开，' + hostTitle + ' 不可用';
+    } else {
+      tone = 'good';
+      statusWord = '已连接';
+      detailTitle = '已连接 ' + hostTitle + '（' + text(session.label, '当前对话') + '）' +
+        (connectionLastAt ? ' · 最近同步：' + connectionLastAt : '');
+    }
+  } else {
+    const knownHost = selected ? knownAgentHosts.get(selected) : '';
+    const displayHost = knownHost || requestedAgentHost || '';
+    if (displayHost && !knownHost && !isSupportedAgentHost(displayHost)) {
+      name = displayHost;
+      tone = 'unsupported';
+      statusWord = '暂未支持';
+      detailTitle = displayHost + ' 暂未支持直连（当前支持 Cindy，可使用「复制给 AI」按钮）';
+    } else if (offline || connectionState === 'bad') {
+      name = displayHost || '未连接AI';
+      tone = 'bad';
+      statusWord = '连接失败';
+      detailTitle = 'Maker工作台连接断开，' + (displayHost || 'AI 客户端') + ' 不可用';
+    } else if (
+      connectionState === 'pending' ||
+      shutdownPending ||
+      consoleClosing ||
+      (bridgeSyncingProject && bridgeSyncingProject === selected) ||
+      agentConnectGracePending
+    ) {
+      name = displayHost || 'AI对话';
+      tone = 'pending';
+      statusWord = '连接中';
+      detailTitle = '正在连接 ' + (displayHost || 'AI 客户端') + '…';
+    } else if (displayHost) {
+      name = displayHost;
+      tone = 'bad';
+      statusWord = '未连接';
+      detailTitle = displayHost + ' 未连接或已断开（Maker工作台基础功能正常；在 ' + displayHost + ' 重新打开控制台可恢复直连）';
+    }
+  }
+  el.textContent = name;
+  el.className = tone;
+  el.title = detailTitle;
+  el.setAttribute?.('aria-label', name + '：' + statusWord);
+}
+function renderConnectionBadge() {
+  renderWorkbenchConnectionBadge();
+  renderAgentConnectionBadge();
 }
 function stablePromptDigest(input) {
   const str = String(input || '');
@@ -1209,7 +1287,7 @@ function appendAgentPromptControls(container, opts) {
     statusEl.hidden = !msg;
   };
   const labelForSession = (target) => {
-    const hostTitle = agentHostTitle(target?.hostKind);
+    const hostTitle = agentHostTitle(target?.hostKind, target?.hostName);
     const buttonLabel = typeof opts.sendLabel === 'function'
       ? opts.sendLabel(hostTitle, text(target?.label, '当前对话'))
       : '发送到 ' + hostTitle + ' · ' + text(target?.label, '当前对话');
@@ -1640,6 +1718,7 @@ function dispose() {
   offline = true;
   disposed = true;
   clearTimeout(pollTimer);
+  clearAgentConnectGrace();
   clearTimeout(validationTimer); validationTimer = undefined;
   validationImageObserver?.disconnect(); validationImages.length = 0;
   clearInterval(activityTimer);
@@ -5363,6 +5442,9 @@ async function pollState() {
   } else if (!selected) {
     bridgeSyncingProject = '';
   }
+  if (selected && !agentBridgeSessionForProject(selected)) {
+    scheduleAgentConnectGraceIfNeeded();
+  }
   renderConnectionBadge();
   lastStateError = '';
   if (selected && !currentProject()?.valid && !['projects','documents','settings','other','svg-editor'].includes(page)) page = 'projects';
@@ -5448,6 +5530,7 @@ onProjectChange(() => {
 });
 document.addEventListener('DOMContentLoaded',async () => {
   window.addEventListener('beforeunload', protectUiEditorUnload);
+  renderConnectionBadge();
   let makerMarkClicks = 0;
   let makerMarkTimer;
   $('maker-mark').addEventListener('click',() => {

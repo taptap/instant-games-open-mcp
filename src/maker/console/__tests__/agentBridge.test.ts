@@ -475,7 +475,12 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
         };
         expect(stateA.agentBridge).toEqual({
           projectKey: projectA.key,
-          session: { sessionId: 'sess-a-1', label: '项目 A 对话 1', hostKind: 'cindy' },
+          session: {
+            sessionId: 'sess-a-1',
+            label: '项目 A 对话 1',
+            hostKind: 'cindy',
+            hostName: 'Cindy',
+          },
         });
         expect(JSON.stringify(stateA.agentBridge)).not.toContain(projectADir);
 
@@ -1676,6 +1681,7 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
     };
 
     const connectionEl = makeEl('span');
+    const agentConnectionEl = makeEl('span');
     const dispatchedBodies: Array<Record<string, unknown>> = [];
     let releaseProjectCheckDispatch!: (resp: {
       ok: boolean;
@@ -1703,6 +1709,9 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
           connectionLastAt = opts.connectionLastAt ?? connectionLastAt;
           bridgeSyncingProject = opts.bridgeSyncingProject ?? bridgeSyncingProject;
           offline = opts.offline ?? offline;
+          if ('requestedAgentHost' in opts) requestedAgentHost = sanitizeAgentHostName(opts.requestedAgentHost);
+          if ('requestedAgentSupport' in opts) requestedAgentSupport = String(opts.requestedAgentSupport || '').toLowerCase();
+          if (opts.clearKnownHosts) knownAgentHosts.clear();
           state = {
             projects: [{ key: 'proj-ui', name: 'UI测试项目', path: '/tmp/ui-test', valid: true }],
             tasks: [],
@@ -1738,7 +1747,11 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
       clearInterval: jest.fn(),
       console,
       fetch: fetchMock,
-      location: { hash: '', search: '', href: 'http://127.0.0.1:1234/' },
+      location: {
+        hash: '',
+        search: '?agent_host=Cindy',
+        href: 'http://127.0.0.1:1234/?agent_host=Cindy',
+      },
       history: { replaceState: jest.fn() },
       sessionStorage: { getItem: () => null, setItem: () => {} },
       localStorage: { getItem: () => null, setItem: () => {} },
@@ -1750,7 +1763,12 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
         createElementNS: (_ns: string, tag: string) => makeEl(tag),
         createTextNode: (v: string) => ({ textContent: v }),
         createDocumentFragment: () => makeEl('fragment'),
-        getElementById: (id: string) => (id === 'connection' ? connectionEl : makeEl('div')),
+        getElementById: (id: string) =>
+          id === 'connection'
+            ? connectionEl
+            : id === 'agent-connection'
+              ? agentConnectionEl
+              : makeEl('div'),
         querySelectorAll: () => [],
       },
       window: win,
@@ -1760,13 +1778,15 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
       setEnv: (opts: Record<string, unknown>) => void;
     };
 
-    // 1. Connecting -> yellow pending + 本地服务
+    // 1. Connecting -> both Maker工作台 and parameterized Cindy show yellow pending
     api.setEnv({ selected: 'proj-ui', connectionState: 'pending', agentBridge: null });
     api.renderConnectionBadge();
-    expect(connectionEl.textContent).toBe('本地服务');
+    expect(connectionEl.textContent).toBe('Maker工作台');
     expect(connectionEl.className).toBe('pending');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('pending');
 
-    // 2. Local server connected without Cindy -> green good + 本地服务
+    // 2. Maker工作台 connected, Cindy param not connected -> Maker工作台 green, Cindy red
     api.setEnv({
       selected: 'proj-ui',
       connectionState: 'good',
@@ -1774,8 +1794,37 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
       agentBridge: null,
     });
     api.renderConnectionBadge();
-    expect(connectionEl.textContent).toBe('本地服务');
+    expect(connectionEl.textContent).toBe('Maker工作台');
     expect(connectionEl.className).toBe('good');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('bad');
+
+    // 2b. Unsupported third-party client via agent_host param -> gray unsupported
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      requestedAgentHost: 'WorkBuddy',
+      agentBridge: null,
+      clearKnownHosts: true,
+    });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('Maker工作台');
+    expect(connectionEl.className).toBe('good');
+    expect(agentConnectionEl.textContent).toBe('WorkBuddy');
+    expect(agentConnectionEl.className).toBe('unsupported');
+    expect(agentConnectionEl.title).toContain('暂未支持');
+
+    // 2c. No agent_host param and no session -> red 未连接AI
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      requestedAgentHost: '',
+      agentBridge: null,
+      clearKnownHosts: true,
+    });
+    api.renderConnectionBadge();
+    expect(agentConnectionEl.textContent).toBe('未连接AI');
+    expect(agentConnectionEl.className).toBe('bad');
 
     // Project check without Cindy renders copy button only
     const offlineGuide = api.projectCheckPrompt(true);
@@ -1783,19 +1832,27 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
     expect(offlineActions.children).toHaveLength(1);
     expect(offlineActions.children[0].textContent).toContain('复制给 AI');
 
-    // 3. Cindy connected -> green good + Cindy
+    // 3. Cindy connected -> both Maker工作台 and Cindy are green
     api.setEnv({
       selected: 'proj-ui',
       connectionState: 'good',
+      requestedAgentHost: 'Cindy',
       agentBridge: {
         projectKey: 'proj-ui',
-        session: { sessionId: 'sess-cindy', label: '铁壁要塞开发', hostKind: 'cindy' },
+        session: {
+          sessionId: 'sess-cindy',
+          label: '铁壁要塞开发',
+          hostKind: 'cindy',
+          hostName: 'Cindy',
+        },
       },
     });
     api.renderConnectionBadge();
-    expect(connectionEl.textContent).toBe('Cindy');
+    expect(connectionEl.textContent).toBe('Maker工作台');
     expect(connectionEl.className).toBe('good');
-    expect(connectionEl.title).toContain('铁壁要塞开发');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('good');
+    expect(agentConnectionEl.title).toContain('铁壁要塞开发');
 
     // Project check with Cindy renders Send to Cindy + Copy, and re-rendering while inflight shares the sending lock
     const onlineGuide = api.projectCheckPrompt(true);
@@ -1830,20 +1887,24 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
     await rerenderedSendBtn.listeners.click[0]();
     expect(dispatchedBodies).toHaveLength(1);
 
-    // 4. Cindy disconnected after previously connected -> red bad + Cindy
+    // 4. Cindy disconnected after previously connected -> Maker工作台 green, Cindy red
     api.setEnv({
       selected: 'proj-ui',
       connectionState: 'good',
       agentBridge: { projectKey: 'proj-ui', session: null },
     });
     api.renderConnectionBadge();
-    expect(connectionEl.textContent).toBe('Cindy');
-    expect(connectionEl.className).toBe('bad');
+    expect(connectionEl.textContent).toBe('Maker工作台');
+    expect(connectionEl.className).toBe('good');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('bad');
 
-    // 5. Local server failed -> red bad + 本地服务
+    // 5. Maker工作台 failed -> both Maker工作台 and Cindy turn red
     api.setEnv({ selected: 'proj-ui', connectionState: 'bad', agentBridge: null });
     api.renderConnectionBadge();
-    expect(connectionEl.textContent).toBe('本地服务');
+    expect(connectionEl.textContent).toBe('Maker工作台');
     expect(connectionEl.className).toBe('bad');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('bad');
   });
 });

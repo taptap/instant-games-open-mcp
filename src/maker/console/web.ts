@@ -83,7 +83,7 @@ export function getConsoleHtml(): string {
         <span id="stage-title" class="stage-title"><span class="crumb-group">工作区</span><span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-page">项目概览</span></span>
       </div>
       <div class="context">
-        <span id="context">正在连接本地服务</span><span id="connection" class="pending" role="status" title="正在连接本地制造工作台服务…">本地服务</span>
+        <span id="context">正在连接本地服务</span><span id="connection" class="pending" role="status" title="正在连接 Maker工作台…">Maker工作台</span><span id="agent-connection" class="pending" role="status" title="正在检测 AI 客户端连接…">AI对话</span>
         <button id="close-canvas" type="button" class="dialog-close-icon" aria-label="关闭当前项目画布" title="关闭当前项目画布" hidden>×</button>
         <button id="console-shutdown" type="button" class="console-shutdown" disabled>关闭${MAKER_WORKBENCH_NAME}</button>
       </div>

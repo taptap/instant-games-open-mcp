@@ -725,6 +725,7 @@ export interface OpenWorkbenchOptions {
   templateCategory?: string;
   templateQ?: string;
   sessionId?: string;
+  agentHost?: string;
   auto?: boolean;
   forceOpen?: boolean;
   noOpen?: boolean;
@@ -924,6 +925,15 @@ export async function openBrowser(
   });
 }
 
+function sanitizeAgentHostParam(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 32);
+  return cleaned || undefined;
+}
+
 function buildWorkbenchUrl(options: {
   origin: string;
   project?: { key: string; projectid?: string };
@@ -932,6 +942,7 @@ function buildWorkbenchUrl(options: {
   uiFile?: string;
   templateCategory?: string;
   templateQ?: string;
+  agentHost?: string;
 }): string {
   const query = new URLSearchParams();
   if (options.project?.projectid) {
@@ -951,6 +962,9 @@ function buildWorkbenchUrl(options: {
   if (options.page === 'canvas') {
     if (options.templateCategory) query.set('category', options.templateCategory);
     if (options.templateQ) query.set('template_q', options.templateQ);
+  }
+  if (options.agentHost) {
+    query.set('agent_host', options.agentHost);
   }
   return `${options.origin}/${query.size ? '?' + query : ''}`;
 }
@@ -1031,6 +1045,7 @@ export async function openWorkbench(
         .length > 1;
   }
 
+  const agentHost = sanitizeAgentHostParam(options.agentHost ?? env.TAPTAP_MAKER_AGENT_HOST);
   const url = buildWorkbenchUrl({
     origin: session.origin,
     project,
@@ -1039,6 +1054,7 @@ export async function openWorkbench(
     uiFile: options.uiFile,
     templateCategory: options.templateCategory,
     templateQ: options.templateQ,
+    agentHost,
   });
 
   const headlessReason = detectHeadlessBrowserReason({
@@ -1314,6 +1330,7 @@ export async function runConsoleCli(
         : undefined;
   const templateQ = typeof options.template_q === 'string' ? options.template_q : undefined;
   const sessionId = typeof options.session_id === 'string' ? options.session_id : undefined;
+  const agentHost = typeof options.agent_host === 'string' ? options.agent_host : undefined;
 
   let result: OpenWorkbenchResult;
   try {
@@ -1323,6 +1340,7 @@ export async function runConsoleCli(
       templateCategory,
       templateQ,
       sessionId,
+      agentHost,
       auto: options.auto === true,
       forceOpen: options.force_open === true,
       ...(options.no_open !== undefined ? { noOpen: options.no_open === true } : {}),

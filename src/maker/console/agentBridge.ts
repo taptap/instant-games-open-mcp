@@ -32,6 +32,7 @@ export interface AgentBridgeSession {
   sessionId: string;
   label: string;
   hostKind: string;
+  hostName: string;
 }
 
 export interface AgentBridgeProjectView {
@@ -68,6 +69,7 @@ interface ProjectBinding {
   sessionId: string;
   label: string;
   hostKind: string;
+  hostName: string;
   connectionEpoch: number;
   registeredAt: number;
 }
@@ -124,6 +126,22 @@ function sanitizeHostKind(raw: unknown): string {
     if (HOST_KIND_PATTERN.test(normalized)) return normalized;
   }
   return 'cindy';
+}
+
+function defaultHostNameForKind(hostKind: string): string {
+  const known: Record<string, string> = {
+    cindy: 'Cindy',
+    workbuddy: 'WorkBuddy',
+    codex: 'Codex',
+    claude: 'Claude',
+  };
+  return known[hostKind] || hostKind;
+}
+
+function sanitizeHostName(raw: unknown, hostKind: string): string {
+  const fallback = defaultHostNameForKind(hostKind);
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  return sanitizeShortLabel(raw, fallback).slice(0, 32);
 }
 
 function trimMiddle(text: string, maxChars: number): string {
@@ -570,6 +588,7 @@ export class ConsoleAgentBridge {
             sessionId: binding.sessionId,
             label: binding.label,
             hostKind: binding.hostKind,
+            hostName: binding.hostName,
           }
         : null,
     };
@@ -990,11 +1009,13 @@ export class ConsoleAgentBridge {
         this.connections.get(prev.connectionEpoch)?.projects.delete(projectKey);
       }
 
+      const hostKind = sanitizeHostKind(msg.hostKind);
       const binding: ProjectBinding = {
         projectKey,
         sessionId,
         label: sanitizeShortLabel(msg.label, `对话 ${sessionId.slice(0, 8)}`),
-        hostKind: sanitizeHostKind(msg.hostKind),
+        hostKind,
+        hostName: sanitizeHostName(msg.hostName, hostKind),
         connectionEpoch: conn.epoch,
         registeredAt: this.now(),
       };
@@ -1008,6 +1029,7 @@ export class ConsoleAgentBridge {
         projectKey,
         label: binding.label,
         hostKind: binding.hostKind,
+        hostName: binding.hostName,
         ...(replacedSessionId ? { replacedSessionId } : {}),
       });
       return;
