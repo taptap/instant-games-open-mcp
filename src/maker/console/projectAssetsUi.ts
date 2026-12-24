@@ -544,6 +544,7 @@ function paOpenDir(dir, resetFilter = false) {
   const changed = dir !== pa.dir;
   pa.dir = dir;
   pa.previewFile = null;
+  if (changed) pa.dirReadOnly = false;
   if (changed || resetFilter) {
     pa.query = '';
     pa.kind = 'all';
@@ -576,7 +577,7 @@ function paOpenFile(entry) {
   pa.imgPanY = 0;
   paExpandAncestors(parent);
   if (parentChanged) {
-    pa.dirReadOnly = Boolean(parent && entry.readonly);
+    pa.dirReadOnly = false;
     pa.selectedPaths.clear();
     pa.selecting = false;
     const reqId = ++pa.dirRequest;
