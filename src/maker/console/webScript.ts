@@ -8,6 +8,7 @@ import { contextCheckScript } from './contextCheckUi.js';
 import { architecturePreviewScript } from './architecturePreview.js';
 import { assetCheckScript } from './assetCheckUi.js';
 import { assetLibraryScript } from './assetLibraryUi.js';
+import { particleScript } from './particleUi.js';
 import { projectAssetsScript } from './projectAssetsUi.js';
 
 export const consoleScript = String.raw`
@@ -1409,7 +1410,7 @@ function replace(target, children) {
 async function api(path, options = {}) {
   if (!path.startsWith('/api/') || path.includes('\\') || path.includes('#')) throw new Error('请求地址不受信任');
   if (offline || disposed) throw new Error(offlineMessage);
-  const controller = new AbortController();
+  const controller = options.controller || new AbortController();
   requests.add(controller);
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 20000);
   let received = false;
@@ -1445,6 +1446,7 @@ function handleWorkbenchCommand(command) {
     build: '构建与测试',
     git: 'Git 版本管理',
     'project-assets': '项目文件',
+    particles: '粒子',
     documents: '文档 / Skill',
     settings: '设置',
     other: '其他',
@@ -1529,6 +1531,7 @@ function startActivityLease() {
   activityTimer = setInterval(() => void sendActivity(true, false, 'heartbeat'),60000);
 }
 function dispose() {
+  cleanupParticles();
   stopWinterWatch?.();
   architecturePreview.suspend();
   setMotionVisible(false);
@@ -1734,6 +1737,7 @@ function updateChrome() {
     build: ['工作区', '构建与测试'],
     git: ['工作区', 'Git 版本管理'],
     'project-assets': ['资料与工具', '项目文件'],
+    particles: ['创作台', '粒子'],
     documents: ['资料与工具', '文档 / Skill'],
     canvas: ['创作台', '自由画布'],
     'ui-editor': ['创作台', 'UI 编辑器'],
@@ -5072,19 +5076,20 @@ function renderSvgEditor() {
   svgEditorProject = activeKey;
   host.append(frame);
 }
-function navigate(next) {
+function navigate(next, options) {
   if (!currentProject()?.valid && !['projects','documents','settings','other','svg-editor'].includes(next)) return;
   closePreviewMenu(false, true);
   viewEpoch++; commitRequest++; gitLoading = false; page = next;
-  render();
+  render(options);
   void sendActivity(true, true);
   if (next === 'overview' && !detail) void loadProject();
   if (next === 'git') void loadGit(false);
   if (next === 'build') void refreshPreview();
 }
-function render() {
+function render(options) {
   architecturePreview.suspend();
   if (page !== 'project-assets') cleanupProjectAssets();
+  if (page !== 'particles') cleanupParticles();
   setMotionVisible(page === 'other' && otherTab === 'motion');
   document.body.classList.toggle('canvas-mode', ['canvas','ui-editor','svg-editor'].includes(page));
   $('close-canvas').hidden = true;
@@ -5115,6 +5120,7 @@ function render() {
   else if (page === 'build') renderBuild();
   else if (page === 'git') renderGit();
   else if (page === 'project-assets') renderProjectAssets();
+  else if (page === 'particles') renderParticles(options?.effectPath);
   else renderOverview();
 }
 async function loadProject(options = {}) {
@@ -5185,6 +5191,7 @@ async function pollState() {
   if (first && currentProject()?.valid && initialQuery.get('page') === 'build') { page = 'build'; void refreshPreview(); }
   if (first && currentProject()?.valid && initialQuery.get('page') === 'git') { page = 'git'; void loadGit(false); }
   if (first && currentProject()?.valid && initialQuery.get('page') === 'project-assets') page = 'project-assets';
+  if (first && currentProject()?.valid && initialQuery.get('page') === 'particles') page = 'particles';
   if (first && initialQuery.get('page') === 'documents') page = 'documents';
   if (first && initialQuery.get('page') === 'settings') page = 'settings';
   if (first && initialQuery.get('page') === 'other') page = 'other';
@@ -5215,7 +5222,7 @@ async function pollState() {
   let projectChanged = false;
   if (first && projectNotice === '') projectNotice = currentProjectNotice();
   else projectChanged = publishProjectChange();
-  if (projectChanged || (first && ['canvas', 'build', 'git', 'project-assets', 'ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page))) render();
+  if (projectChanged || (first && ['canvas', 'build', 'git', 'project-assets', 'particles', 'ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page))) render();
   else {
     updateChrome();
     if (page === 'projects' && (first || priorProjects !== JSON.stringify(state.projects))) renderProjects();
@@ -5280,6 +5287,7 @@ ${architecturePreviewScript}
 ${assetCheckScript}
 ${assetLibraryScript}
 ${projectAssetsScript}
+${particleScript}
 onProjectChange(() => {
   resetProjectAssetsState();
   document.querySelectorAll('dialog[data-project-key]').forEach(dialog => dialog.close());

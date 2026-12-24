@@ -243,8 +243,17 @@ function paSvg(paths, cls) {
   return svg;
 }
 
+function paIsProjectEffect(entry) {
+  return !entry.isDir && entry.ext === '.effect' && entry.path.startsWith('assets/');
+}
+
+function paKindLabel(entry) {
+  return paIsProjectEffect(entry) ? '粒子特效' : (PA_KIND_LABELS[entry.kind] || '其他');
+}
+
 function paKindIcon(entry, big, openFolder) {
   const cls = (big ? 'pa-big-icon ' : 'pa-icon ');
+  if (paIsProjectEffect(entry)) return paSvg(iconNodes.sparkles, cls + 'pa-icon-model');
   if (entry.isDir) {
     return paSvg(
       openFolder
@@ -991,6 +1000,7 @@ function paShowContextMenu(x, y, entry, areaDir) {
 
     if (!batchSelected) {
       addItem(entry.isDir ? '打开文件夹' : '预览文件', () => (entry.isDir ? paOpenDir(entry.path) : paOpenFile(entry)));
+      if (paIsProjectEffect(entry)) addItem('在粒子中查看', () => navigate('particles', { effectPath: entry.path }));
       if (!isReadOnly) {
         addSep();
         addItem('复制文件名', () => void paCopyText(entry.name, '文件名'));
@@ -1274,14 +1284,16 @@ function paBuildFallbackCard(entry, reason) {
   const kv = node('div', undefined, 'pa-info-kv');
   const addRow = (k, v) => { if (v) kv.append(node('span', k), node('span', v)); };
   addRow('相对路径', entry.path);
-  addRow('类型', (PA_KIND_LABELS[entry.kind] || '其他') + (entry.ext ? ' (' + entry.ext + ')' : ''));
+  addRow('类型', paKindLabel(entry) + (entry.ext ? ' (' + entry.ext + ')' : ''));
   addRow('大小', paFormatSize(entry.size));
   if (entry.width && entry.height) addRow('尺寸', entry.width + ' × ' + entry.height + ' px');
   addRow('修改时间', paFormatTime(entry.mtimeMs));
   addRow('配对 Meta', entry.hasMeta ? entry.name + '.meta' : '无');
   card.append(head, node('p', reason, 'pa-dialog-note'), kv);
   const actions = node('div', undefined, 'pa-top-actions');
-  actions.append(button('在文件管理器中显示', () => void paReveal(entry.path), { className: 'primary' }));
+  const effect = paIsProjectEffect(entry);
+  if (effect) actions.append(button('在粒子中查看', () => navigate('particles', { effectPath: entry.path }), { icon: 'sparkles', className: 'primary' }));
+  actions.append(button('在文件管理器中显示', () => void paReveal(entry.path), { className: effect ? '' : 'primary' }));
   if (!entry.readonly) actions.append(button('复制相对路径', () => void paCopyText(entry.path, '相对路径')));
   card.append(actions);
   wrap.append(card);
@@ -1343,7 +1355,7 @@ function paRenderPreview(mainHost) {
 
   const bar = node('div', undefined, 'pa-preview-bar');
   const titleWrap = node('div', undefined, 'pa-preview-title');
-  const backBtn = button('← 返回目录', () => {
+  const backBtn = button('返回目录', () => {
     paStopActiveMedia();
     pa.previewFile = null;
     paRenderTree();
@@ -1351,8 +1363,8 @@ function paRenderPreview(mainHost) {
     const scrollHost = $('pa-content');
     const saved = pa.scrollByDir.get(pa.dir) || 0;
     if (scrollHost && saved > 0) scrollHost.scrollTop = saved;
-  });
-  const metaParts = [PA_KIND_LABELS[entry.kind] || '其他', paFormatSize(entry.size)];
+  }, { icon: 'arrowLeft', iconOnly: true, className: 'pa-icon-btn' });
+  const metaParts = [paKindLabel(entry), paFormatSize(entry.size)];
   if (entry.width && entry.height) metaParts.push(entry.width + ' × ' + entry.height);
   if (entry.hasMeta) metaParts.push('含 .meta');
   titleWrap.append(
@@ -1381,7 +1393,9 @@ function paRenderPreview(mainHost) {
   bar.append(titleWrap, actions);
 
   const stage = node('div', undefined, 'pa-preview-stage');
-  if (entry.kind === 'image' && entry.previewable) {
+  if (paIsProjectEffect(entry)) {
+    stage.append(paBuildFallbackCard(entry, '打开项目粒子，预览这个特效。'));
+  } else if (entry.kind === 'image' && entry.previewable) {
     paBuildImagePreview(entry, stage);
   } else if (entry.kind === 'code') {
     void paBuildTextPreview(entry, stage);
@@ -1643,7 +1657,7 @@ function paRenderDirectory(mainHost) {
       if (entry.readonly) nameCell.append(node('span', '只读', 'pa-ro-badge'));
       if (entry.hasMeta) nameCell.append(node('span', 'meta', 'pa-meta-pill'));
 
-      const typeLabel = PA_KIND_LABELS[entry.kind] || '其他';
+      const typeLabel = paKindLabel(entry);
       const sizeLabel = entry.isDir ? '—' : paFormatSize(entry.size);
       row.append(
         check,
