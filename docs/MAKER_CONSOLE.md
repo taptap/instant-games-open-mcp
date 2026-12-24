@@ -1158,8 +1158,10 @@ Git 401/403 应检查凭证和项目权限，BLACKLISTED 需管理员解除账�
   遗留登记锁不能按时间抢占，确认写入进程已停止后才处理提示的 `.lock` 目录。
 - 本地 AI 宿主双向桥接（Phase 1：Cindy 优先，见 `src/maker/console/agentBridge.ts`）通过按实例隔离的用户私有 IPC 通道（Unix `0700` 目录下的 `0600` Domain Socket / Windows 命名管道，通过 `/api/health` 与 `openWorkbench` 只读暴露 `bridgeIpcPath`）工作，不引入浏览器访问 token 或全局密钥，也不修改 Web 共享包（`packages/maker-canvas`、`packages/maker-ui-editor`）。
   - 采用纯内存「1 项目最多 1 活跃 AI 会话」模型：不同项目天然隔离；同项目新对话注册时直接接管并向旧连接发送 `superseded`，旧会话后续投递返回 `SESSION_SUPERSEDED`；宿主断连时自动清理绑定，同一 `sessionId` 重连时平滑切换连接。
-  - 桥接属于可选附加能力：IPC 绑定失败、宿主未连接或断连时自动静默降级，页面退回原有复制报错按钮，不阻断控制台启动与任何原有功能。
-  - 前端 `POST /api/agent-bridge/dispatch` 严格校验精确同源与任务归属；仅收到明确 `rejected` 时允许手动重试（重试动态读取最新会话）；凡 `uncertain`、ACK 超时、中途断连或网络异常一律锁定发送按钮并提示先核对宿主对话，绝不自动重发。
+  - 顶栏右上角拆分为两个独立状态胶囊（圆点与名称字体同色）：`Maker工作台`（绿已连接 / 黄连接中或关闭中 / 红离线或失败）与独立的 AI 客户端状态（通过 `--agent-host` / `TAPTAP_MAKER_AGENT_HOST` → URL `?agent_host=` 及 IPC `register.hostName` 传参，支持绿已连接 / 黄连接中 / 红未连接或断开 / 灰第三方暂未支持）。
+  - 桥接属于可选附加能力：IPC 绑定失败、宿主未连接或断连时自动静默降级，页面退回原有复制按钮，不阻断控制台启动与任何原有功能。
+  - 前端 `POST /api/agent-bridge/dispatch` 严格校验精确同源与项目/任务归属，白名单支持构建失败与真实 Lua LSP 代码报错（`fix_build_failure`，排除 `ready === false`）、项目检查与素材整理（`project_check`）以及 Git 冲突/脏工作区提示（`git_prompt`）；仅收到明确 `rejected` 时允许手动重试（重试动态读取最新会话）；凡 `uncertain`、ACK 超时、中途断连或网络异常一律锁定发送按钮并提示先核对宿主对话，绝不自动重发。
+  - 构建页日志区新增只读「控制台日志」Tab（`GET /api/console-logs?project=<key>`），展示实例摘要与最近 300 条脱敏诊断事件；按当前已解析 `projectKey` 严格隔离，不泄露其他项目会话名称，且不重置 2 小时空闲回收计时器。
 - 查询、任务、输出和历史均设上限；退出清理连接、定时器和本实例状态。
   只清理已确认所有权的进程，不按名称终止。生命周期和存储实现分别见
   `src/maker/console/`、`src/maker/projectRegistry.ts`。
