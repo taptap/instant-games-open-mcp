@@ -1,5 +1,6 @@
 import { consoleThemeStyles } from '../webTheme.js';
 import { architecturePreviewStyles } from './architecturePreview.js';
+import { particleStyles } from './particleUi.js';
 import { projectAssetsStyles } from './projectAssetsUi.js';
 
 export const consoleStyles = String.raw`
@@ -942,4 +943,5 @@ dialog.check-dialog,dialog.asset-detail{box-sizing:border-box;width:720px;max-wi
 @media(max-width:650px){.other-tabs button{flex:1;justify-content:center;padding:6px 10px;font-size:12px}#other-architecture{padding:14px}.motion-library-frame{height:calc(100dvh - 160px)}}
 ${architecturePreviewStyles}
 ${projectAssetsStyles}
+${particleStyles}
 `;

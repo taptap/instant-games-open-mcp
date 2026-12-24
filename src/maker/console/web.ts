@@ -59,6 +59,7 @@ export function getConsoleHtml(): string {
         <button data-page="canvas" data-nav-icon="layers" title="自由画布"><span class="nav-label">自由画布</span></button>
         <button data-page="ui-editor" data-nav-icon="layoutTemplate" title="UI 编辑器"><span class="nav-label">UI 编辑器</span></button>
         <button data-page="svg-editor" data-nav-icon="penTool" title="SVG 编辑器"><span class="nav-label">SVG 编辑器</span></button>
+        <button data-page="particles" data-nav-icon="sparkles" title="粒子" disabled><span class="nav-label">粒子</span></button>
         <span id="plugin-tabs" class="plugin-tabs"></span>
       </div>
       <div class="nav-group">

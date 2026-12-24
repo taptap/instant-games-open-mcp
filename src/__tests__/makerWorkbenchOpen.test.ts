@@ -368,7 +368,7 @@ describe('Maker workbench presence, open-guard, settings and routing', () => {
     expect(html).toContain("initialQuery.get('page') === 'svg-editor'");
     expect(html).toContain("initialQuery.get('page') === 'project-assets'");
     expect(html).toContain(
-      "['canvas', 'build', 'git', 'project-assets', 'ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page)"
+      "['canvas', 'build', 'git', 'project-assets', 'particles', 'ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page)"
     );
     expect(html).toContain('openUiPath');
     expect(html).toContain('editor.refreshFiles');

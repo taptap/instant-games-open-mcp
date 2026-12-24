@@ -74,6 +74,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.`;
 
 export const consoleIcons = {
+  arrowLeft: [['path', { d: 'M19 12H5m7-7-7 7 7 7' }]],
+  sparkles: [
+    ['path', { d: 'M10 4 12 10 18 12 12 14 10 21 8 14 2 12 8 10Z M19 2v6 M16 5h6' }],
+    ['circle', { cx: '19', cy: '19', r: '2' }],
+  ],
   info: [
     ['circle', { cx: '12', cy: '12', r: '10' }],
     ['path', { d: 'M12 16v-4' }],

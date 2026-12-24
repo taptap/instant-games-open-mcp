@@ -226,7 +226,7 @@ export function isProtectedAssetPath(rel: string): boolean {
   return rel === '' || isBlockedSystemPath(rel);
 }
 
-function loadReadOnlyPrefixes(rootReal: string): Set<string> {
+export function loadReadOnlyPrefixes(rootReal: string): Set<string> {
   const devKitEntries = Array.isArray(DEV_KIT_MANAGED_ENTRY_CANDIDATES)
     ? DEV_KIT_MANAGED_ENTRY_CANDIDATES
     : FALLBACK_DEV_KIT_ENTRIES;
@@ -296,7 +296,7 @@ function realRoot(root: string): string {
   }
 }
 
-function resolveExisting(rootReal: string, rel: string): string {
+export function resolveExisting(rootReal: string, rel: string): string {
   const abs = rel ? path.join(rootReal, ...rel.split('/')) : rootReal;
   let resolved: string;
   try {

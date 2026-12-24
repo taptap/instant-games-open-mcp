@@ -41,6 +41,7 @@ import { runAutoProjectCheck } from '../projectCheck/auto.js';
 import { getArchitectureHtml } from './architecture/page.js';
 import { CONSOLE_BG_PATTERN_DARK_JPEG, CONSOLE_BG_PATTERN_LIGHT_JPEG } from './bgPattern.js';
 import { projectCheckImage } from './projectCheckMedia.js';
+import { handleParticles } from './particles.js';
 import { handleProjectAssetsRoute } from './projectAssets.js';
 import { chooseProjectDirectory } from './folderPicker.js';
 import { discoverConsoleProjects } from './projectDiscovery.js';
@@ -1233,6 +1234,31 @@ export async function startConsoleServer(options: {
             !isStaticRead
           );
           if (suffix !== 'ui-editor/watch') touch();
+        } finally {
+          release?.();
+        }
+        return;
+      }
+      if (suffix?.startsWith('particles/')) {
+        const release =
+          request.method === 'POST' && suffix === 'particles/import'
+            ? tasks.occupy(key)
+            : undefined;
+        try {
+          await read(
+            () =>
+              handleParticles({
+                method: request.method || 'GET',
+                suffix,
+                params: url.searchParams,
+                resolveRoot: () => options.registry.resolve(key).path,
+                response,
+                readBody: bodyForMutation,
+                json,
+              }),
+            suffix !== 'particles/thumbnail' && suffix !== 'particles/viewer'
+          );
+          touch();
         } finally {
           release?.();
         }
