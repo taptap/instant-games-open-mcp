@@ -1,0 +1,983 @@
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
+import { getMakerHome } from '../storage.js';
+import type { ConsoleProjects } from './projects.js';
+import type { ConsoleTasks } from './tasks.js';
+import { ConsoleError, type ConsoleTask } from './types.js';
+import { isValidWorkbenchSessionId } from './workbenchState.js';
+
+const REQUEST_KEY_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/;
+const HOST_KIND_PATTERN = /^[a-z0-9_-]{1,32}$/;
+const INSTANCE_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
+
+const MAX_SESSIONS_PER_CONNECTION = 64;
+const MAX_INFLIGHT_DISPATCHES = 8;
+const MAX_RECENT_REQUEST_KEYS = 256;
+const DEFAULT_ACK_TIMEOUT_MS = 15_000;
+const REQUEST_KEY_DEDUP_TTL_MS = 5 * 60 * 1000;
+
+// Match Cindy targets.send limits (32768 UTF-16 context, 64000 combined) and keep JSON-encoded
+// NDJSON frames well below MAX_IPC_LINE_BYTES even with dense Unicode or control escapes.
+const MAX_BRIDGE_TEXT_CHARS = 1024;
+const MAX_BRIDGE_CONTEXT_CHARS = 32_000;
+const MAX_BRIDGE_COMBINED_CHARS = 60_000;
+const MAX_OUTBOUND_FRAME_BYTES = 96 * 1024;
+const MAX_IPC_LINE_BYTES = 256 * 1024;
+
+export interface AgentBridgeSession {
+  sessionId: string;
+  label: string;
+  hostKind: string;
+}
+
+export interface AgentBridgeProjectView {
+  projectKey: string;
+  session: AgentBridgeSession | null;
+}
+
+export interface AgentBridgeDispatchInput {
+  projectKey: unknown;
+  sessionId: unknown;
+  requestKey: unknown;
+  action: unknown;
+  taskId: unknown;
+}
+
+export interface AgentBridgeDispatchResult {
+  ok: boolean;
+  status: 'accepted' | 'rejected' | 'uncertain';
+  requestKey: string;
+  sessionId?: string;
+  label?: string;
+  hostKind?: string;
+  message: string;
+  code?: string;
+}
+
+interface ProjectBinding {
+  projectKey: string;
+  sessionId: string;
+  label: string;
+  hostKind: string;
+  connectionEpoch: number;
+  registeredAt: number;
+}
+
+interface BridgeConnection {
+  epoch: number;
+  socket: net.Socket;
+  // Project keys currently bound to this connection.
+  projects: Set<string>;
+}
+
+interface InflightDispatch {
+  requestKey: string;
+  sessionId: string;
+  projectKey: string;
+  connectionEpoch: number;
+  label: string;
+  hostKind: string;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (result: AgentBridgeDispatchResult) => void;
+}
+
+interface RecentRequestRecord {
+  connectionEpoch: number;
+  sessionId: string;
+  projectKey: string;
+  status: 'inflight' | 'accepted' | 'rejected' | 'uncertain';
+  recordedAt: number;
+  result?: AgentBridgeDispatchResult;
+}
+
+export interface ConsoleAgentBridgeOptions {
+  instanceId?: string;
+  registry: ConsoleProjects;
+  tasks: ConsoleTasks;
+  /** Called on real bridge traffic (register/dispatch/ack), never on idle ping. */
+  onActivity?: () => void;
+  ipcPath?: string;
+  bridgeDir?: string;
+  ackTimeoutMs?: number;
+  now?: () => number;
+  enabled?: boolean;
+}
+
+function sanitizeShortLabel(raw: unknown, fallback: string): string {
+  const cleaned = typeof raw === 'string' ? raw.replace(/[\r\n\t]+/g, ' ').trim() : '';
+  const safe = String(sanitizeDiagnosticValue(cleaned || fallback)).trim();
+  return (safe || fallback).slice(0, 80);
+}
+
+function sanitizeHostKind(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (HOST_KIND_PATTERN.test(normalized)) return normalized;
+  }
+  return 'cindy';
+}
+
+function trimMiddle(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const keep = Math.max(128, Math.floor((maxChars - 64) / 2));
+  const head = text.slice(0, keep).trimEnd();
+  const tail = text.slice(-keep).trimStart();
+  return `${head}\n\n...（中间日志已省略，原长 ${text.length} 字符）...\n\n${tail}`.slice(
+    0,
+    maxChars
+  );
+}
+
+function nestedTaskResult(task: ConsoleTask): Record<string, unknown> | undefined {
+  const raw = task.result;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const outer = raw as Record<string, unknown>;
+  if (outer.result && typeof outer.result === 'object') {
+    return outer.result as Record<string, unknown>;
+  }
+  return outer;
+}
+
+function formatValueText(value: unknown): string {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
+function buildFailureSummary(task: ConsoleTask): string {
+  const error = typeof task.error === 'string' ? task.error.trim() : '';
+  if (/BLACKLISTED|Account restricted|账号受到限制/i.test(error)) {
+    return 'Maker 账号受到限制，请联系管理员核实账号状态。';
+  }
+  const result = nestedTaskResult(task);
+  const submit = result?.submitResult as Record<string, unknown> | undefined;
+  const failure = submit?.failure as Record<string, unknown> | undefined;
+  if (failure?.classification === 'auth' || /returned error: (401|403)/i.test(error)) {
+    return '项目同步被拒绝，远端构建未启动。';
+  }
+  if (result?.mode === 'submit_failed_before_build') return '代码提交失败，远端构建未启动。';
+  if (result?.mode === 'remote_build_failed' || result?.mode === 'build_failed_after_submit') {
+    return '远端构建失败。';
+  }
+  if (
+    result?.mode === 'settings_invalid_before_build' ||
+    result?.mode === 'project_invalid_before_build'
+  ) {
+    return '项目检查未通过，构建未启动。';
+  }
+  const firstLine = error.split('\n').find((line) => line.trim());
+  return firstLine || '构建失败。';
+}
+
+function buildFailureDetails(task: ConsoleTask): string {
+  const result = nestedTaskResult(task);
+  const lines: string[] = [];
+  const error = typeof task.error === 'string' ? task.error.trim() : '';
+  if (error) lines.push(error);
+
+  const submit = result?.submitResult as Record<string, unknown> | undefined;
+  const gitFailure = submit?.failure as Record<string, unknown> | undefined;
+  const buildFailure = result?.buildFailure as Record<string, unknown> | undefined;
+  const extras: Array<[string, unknown]> = [];
+  if (result?.mode) extras.push(['失败阶段', result.mode]);
+  extras.push(
+    ['Git 状态', submit?.status],
+    ['Git 分类', gitFailure?.classification],
+    ['Git 命令', gitFailure?.command],
+    ['Git 退出码', gitFailure?.exitCode],
+    ['下一步', gitFailure?.nextAction ?? buildFailure?.nextAction],
+    ['Git 错误', gitFailure?.message],
+    ['Git stderr', gitFailure?.stderr],
+    ['Git stdout', gitFailure?.stdout],
+    ['服务端错误', buildFailure?.message ?? result?.resultText],
+    ['构建错误名', buildFailure?.name]
+  );
+  for (const [label, value] of extras) {
+    const rendered = formatValueText(value);
+    if (rendered && !error.includes(rendered)) {
+      lines.push(`${label}：${rendered}`);
+    }
+  }
+  return lines.join('\n').trim();
+}
+
+export function buildFixBuildFailurePayload(
+  task: ConsoleTask,
+  projectName: string
+): { text: string; context: string } {
+  const safeProject = sanitizeShortLabel(projectName, '当前项目');
+  const rawSummary = String(sanitizeDiagnosticValue(buildFailureSummary(task))).trim();
+  const shortSummary = rawSummary.replace(/\s+/g, ' ').slice(0, 180) || '构建失败';
+  const text =
+    `我在 TapTap 制造工作台执行构建失败（${safeProject}：${shortSummary}），请帮我定位原因并修复。`.slice(
+      0,
+      MAX_BRIDGE_TEXT_CHARS
+    );
+
+  const rawDetails = String(
+    sanitizeDiagnosticValue(buildFailureDetails(task) || task.error || '未知构建错误')
+  ).trim();
+  const header = [
+    '来源：TapTap 制造工作台（构建失败）',
+    `项目：${safeProject}`,
+    `任务 ID：${task.id}`,
+    `摘要：${shortSummary}`,
+    '',
+    '报错日志：',
+  ].join('\n');
+  let detailBudget = Math.max(
+    512,
+    Math.min(
+      MAX_BRIDGE_CONTEXT_CHARS - header.length - 8,
+      MAX_BRIDGE_COMBINED_CHARS - text.length - header.length - 8
+    )
+  );
+  const maxPayloadJsonBytes = MAX_OUTBOUND_FRAME_BYTES - 4096;
+  let context = `${header}\n${trimMiddle(rawDetails, detailBudget)}`.slice(
+    0,
+    MAX_BRIDGE_CONTEXT_CHARS
+  );
+  while (
+    detailBudget > 256 &&
+    Buffer.byteLength(JSON.stringify({ text, context }), 'utf8') > maxPayloadJsonBytes
+  ) {
+    detailBudget = Math.max(256, Math.floor(detailBudget * 0.7));
+    context = `${header}\n${trimMiddle(rawDetails, detailBudget)}`.slice(
+      0,
+      MAX_BRIDGE_CONTEXT_CHARS
+    );
+  }
+  return { text, context };
+}
+
+function defaultBridgeDir(): string {
+  return path.join(getMakerHome(), 'console', 'bridge');
+}
+
+export function defaultBridgeIpcPath(instanceId: string, bridgeDir?: string): string {
+  const safeId = INSTANCE_ID_PATTERN.test(instanceId)
+    ? instanceId
+    : createHash('sha256').update(instanceId).digest('hex').slice(0, 24);
+  const shortHash = createHash('sha256').update(safeId).digest('hex').slice(0, 16);
+  if (process.platform === 'win32') {
+    // Note: Node's standard net.Server named pipe provides local-machine IPC without custom Win32 SDDL ACLs.
+    // It does not claim isolation against other processes running under the same OS user.
+    let username = 'user';
+    try {
+      username = os.userInfo().username || username;
+    } catch {
+      // Fall back when OS user info is unavailable.
+    }
+    const suffix = createHash('sha256').update(`${username}:${safeId}`).digest('hex').slice(0, 24);
+    return `\\\\.\\pipe\\taptap-maker-bridge-${suffix}`;
+  }
+  const resolvedDir = bridgeDir ?? defaultBridgeDir();
+  const preferred = path.join(resolvedDir, `b-${shortHash}.sock`);
+  // Unix sun_path limit is 104 bytes on macOS and 108 on Linux; when using the default home dir,
+  // fall back to a short user-private tmp dir if needed. Never silently bypass an explicit bridgeDir.
+  if (bridgeDir !== undefined || Buffer.byteLength(preferred, 'utf8') <= 96) {
+    return preferred;
+  }
+  const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'user';
+  return path.join(os.tmpdir(), `tm-b-${uid}`, `b-${shortHash}.sock`);
+}
+
+function ensurePrivateUnixBridgeDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = fs.lstatSync(dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error('Bridge directory must be a real directory.');
+  }
+  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+    throw new Error('Bridge directory is not owned by the current user.');
+  }
+  if ((stat.mode & 0o077) !== 0) {
+    fs.chmodSync(dir, 0o700);
+    const rechecked = fs.lstatSync(dir);
+    if ((rechecked.mode & 0o077) !== 0) {
+      throw new Error('Bridge directory permissions are too open.');
+    }
+  }
+}
+
+async function cleanupStaleUnixSocket(socketPath: string): Promise<void> {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(socketPath);
+  } catch {
+    return;
+  }
+  if (!stat.isSocket()) {
+    throw new Error('Bridge IPC path already exists and is not a socket.');
+  }
+  const active = await new Promise<boolean>((resolve) => {
+    const probe = net.createConnection({ path: socketPath });
+    const timer = setTimeout(() => {
+      probe.destroy();
+      resolve(true);
+    }, 300);
+    timer.unref?.();
+    probe.once('connect', () => {
+      clearTimeout(timer);
+      probe.end();
+      resolve(true);
+    });
+    probe.once('error', (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      resolve(error.code !== 'ECONNREFUSED' && error.code !== 'ENOENT');
+    });
+  });
+  if (active) {
+    throw new Error('Bridge IPC socket is already in use.');
+  }
+  fs.unlinkSync(socketPath);
+}
+
+/**
+ * Simple, in-memory loopback IPC bridge between the local console server
+ * and a local AI host (Phase 1: Cindy plugin Worker).
+ *
+ * Core rule: 1 project = at most 1 active AI session.
+ * When a new session registers for the same project, it takes over the project slot
+ * and notifies the previous session (`superseded`) so two AI sessions do not silently
+ * operate on the same project in parallel.
+ */
+export class ConsoleAgentBridge {
+  private readonly instanceId: string;
+  private readonly registry: ConsoleProjects;
+  private readonly tasks: ConsoleTasks;
+  private readonly onActivity?: () => void;
+  private readonly ackTimeoutMs: number;
+  private readonly now: () => number;
+  private readonly enabled: boolean;
+  private readonly targetIpcPath: string;
+  private readonly isUnixSocket: boolean;
+
+  private server: net.Server | undefined;
+  private listeningPath: string | undefined;
+  private closed = false;
+  private connectionCounter = 0;
+
+  private readonly connections = new Map<number, BridgeConnection>();
+  // 1 projectKey -> 1 active session binding.
+  private readonly bindings = new Map<string, ProjectBinding>();
+  // Keyed by `${connectionEpoch}:${requestKey}` so concurrent connections never collide.
+  private readonly inflight = new Map<string, InflightDispatch>();
+  private readonly recentRequests = new Map<string, RecentRequestRecord>();
+
+  constructor(options: ConsoleAgentBridgeOptions) {
+    this.instanceId = options.instanceId || randomUUID();
+    this.registry = options.registry;
+    this.tasks = options.tasks;
+    this.onActivity = options.onActivity;
+    this.ackTimeoutMs = Math.max(200, options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS);
+    this.now = options.now ?? (() => Date.now());
+    this.enabled = options.enabled !== false;
+    this.targetIpcPath =
+      options.ipcPath ?? defaultBridgeIpcPath(this.instanceId, options.bridgeDir);
+    this.isUnixSocket = process.platform !== 'win32' && !this.targetIpcPath.startsWith('\\\\.\\');
+  }
+
+  get ipcPath(): string | undefined {
+    return this.listeningPath;
+  }
+
+  get available(): boolean {
+    return Boolean(this.listeningPath && !this.closed);
+  }
+
+  async start(): Promise<string | undefined> {
+    if (!this.enabled || this.closed) return undefined;
+    if (this.listeningPath) return this.listeningPath;
+    try {
+      if (this.isUnixSocket) {
+        ensurePrivateUnixBridgeDir(path.dirname(this.targetIpcPath));
+        await cleanupStaleUnixSocket(this.targetIpcPath);
+      }
+      const server = net.createServer((socket) => {
+        this.attachConnection(socket);
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(this.targetIpcPath, () => {
+          server.removeListener('error', reject);
+          resolve();
+        });
+      });
+      if (this.isUnixSocket) {
+        try {
+          fs.chmodSync(this.targetIpcPath, 0o600);
+        } catch {
+          // Best-effort tightening on platforms where socket mode is mutable.
+        }
+      }
+      server.unref();
+      server.on('error', () => {
+        // Keep ordinary console operational even if bridge IPC encounters an error.
+      });
+      this.server = server;
+      this.listeningPath = this.targetIpcPath;
+      return this.listeningPath;
+    } catch {
+      // Never block normal console startup when bridge IPC cannot bind.
+      this.listeningPath = undefined;
+      return undefined;
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+
+    for (const [key, item] of this.inflight.entries()) {
+      clearTimeout(item.timer);
+      this.inflight.delete(key);
+      const result: AgentBridgeDispatchResult = {
+        ok: false,
+        status: 'uncertain',
+        requestKey: item.requestKey,
+        sessionId: item.sessionId,
+        label: item.label,
+        hostKind: item.hostKind,
+        message: '控制台正在关闭，投递结果未知，请先查看对应对话。',
+        code: 'CONSOLE_CLOSING',
+      };
+      this.recordOutcome(item, 'uncertain', result);
+      item.resolve(result);
+    }
+
+    for (const conn of this.connections.values()) {
+      try {
+        conn.socket.destroy();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    this.connections.clear();
+    this.bindings.clear();
+
+    const server = this.server;
+    this.server = undefined;
+    const unlinkTarget = this.isUnixSocket ? this.listeningPath : undefined;
+    this.listeningPath = undefined;
+
+    if (server) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+    if (unlinkTarget) {
+      try {
+        fs.unlinkSync(unlinkTarget);
+      } catch {
+        // Ignore already removed socket file.
+      }
+    }
+  }
+
+  getSessionForProject(projectKey: string): AgentBridgeProjectView {
+    const binding = this.bindings.get(projectKey);
+    return {
+      projectKey,
+      session: binding
+        ? {
+            sessionId: binding.sessionId,
+            label: binding.label,
+            hostKind: binding.hostKind,
+          }
+        : null,
+    };
+  }
+
+  async dispatch(input: AgentBridgeDispatchInput): Promise<AgentBridgeDispatchResult> {
+    if (typeof input.projectKey !== 'string' || !input.projectKey.trim()) {
+      throw new ConsoleError('projectKey 参数无效。', 400);
+    }
+    if (!isValidWorkbenchSessionId(input.sessionId)) {
+      throw new ConsoleError('sessionId 参数无效。', 400);
+    }
+    if (typeof input.requestKey !== 'string' || !REQUEST_KEY_PATTERN.test(input.requestKey)) {
+      throw new ConsoleError('requestKey 参数无效。', 400);
+    }
+    if (input.action !== 'fix_build_failure') {
+      throw new ConsoleError('不支持的桥接动作。', 400);
+    }
+    if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128) {
+      throw new ConsoleError('taskId 参数无效。', 400);
+    }
+
+    const projectKey = input.projectKey.trim();
+    const sessionId = input.sessionId;
+    const requestKey = input.requestKey;
+    const taskId = input.taskId.trim();
+
+    this.pruneRecentRequests();
+
+    const project = this.registry.resolve(projectKey);
+    const binding = this.bindings.get(project.key);
+    if (!binding) {
+      return {
+        ok: false,
+        status: 'rejected',
+        requestKey,
+        sessionId,
+        code: 'SESSION_OFFLINE',
+        message: '当前项目未连接在线的 Cindy 对话，请从 Cindy 打开或使用复制按钮。',
+      };
+    }
+    if (binding.sessionId !== sessionId) {
+      return {
+        ok: false,
+        status: 'rejected',
+        requestKey,
+        sessionId,
+        code: 'SESSION_SUPERSEDED',
+        message: `该项目当前已切换绑定到「${binding.label}」，请刷新状态后再发送。`,
+      };
+    }
+
+    const conn = this.connections.get(binding.connectionEpoch);
+    if (!conn || conn.socket.destroyed) {
+      return {
+        ok: false,
+        status: 'rejected',
+        requestKey,
+        sessionId,
+        code: 'HOST_DISCONNECTED',
+        message: '宿主桥接连接已断开，消息未发出。',
+      };
+    }
+
+    const inflightKey = `${binding.connectionEpoch}:${requestKey}`;
+    const existing = this.recentRequests.get(inflightKey);
+    if (existing) {
+      if (existing.sessionId !== sessionId || existing.projectKey !== project.key) {
+        throw new ConsoleError('requestKey 与历史请求冲突。', 409);
+      }
+      if (existing.status === 'inflight') {
+        return {
+          ok: false,
+          status: 'uncertain',
+          requestKey,
+          sessionId,
+          label: binding.label,
+          hostKind: binding.hostKind,
+          code: 'DUPLICATE_INFLIGHT',
+          message: '相同请求正在发送中，请勿重复点击。',
+        };
+      }
+      if (existing.result) return existing.result;
+    }
+
+    if (this.inflight.size >= MAX_INFLIGHT_DISPATCHES) {
+      return {
+        ok: false,
+        status: 'rejected',
+        requestKey,
+        sessionId,
+        label: binding.label,
+        hostKind: binding.hostKind,
+        code: 'TOO_MANY_INFLIGHT',
+        message: '当前正在发送的请求过多，请稍后再试。',
+      };
+    }
+
+    const task = this.tasks.get(taskId);
+    if (task.projectKey !== project.key) {
+      throw new ConsoleError('任务不属于当前项目。', 400);
+    }
+    if (task.action !== 'build' || task.status !== 'failed') {
+      throw new ConsoleError('仅支持发送失败的构建任务。', 400);
+    }
+
+    const { text, context: rawContext } = buildFixBuildFailurePayload(
+      task,
+      project.name || project.path
+    );
+    const encodeFrame = (ctx: string): string =>
+      `${JSON.stringify({
+        type: 'dispatch',
+        requestKey,
+        sessionId,
+        projectKey: project.key,
+        delivery: 'queue',
+        action: 'fix_build_failure',
+        taskId: task.id,
+        text,
+        context: ctx,
+      })}\n`;
+
+    let context = rawContext;
+    let frame = encodeFrame(context);
+    while (Buffer.byteLength(frame, 'utf8') > MAX_OUTBOUND_FRAME_BYTES && context.length > 512) {
+      context = trimMiddle(context, Math.floor(context.length * 0.7));
+      frame = encodeFrame(context);
+    }
+    if (Buffer.byteLength(frame, 'utf8') > MAX_OUTBOUND_FRAME_BYTES) {
+      context = context.slice(0, 512);
+      frame = encodeFrame(context);
+    }
+
+    this.onActivity?.();
+    this.recentRequests.set(inflightKey, {
+      connectionEpoch: binding.connectionEpoch,
+      sessionId,
+      projectKey: project.key,
+      status: 'inflight',
+      recordedAt: this.now(),
+    });
+
+    return new Promise<AgentBridgeDispatchResult>((resolve) => {
+      const timer = setTimeout(() => {
+        const pending = this.inflight.get(inflightKey);
+        if (!pending) return;
+        this.inflight.delete(inflightKey);
+        const result: AgentBridgeDispatchResult = {
+          ok: false,
+          status: 'uncertain',
+          requestKey,
+          sessionId,
+          label: binding.label,
+          hostKind: binding.hostKind,
+          code: 'ACK_TIMEOUT',
+          message: '等待宿主确认超时，结果未知，请先查看对应 Cindy 对话，请勿重复发送。',
+        };
+        this.recordOutcome(pending, 'uncertain', result);
+        resolve(result);
+      }, this.ackTimeoutMs);
+      timer.unref?.();
+
+      const item: InflightDispatch = {
+        requestKey,
+        sessionId,
+        projectKey: project.key,
+        connectionEpoch: binding.connectionEpoch,
+        label: binding.label,
+        hostKind: binding.hostKind,
+        timer,
+        resolve,
+      };
+      this.inflight.set(inflightKey, item);
+
+      try {
+        conn.socket.write(frame, (err) => {
+          if (!err) return;
+          const pending = this.inflight.get(inflightKey);
+          if (!pending) return;
+          clearTimeout(pending.timer);
+          this.inflight.delete(inflightKey);
+          const result: AgentBridgeDispatchResult = {
+            ok: false,
+            status: 'uncertain',
+            requestKey,
+            sessionId,
+            label: binding.label,
+            hostKind: binding.hostKind,
+            code: 'IPC_WRITE_ERROR',
+            message: '桥接写入异常，投递结果未知，请先查看对应 Cindy 对话。',
+          };
+          this.recordOutcome(pending, 'uncertain', result);
+          resolve(result);
+        });
+      } catch {
+        clearTimeout(timer);
+        this.inflight.delete(inflightKey);
+        const result: AgentBridgeDispatchResult = {
+          ok: false,
+          status: 'rejected',
+          requestKey,
+          sessionId,
+          label: binding.label,
+          hostKind: binding.hostKind,
+          code: 'IPC_UNAVAILABLE',
+          message: '宿主桥接连接不可用，消息未发出。',
+        };
+        this.recordOutcome(item, 'rejected', result);
+        resolve(result);
+      }
+    });
+  }
+
+  private attachConnection(socket: net.Socket): void {
+    const epoch = ++this.connectionCounter;
+    const conn: BridgeConnection = { epoch, socket, projects: new Set() };
+    this.connections.set(epoch, conn);
+
+    this.writeJson(socket, {
+      type: 'hello',
+      instanceId: this.instanceId,
+      connectionEpoch: epoch,
+      protocol: 1,
+    });
+
+    const rl = readline.createInterface({ input: socket, crlfDelay: Infinity });
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      if (Buffer.byteLength(line, 'utf8') > MAX_IPC_LINE_BYTES) {
+        this.writeJson(socket, { type: 'error', code: 'FRAME_TOO_LARGE' });
+        return;
+      }
+      let msg: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(line);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        msg = parsed as Record<string, unknown>;
+      } catch {
+        this.writeJson(socket, { type: 'error', code: 'INVALID_JSON' });
+        return;
+      }
+      this.handleHostMessage(conn, msg);
+    });
+
+    const cleanup = () => {
+      rl.close();
+      if (!this.connections.delete(epoch)) return;
+      for (const projectKey of conn.projects) {
+        const existing = this.bindings.get(projectKey);
+        if (existing && existing.connectionEpoch === epoch) {
+          this.bindings.delete(projectKey);
+        }
+      }
+      conn.projects.clear();
+      for (const [key, item] of this.inflight.entries()) {
+        if (item.connectionEpoch !== epoch) continue;
+        clearTimeout(item.timer);
+        this.inflight.delete(key);
+        const result: AgentBridgeDispatchResult = {
+          ok: false,
+          status: 'uncertain',
+          requestKey: item.requestKey,
+          sessionId: item.sessionId,
+          label: item.label,
+          hostKind: item.hostKind,
+          code: 'HOST_DISCONNECTED',
+          message: '宿主连接在确认前断开，结果未知，请先查看对应 Cindy 对话。',
+        };
+        this.recordOutcome(item, 'uncertain', result);
+        item.resolve(result);
+      }
+    };
+
+    socket.once('close', cleanup);
+    socket.once('error', cleanup);
+  }
+
+  private handleHostMessage(conn: BridgeConnection, msg: Record<string, unknown>): void {
+    if (msg.type === 'ping') {
+      // Idle ping never refreshes console 2h inactivity timer.
+      this.writeJson(conn.socket, { type: 'pong' });
+      return;
+    }
+
+    if (msg.type === 'register') {
+      const sessionId = msg.sessionId;
+      if (!isValidWorkbenchSessionId(sessionId)) {
+        this.writeJson(conn.socket, {
+          type: 'registered',
+          ok: false,
+          code: 'INVALID_SESSION_ID',
+          message: 'sessionId 格式无效。',
+        });
+        return;
+      }
+      const projectKey = this.resolveRegisteredProjectKey(msg.projectKey, msg.projectPath);
+      if (!projectKey) {
+        this.writeJson(conn.socket, {
+          type: 'registered',
+          ok: false,
+          sessionId,
+          code: 'PROJECT_NOT_REGISTERED',
+          message: '项目未在本地控制台登记或目录无效。',
+        });
+        return;
+      }
+      if (!conn.projects.has(projectKey) && conn.projects.size >= MAX_SESSIONS_PER_CONNECTION) {
+        this.writeJson(conn.socket, {
+          type: 'registered',
+          ok: false,
+          sessionId,
+          code: 'SESSION_LIMIT',
+          message: '单连接已达项目绑定上限。',
+        });
+        return;
+      }
+
+      // 1 project = 1 active session: if another session was bound to this project, take over and notify it.
+      const prev = this.bindings.get(projectKey);
+      let replacedSessionId: string | undefined;
+      if (prev && prev.sessionId !== sessionId) {
+        replacedSessionId = prev.sessionId;
+        const prevConn = this.connections.get(prev.connectionEpoch);
+        if (prevConn) {
+          if (prev.connectionEpoch !== conn.epoch) {
+            prevConn.projects.delete(projectKey);
+          }
+          this.writeJson(prevConn.socket, {
+            type: 'superseded',
+            projectKey,
+            sessionId: prev.sessionId,
+            replacedBySessionId: sessionId,
+            message: '该项目已由新的对话接管。',
+          });
+        }
+      } else if (prev && prev.connectionEpoch !== conn.epoch) {
+        this.connections.get(prev.connectionEpoch)?.projects.delete(projectKey);
+      }
+
+      const binding: ProjectBinding = {
+        projectKey,
+        sessionId,
+        label: sanitizeShortLabel(msg.label, `对话 ${sessionId.slice(0, 8)}`),
+        hostKind: sanitizeHostKind(msg.hostKind),
+        connectionEpoch: conn.epoch,
+        registeredAt: this.now(),
+      };
+      this.bindings.set(projectKey, binding);
+      conn.projects.add(projectKey);
+      this.onActivity?.();
+      this.writeJson(conn.socket, {
+        type: 'registered',
+        ok: true,
+        sessionId,
+        projectKey,
+        label: binding.label,
+        hostKind: binding.hostKind,
+        ...(replacedSessionId ? { replacedSessionId } : {}),
+      });
+      return;
+    }
+
+    if (msg.type === 'unregister') {
+      const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : undefined;
+      const projectKey = typeof msg.projectKey === 'string' ? msg.projectKey.trim() : undefined;
+      for (const key of Array.from(conn.projects)) {
+        const existing = this.bindings.get(key);
+        if (!existing || existing.connectionEpoch !== conn.epoch) continue;
+        if (projectKey && key !== projectKey) continue;
+        if (sessionId && existing.sessionId !== sessionId) continue;
+        this.bindings.delete(key);
+        conn.projects.delete(key);
+      }
+      this.writeJson(conn.socket, {
+        type: 'unregistered',
+        ok: true,
+        ...(sessionId ? { sessionId } : {}),
+        ...(projectKey ? { projectKey } : {}),
+      });
+      return;
+    }
+
+    if (msg.type === 'ack') {
+      const requestKey = typeof msg.requestKey === 'string' ? msg.requestKey : '';
+      const inflightKey = `${conn.epoch}:${requestKey}`;
+      const pending = this.inflight.get(inflightKey);
+      if (!pending) return;
+      if (pending.connectionEpoch !== conn.epoch) return;
+      if (typeof msg.sessionId === 'string' && msg.sessionId !== pending.sessionId) return;
+
+      clearTimeout(pending.timer);
+      this.inflight.delete(inflightKey);
+      this.onActivity?.();
+
+      const status =
+        msg.status === 'accepted' || msg.status === 'rejected' || msg.status === 'uncertain'
+          ? msg.status
+          : 'uncertain';
+      const defaultMsg =
+        status === 'accepted'
+          ? `已发送到 ${pending.hostKind === 'cindy' ? 'Cindy' : pending.hostKind} · ${pending.label}（已排队）。`
+          : status === 'rejected'
+            ? '宿主拒绝了本次投递，消息未发出。'
+            : '投递结果未知，请先查看对应 Cindy 对话，请勿重复发送。';
+      const message =
+        typeof msg.message === 'string' && msg.message.trim()
+          ? String(sanitizeDiagnosticValue(msg.message.trim())).slice(0, 300)
+          : defaultMsg;
+      const result: AgentBridgeDispatchResult = {
+        ok: status === 'accepted',
+        status,
+        requestKey: pending.requestKey,
+        sessionId: pending.sessionId,
+        label: pending.label,
+        hostKind: pending.hostKind,
+        message,
+        ...(typeof msg.code === 'string' && msg.code.trim()
+          ? { code: msg.code.trim().slice(0, 64) }
+          : {}),
+      };
+      this.recordOutcome(pending, status, result);
+      pending.resolve(result);
+    }
+  }
+
+  private resolveRegisteredProjectKey(rawKey: unknown, rawPath: unknown): string | undefined {
+    if (typeof rawKey === 'string' && rawKey.trim()) {
+      try {
+        return this.registry.resolve(rawKey.trim()).key;
+      } catch {
+        return undefined;
+      }
+    }
+    if (typeof rawPath === 'string' && rawPath.trim()) {
+      try {
+        const canonical = fs.realpathSync.native(path.resolve(rawPath.trim()));
+        const matched = this.registry.list().find((item) => item.valid && item.path === canonical);
+        return matched?.key;
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  private recordOutcome(
+    item: InflightDispatch,
+    status: 'accepted' | 'rejected' | 'uncertain',
+    result: AgentBridgeDispatchResult
+  ): void {
+    const dedupId = `${item.connectionEpoch}:${item.requestKey}`;
+    this.recentRequests.set(dedupId, {
+      connectionEpoch: item.connectionEpoch,
+      sessionId: item.sessionId,
+      projectKey: item.projectKey,
+      status,
+      recordedAt: this.now(),
+      result,
+    });
+    this.pruneRecentRequests();
+  }
+
+  private pruneRecentRequests(): void {
+    const cutoff = this.now() - REQUEST_KEY_DEDUP_TTL_MS;
+    for (const [key, rec] of this.recentRequests.entries()) {
+      if (rec.status !== 'inflight' && rec.recordedAt < cutoff) {
+        this.recentRequests.delete(key);
+      }
+    }
+    while (this.recentRequests.size > MAX_RECENT_REQUEST_KEYS) {
+      const oldest = this.recentRequests.keys().next().value;
+      if (!oldest) break;
+      this.recentRequests.delete(oldest);
+    }
+  }
+
+  private writeJson(socket: net.Socket, payload: Record<string, unknown>): void {
+    if (socket.destroyed) return;
+    try {
+      socket.write(`${JSON.stringify(payload)}\n`);
+    } catch {
+      // Ignore write errors on closing sockets.
+    }
+  }
+}

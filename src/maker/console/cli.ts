@@ -741,6 +741,8 @@ export interface OpenWorkbenchResult {
   opened: boolean;
   should_open_url?: boolean;
   url?: string;
+  instance_id?: string;
+  bridge_ipc_path?: string;
   projectKey?: string;
   file?: string;
   service_running?: boolean;
@@ -1159,6 +1161,18 @@ export async function openWorkbench(
     }
   }
 
+  let bridgeIpcPath: string | undefined;
+  try {
+    const health = (await request(session, '/api/health', undefined, 1000)) as {
+      bridgeIpcPath?: unknown;
+    };
+    if (typeof health.bridgeIpcPath === 'string' && health.bridgeIpcPath) {
+      bridgeIpcPath = health.bridgeIpcPath;
+    }
+  } catch {
+    // Best-effort read-only discovery for host agent bridges.
+  }
+
   return {
     ok: true,
     status: 'ready',
@@ -1166,6 +1180,8 @@ export async function openWorkbench(
     opened,
     should_open_url: intent.shouldOpenUrl === true,
     url,
+    ...(session.instanceId ? { instance_id: session.instanceId } : {}),
+    ...(bridgeIpcPath ? { bridge_ipc_path: bridgeIpcPath } : {}),
     projectKey: project?.key,
     ...(options.uiFile ? { file: options.uiFile } : {}),
     service_running: true,
