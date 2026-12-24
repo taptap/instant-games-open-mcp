@@ -15,6 +15,7 @@ export const WORKBENCH_PAGES = [
   'svg-editor',
   'build',
   'git',
+  'project-assets',
   'documents',
   'settings',
   'other',

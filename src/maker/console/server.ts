@@ -41,6 +41,7 @@ import { runAutoProjectCheck } from '../projectCheck/auto.js';
 import { getArchitectureHtml } from './architecture/page.js';
 import { CONSOLE_BG_PATTERN_DARK_JPEG, CONSOLE_BG_PATTERN_LIGHT_JPEG } from './bgPattern.js';
 import { projectCheckImage } from './projectCheckMedia.js';
+import { handleProjectAssetsRoute } from './projectAssets.js';
 import { chooseProjectDirectory } from './folderPicker.js';
 import { discoverConsoleProjects } from './projectDiscovery.js';
 import { handleCanvasProjectRoute } from './canvasRoutes.js';
@@ -369,8 +370,8 @@ export async function startConsoleServer(options: {
       response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify(value));
     };
-    const bodyForMutation = async (): Promise<Record<string, unknown>> => {
-      const body = await readBody(request);
+    const bodyForMutation = async (maxBytes = 16384): Promise<Record<string, unknown>> => {
+      const body = await readBody(request, maxBytes);
       if (draining)
         throw new ConsoleError('Console is shutting down. No new operations are accepted.', 503);
       return body;
@@ -385,6 +386,7 @@ export async function startConsoleServer(options: {
         `script-src ${scriptHashes.join(' ') || "'none'"}`,
         "style-src 'unsafe-inline'",
         "img-src 'self' data: https://tapcode-sce.spark.xd.com",
+        "media-src 'self'",
         "connect-src 'self'",
         'frame-src http://127.0.0.1:* https://liangdong-ttm.github.io',
         "base-uri 'none'",
@@ -1113,6 +1115,36 @@ export async function startConsoleServer(options: {
         }
         return;
       }
+      if (suffix?.startsWith('assets/')) {
+        const root = options.registry.resolve(key).path;
+        const mutatesProjectFiles =
+          request.method === 'POST' &&
+          ['assets/mkdir', 'assets/rename', 'assets/move', 'assets/delete'].includes(suffix);
+        const release = mutatesProjectFiles ? tasks.occupy(key) : undefined;
+        try {
+          const handled = await read(
+            () =>
+              handleProjectAssetsRoute({
+                request,
+                response,
+                method: request.method || 'GET',
+                suffix,
+                searchParams: url.searchParams,
+                root,
+                readBody: () => bodyForMutation(65536),
+                sendJson: json,
+              }),
+            false
+          );
+          if (handled) {
+            if (request.method !== 'GET') touch();
+            return;
+          }
+        } finally {
+          release?.();
+        }
+        throw new ConsoleError('Not found.', 404);
+      }
       const plugin = suffix?.match(/^plugins\/([a-z][a-z0-9-]{0,47})\/open$/);
       const validation = suffix?.match(
         /^validation(?:\/([^/]+)(?:\/(logs|prepare|screenshot\.png))?)?$/
@@ -1487,14 +1519,17 @@ export async function startConsoleServer(options: {
   return { origin, tasks, periodicChecks, close, closed };
 }
 
-async function readBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readBody(
+  request: http.IncomingMessage,
+  maxBytes = 16384
+): Promise<Record<string, unknown>> {
   if (!request.headers['content-type']?.startsWith('application/json'))
     throw new ConsoleError('JSON content type is required.', 415);
   let bytes = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
     bytes += chunk.length;
-    if (bytes > 16384) throw new ConsoleError('Request body is too large.', 413);
+    if (bytes > maxBytes) throw new ConsoleError('Request body is too large.', 413);
     chunks.push(chunk);
   }
   let value: unknown;

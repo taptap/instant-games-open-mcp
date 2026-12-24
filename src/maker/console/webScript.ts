@@ -8,6 +8,7 @@ import { contextCheckScript } from './contextCheckUi.js';
 import { architecturePreviewScript } from './architecturePreview.js';
 import { assetCheckScript } from './assetCheckUi.js';
 import { assetLibraryScript } from './assetLibraryUi.js';
+import { projectAssetsScript } from './projectAssetsUi.js';
 
 export const consoleScript = String.raw`
 ${consoleThemeScript}
@@ -1227,6 +1228,7 @@ function handleWorkbenchCommand(command) {
     'svg-editor': 'SVG 编辑器',
     build: '构建与测试',
     git: 'Git 版本管理',
+    'project-assets': '项目文件',
     documents: '文档 / Skill',
     settings: '设置',
     other: '其他',
@@ -1504,6 +1506,7 @@ function updateChrome() {
     overview: ['工作区', '项目概览'],
     build: ['工作区', '构建与测试'],
     git: ['工作区', 'Git 版本管理'],
+    'project-assets': ['资料与工具', '项目文件'],
     documents: ['资料与工具', '文档 / Skill'],
     canvas: ['创作台', '自由画布'],
     'ui-editor': ['创作台', 'UI 编辑器'],
@@ -4838,6 +4841,7 @@ function navigate(next) {
 }
 function render() {
   architecturePreview.suspend();
+  if (page !== 'project-assets') cleanupProjectAssets();
   setMotionVisible(page === 'other' && otherTab === 'motion');
   document.body.classList.toggle('canvas-mode', ['canvas','ui-editor','svg-editor'].includes(page));
   $('close-canvas').hidden = true;
@@ -4867,6 +4871,7 @@ function render() {
   if (page === 'projects' || !currentProject()?.valid) renderProjects();
   else if (page === 'build') renderBuild();
   else if (page === 'git') renderGit();
+  else if (page === 'project-assets') renderProjectAssets();
   else renderOverview();
 }
 async function loadProject(options = {}) {
@@ -4932,6 +4937,7 @@ async function pollState() {
   }
   if (first && currentProject()?.valid && initialQuery.get('page') === 'build') { page = 'build'; void refreshPreview(); }
   if (first && currentProject()?.valid && initialQuery.get('page') === 'git') { page = 'git'; void loadGit(false); }
+  if (first && currentProject()?.valid && initialQuery.get('page') === 'project-assets') page = 'project-assets';
   if (first && initialQuery.get('page') === 'documents') page = 'documents';
   if (first && initialQuery.get('page') === 'settings') page = 'settings';
   if (first && initialQuery.get('page') === 'other') page = 'other';
@@ -4962,7 +4968,7 @@ async function pollState() {
   let projectChanged = false;
   if (first && projectNotice === '') projectNotice = currentProjectNotice();
   else projectChanged = publishProjectChange();
-  if (projectChanged || (first && ['canvas', 'build', 'git', 'ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page))) render();
+  if (projectChanged || (first && ['canvas', 'build', 'git', 'project-assets', 'ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page))) render();
   else {
     updateChrome();
     if (page === 'projects' && (first || priorProjects !== JSON.stringify(state.projects))) renderProjects();
@@ -5026,7 +5032,9 @@ onProjectChange(() => {
 ${architecturePreviewScript}
 ${assetCheckScript}
 ${assetLibraryScript}
+${projectAssetsScript}
 onProjectChange(() => {
+  resetProjectAssetsState();
   document.querySelectorAll('dialog[data-project-key]').forEach(dialog => dialog.close());
 });
 document.addEventListener('DOMContentLoaded',async () => {
