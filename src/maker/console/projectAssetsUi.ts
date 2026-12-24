@@ -457,9 +457,18 @@ async function paLoadTreeDir(dir, append = false) {
   } catch (error) {
     if (epoch === pa.treeEpoch && key === selected && page === 'project-assets') notify(error.message || '读取目录失败');
   } finally {
-    pa.treeLoading.delete(dir);
-    if (epoch === pa.treeEpoch && key === selected && page === 'project-assets') paRenderTree();
+    if (epoch === pa.treeEpoch && key === selected) {
+      pa.treeLoading.delete(dir);
+      if (page === 'project-assets') paRenderTree();
+    }
   }
+}
+
+function paReloadExpandedTree() {
+  pa.treeEpoch++;
+  pa.treeLoading.clear();
+  pa.treeCache.clear();
+  pa.expanded.forEach(d => void paLoadTreeDir(d, false));
 }
 
 async function paLoadCurrentDir(append = false) {
@@ -483,6 +492,12 @@ async function paLoadCurrentDir(append = false) {
       showReadOnly: pa.showAll,
     });
     if (reqId !== pa.dirRequest || key !== selected || page !== 'project-assets') return;
+    if (!pa.showAll && res.dirReadOnly && pa.dir !== '') {
+      pa.dirReadOnly = false;
+      pa.dirLoading = false;
+      paOpenDir('', true);
+      return;
+    }
     pa.dirItems = append ? pa.dirItems.concat(res.items) : res.items;
     pa.dirTotal = res.total;
     pa.dirHasMore = res.hasMore;
@@ -561,6 +576,7 @@ function paOpenFile(entry) {
   pa.imgPanY = 0;
   paExpandAncestors(parent);
   if (parentChanged) {
+    pa.dirReadOnly = Boolean(parent && entry.readonly);
     pa.selectedPaths.clear();
     pa.selecting = false;
     const reqId = ++pa.dirRequest;
@@ -571,6 +587,9 @@ function paOpenFile(entry) {
           pa.dirItems = res.items;
           pa.dirTotal = res.total;
           pa.dirHasMore = res.hasMore;
+          pa.dirReadOnly = Boolean(res.dirReadOnly);
+          pa.dirTruncated = Boolean(res.truncated);
+          pa.dirSortFallback = Boolean(res.sortFallback);
           paRenderMain();
         }
       })
@@ -1747,8 +1766,7 @@ function paRenderMain() {
         });
       }
     }
-    pa.treeCache.clear();
-    pa.expanded.forEach(d => void paLoadTreeDir(d, false));
+    paReloadExpandedTree();
     void paLoadCurrentDir(false);
     if (pa.previewFile) paRenderMain();
   });
@@ -1766,14 +1784,12 @@ function paRenderMain() {
       }, { className: pa.selecting ? 'is-active' : undefined }),
       button(pa.showMeta ? '隐藏 .meta' : '显示 .meta', () => {
         pa.showMeta = !pa.showMeta;
-        pa.treeCache.clear();
-        pa.expanded.forEach(d => void paLoadTreeDir(d, false));
+        paReloadExpandedTree();
         void paLoadCurrentDir(false);
       }, { className: pa.showMeta ? 'is-active' : undefined }),
       button(pa.showHidden ? '隐藏点文件' : '显示隐藏项', () => {
         pa.showHidden = !pa.showHidden;
-        pa.treeCache.clear();
-        pa.expanded.forEach(d => void paLoadTreeDir(d, false));
+        paReloadExpandedTree();
         void paLoadCurrentDir(false);
       }, { className: pa.showHidden ? 'is-active' : undefined }),
       button('在文件管理器中显示', () => void paReveal(pa.dir)),
