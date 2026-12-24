@@ -2128,4 +2128,88 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
     expect(dialogs).toHaveLength(1);
     expect(dialogs[0].title).toBe('Lua 检查未通过');
   });
+
+  test('exposes read-only /api/console-logs with strict project isolation and without resetting idle reclaim timer', async () => {
+    const root = createTempRoot();
+    const projectADir = makeFakeMakerProject(root, 'game-logs-a', 'proj_logs_a');
+    const projectBDir = makeFakeMakerProject(root, 'game-logs-b', 'proj_logs_b');
+    const registry = new ConsoleProjects(path.join(root, 'projects.json'));
+    const projectA = registry.add(projectADir);
+    const projectB = registry.add(projectBDir);
+    let clock = 5_000_000;
+
+    const server = await startConsoleServer({
+      registry,
+      execute: async () => ({ ok: true }),
+      html: '<!doctype html><html><body>ok</body></html>',
+      version: '0.0.48-test',
+      distribution: 'cindy_plugin',
+      instanceId: 'inst-logs-1',
+      agentBridgeDir: path.join(root, 'bridge'),
+      now: () => clock,
+      idleMs: 250,
+      maxInactiveMs: 600,
+    });
+
+    const client = await connectIpc(server.agentBridge.ipcPath!);
+    try {
+      await client.nextMessage((m) => m.type === 'hello');
+      client.send({
+        type: 'register',
+        sessionId: 'sess-logs-a',
+        projectKey: projectA.key,
+        label: '日志核查对话A',
+        hostKind: 'cindy',
+        hostName: 'Cindy',
+      });
+      await client.nextMessage((m) => m.type === 'registered');
+      client.send({
+        type: 'register',
+        sessionId: 'sess-logs-b',
+        projectKey: projectB.key,
+        label: '机密项目对话B',
+        hostKind: 'cindy',
+        hostName: 'Cindy',
+      });
+      await client.nextMessage((m) => m.type === 'registered');
+
+      // Project A sees global logs + Project A events, never Project B's session label
+      const resA = await fetch(
+        `${server.origin}/api/console-logs?project=${encodeURIComponent(projectA.key)}`
+      );
+      expect(resA.status).toBe(200);
+      const bodyA = (await resA.json()) as { ok: boolean; text: string; lines: string[] };
+      expect(bodyA.ok).toBe(true);
+      expect(bodyA.text).toContain('Maker工作台已启动');
+      expect(bodyA.text).toContain('IPC 管道');
+      expect(bodyA.text).toContain('当前项目绑定：Cindy（日志核查对话A）');
+      expect(bodyA.text).toContain('已绑定当前项目 → Cindy（日志核查对话A）');
+      expect(bodyA.text).not.toContain('机密项目对话B');
+
+      // Request without project param returns global logs only, no per-project labels
+      const resGlobal = await fetch(`${server.origin}/api/console-logs`);
+      expect(resGlobal.status).toBe(200);
+      const bodyGlobal = (await resGlobal.json()) as { ok: boolean; text: string };
+      expect(bodyGlobal.text).toContain('Maker工作台已启动');
+      expect(bodyGlobal.text).not.toContain('日志核查对话A');
+      expect(bodyGlobal.text).not.toContain('机密项目对话B');
+
+      // Repeated read-only /api/console-logs polling must not prevent idle reclaim
+      for (const delta of [150, 150, 150, 200]) {
+        clock += delta;
+        const pollRes = await fetch(
+          `${server.origin}/api/console-logs?project=${encodeURIComponent(projectA.key)}`
+        );
+        expect(pollRes.status).toBe(200);
+      }
+      await waitWithTimeout(
+        server.closed,
+        2000,
+        'Expected server to reclaim despite /api/console-logs polling'
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });

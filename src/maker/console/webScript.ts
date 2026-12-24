@@ -760,7 +760,7 @@ function renderValidationPanel() {
   return panel;
 }
 function logView() {
-  if (!logViews.has(selected)) logViews.set(selected,{tab:'build',runtime:'',loading:false,wrap:false,cleared:{},filters:{}});
+  if (!logViews.has(selected)) logViews.set(selected,{tab:'build',runtime:'',console:'',loading:false,consoleLoading:false,wrap:false,cleared:{},filters:{}});
   return logViews.get(selected);
 }
 function logFilters() {
@@ -772,11 +772,13 @@ function selectLog(tab) {
   renderConsoleLogs();
   syncValidationPolling();
   if (tab === 'validate') void refreshValidation();
+  if (tab === 'console') void loadConsoleLogs();
   $('console-logs')?.scrollIntoView({block:'nearest'});
 }
 function consoleLogSnapshot() {
   const view = logView();
   if (view.tab === 'runtime') return {id:view.runtimeId || 'runtime',output:view.runtime,details:'',notice:view.runtimeNotice || ''};
+  if (view.tab === 'console') return {id:view.consoleId || 'console',output:view.console || '',details:'',notice:view.consoleNotice || ''};
   const task = tasksFor(selected).find(t => t.action === (view.tab === 'lua' ? 'lua-lsp.check' : view.tab === 'qrcode' ? 'qrcode' : 'build'));
   if (!task) return {id:'',output:'',details:''};
   const result = nestedResult(task);
@@ -807,13 +809,18 @@ function consoleLogText() {
     return output ? run.started_at + ' · ' + run.run_id + '\n' + output : '';
   }).filter(Boolean).join('\n\n') || (validationView().runs.length ? '暂无显示内容' : '暂无 Validate 调用');
   if (view.tab === 'runtime' && view.loading) return '正在读取运行时日志…';
+  if (view.tab === 'console' && view.consoleLoading) return '正在读取控制台日志…';
   const snapshot = consoleLogSnapshot(), cleared = view.cleared[view.tab];
   const notice = cleared?.id === snapshot.id && cleared.notice === snapshot.notice ? '' : snapshot.notice;
   const content = consoleLogContent();
   if (content) return [notice,filteredLogText(content) || '当前筛选无匹配日志'].filter(Boolean).join('\n');
   if (notice) return notice;
   if (view.cleared[view.tab]?.id === snapshot.id) return '日志已清理';
-  return view.tab === 'runtime' ? '点击刷新读取运行时日志' : snapshot.id ? '等待任务输出' : '暂无日志';
+  return view.tab === 'runtime'
+    ? '点击刷新读取运行时日志'
+    : view.tab === 'console'
+      ? '点击刷新读取控制台日志'
+      : snapshot.id ? '等待任务输出' : '暂无日志';
 }
 function explicitLogLevel(line) {
   const level = value => {
@@ -911,8 +918,11 @@ function renderConsoleLogs() {
   const toolbar = node('div',undefined,'console-log-toolbar');
   const tabs = node('div',undefined,'console-log-tabs');
   tabs.setAttribute('role','tablist');
-  [['build','构建日志'],['lua','Lua 检查'],['runtime','Runtime 日志'],['qrcode','二维码'],['validate','Validate']].forEach(([id,label]) => {
-    const tab = button(label,() => { selectLog(id); if (id === 'runtime' && !view.runtime && !view.loading) void loadLogs(); });
+  [['build','构建日志'],['lua','Lua 检查'],['runtime','Runtime 日志'],['console','控制台日志'],['qrcode','二维码'],['validate','Validate']].forEach(([id,label]) => {
+    const tab = button(label,() => {
+      selectLog(id);
+      if (id === 'runtime' && !view.runtime && !view.loading) void loadLogs();
+    });
     tab.setAttribute('role','tab'); tab.setAttribute('aria-selected',String(view.tab === id));
     tab.setAttribute('aria-controls','console-log-output'); tabs.append(tab);
   });
@@ -920,8 +930,17 @@ function renderConsoleLogs() {
   const wrap = node('label','自动换行','theme');
   const checkbox = node('input'); checkbox.type = 'checkbox'; checkbox.checked = view.wrap;
   checkbox.addEventListener('change',() => { view.wrap = checkbox.checked; renderConsoleLogs(); }); wrap.append(checkbox);
-  const loading = view.tab === 'validate' ? validationView().loading || validationView().detailLoading : view.loading;
-  actions.append(wrap,button(loading ? '读取中' : '刷新',() => { if(view.tab === 'validate') void refreshValidation(); else if(view.tab === 'runtime') void loadLogs(); else void pollState().then(renderConsoleLogs).catch(e=>notify(e.message)); },{icon:'refresh',iconOnly:true,className:'icon-button',loading,disabled:offline || loading}),
+  const loading = view.tab === 'validate'
+    ? validationView().loading || validationView().detailLoading
+    : view.tab === 'console'
+      ? view.consoleLoading
+      : view.loading;
+  actions.append(wrap,button(loading ? '读取中' : '刷新',() => {
+    if (view.tab === 'validate') void refreshValidation();
+    else if (view.tab === 'runtime') void loadLogs();
+    else if (view.tab === 'console') void loadConsoleLogs();
+    else void pollState().then(renderConsoleLogs).catch(e=>notify(e.message));
+  },{icon:'refresh',iconOnly:true,className:'icon-button',loading,disabled:offline || loading}),
     button('清理日志',clearConsoleLogs,{icon:'trash',iconOnly:true,className:'icon-button',disabled:loading}),
     button('复制',async () => { try { await navigator.clipboard.writeText(consoleLogText()); announce('日志已复制'); } catch (_) { notify('复制失败，请手动选择日志复制'); } },{icon:'copy',iconOnly:true,className:'icon-button'}));
   toolbar.append(node('h2','日志'),actions);
@@ -3592,6 +3611,30 @@ async function refreshPreview(options = {}) {
       previewLoading = false;
       if (page === 'build') updateBuild();
     }
+  }
+}
+async function loadConsoleLogs() {
+  const key = selected, epoch = selectionEpoch, view = viewEpoch;
+  const entry = logView();
+  if (entry.consoleLoading) return;
+  entry.consoleLoading = true;
+  renderConsoleLogs();
+  try {
+    const query = key ? '?project=' + encodeURIComponent(key) : '';
+    const logs = await api('/api/console-logs' + query);
+    entry.consoleId = String(logs.id || 'console');
+    entry.consoleNotice = logs.truncated ? '仅保留最近 300 条控制台诊断日志。' : '';
+    const extra = requestedAgentHost ? ['[INFO] [ui] 页面传入客户端参数 agent_host=' + requestedAgentHost] : [];
+    const serverLines = Array.isArray(logs.lines)
+      ? logs.lines.map(line => text(line, ''))
+      : [text(logs.text, '')];
+    entry.console = [...extra, ...serverLines].filter(Boolean).join('\n');
+  } catch (error) {
+    entry.console = '';
+    entry.consoleNotice = '控制台日志读取失败：' + error.message;
+  } finally {
+    entry.consoleLoading = false;
+    if (selectionMatches(key,epoch) && view === viewEpoch) renderConsoleLogs();
   }
 }
 async function loadLogs() {

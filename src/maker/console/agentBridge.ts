@@ -101,12 +101,16 @@ interface RecentRequestRecord {
   result?: AgentBridgeDispatchResult;
 }
 
+export type AgentBridgeLogLevel = 'info' | 'warn' | 'error';
+
 export interface ConsoleAgentBridgeOptions {
   instanceId?: string;
   registry: ConsoleProjects;
   tasks: ConsoleTasks;
   /** Called on real bridge traffic (register/dispatch/ack), never on idle ping. */
   onActivity?: () => void;
+  /** Optional sanitized diagnostic log sink for console log viewer (scoped by optional projectKey). */
+  onLog?: (level: AgentBridgeLogLevel, message: string, projectKey?: string) => void;
   ipcPath?: string;
   bridgeDir?: string;
   ackTimeoutMs?: number;
@@ -482,6 +486,11 @@ export class ConsoleAgentBridge {
   private readonly registry: ConsoleProjects;
   private readonly tasks: ConsoleTasks;
   private readonly onActivity?: () => void;
+  private readonly onLog?: (
+    level: AgentBridgeLogLevel,
+    message: string,
+    projectKey?: string
+  ) => void;
   private readonly ackTimeoutMs: number;
   private readonly now: () => number;
   private readonly enabled: boolean;
@@ -505,12 +514,21 @@ export class ConsoleAgentBridge {
     this.registry = options.registry;
     this.tasks = options.tasks;
     this.onActivity = options.onActivity;
+    this.onLog = options.onLog;
     this.ackTimeoutMs = Math.max(200, options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS);
     this.now = options.now ?? (() => Date.now());
     this.enabled = options.enabled !== false;
     this.targetIpcPath =
       options.ipcPath ?? defaultBridgeIpcPath(this.instanceId, options.bridgeDir);
     this.isUnixSocket = process.platform !== 'win32' && !this.targetIpcPath.startsWith('\\\\.\\');
+  }
+
+  private log(level: AgentBridgeLogLevel, message: string, projectKey?: string): void {
+    try {
+      this.onLog?.(level, message, projectKey);
+    } catch {
+      // Never let log sink failures affect bridge behavior.
+    }
   }
 
   get ipcPath(): string | undefined {
@@ -547,15 +565,23 @@ export class ConsoleAgentBridge {
         }
       }
       server.unref();
-      server.on('error', () => {
-        // Keep ordinary console operational even if bridge IPC encounters an error.
+      server.on('error', (error) => {
+        this.log(
+          'warn',
+          `IPC 服务异常（基础工作台不受影响）：${String(sanitizeDiagnosticValue(error instanceof Error ? error.message : String(error))).slice(0, 160)}`
+        );
       });
       this.server = server;
       this.listeningPath = this.targetIpcPath;
+      this.log('info', `IPC 管道已就绪：${this.listeningPath}`);
       return this.listeningPath;
-    } catch {
+    } catch (error) {
       // Never block normal console startup when bridge IPC cannot bind.
       this.listeningPath = undefined;
+      this.log(
+        'warn',
+        `IPC 管道启动失败，已降级为仅本地工作台：${String(sanitizeDiagnosticValue(error instanceof Error ? error.message : String(error))).slice(0, 160)}`
+      );
       return undefined;
     }
   }
@@ -868,6 +894,7 @@ export class ConsoleAgentBridge {
     const epoch = ++this.connectionCounter;
     const conn: BridgeConnection = { epoch, socket, projects: new Set() };
     this.connections.set(epoch, conn);
+    this.log('info', `宿主 IPC 连接 #${epoch} 已建立`);
 
     this.writeJson(socket, {
       type: 'hello',
@@ -882,6 +909,7 @@ export class ConsoleAgentBridge {
 
     const failOversizedFrame = () => {
       terminated = true;
+      this.log('error', `宿主 IPC 连接 #${epoch} 收到超限帧，已断开`);
       pendingChunks.length = 0;
       pendingBytes = 0;
       socket.pause();
@@ -950,13 +978,16 @@ export class ConsoleAgentBridge {
       pendingChunks.length = 0;
       pendingBytes = 0;
       if (!this.connections.delete(epoch)) return;
+      let released = 0;
       for (const projectKey of conn.projects) {
         const existing = this.bindings.get(projectKey);
         if (existing && existing.connectionEpoch === epoch) {
           this.bindings.delete(projectKey);
+          released += 1;
         }
       }
       conn.projects.clear();
+      this.log('info', `宿主 IPC 连接 #${epoch} 已断开（释放 ${released} 个项目绑定）`);
       for (const [key, item] of this.inflight.entries()) {
         if (item.connectionEpoch !== epoch) continue;
         clearTimeout(item.timer);
@@ -1055,6 +1086,11 @@ export class ConsoleAgentBridge {
       this.bindings.set(projectKey, binding);
       conn.projects.add(projectKey);
       this.onActivity?.();
+      this.log(
+        'info',
+        `已绑定当前项目 → ${binding.hostName}（${binding.label}）${replacedSessionId ? '，已接管旧会话' : ''}`,
+        projectKey
+      );
       this.writeJson(conn.socket, {
         type: 'registered',
         ok: true,
@@ -1126,6 +1162,11 @@ export class ConsoleAgentBridge {
           ? { code: msg.code.trim().slice(0, 64) }
           : {}),
       };
+      this.log(
+        status === 'accepted' ? 'info' : status === 'rejected' ? 'warn' : 'error',
+        `派发回执（${pending.requestKey}）→ ${pending.label}：${status}${result.code ? ` (${result.code})` : ''}`,
+        pending.projectKey
+      );
       this.recordOutcome(pending, status, result);
       pending.resolve(result);
     }
