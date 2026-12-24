@@ -97,6 +97,7 @@ export interface AppCacheInfo {
   app_id?: number;
   app_title?: string;
   miniapp_id?: string;
+  app_type?: 'game' | 'app';
 
   // 详细版本信息
   level?: CachedLevelInfo; // 线上版本完整详情

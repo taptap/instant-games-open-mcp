@@ -205,4 +205,24 @@ describe('developer and app list display', () => {
     expect(output).not.toContain('- developer_id: 100');
     expect(output).not.toContain('- app_id: 101');
   });
+
+  test('renders [应用] badge and non-game app label when app_type is app', () => {
+    const output = formatDevelopersAndApps({
+      list: [
+        {
+          developer_id: 100,
+          developer_name: 'Studio A',
+          apps: [
+            { app_id: 101, app_title: 'Tool App', is_level: false, app_type: 'app' },
+            { app_id: 102, app_title: 'Normal Game', is_level: false, app_type: 'game' },
+          ],
+        },
+      ],
+    });
+
+    expect(output).toContain('1. **Tool App** [应用] (App ID: 101)');
+    expect(output).toContain('类型: 非关卡应用 [应用]');
+    expect(output).toContain('2. **Normal Game** (App ID: 102)');
+    expect(output).toContain('类型: 非关卡游戏');
+  });
 });

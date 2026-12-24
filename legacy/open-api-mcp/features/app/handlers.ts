@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import {
   getAllDevelopersAndApps,
   selectApp as selectAppApi,
+  fetchNonLevelAppType,
   createDeveloper,
   createAppForDeveloper,
   editAppInfo as editAppInfoApi,
@@ -17,6 +18,7 @@ import {
   uploadImage as uploadImageApi,
   AppStatus,
   ReviewStatus,
+  type AppType,
 } from './api.js';
 import { resolvePathSafe } from '../../core/utils/pathResolver.js';
 import { clearAppCache } from '../../core/utils/cache.js';
@@ -44,10 +46,17 @@ const MESSAGES = {
   },
   DEVELOPER_ID_NOT_EXISTS: `❌ **找不到开发者身份**\n\n请先使用 \`create_developer\` 创建开发者身份，或使用 \`list_developers_and_apps\` 查看现有身份。`,
   CREATE_DEVELOPER_FAILED: `❌ **创建开发者身份失败**`,
-  CREATE_GAME_SUCCESS: (devId: number, appId: number, name: string, displayName: string) =>
-    `✅ **创建应用成功！**\n\n` +
+  CREATE_GAME_SUCCESS: (
+    devId: number,
+    appId: number,
+    name: string,
+    displayName: string,
+    appType?: AppType
+  ) =>
+    `✅ **创建${appType === 'app' ? '非游戏应用 [应用]' : '应用'}成功！**\n\n` +
     `应用名称：${name}\n` +
     `显示名称：${displayName}\n` +
+    `应用形态：${appType === 'app' ? '应用 (app)' : '游戏 (game)'}\n` +
     `App ID：${appId}\n` +
     `Developer ID：${devId}\n\n` +
     `✅ **已自动选中此应用**，可以直接进行后续操作（如上传游戏、创建排行榜等）。`,
@@ -94,6 +103,7 @@ export function formatDevelopersAndApps(
         miniapp_id?: string;
         category?: string;
         is_published?: boolean;
+        app_type?: AppType;
       }>;
     }>;
   },
@@ -157,13 +167,15 @@ export function formatDevelopersAndApps(
       if (shownApps >= limit) {
         break;
       }
-      const appKind = app.is_level ? '关卡游戏' : '非关卡游戏';
+      const isNonGameApp = !app.is_level && app.app_type === 'app';
+      const appKind = app.is_level ? '关卡游戏' : isNonGameApp ? '非关卡应用 [应用]' : '非关卡游戏';
+      const appBadge = isNonGameApp ? ' [应用]' : '';
       const globalAppNumber = visitedApps + 1;
       firstVisibleSelection ||= {
         developerId: developer.developer_id,
         appId: app.app_id,
       };
-      output += `  ${globalAppNumber}. **${app.app_title}** (App ID: ${app.app_id})\n`;
+      output += `  ${globalAppNumber}. **${app.app_title}**${appBadge} (App ID: ${app.app_id})\n`;
       output += `     类型: ${appKind}\n`;
       if (app.miniapp_id) {
         output += `     Miniapp ID: ${app.miniapp_id}\n`;
@@ -228,7 +240,14 @@ export async function selectApp(
   ctx: ResolvedContext
 ): Promise<string> {
   try {
-    const result = await selectAppApi(args.developer_id, args.app_id, ctx.projectPath, ctx);
+    const recoveredAppType = await fetchNonLevelAppType(args.developer_id, args.app_id, ctx);
+    const result = await selectAppApi(
+      args.developer_id,
+      args.app_id,
+      ctx.projectPath,
+      ctx,
+      recoveredAppType
+    );
 
     let message =
       `✅ 已选择应用!\n\n` +
@@ -259,7 +278,14 @@ export async function selectAppRaw(
   args: { developer_id: number; app_id: number },
   ctx: ResolvedContext
 ): Promise<string> {
-  const result = await selectAppApi(args.developer_id, args.app_id, ctx.projectPath, ctx);
+  const recoveredAppType = await fetchNonLevelAppType(args.developer_id, args.app_id, ctx);
+  const result = await selectAppApi(
+    args.developer_id,
+    args.app_id,
+    ctx.projectPath,
+    ctx,
+    recoveredAppType
+  );
   return formatRawJson(result);
 }
 
@@ -338,8 +364,8 @@ _暂无草稿版本_`;
 - **开发者 ID**: \`${cache.developer_id}\`
 - **开发者名称**: ${cache.developer_name || '_未知_'}
 - **应用 ID**: \`${cache.app_id}\`
-- **应用名称**: ${cache.app_title || '_未知_'}
-- **小程序 ID**: \`${cache.miniapp_id || '不可用'}\`
+- **应用名称**: ${cache.app_title || '_未知_'}${cache.app_type === 'app' ? ' [应用]' : ''}
+- **小程序 ID**: \`${cache.miniapp_id || '不可用'}\`${cache.app_type ? `\n- **应用形态**: \`${cache.app_type === 'app' ? '应用 (app)' : '游戏 (game)'}\`` : ''}
 
 ## 📦 版本信息
 ${levelInfo}
@@ -854,9 +880,20 @@ export async function createApp(
     developerId?: number;
     appName?: string;
     genre?: string;
+    appType?: string;
   },
   ctx: ResolvedContext
 ): Promise<string> {
+  let normalizedAppType: AppType | undefined;
+  if (args.appType !== undefined) {
+    const trimmed = String(args.appType).trim();
+    if (trimmed === 'game' || trimmed === 'app') {
+      normalizedAppType = trimmed;
+    } else {
+      throw new Error('appType 仅支持 "game" 或 "app"');
+    }
+  }
+
   let developerId = args.developerId;
 
   if (!developerId) {
@@ -885,11 +922,18 @@ export async function createApp(
     return MESSAGES.DEVELOPER_ID_NOT_EXISTS;
   }
 
-  const results = await createAppForDeveloper(developerId, args.appName, args.genre, ctx);
+  const results = await createAppForDeveloper(
+    developerId,
+    args.appName,
+    args.genre,
+    ctx,
+    normalizedAppType
+  );
   if (results && results.app_id) {
+    const resolvedAppType: AppType | undefined = results.app_type ?? normalizedAppType;
     // ✅ 自动选中新创建的应用（写入缓存）
     try {
-      await selectAppApi(developerId, results.app_id, ctx.projectPath, ctx);
+      await selectAppApi(developerId, results.app_id, ctx.projectPath, ctx, resolvedAppType);
     } catch (selectError) {
       console.warn('Failed to auto-select newly created app:', selectError);
       // 即使选中失败，也返回成功消息（用户可以手动选择）
@@ -899,7 +943,8 @@ export async function createApp(
       developerId,
       results.app_id,
       results.app_title,
-      results.display_app_title
+      results.display_app_title,
+      resolvedAppType
     );
   } else {
     return MESSAGES.CREATE_GAME_FAILED;
