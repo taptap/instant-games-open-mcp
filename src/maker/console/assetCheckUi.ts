@@ -96,11 +96,41 @@ function projectCheckPrompt(hasResult) {
   const box = node('textarea',undefined,'report-text'); box.readOnly = true; box.rows = 6; box.value = prompt;
   box.setAttribute('aria-label','给 AI 的项目检查指令');
   const status = node('p','','muted'); status.setAttribute('role','status');
-  guide.append(node('p','将指令发给正在协助你开发项目的 AI。完成后重新打开此页查看结果。','muted'),box,
-    button('复制给 AI',async () => {
-      try { await navigator.clipboard.writeText(prompt); status.textContent = '已复制'; }
-      catch (_) { box.focus(); box.select(); status.textContent = '浏览器未允许自动复制，文本已选中，请按 Ctrl/Cmd+C。'; }
-    }),status);
+  const hasBridge = Boolean(project?.key && agentBridgeSessionForProject(project.key));
+  const actionRow = node('div',undefined,'actions');
+  const copyBtn = button('复制给 AI',async () => {
+    try { await navigator.clipboard.writeText(prompt); status.textContent = '已复制'; }
+    catch (_) { box.focus(); box.select(); status.textContent = '浏览器未允许自动复制，文本已选中，请按 Ctrl/Cmd+C。'; }
+  }, { icon: 'copy' });
+  const bridgeStatus = node('p','','build-error-bridge-status');
+  bridgeStatus.hidden = true;
+  const checkRevision = text(assetChecks.get(project?.key)?.result?.resultRevision, 'none');
+  appendAgentPromptControls(actionRow, {
+    projectKey: project?.key || '',
+    stateKey: 'project_check:' + (project?.key || '') + ':' + (hasResult ? 'update' : 'initial') + ':' + checkRevision,
+    requestPrefix: 'project_check',
+    action: 'project_check',
+    body: { mode: hasResult ? 'update' : 'initial' },
+    copyButton: copyBtn,
+    statusEl: bridgeStatus,
+    sendingMessage: title => '正在将项目检查指令发送到 ' + title + '…',
+    sentMessage: title => '已发送到 ' + title + '，完成后重新打开此页查看结果。',
+    notifySent: title => '已将项目检查指令发送到 ' + title + '。',
+    rejectedFallback: '发送被拒绝，可直接复制下方指令。',
+  });
+  guide.append(
+    node(
+      'p',
+      hasBridge
+        ? '可直接发送到已连接的 AI 对话，或复制下方指令手动发送。完成后重新打开此页查看结果。'
+        : '将指令发给正在协助你开发项目的 AI。完成后重新打开此页查看结果。',
+      'muted'
+    ),
+    box,
+    actionRow,
+    bridgeStatus,
+    status
+  );
   return guide;
 }
 

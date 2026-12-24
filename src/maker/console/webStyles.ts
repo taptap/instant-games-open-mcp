@@ -183,11 +183,14 @@ body.sidebar-collapsed .theme-option{padding:0;width:30px;height:26px;justify-co
 .crumb-page{color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis}
 .context{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);min-width:0}
 .navigation .context{justify-content:flex-end;min-width:max-content}
-.navigation #connection{flex-shrink:0}
+.navigation #connection,.navigation #agent-connection{flex-shrink:0}
 .navigation #context{padding:2px 9px;border-radius:var(--radius-pill);background:var(--soft);border:1px solid var(--border);font:11px/1.6 "SFMono-Regular",Consolas,monospace;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
-#connection{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:var(--radius-pill);background:var(--soft);border:1px solid var(--border);font-size:11px;font-weight:500;white-space:nowrap}
-#connection.good{color:var(--green);background:color-mix(in srgb,var(--green) 10%,transparent);border-color:color-mix(in srgb,var(--green) 22%,transparent)}
-#connection.good::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green)}
+#connection,#agent-connection{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:var(--radius-pill);background:var(--soft);border:1px solid var(--border);font-size:11px;font-weight:500;white-space:nowrap}
+#connection::before,#agent-connection::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+#connection.good,#agent-connection.good{color:var(--green);background:color-mix(in srgb,var(--green) 10%,transparent);border-color:color-mix(in srgb,var(--green) 22%,transparent)}
+#connection.pending,#agent-connection.pending{color:var(--warning);background:color-mix(in srgb,var(--warning) 10%,transparent);border-color:color-mix(in srgb,var(--warning) 24%,transparent)}
+#connection.bad,#agent-connection.bad{color:var(--red);background:color-mix(in srgb,var(--red) 10%,transparent);border-color:color-mix(in srgb,var(--red) 24%,transparent)}
+#connection.unsupported,#agent-connection.unsupported{color:var(--muted);background:var(--soft);border-color:var(--border)}
 button.console-shutdown{flex-shrink:0;min-height:28px;padding:3px 10px;white-space:nowrap;background:transparent;color:var(--red);border-color:color-mix(in srgb,var(--red) 28%,var(--border));font-size:12px;border-radius:var(--radius-pill)}
 button.console-shutdown:hover:not(:disabled){background:color-mix(in srgb,var(--red) 12%,var(--soft));border-color:var(--red)}
 

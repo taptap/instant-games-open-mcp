@@ -365,19 +365,36 @@ function renderGitDirtyGuardCard() {
   }
 
   const foot = node('div', undefined, 'git-guard-foot');
+  const dirtyPrompt = buildDirtyAiPrompt(gitBranchGuard.stay, git.changes);
   foot.append(node('span', '本页不执行提交。请让本地 AI 处理完这些改动，工作区变干净后即可切换。'));
   const copyBtn = button('复制提示给本地 AI', async () => {
     try {
-      await navigator.clipboard.writeText(buildDirtyAiPrompt(gitBranchGuard.stay, git.changes));
+      await navigator.clipboard.writeText(dirtyPrompt);
       copyBtn.textContent = '已复制，可发给本地 AI ✓';
       announce('已复制提示词');
     } catch (_) {
       notify('无法访问剪贴板，请直接让本地 AI 提交当前改动。');
     }
   }, { className: 'git-guard-copy' });
-  foot.append(copyBtn);
+  const guardActions = node('div', undefined, 'actions');
+  const guardStatus = node('p', '', 'build-error-bridge-status');
+  guardStatus.hidden = true;
+  appendAgentPromptControls(guardActions, {
+    projectKey: selected,
+    stateKey: 'git_dirty:' + selected + ':' + stablePromptDigest(dirtyPrompt),
+    requestPrefix: 'git_prompt',
+    action: 'git_prompt',
+    body: { prompt: dirtyPrompt, title: '未提交改动处理' },
+    copyButton: copyBtn,
+    statusEl: guardStatus,
+    sendingMessage: title => '正在将未提交改动提示发送到 ' + title + '…',
+    sentMessage: title => '已发送到 ' + title + '，请回到对话确认处理进度。',
+    notifySent: title => '已将未提交改动处理提示发送到 ' + title + '。',
+    rejectedFallback: '发送被拒绝，可直接复制提示词。',
+  });
+  foot.append(guardActions);
 
-  card.append(head, desc, fileBox, foot);
+  card.append(head, desc, fileBox, foot, guardStatus);
   return card;
 }
 

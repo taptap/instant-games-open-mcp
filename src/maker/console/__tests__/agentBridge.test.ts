@@ -475,7 +475,12 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
         };
         expect(stateA.agentBridge).toEqual({
           projectKey: projectA.key,
-          session: { sessionId: 'sess-a-1', label: '项目 A 对话 1', hostKind: 'cindy' },
+          session: {
+            sessionId: 'sess-a-1',
+            label: '项目 A 对话 1',
+            hostKind: 'cindy',
+            hostName: 'Cindy',
+          },
         });
         expect(JSON.stringify(stateA.agentBridge)).not.toContain(projectADir);
 
@@ -1518,5 +1523,734 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
     await Promise.resolve();
     expect(activityBodies).toHaveLength(1);
     expect(activityBodies[0].kind).toBe('user');
+  });
+
+  test('dispatches project_check and git_prompt actions through IPC with server-side validation', async () => {
+    const root = createTempRoot();
+    const projectDir = makeFakeMakerProject(root, 'game-prompts', 'proj_prompts');
+    const registry = new ConsoleProjects(path.join(root, 'projects.json'));
+    const project = registry.add(projectDir);
+
+    const server = await startConsoleServer({
+      registry,
+      execute: async () => ({ ok: true }),
+      html: '<!doctype html><html><body>ok</body></html>',
+      version: '0.0.48-test',
+      instanceId: 'inst-prompts-1',
+      agentBridgeDir: path.join(root, 'bridge'),
+    });
+
+    const client = await connectIpc(server.agentBridge.ipcPath!);
+    try {
+      await client.nextMessage((m) => m.type === 'hello');
+      client.send({
+        type: 'register',
+        sessionId: 'sess-prompts',
+        projectKey: project.key,
+        label: '检查对话',
+        hostKind: 'cindy',
+      });
+      await client.nextMessage((m) => m.type === 'registered');
+
+      // 1. project_check builds prompt on the server using verified project path
+      const checkDispatch = fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-prompts',
+          requestKey: 'req-check-1',
+          action: 'project_check',
+          mode: 'update',
+        }),
+      });
+      const checkMsg = await client.nextMessage((m) => m.type === 'dispatch');
+      expect(checkMsg.action).toBe('project_check');
+      expect(String(checkMsg.text)).toContain('maker-project-check');
+      expect(String(checkMsg.context)).toContain(project.path);
+      client.send({ type: 'ack', requestKey: 'req-check-1', status: 'accepted' });
+      const checkRes = (await (await checkDispatch).json()) as { ok: boolean; status: string };
+      expect(checkRes.ok).toBe(true);
+      expect(checkRes.status).toBe('accepted');
+
+      // 2. git_prompt delivers sanitized prompt and rejects empty prompt
+      const badGitRes = await fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-prompts',
+          requestKey: 'req-git-bad',
+          action: 'git_prompt',
+          prompt: '   ',
+        }),
+      });
+      expect(badGitRes.status).toBe(400);
+
+      const gitDispatch = fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-prompts',
+          requestKey: 'req-git-1',
+          action: 'git_prompt',
+          title: 'Git 冲突处理',
+          prompt: '请帮我合并 scripts/main.lua 的冲突。',
+        }),
+      });
+      const gitMsg = await client.nextMessage((m) => m.type === 'dispatch');
+      expect(gitMsg.action).toBe('git_prompt');
+      expect(String(gitMsg.text)).toContain('Git 冲突处理');
+      expect(String(gitMsg.context)).toContain('scripts/main.lua');
+      expect(String(gitMsg.context)).toContain(project.path);
+      client.send({ type: 'ack', requestKey: 'req-git-1', status: 'accepted' });
+      const gitRes = (await (await gitDispatch).json()) as { ok: boolean; status: string };
+      expect(gitRes.ok).toBe(true);
+      expect(gitRes.status).toBe('accepted');
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  test('renders top-right connection badge with host name and green/yellow/red tones and wires project check prompt', async () => {
+    interface MockEl {
+      tagName: string;
+      textContent: string;
+      className: string;
+      title: string;
+      hidden: boolean;
+      disabled: boolean;
+      open: boolean;
+      value: string;
+      rows: number;
+      isConnected: boolean;
+      attrs: Record<string, string>;
+      dataset: Record<string, string>;
+      children: MockEl[];
+      listeners: Record<string, Array<() => Promise<void> | void>>;
+      classList: { add: (cls: string) => void; remove: (cls: string) => void };
+      append: (...items: MockEl[]) => void;
+      prepend: (...items: MockEl[]) => void;
+      replaceChildren: (...items: MockEl[]) => void;
+      setAttribute: (k: string, v: string) => void;
+      addEventListener: (event: string, fn: () => Promise<void> | void) => void;
+      querySelectorAll: () => MockEl[];
+    }
+    const makeEl = (tag: string): MockEl => {
+      const el: MockEl = {
+        tagName: tag,
+        textContent: '',
+        className: '',
+        title: '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        value: '',
+        rows: 0,
+        isConnected: true,
+        attrs: {},
+        dataset: {},
+        children: [],
+        listeners: {},
+        classList: {
+          add: (cls: string) => {
+            el.className = `${el.className} ${cls}`.trim();
+          },
+          remove: () => {},
+        },
+        append: (...items: MockEl[]) => {
+          el.children.push(...items);
+        },
+        prepend: (...items: MockEl[]) => {
+          el.children.unshift(...items);
+        },
+        replaceChildren: (...items: MockEl[]) => {
+          el.children = [...items];
+        },
+        setAttribute: (k: string, v: string) => {
+          el.attrs[k] = v;
+        },
+        addEventListener: (event, fn) => {
+          (el.listeners[event] ||= []).push(fn);
+        },
+        querySelectorAll: () => [],
+      };
+      return el;
+    };
+
+    const connectionEl = makeEl('span');
+    const agentConnectionEl = makeEl('span');
+    const dispatchedBodies: Array<Record<string, unknown>> = [];
+    let releaseProjectCheckDispatch!: (resp: {
+      ok: boolean;
+      status: number;
+      json: () => Promise<Record<string, unknown>>;
+    }) => void;
+    const fetchMock = jest.fn(async (url: string, init?: { body?: string }) => {
+      if (url === '/api/agent-bridge/dispatch') {
+        dispatchedBodies.push(JSON.parse(String(init?.body || '{}')));
+        return await new Promise((resolve) => {
+          releaseProjectCheckDispatch = resolve;
+        });
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    });
+
+    const exposed = consoleScript.replace(
+      /\}\)\(\);\s*$/,
+      `return {
+        renderConnectionBadge,
+        renderProjectCheck,
+        projectCheckPrompt,
+        setEnv: (opts) => {
+          selected = opts.selected ?? selected;
+          connectionState = opts.connectionState ?? connectionState;
+          connectionLastAt = opts.connectionLastAt ?? connectionLastAt;
+          bridgeSyncingProject = opts.bridgeSyncingProject ?? bridgeSyncingProject;
+          offline = opts.offline ?? offline;
+          if ('requestedAgentHost' in opts) requestedAgentHost = sanitizeAgentHostName(opts.requestedAgentHost);
+          if ('requestedAgentSupport' in opts) requestedAgentSupport = String(opts.requestedAgentSupport || '').toLowerCase();
+          if (opts.clearKnownHosts) knownAgentHosts.clear();
+          if ('assetCheckRevision' in opts) {
+            assetChecks.set(selected || 'proj-ui', {
+              result: opts.assetCheckRevision ? { resultRevision: opts.assetCheckRevision } : null,
+              error: '',
+            });
+          }
+          state = {
+            projects: [{ key: 'proj-ui', name: 'UI测试项目', path: '/tmp/ui-test', valid: true }],
+            tasks: [],
+            agentBridge: opts.agentBridge ?? null,
+          };
+          notify = () => {};
+        },
+      };})();`
+    );
+
+    const win: Record<string, unknown> = {
+      setTimeout,
+      clearTimeout,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    };
+    win.parent = win;
+
+    const api = runInNewContext(exposed, {
+      Date,
+      URL,
+      URLSearchParams,
+      TextDecoder,
+      Event,
+      AbortController,
+      matchMedia: jest.fn(() => ({ matches: false, addEventListener: jest.fn() })),
+      requestAnimationFrame: jest.fn(() => 0),
+      cancelAnimationFrame: jest.fn(),
+      setTimeout,
+      clearTimeout,
+      setInterval: jest.fn(() => 1),
+      clearInterval: jest.fn(),
+      console,
+      fetch: fetchMock,
+      location: {
+        hash: '',
+        search: '?agent_host=Cindy',
+        href: 'http://127.0.0.1:1234/?agent_host=Cindy',
+      },
+      history: { replaceState: jest.fn() },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        hidden: false,
+        documentElement: { dataset: { theme: 'dark' } },
+        addEventListener: jest.fn(),
+        createElement: makeEl,
+        createElementNS: (_ns: string, tag: string) => makeEl(tag),
+        createTextNode: (v: string) => ({ textContent: v }),
+        createDocumentFragment: () => makeEl('fragment'),
+        getElementById: (id: string) =>
+          id === 'connection'
+            ? connectionEl
+            : id === 'agent-connection'
+              ? agentConnectionEl
+              : makeEl('div'),
+        querySelectorAll: () => [],
+      },
+      window: win,
+    }) as {
+      renderConnectionBadge: () => void;
+      renderProjectCheck: () => void;
+      projectCheckPrompt: (hasResult: boolean) => MockEl;
+      setEnv: (opts: Record<string, unknown>) => void;
+    };
+    expect(typeof api.renderProjectCheck).toBe('function');
+    expect(consoleScript).not.toContain('renderAssetCheck(');
+
+    // 1. Connecting -> both Maker工作台 and parameterized Cindy show yellow pending
+    api.setEnv({ selected: 'proj-ui', connectionState: 'pending', agentBridge: null });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('Maker工作台');
+    expect(connectionEl.className).toBe('pending');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('pending');
+
+    // 2. Maker工作台 connected, Cindy param not connected -> Maker工作台 green, Cindy red
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      connectionLastAt: '15:40:00',
+      agentBridge: null,
+    });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('Maker工作台');
+    expect(connectionEl.className).toBe('good');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('bad');
+
+    // 2b. Unsupported third-party client via agent_host param -> gray unsupported
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      requestedAgentHost: 'WorkBuddy',
+      agentBridge: null,
+      clearKnownHosts: true,
+    });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('Maker工作台');
+    expect(connectionEl.className).toBe('good');
+    expect(agentConnectionEl.textContent).toBe('WorkBuddy');
+    expect(agentConnectionEl.className).toBe('unsupported');
+    expect(agentConnectionEl.title).toContain('暂未支持');
+
+    // 2c. No agent_host param and no session -> red 未连接AI
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      requestedAgentHost: '',
+      agentBridge: null,
+      clearKnownHosts: true,
+    });
+    api.renderConnectionBadge();
+    expect(agentConnectionEl.textContent).toBe('未连接AI');
+    expect(agentConnectionEl.className).toBe('bad');
+
+    // Project check without Cindy renders copy button only
+    const offlineGuide = api.projectCheckPrompt(true);
+    const offlineActions = offlineGuide.children.find((c) => c.className === 'actions')!;
+    expect(offlineActions.children).toHaveLength(1);
+    expect(offlineActions.children[0].textContent).toContain('复制给 AI');
+
+    // 3. Cindy connected -> both Maker工作台 and Cindy are green
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      requestedAgentHost: 'Cindy',
+      assetCheckRevision: 'rev-1',
+      agentBridge: {
+        projectKey: 'proj-ui',
+        session: {
+          sessionId: 'sess-cindy',
+          label: '铁壁要塞开发',
+          hostKind: 'cindy',
+          hostName: 'Cindy',
+        },
+      },
+    });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('Maker工作台');
+    expect(connectionEl.className).toBe('good');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('good');
+    expect(agentConnectionEl.title).toContain('铁壁要塞开发');
+
+    // Project check with Cindy renders Send to Cindy + Copy, and re-rendering while inflight shares the sending lock
+    const onlineGuide = api.projectCheckPrompt(true);
+    const onlineActions = onlineGuide.children.find((c) => c.className === 'actions')!;
+    expect(onlineActions.children).toHaveLength(2);
+    expect(onlineActions.children[0].textContent).toContain('发送到 Cindy');
+    expect(onlineActions.children[1].textContent).toContain('复制给 AI');
+    const inflightSend = onlineActions.children[0].listeners.click[0]();
+    expect(dispatchedBodies).toHaveLength(1);
+    expect(dispatchedBodies[0].action).toBe('project_check');
+    expect(dispatchedBodies[0].mode).toBe('update');
+    expect(onlineActions.children[0].disabled).toBe(true);
+
+    // Re-open / re-render project check prompt while first dispatch is still inflight -> must inherit lock and not re-dispatch
+    const rerenderedGuide = api.projectCheckPrompt(true);
+    const rerenderedActions = rerenderedGuide.children.find((c) => c.className === 'actions')!;
+    const rerenderedSendBtn = rerenderedActions.children[0];
+    expect(rerenderedSendBtn.disabled).toBe(true);
+    expect(rerenderedSendBtn.textContent).toContain('正在发送');
+    await rerenderedSendBtn.listeners.click[0]();
+    expect(dispatchedBodies).toHaveLength(1);
+
+    // Settling the inflight dispatch updates the re-rendered button to sent and keeps it locked for the same resultRevision
+    releaseProjectCheckDispatch({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, status: 'accepted', message: '已发送到 Cindy 对话' }),
+    });
+    await inflightSend;
+    expect(rerenderedSendBtn.disabled).toBe(true);
+    expect(rerenderedSendBtn.textContent).toContain('已发送到 Cindy');
+    await rerenderedSendBtn.listeners.click[0]();
+    expect(dispatchedBodies).toHaveLength(1);
+
+    // Once AI publishes a newer project-check resultRevision, reopening the prompt unlocks a fresh dispatch
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      requestedAgentHost: 'Cindy',
+      assetCheckRevision: 'rev-2',
+      agentBridge: {
+        projectKey: 'proj-ui',
+        session: {
+          sessionId: 'sess-cindy',
+          label: '铁壁要塞开发',
+          hostKind: 'cindy',
+          hostName: 'Cindy',
+        },
+      },
+    });
+    const nextRevisionGuide = api.projectCheckPrompt(true);
+    const nextRevisionActions = nextRevisionGuide.children.find((c) => c.className === 'actions')!;
+    const nextRevisionSendBtn = nextRevisionActions.children[0];
+    expect(nextRevisionSendBtn.disabled).toBe(false);
+    expect(nextRevisionSendBtn.textContent).toContain('发送到 Cindy');
+    const secondSend = nextRevisionSendBtn.listeners.click[0]();
+    expect(dispatchedBodies).toHaveLength(2);
+    releaseProjectCheckDispatch({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, status: 'accepted', message: '已发送到 Cindy 对话' }),
+    });
+    await secondSend;
+
+    // 4. Cindy disconnected after previously connected -> Maker工作台 green, Cindy red
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      agentBridge: { projectKey: 'proj-ui', session: null },
+    });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('Maker工作台');
+    expect(connectionEl.className).toBe('good');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('bad');
+
+    // 5. Maker工作台 failed -> both Maker工作台 and Cindy turn red
+    api.setEnv({ selected: 'proj-ui', connectionState: 'bad', agentBridge: null });
+    api.renderConnectionBadge();
+    expect(connectionEl.textContent).toBe('Maker工作台');
+    expect(connectionEl.className).toBe('bad');
+    expect(agentConnectionEl.textContent).toBe('Cindy');
+    expect(agentConnectionEl.className).toBe('bad');
+  });
+
+  test('dispatches failed lua-lsp.check diagnostics and opens Lua error dialog only for real code errors', async () => {
+    const root = createTempRoot();
+    const projectDir = makeFakeMakerProject(root, 'game-lua', 'proj_lua');
+    const registry = new ConsoleProjects(path.join(root, 'projects.json'));
+    const project = registry.add(projectDir);
+
+    let mode: 'code_error' | 'not_ready' = 'code_error';
+    const server = await startConsoleServer({
+      registry,
+      execute: async ({ action }) => {
+        if (action === 'lua-lsp.check' && mode === 'code_error') {
+          return {
+            ok: false,
+            error: 'Lua 检查发现 1 个错误',
+            result: {
+              ready: true,
+              errorCount: 1,
+              summary: 'Lua 检查发现 1 个错误',
+              issues: ['scripts/main.lua:12: unexpected symbol near "="'],
+            },
+          };
+        }
+        return {
+          ok: false,
+          error: '未检测到 maker-lua-lsp',
+          result: { ready: false, status: 'missing' },
+        };
+      },
+      html: '<!doctype html><html><body>ok</body></html>',
+      version: '0.0.48-test',
+      instanceId: 'inst-lua-1',
+      agentBridgeDir: path.join(root, 'bridge'),
+    });
+
+    const client = await connectIpc(server.agentBridge.ipcPath!);
+    try {
+      await client.nextMessage((m) => m.type === 'hello');
+      client.send({
+        type: 'register',
+        sessionId: 'sess-lua',
+        projectKey: project.key,
+        label: 'Lua 修复对话',
+        hostKind: 'cindy',
+        hostName: 'Cindy',
+      });
+      await client.nextMessage((m) => m.type === 'registered');
+
+      // 1. Real Lua diagnostic failure -> allowed and carries issues in context
+      const taskRes = await fetch(`${server.origin}/api/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({ projectKey: project.key, action: 'lua-lsp.check' }),
+      });
+      const luaTask = (await taskRes.json()) as { id: string };
+      await waitForTaskSettled(server.origin, luaTask.id);
+
+      const dispatchPromise = fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-lua',
+          requestKey: 'req-lua-1',
+          action: 'fix_build_failure',
+          taskId: luaTask.id,
+        }),
+      });
+      const ipcMsg = await client.nextMessage((m) => m.type === 'dispatch');
+      expect(String(ipcMsg.text)).toContain('Lua 检查未通过');
+      expect(String(ipcMsg.context)).toContain('scripts/main.lua:12: unexpected symbol near "="');
+      client.send({ type: 'ack', requestKey: 'req-lua-1', status: 'accepted' });
+      const resBody = (await (await dispatchPromise).json()) as { ok: boolean; status: string };
+      expect(resBody.ok).toBe(true);
+      expect(resBody.status).toBe('accepted');
+
+      // 2. ready === false (LSP missing) -> rejected with 400
+      mode = 'not_ready';
+      const missingRes = await fetch(`${server.origin}/api/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({ projectKey: project.key, action: 'lua-lsp.check' }),
+      });
+      const missingTask = (await missingRes.json()) as { id: string };
+      await waitForTaskSettled(server.origin, missingTask.id);
+      const badDispatch = await fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-lua',
+          requestKey: 'req-lua-missing',
+          action: 'fix_build_failure',
+          taskId: missingTask.id,
+        }),
+      });
+      expect(badDispatch.status).toBe(400);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+
+    // 3. Frontend rememberTask opens dialog for real Lua failure and skips ready=false
+    const dialogs: Array<Record<string, unknown>> = [];
+    const makeEl = (tag: string): Record<string, unknown> => {
+      const el: Record<string, unknown> = {
+        tagName: tag,
+        textContent: '',
+        className: '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        dataset: {},
+        children: [] as unknown[],
+        classList: { add: () => {}, remove: () => {} },
+        append: (...items: unknown[]) => {
+          (el.children as unknown[]).push(...items);
+        },
+        prepend: (...items: unknown[]) => {
+          (el.children as unknown[]).unshift(...items);
+        },
+        replaceChildren: (...items: unknown[]) => {
+          el.children = [...items];
+        },
+        setAttribute: () => {},
+        addEventListener: () => {},
+        querySelectorAll: () => [],
+      };
+      return el;
+    };
+    const exposed = consoleScript.replace(
+      /\}\)\(\);\s*$/,
+      `return {
+        rememberTask,
+        setup: () => {
+          selected = 'proj-lua-ui';
+          state = {
+            projects: [{ key: 'proj-lua-ui', name: 'Lua项目', valid: true }],
+            tasks: [],
+            agentBridge: {
+              projectKey: 'proj-lua-ui',
+              session: { sessionId: 'sess-lua', label: '主对话', hostKind: 'cindy', hostName: 'Cindy' },
+            },
+          };
+          notify = () => {};
+          openConsoleDialog = (opts) => { dialogs.push(opts); return Promise.resolve(true); };
+        },
+      };})();`
+    );
+    const win: Record<string, unknown> = {
+      setTimeout,
+      clearTimeout,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    };
+    win.parent = win;
+    const vmApi = runInNewContext(exposed, {
+      Date,
+      URL,
+      URLSearchParams,
+      TextDecoder,
+      Event,
+      AbortController,
+      dialogs,
+      matchMedia: jest.fn(() => ({ matches: false, addEventListener: jest.fn() })),
+      requestAnimationFrame: jest.fn(() => 0),
+      cancelAnimationFrame: jest.fn(),
+      setTimeout,
+      clearTimeout,
+      setInterval: jest.fn(() => 1),
+      clearInterval: jest.fn(),
+      console,
+      fetch: jest.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })),
+      location: { hash: '', search: '', href: 'http://127.0.0.1:1234/' },
+      history: { replaceState: jest.fn() },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        hidden: false,
+        documentElement: { dataset: { theme: 'dark' } },
+        addEventListener: jest.fn(),
+        createElement: makeEl,
+        createElementNS: (_ns: string, tag: string) => makeEl(tag),
+        createTextNode: (v: string) => ({ textContent: v }),
+        createDocumentFragment: () => makeEl('fragment'),
+        getElementById: () => makeEl('dialog'),
+        querySelectorAll: () => [],
+      },
+      window: win,
+    }) as { setup: () => void; rememberTask: (task: Record<string, unknown>) => void };
+
+    vmApi.setup();
+    vmApi.rememberTask({
+      id: 'lua-not-ready',
+      projectKey: 'proj-lua-ui',
+      action: 'lua-lsp.check',
+      status: 'failed',
+      startedAt: '2026-12-24T08:00:00Z',
+      error: '未检测到 maker-lua-lsp',
+      result: { ready: false, status: 'missing' },
+    });
+    expect(dialogs).toHaveLength(0);
+
+    vmApi.rememberTask({
+      id: 'lua-real-err',
+      projectKey: 'proj-lua-ui',
+      action: 'lua-lsp.check',
+      status: 'failed',
+      startedAt: '2026-12-24T08:00:01Z',
+      error: 'Lua 检查发现 1 个错误',
+      result: {
+        ready: true,
+        errorCount: 1,
+        summary: 'Lua 检查发现 1 个错误',
+        issues: ['scripts/main.lua:12: unexpected symbol near "="'],
+      },
+    });
+    expect(dialogs).toHaveLength(1);
+    expect(dialogs[0].title).toBe('Lua 检查未通过');
+  });
+
+  test('exposes read-only /api/console-logs with strict project isolation and without resetting idle reclaim timer', async () => {
+    const root = createTempRoot();
+    const projectADir = makeFakeMakerProject(root, 'game-logs-a', 'proj_logs_a');
+    const projectBDir = makeFakeMakerProject(root, 'game-logs-b', 'proj_logs_b');
+    const registry = new ConsoleProjects(path.join(root, 'projects.json'));
+    const projectA = registry.add(projectADir);
+    const projectB = registry.add(projectBDir);
+    let clock = 5_000_000;
+
+    const server = await startConsoleServer({
+      registry,
+      execute: async () => ({ ok: true }),
+      html: '<!doctype html><html><body>ok</body></html>',
+      version: '0.0.48-test',
+      distribution: 'cindy_plugin',
+      instanceId: 'inst-logs-1',
+      agentBridgeDir: path.join(root, 'bridge'),
+      now: () => clock,
+      idleMs: 250,
+      maxInactiveMs: 600,
+    });
+
+    const client = await connectIpc(server.agentBridge.ipcPath!);
+    try {
+      await client.nextMessage((m) => m.type === 'hello');
+      client.send({
+        type: 'register',
+        sessionId: 'sess-logs-a',
+        projectKey: projectA.key,
+        label: '日志核查对话A',
+        hostKind: 'cindy',
+        hostName: 'Cindy',
+      });
+      await client.nextMessage((m) => m.type === 'registered');
+      client.send({
+        type: 'register',
+        sessionId: 'sess-logs-b',
+        projectKey: projectB.key,
+        label: '机密项目对话B',
+        hostKind: 'cindy',
+        hostName: 'Cindy',
+      });
+      await client.nextMessage((m) => m.type === 'registered');
+
+      // Project A sees global logs + Project A events, never Project B's session label
+      const resA = await fetch(
+        `${server.origin}/api/console-logs?project=${encodeURIComponent(projectA.key)}`
+      );
+      expect(resA.status).toBe(200);
+      const bodyA = (await resA.json()) as { ok: boolean; text: string; lines: string[] };
+      expect(bodyA.ok).toBe(true);
+      expect(bodyA.text).toContain('Maker工作台已启动');
+      expect(bodyA.text).toContain('IPC 管道');
+      expect(bodyA.text).toContain('当前项目绑定：Cindy（日志核查对话A）');
+      expect(bodyA.text).toContain('已绑定当前项目 → Cindy（日志核查对话A）');
+      expect(bodyA.text).not.toContain('机密项目对话B');
+
+      // Request without project param returns global logs only, no per-project labels
+      const resGlobal = await fetch(`${server.origin}/api/console-logs`);
+      expect(resGlobal.status).toBe(200);
+      const bodyGlobal = (await resGlobal.json()) as { ok: boolean; text: string };
+      expect(bodyGlobal.text).toContain('Maker工作台已启动');
+      expect(bodyGlobal.text).not.toContain('日志核查对话A');
+      expect(bodyGlobal.text).not.toContain('机密项目对话B');
+
+      // Repeated read-only /api/console-logs polling must not prevent idle reclaim
+      for (const delta of [150, 150, 150, 200]) {
+        clock += delta;
+        const pollRes = await fetch(
+          `${server.origin}/api/console-logs?project=${encodeURIComponent(projectA.key)}`
+        );
+        expect(pollRes.status).toBe(200);
+      }
+      await waitWithTimeout(
+        server.closed,
+        2000,
+        'Expected server to reclaim despite /api/console-logs polling'
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });

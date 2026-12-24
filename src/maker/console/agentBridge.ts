@@ -32,6 +32,7 @@ export interface AgentBridgeSession {
   sessionId: string;
   label: string;
   hostKind: string;
+  hostName: string;
 }
 
 export interface AgentBridgeProjectView {
@@ -39,12 +40,17 @@ export interface AgentBridgeProjectView {
   session: AgentBridgeSession | null;
 }
 
+export type AgentBridgeDispatchAction = 'fix_build_failure' | 'project_check' | 'git_prompt';
+
 export interface AgentBridgeDispatchInput {
   projectKey: unknown;
   sessionId: unknown;
   requestKey: unknown;
   action: unknown;
-  taskId: unknown;
+  taskId?: unknown;
+  mode?: unknown;
+  prompt?: unknown;
+  title?: unknown;
 }
 
 export interface AgentBridgeDispatchResult {
@@ -63,6 +69,7 @@ interface ProjectBinding {
   sessionId: string;
   label: string;
   hostKind: string;
+  hostName: string;
   connectionEpoch: number;
   registeredAt: number;
 }
@@ -94,12 +101,16 @@ interface RecentRequestRecord {
   result?: AgentBridgeDispatchResult;
 }
 
+export type AgentBridgeLogLevel = 'info' | 'warn' | 'error';
+
 export interface ConsoleAgentBridgeOptions {
   instanceId?: string;
   registry: ConsoleProjects;
   tasks: ConsoleTasks;
   /** Called on real bridge traffic (register/dispatch/ack), never on idle ping. */
   onActivity?: () => void;
+  /** Optional sanitized diagnostic log sink for console log viewer (scoped by optional projectKey). */
+  onLog?: (level: AgentBridgeLogLevel, message: string, projectKey?: string) => void;
   ipcPath?: string;
   bridgeDir?: string;
   ackTimeoutMs?: number;
@@ -119,6 +130,22 @@ function sanitizeHostKind(raw: unknown): string {
     if (HOST_KIND_PATTERN.test(normalized)) return normalized;
   }
   return 'cindy';
+}
+
+function defaultHostNameForKind(hostKind: string): string {
+  const known: Record<string, string> = {
+    cindy: 'Cindy',
+    workbuddy: 'WorkBuddy',
+    codex: 'Codex',
+    claude: 'Claude',
+  };
+  return known[hostKind] || hostKind;
+}
+
+function sanitizeHostName(raw: unknown, hostKind: string): string {
+  const fallback = defaultHostNameForKind(hostKind);
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  return sanitizeShortLabel(raw, fallback).slice(0, 32);
 }
 
 function trimMiddle(text: string, maxChars: number): string {
@@ -154,12 +181,27 @@ function formatValueText(value: unknown): string {
   return String(value);
 }
 
+function isDispatchableLuaCheckFailure(task: ConsoleTask): boolean {
+  if (task.action !== 'lua-lsp.check') return false;
+  const result = nestedTaskResult(task);
+  if (result?.ready === false) return false;
+  return (
+    task.status === 'failed' || (typeof result?.errorCount === 'number' && result.errorCount > 0)
+  );
+}
+
 function buildFailureSummary(task: ConsoleTask): string {
   const error = typeof task.error === 'string' ? task.error.trim() : '';
+  const result = nestedTaskResult(task);
+  if (task.action === 'lua-lsp.check') {
+    const summary = typeof result?.summary === 'string' ? result.summary.trim() : '';
+    if (summary) return summary;
+    const firstLine = error.split('\n').find((line) => line.trim());
+    return firstLine || 'Lua 检查未通过。';
+  }
   if (/BLACKLISTED|Account restricted|账号受到限制/i.test(error)) {
     return 'Maker 账号受到限制，请联系管理员核实账号状态。';
   }
-  const result = nestedTaskResult(task);
   const submit = result?.submitResult as Record<string, unknown> | undefined;
   const failure = submit?.failure as Record<string, unknown> | undefined;
   if (failure?.classification === 'auth' || /returned error: (401|403)/i.test(error)) {
@@ -183,6 +225,16 @@ function buildFailureDetails(task: ConsoleTask): string {
   const result = nestedTaskResult(task);
   const lines: string[] = [];
   const error = typeof task.error === 'string' ? task.error.trim() : '';
+  if (task.action === 'lua-lsp.check') {
+    const issues = Array.isArray(result?.issues)
+      ? result.issues.map((item) => formatValueText(item).trim()).filter(Boolean)
+      : [];
+    if (issues.length > 0) lines.push(issues.join('\n'));
+    if (error && !lines.some((line) => line.includes(error))) lines.push(error);
+    const output = typeof task.output === 'string' ? task.output.trim() : '';
+    if (output && !lines.some((line) => line.includes(output))) lines.push(output);
+    return lines.join('\n\n').trim();
+  }
   if (error) lines.push(error);
 
   const submit = result?.submitResult as Record<string, unknown> | undefined;
@@ -211,30 +263,13 @@ function buildFailureDetails(task: ConsoleTask): string {
   return lines.join('\n').trim();
 }
 
-export function buildFixBuildFailurePayload(
-  task: ConsoleTask,
-  projectName: string
-): { text: string; context: string } {
-  const safeProject = sanitizeShortLabel(projectName, '当前项目');
-  const rawSummary = String(sanitizeDiagnosticValue(buildFailureSummary(task))).trim();
-  const shortSummary = rawSummary.replace(/\s+/g, ' ').slice(0, 180) || '构建失败';
-  const text =
-    `我在 TapTap 制造工作台执行构建失败（${safeProject}：${shortSummary}），请帮我定位原因并修复。`.slice(
-      0,
-      MAX_BRIDGE_TEXT_CHARS
-    );
+const MAX_GIT_PROMPT_CHARS = 8_000;
 
-  const rawDetails = String(
-    sanitizeDiagnosticValue(buildFailureDetails(task) || task.error || '未知构建错误')
-  ).trim();
-  const header = [
-    '来源：TapTap 制造工作台（构建失败）',
-    `项目：${safeProject}`,
-    `任务 ID：${task.id}`,
-    `摘要：${shortSummary}`,
-    '',
-    '报错日志：',
-  ].join('\n');
+function fitContextPayload(
+  text: string,
+  header: string,
+  rawDetails: string
+): { text: string; context: string } {
   let detailBudget = Math.max(
     512,
     Math.min(
@@ -258,6 +293,100 @@ export function buildFixBuildFailurePayload(
     );
   }
   return { text, context };
+}
+
+export function buildFixBuildFailurePayload(
+  task: ConsoleTask,
+  projectName: string
+): { text: string; context: string } {
+  const isLuaCheck = task.action === 'lua-lsp.check';
+  const safeProject = sanitizeShortLabel(projectName, '当前项目');
+  const rawSummary = String(sanitizeDiagnosticValue(buildFailureSummary(task))).trim();
+  const shortSummary =
+    rawSummary.replace(/\s+/g, ' ').slice(0, 180) || (isLuaCheck ? 'Lua 检查未通过' : '构建失败');
+  const text = (
+    isLuaCheck
+      ? `我在 TapTap 制造工作台执行 Lua 检查未通过（${safeProject}：${shortSummary}），请帮我定位原因并修复。`
+      : `我在 TapTap 制造工作台执行构建失败（${safeProject}：${shortSummary}），请帮我定位原因并修复。`
+  ).slice(0, MAX_BRIDGE_TEXT_CHARS);
+
+  const rawDetails = String(
+    sanitizeDiagnosticValue(
+      buildFailureDetails(task) ||
+        task.error ||
+        (isLuaCheck ? 'Lua 检查未通过，未返回详细诊断。' : '未知构建错误')
+    )
+  ).trim();
+  const header = [
+    isLuaCheck ? '来源：TapTap 制造工作台（Lua 检查报错）' : '来源：TapTap 制造工作台（构建失败）',
+    `项目：${safeProject}`,
+    `任务 ID：${task.id}`,
+    `摘要：${shortSummary}`,
+    '',
+    isLuaCheck ? 'Lua 诊断日志：' : '报错日志：',
+  ].join('\n');
+  return fitContextPayload(text, header, rawDetails);
+}
+
+export function buildProjectCheckPayload(
+  projectName: string,
+  projectPath: string,
+  mode: 'initial' | 'update' = 'update'
+): { text: string; context: string } {
+  const safeProject = sanitizeShortLabel(projectName, '当前项目');
+  const safePath = String(sanitizeDiagnosticValue(projectPath))
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+  const verb = mode === 'initial' ? '生成' : '更新';
+  const text =
+    `请使用 Maker 内置 maker-project-check Skill 为项目「${safeProject}」${verb}项目检查与素材整理建议。`.slice(
+      0,
+      MAX_BRIDGE_TEXT_CHARS
+    );
+  const details = [
+    `项目绝对路径：${safePath}`,
+    '执行要求：',
+    '1. 先用 project-check collect 收集依据，再阅读真实源码，整理模块职责、模块关系和有源码依据的业务流程。',
+    '2. 检查未被引用的资源候选、完全重复资源、超过 2K/4K 的图片，以及目录分类是否符合素材用途。',
+    '3. 区分运行资源、创作原稿、历史文件和活动画布，说明动态引用与未核实项。',
+    '4. 按 capabilities 的 organization 契约补充用途分组、逐项用途与保留/核实/迁移建议；看图和实际使用位置后分类，不确定的保留待分类。',
+    '5. 核对生成注册表与画布来源/使用关系，画布缓存不随原图搬迁。',
+    '6. 使用 project-check publish 保存结果到该项目的制造工作台「其他 → 项目检查」。不要自动删除、移动或压缩素材。',
+  ].join('\n');
+  const header = [
+    '来源：TapTap 制造工作台（项目检查与素材整理）',
+    `项目：${safeProject}`,
+    '',
+    '检查指令：',
+  ].join('\n');
+  return fitContextPayload(text, header, details);
+}
+
+export function buildGitPromptPayload(
+  projectName: string,
+  projectPath: string,
+  rawPrompt: string,
+  rawTitle?: unknown
+): { text: string; context: string } {
+  const safeProject = sanitizeShortLabel(projectName, '当前项目');
+  const safeTitle = sanitizeShortLabel(rawTitle, 'Git 工作区处理');
+  const safePath = String(sanitizeDiagnosticValue(projectPath))
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+  const cleanedPrompt = String(sanitizeDiagnosticValue(rawPrompt)).trim();
+  const text =
+    `我在 TapTap 制造工作台需要处理项目「${safeProject}」的 ${safeTitle}，请按下方指令协助处理。`.slice(
+      0,
+      MAX_BRIDGE_TEXT_CHARS
+    );
+  const header = [
+    `来源：TapTap 制造工作台（${safeTitle}）`,
+    `项目：${safeProject}`,
+    `项目路径：${safePath}`,
+    '',
+    '处理指令：',
+  ].join('\n');
+  return fitContextPayload(text, header, cleanedPrompt);
 }
 
 function defaultBridgeDir(): string {
@@ -357,6 +486,11 @@ export class ConsoleAgentBridge {
   private readonly registry: ConsoleProjects;
   private readonly tasks: ConsoleTasks;
   private readonly onActivity?: () => void;
+  private readonly onLog?: (
+    level: AgentBridgeLogLevel,
+    message: string,
+    projectKey?: string
+  ) => void;
   private readonly ackTimeoutMs: number;
   private readonly now: () => number;
   private readonly enabled: boolean;
@@ -380,12 +514,21 @@ export class ConsoleAgentBridge {
     this.registry = options.registry;
     this.tasks = options.tasks;
     this.onActivity = options.onActivity;
+    this.onLog = options.onLog;
     this.ackTimeoutMs = Math.max(200, options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS);
     this.now = options.now ?? (() => Date.now());
     this.enabled = options.enabled !== false;
     this.targetIpcPath =
       options.ipcPath ?? defaultBridgeIpcPath(this.instanceId, options.bridgeDir);
     this.isUnixSocket = process.platform !== 'win32' && !this.targetIpcPath.startsWith('\\\\.\\');
+  }
+
+  private log(level: AgentBridgeLogLevel, message: string, projectKey?: string): void {
+    try {
+      this.onLog?.(level, message, projectKey);
+    } catch {
+      // Never let log sink failures affect bridge behavior.
+    }
   }
 
   get ipcPath(): string | undefined {
@@ -422,15 +565,23 @@ export class ConsoleAgentBridge {
         }
       }
       server.unref();
-      server.on('error', () => {
-        // Keep ordinary console operational even if bridge IPC encounters an error.
+      server.on('error', (error) => {
+        this.log(
+          'warn',
+          `IPC 服务异常（基础工作台不受影响）：${String(sanitizeDiagnosticValue(error instanceof Error ? error.message : String(error))).slice(0, 160)}`
+        );
       });
       this.server = server;
       this.listeningPath = this.targetIpcPath;
+      this.log('info', `IPC 管道已就绪：${this.listeningPath}`);
       return this.listeningPath;
-    } catch {
+    } catch (error) {
       // Never block normal console startup when bridge IPC cannot bind.
       this.listeningPath = undefined;
+      this.log(
+        'warn',
+        `IPC 管道启动失败，已降级为仅本地工作台：${String(sanitizeDiagnosticValue(error instanceof Error ? error.message : String(error))).slice(0, 160)}`
+      );
       return undefined;
     }
   }
@@ -494,6 +645,7 @@ export class ConsoleAgentBridge {
             sessionId: binding.sessionId,
             label: binding.label,
             hostKind: binding.hostKind,
+            hostName: binding.hostName,
           }
         : null,
     };
@@ -509,17 +661,33 @@ export class ConsoleAgentBridge {
     if (typeof input.requestKey !== 'string' || !REQUEST_KEY_PATTERN.test(input.requestKey)) {
       throw new ConsoleError('requestKey 参数无效。', 400);
     }
-    if (input.action !== 'fix_build_failure') {
+    const action = input.action;
+    if (action !== 'fix_build_failure' && action !== 'project_check' && action !== 'git_prompt') {
       throw new ConsoleError('不支持的桥接动作。', 400);
     }
-    if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128) {
-      throw new ConsoleError('taskId 参数无效。', 400);
+    let taskId: string | undefined;
+    if (action === 'fix_build_failure') {
+      if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128) {
+        throw new ConsoleError('taskId 参数无效。', 400);
+      }
+      taskId = input.taskId.trim();
     }
+    let rawGitPrompt = '';
+    if (action === 'git_prompt') {
+      if (
+        typeof input.prompt !== 'string' ||
+        !input.prompt.trim() ||
+        input.prompt.length > MAX_GIT_PROMPT_CHARS
+      ) {
+        throw new ConsoleError('prompt 参数无效或超过长度限制。', 400);
+      }
+      rawGitPrompt = input.prompt.trim();
+    }
+    const checkMode: 'initial' | 'update' = input.mode === 'initial' ? 'initial' : 'update';
 
     const projectKey = input.projectKey.trim();
     const sessionId = input.sessionId;
     const requestKey = input.requestKey;
-    const taskId = input.taskId.trim();
 
     this.pruneRecentRequests();
 
@@ -592,18 +760,32 @@ export class ConsoleAgentBridge {
       };
     }
 
-    const task = this.tasks.get(taskId);
-    if (task.projectKey !== project.key) {
-      throw new ConsoleError('任务不属于当前项目。', 400);
-    }
-    if (task.action !== 'build' || task.status !== 'failed') {
-      throw new ConsoleError('仅支持发送失败的构建任务。', 400);
+    let payload: { text: string; context: string };
+    let frameTaskId: string | undefined;
+    if (action === 'fix_build_failure') {
+      const task = this.tasks.get(taskId!);
+      if (task.projectKey !== project.key) {
+        throw new ConsoleError('任务不属于当前项目。', 400);
+      }
+      const allowedBuild = task.action === 'build' && task.status === 'failed';
+      const allowedLua = isDispatchableLuaCheckFailure(task);
+      if (!allowedBuild && !allowedLua) {
+        throw new ConsoleError('仅支持发送失败的构建或 Lua 检查任务。', 400);
+      }
+      payload = buildFixBuildFailurePayload(task, project.name || project.path);
+      frameTaskId = task.id;
+    } else if (action === 'project_check') {
+      payload = buildProjectCheckPayload(project.name || project.path, project.path, checkMode);
+    } else {
+      payload = buildGitPromptPayload(
+        project.name || project.path,
+        project.path,
+        rawGitPrompt,
+        input.title
+      );
     }
 
-    const { text, context: rawContext } = buildFixBuildFailurePayload(
-      task,
-      project.name || project.path
-    );
+    const { text, context: rawContext } = payload;
     const encodeFrame = (ctx: string): string =>
       `${JSON.stringify({
         type: 'dispatch',
@@ -611,8 +793,8 @@ export class ConsoleAgentBridge {
         sessionId,
         projectKey: project.key,
         delivery: 'queue',
-        action: 'fix_build_failure',
-        taskId: task.id,
+        action,
+        ...(frameTaskId ? { taskId: frameTaskId } : {}),
         text,
         context: ctx,
       })}\n`;
@@ -712,6 +894,7 @@ export class ConsoleAgentBridge {
     const epoch = ++this.connectionCounter;
     const conn: BridgeConnection = { epoch, socket, projects: new Set() };
     this.connections.set(epoch, conn);
+    this.log('info', `宿主 IPC 连接 #${epoch} 已建立`);
 
     this.writeJson(socket, {
       type: 'hello',
@@ -726,6 +909,7 @@ export class ConsoleAgentBridge {
 
     const failOversizedFrame = () => {
       terminated = true;
+      this.log('error', `宿主 IPC 连接 #${epoch} 收到超限帧，已断开`);
       pendingChunks.length = 0;
       pendingBytes = 0;
       socket.pause();
@@ -794,13 +978,16 @@ export class ConsoleAgentBridge {
       pendingChunks.length = 0;
       pendingBytes = 0;
       if (!this.connections.delete(epoch)) return;
+      let released = 0;
       for (const projectKey of conn.projects) {
         const existing = this.bindings.get(projectKey);
         if (existing && existing.connectionEpoch === epoch) {
           this.bindings.delete(projectKey);
+          released += 1;
         }
       }
       conn.projects.clear();
+      this.log('info', `宿主 IPC 连接 #${epoch} 已断开（释放 ${released} 个项目绑定）`);
       for (const [key, item] of this.inflight.entries()) {
         if (item.connectionEpoch !== epoch) continue;
         clearTimeout(item.timer);
@@ -886,17 +1073,24 @@ export class ConsoleAgentBridge {
         this.connections.get(prev.connectionEpoch)?.projects.delete(projectKey);
       }
 
+      const hostKind = sanitizeHostKind(msg.hostKind);
       const binding: ProjectBinding = {
         projectKey,
         sessionId,
         label: sanitizeShortLabel(msg.label, `对话 ${sessionId.slice(0, 8)}`),
-        hostKind: sanitizeHostKind(msg.hostKind),
+        hostKind,
+        hostName: sanitizeHostName(msg.hostName, hostKind),
         connectionEpoch: conn.epoch,
         registeredAt: this.now(),
       };
       this.bindings.set(projectKey, binding);
       conn.projects.add(projectKey);
       this.onActivity?.();
+      this.log(
+        'info',
+        `已绑定当前项目 → ${binding.hostName}（${binding.label}）${replacedSessionId ? '，已接管旧会话' : ''}`,
+        projectKey
+      );
       this.writeJson(conn.socket, {
         type: 'registered',
         ok: true,
@@ -904,6 +1098,7 @@ export class ConsoleAgentBridge {
         projectKey,
         label: binding.label,
         hostKind: binding.hostKind,
+        hostName: binding.hostName,
         ...(replacedSessionId ? { replacedSessionId } : {}),
       });
       return;
@@ -967,6 +1162,11 @@ export class ConsoleAgentBridge {
           ? { code: msg.code.trim().slice(0, 64) }
           : {}),
       };
+      this.log(
+        status === 'accepted' ? 'info' : status === 'rejected' ? 'warn' : 'error',
+        `派发回执（${pending.requestKey}）→ ${pending.label}：${status}${result.code ? ` (${result.code})` : ''}`,
+        pending.projectKey
+      );
       this.recordOutcome(pending, status, result);
       pending.resolve(result);
     }

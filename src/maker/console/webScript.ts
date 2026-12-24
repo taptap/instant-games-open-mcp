@@ -761,7 +761,7 @@ function renderValidationPanel() {
   return panel;
 }
 function logView() {
-  if (!logViews.has(selected)) logViews.set(selected,{tab:'build',runtime:'',loading:false,wrap:false,cleared:{},filters:{}});
+  if (!logViews.has(selected)) logViews.set(selected,{tab:'build',runtime:'',console:'',loading:false,consoleLoading:false,wrap:false,cleared:{},filters:{}});
   return logViews.get(selected);
 }
 function logFilters() {
@@ -773,11 +773,13 @@ function selectLog(tab) {
   renderConsoleLogs();
   syncValidationPolling();
   if (tab === 'validate') void refreshValidation();
+  if (tab === 'console') void loadConsoleLogs();
   $('console-logs')?.scrollIntoView({block:'nearest'});
 }
 function consoleLogSnapshot() {
   const view = logView();
   if (view.tab === 'runtime') return {id:view.runtimeId || 'runtime',output:view.runtime,details:'',notice:view.runtimeNotice || ''};
+  if (view.tab === 'console') return {id:view.consoleId || 'console',output:view.console || '',details:'',notice:view.consoleNotice || ''};
   const task = tasksFor(selected).find(t => t.action === (view.tab === 'lua' ? 'lua-lsp.check' : view.tab === 'qrcode' ? 'qrcode' : 'build'));
   if (!task) return {id:'',output:'',details:''};
   const result = nestedResult(task);
@@ -808,13 +810,18 @@ function consoleLogText() {
     return output ? run.started_at + ' · ' + run.run_id + '\n' + output : '';
   }).filter(Boolean).join('\n\n') || (validationView().runs.length ? '暂无显示内容' : '暂无 Validate 调用');
   if (view.tab === 'runtime' && view.loading) return '正在读取运行时日志…';
+  if (view.tab === 'console' && view.consoleLoading) return '正在读取控制台日志…';
   const snapshot = consoleLogSnapshot(), cleared = view.cleared[view.tab];
   const notice = cleared?.id === snapshot.id && cleared.notice === snapshot.notice ? '' : snapshot.notice;
   const content = consoleLogContent();
   if (content) return [notice,filteredLogText(content) || '当前筛选无匹配日志'].filter(Boolean).join('\n');
   if (notice) return notice;
   if (view.cleared[view.tab]?.id === snapshot.id) return '日志已清理';
-  return view.tab === 'runtime' ? '点击刷新读取运行时日志' : snapshot.id ? '等待任务输出' : '暂无日志';
+  return view.tab === 'runtime'
+    ? '点击刷新读取运行时日志'
+    : view.tab === 'console'
+      ? '点击刷新读取控制台日志'
+      : snapshot.id ? '等待任务输出' : '暂无日志';
 }
 function explicitLogLevel(line) {
   const level = value => {
@@ -912,8 +919,11 @@ function renderConsoleLogs() {
   const toolbar = node('div',undefined,'console-log-toolbar');
   const tabs = node('div',undefined,'console-log-tabs');
   tabs.setAttribute('role','tablist');
-  [['build','构建日志'],['lua','Lua 检查'],['runtime','Runtime 日志'],['qrcode','二维码'],['validate','Validate']].forEach(([id,label]) => {
-    const tab = button(label,() => { selectLog(id); if (id === 'runtime' && !view.runtime && !view.loading) void loadLogs(); });
+  [['build','构建日志'],['lua','Lua 检查'],['runtime','Runtime 日志'],['console','控制台日志'],['qrcode','二维码'],['validate','Validate']].forEach(([id,label]) => {
+    const tab = button(label,() => {
+      selectLog(id);
+      if (id === 'runtime' && !view.runtime && !view.loading) void loadLogs();
+    });
     tab.setAttribute('role','tab'); tab.setAttribute('aria-selected',String(view.tab === id));
     tab.setAttribute('aria-controls','console-log-output'); tabs.append(tab);
   });
@@ -921,8 +931,17 @@ function renderConsoleLogs() {
   const wrap = node('label','自动换行','theme');
   const checkbox = node('input'); checkbox.type = 'checkbox'; checkbox.checked = view.wrap;
   checkbox.addEventListener('change',() => { view.wrap = checkbox.checked; renderConsoleLogs(); }); wrap.append(checkbox);
-  const loading = view.tab === 'validate' ? validationView().loading || validationView().detailLoading : view.loading;
-  actions.append(wrap,button(loading ? '读取中' : '刷新',() => { if(view.tab === 'validate') void refreshValidation(); else if(view.tab === 'runtime') void loadLogs(); else void pollState().then(renderConsoleLogs).catch(e=>notify(e.message)); },{icon:'refresh',iconOnly:true,className:'icon-button',loading,disabled:offline || loading}),
+  const loading = view.tab === 'validate'
+    ? validationView().loading || validationView().detailLoading
+    : view.tab === 'console'
+      ? view.consoleLoading
+      : view.loading;
+  actions.append(wrap,button(loading ? '读取中' : '刷新',() => {
+    if (view.tab === 'validate') void refreshValidation();
+    else if (view.tab === 'runtime') void loadLogs();
+    else if (view.tab === 'console') void loadConsoleLogs();
+    else void pollState().then(renderConsoleLogs).catch(e=>notify(e.message));
+  },{icon:'refresh',iconOnly:true,className:'icon-button',loading,disabled:offline || loading}),
     button('清理日志',clearConsoleLogs,{icon:'trash',iconOnly:true,className:'icon-button',disabled:loading}),
     button('复制',async () => { try { await navigator.clipboard.writeText(consoleLogText()); announce('日志已复制'); } catch (_) { notify('复制失败，请手动选择日志复制'); } },{icon:'copy',iconOnly:true,className:'icon-button'}));
   toolbar.append(node('h2','日志'),actions);
@@ -1022,17 +1041,28 @@ function trimBuildErrorLog(rawText, maxChars = 12000) {
   const tail = normalized.slice(-Math.floor(maxChars * 0.6)).trimStart();
   return head + '\n\n...（中间日志已省略，共 ' + normalized.length + ' 字符）...\n\n' + tail;
 }
+function isLuaCheckFailure(task) {
+  if (!task || task.action !== 'lua-lsp.check') return false;
+  const result = nestedResult(task);
+  if (result?.ready === false) return false;
+  return task.status === 'failed' || (result?.errorCount || 0) > 0;
+}
 function buildErrorCopyPayload(task) {
+  const isLuaCheck = task?.action === 'lua-lsp.check';
   const project = state.projects.find(item => item.key === task?.projectKey);
   const title = buildFailureTitle(task);
-  const details = trimBuildErrorLog(buildFailureDetails(task) || text(task?.error, '未知构建错误'));
+  const details = trimBuildErrorLog(
+    buildFailureDetails(task) || text(task?.error, isLuaCheck ? 'Lua 检查未通过，未返回详细诊断。' : '未知构建错误')
+  );
   const lines = [
-    '我在 TapTap 制造工作台执行构建时报错，请帮我定位原因并修复：',
+    isLuaCheck
+      ? '我在 TapTap 制造工作台执行 Lua 检查时报错，请帮我定位原因并修复：'
+      : '我在 TapTap 制造工作台执行构建时报错，请帮我定位原因并修复：',
     '',
     '项目：' + text(project?.name || project?.path, '当前项目'),
     '摘要：' + title,
     '',
-    '报错日志：',
+    isLuaCheck ? 'Lua 诊断日志：' : '报错日志：',
     details,
   ];
   return lines.join('\n');
@@ -1064,10 +1094,156 @@ async function copyBuildErrorForAi(task, targetButton) {
     notify('自动复制失败，请手动选中上方报错日志复制。', 'warning');
   }
 }
+const SUPPORTED_AGENT_HOSTS = new Set(['cindy']);
+function sanitizeAgentHostName(raw) {
+  const cleaned = typeof raw === 'string' ? raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 32) : '';
+  return cleaned;
+}
+let requestedAgentHost = sanitizeAgentHostName(initialQuery.get('agent_host') || initialQuery.get('host') || '');
+let requestedAgentSupport = (initialQuery.get('agent_support') || '').trim().toLowerCase();
+let connectionState = 'pending';
+let connectionLastAt = '';
+let bridgeSyncingProject = '';
+let consoleClosing = false;
+let agentConnectGracePending = false;
+let agentConnectGraceStarted = false;
+let agentConnectGraceTimer;
+const knownAgentHosts = new Map();
+
+function agentHostTitle(hostKind, hostName) {
+  const explicit = sanitizeAgentHostName(hostName);
+  if (explicit) return explicit;
+  const normalized = typeof hostKind === 'string' ? hostKind.trim().toLowerCase() : '';
+  if (normalized === 'cindy') return 'Cindy';
+  if (normalized === 'workbuddy') return 'WorkBuddy';
+  if (normalized === 'codex') return 'Codex';
+  if (normalized === 'claude') return 'Claude';
+  const raw = text(hostKind, '').trim();
+  return raw || 'AI';
+}
+function isSupportedAgentHost(nameOrKind) {
+  if (requestedAgentSupport === 'unsupported') return false;
+  return SUPPORTED_AGENT_HOSTS.has(String(nameOrKind || '').trim().toLowerCase());
+}
+function clearAgentConnectGrace() {
+  clearTimeout(agentConnectGraceTimer);
+  agentConnectGraceTimer = undefined;
+  agentConnectGracePending = false;
+}
+function scheduleAgentConnectGraceIfNeeded() {
+  if (agentConnectGraceStarted || !requestedAgentHost || !isSupportedAgentHost(requestedAgentHost)) return;
+  if (selected && agentBridgeSessionForProject(selected)) return;
+  agentConnectGraceStarted = true;
+  agentConnectGracePending = true;
+  agentConnectGraceTimer = setTimeout(() => {
+    agentConnectGraceTimer = undefined;
+    agentConnectGracePending = false;
+    renderConnectionBadge();
+    if (!offline && !disposed && !polling && selected && !agentBridgeSessionForProject(selected)) {
+      void pollState().catch(() => {});
+    }
+  }, 1200);
+}
 function agentBridgeSessionForProject(projectKey) {
   const bridge = state.agentBridge;
   if (!bridge || bridge.projectKey !== projectKey || !bridge.session?.sessionId) return null;
   return bridge.session;
+}
+function renderWorkbenchConnectionBadge() {
+  const el = $('connection');
+  if (!el) return;
+  const name = 'Maker工作台';
+  let tone = 'pending';
+  let detailTitle = '正在连接 Maker工作台…';
+  if (shutdownPending || consoleClosing) {
+    tone = 'pending';
+    detailTitle = '正在关闭 Maker工作台…';
+  } else if (offline || connectionState === 'bad') {
+    tone = 'bad';
+    detailTitle = offline ? 'Maker工作台已离线' : 'Maker工作台连接失败';
+  } else if (connectionState === 'pending') {
+    tone = 'pending';
+    detailTitle = '正在连接 Maker工作台…';
+  } else {
+    tone = 'good';
+    detailTitle = 'Maker工作台已连接' + (connectionLastAt ? ' · 最近同步：' + connectionLastAt : '');
+  }
+  el.textContent = name;
+  el.className = tone;
+  el.title = detailTitle;
+  el.setAttribute?.('aria-label', name + '：' + (tone === 'good' ? '已连接' : tone === 'pending' ? '连接中' : '连接失败'));
+}
+function renderAgentConnectionBadge() {
+  const el = $('agent-connection');
+  if (!el) return;
+  const session = selected ? agentBridgeSessionForProject(selected) : null;
+  let name = '未连接AI';
+  let tone = 'bad';
+  let detailTitle = '未连接 AI 客户端（支持 Cindy 直连，其他客户端可使用「复制给 AI」按钮）';
+  let statusWord = '未连接';
+  if (session) {
+    const hostTitle = agentHostTitle(session.hostKind, session.hostName);
+    knownAgentHosts.set(selected, hostTitle);
+    clearAgentConnectGrace();
+    name = hostTitle;
+    if (offline || connectionState === 'bad') {
+      tone = 'bad';
+      statusWord = '连接失败';
+      detailTitle = 'Maker工作台连接断开，' + hostTitle + ' 不可用';
+    } else {
+      tone = 'good';
+      statusWord = '已连接';
+      detailTitle = '已连接 ' + hostTitle + '（' + text(session.label, '当前对话') + '）' +
+        (connectionLastAt ? ' · 最近同步：' + connectionLastAt : '');
+    }
+  } else {
+    const knownHost = selected ? knownAgentHosts.get(selected) : '';
+    const displayHost = knownHost || requestedAgentHost || '';
+    if (displayHost && !knownHost && !isSupportedAgentHost(displayHost)) {
+      name = displayHost;
+      tone = 'unsupported';
+      statusWord = '暂未支持';
+      detailTitle = displayHost + ' 暂未支持直连（当前支持 Cindy，可使用「复制给 AI」按钮）';
+    } else if (offline || connectionState === 'bad') {
+      name = displayHost || '未连接AI';
+      tone = 'bad';
+      statusWord = '连接失败';
+      detailTitle = 'Maker工作台连接断开，' + (displayHost || 'AI 客户端') + ' 不可用';
+    } else if (
+      connectionState === 'pending' ||
+      shutdownPending ||
+      consoleClosing ||
+      (bridgeSyncingProject && bridgeSyncingProject === selected) ||
+      agentConnectGracePending
+    ) {
+      name = displayHost || 'AI对话';
+      tone = 'pending';
+      statusWord = '连接中';
+      detailTitle = '正在连接 ' + (displayHost || 'AI 客户端') + '…';
+    } else if (displayHost) {
+      name = displayHost;
+      tone = 'bad';
+      statusWord = '未连接';
+      detailTitle = displayHost + ' 未连接或已断开（Maker工作台基础功能正常；在 ' + displayHost + ' 重新打开控制台可恢复直连）';
+    }
+  }
+  el.textContent = name;
+  el.className = tone;
+  el.title = detailTitle;
+  el.setAttribute?.('aria-label', name + '：' + statusWord);
+}
+function renderConnectionBadge() {
+  renderWorkbenchConnectionBadge();
+  renderAgentConnectionBadge();
+}
+function stablePromptDigest(input) {
+  const str = String(input || '');
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16) + ':' + str.length;
 }
 function newBridgeRequestKey(prefix, taskId) {
   const rand = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -1076,18 +1252,17 @@ function newBridgeRequestKey(prefix, taskId) {
   const safeTask = String(taskId || 'task').replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 48) || 'task';
   return prefix + ':' + safeTask + ':' + rand;
 }
-const buildBridgeDispatchStates = new Map();
-const buildBridgeStateListeners = new Map();
+const bridgeDispatchStates = new Map();
+const bridgeStateListeners = new Map();
 function buildBridgeStateKey(task) {
   if (!task?.projectKey || !task?.id) return '';
   return String(task.projectKey) + '\0' + String(task.id);
 }
-function getBuildBridgeState(task) {
-  const key = buildBridgeStateKey(task);
-  return key ? buildBridgeDispatchStates.get(key) || null : null;
+function getBridgeDispatchState(key) {
+  return key ? bridgeDispatchStates.get(key) || null : null;
 }
-function notifyBuildBridgeListeners(key, nextState) {
-  const listeners = buildBridgeStateListeners.get(key);
+function notifyBridgeStateListeners(key, nextState) {
+  const listeners = bridgeStateListeners.get(key);
   if (!listeners) return;
   for (const listener of Array.from(listeners)) {
     if (listener.button && listener.button.isConnected === false) {
@@ -1096,15 +1271,14 @@ function notifyBuildBridgeListeners(key, nextState) {
     }
     listener.update(nextState);
   }
-  if (listeners.size === 0) buildBridgeStateListeners.delete(key);
+  if (listeners.size === 0) bridgeStateListeners.delete(key);
 }
-function subscribeBuildBridgeState(task, sendBtn, update) {
-  const key = buildBridgeStateKey(task);
+function subscribeBridgeDispatchState(key, sendBtn, update) {
   if (!key) return;
-  let listeners = buildBridgeStateListeners.get(key);
+  let listeners = bridgeStateListeners.get(key);
   if (!listeners) {
     listeners = new Set();
-    buildBridgeStateListeners.set(key, listeners);
+    bridgeStateListeners.set(key, listeners);
   }
   for (const listener of Array.from(listeners)) {
     if (listener.button && listener.button.isConnected === false) {
@@ -1115,31 +1289,166 @@ function subscribeBuildBridgeState(task, sendBtn, update) {
   while (listeners.size > 8) {
     listeners.delete(listeners.values().next().value);
   }
-  while (buildBridgeStateListeners.size > 100) {
-    buildBridgeStateListeners.delete(buildBridgeStateListeners.keys().next().value);
+  while (bridgeStateListeners.size > 100) {
+    bridgeStateListeners.delete(bridgeStateListeners.keys().next().value);
   }
 }
-function setBuildBridgeState(task, nextState) {
-  const key = buildBridgeStateKey(task);
+function setBridgeDispatchState(key, nextState) {
   if (!key) return;
-  buildBridgeDispatchStates.delete(key);
-  buildBridgeDispatchStates.set(key, nextState);
-  while (buildBridgeDispatchStates.size > 100) {
-    buildBridgeDispatchStates.delete(buildBridgeDispatchStates.keys().next().value);
+  bridgeDispatchStates.delete(key);
+  bridgeDispatchStates.set(key, nextState);
+  while (bridgeDispatchStates.size > 100) {
+    bridgeDispatchStates.delete(bridgeDispatchStates.keys().next().value);
   }
-  notifyBuildBridgeListeners(key, nextState);
+  notifyBridgeStateListeners(key, nextState);
 }
-function appendBuildErrorAiControls(container, task, opts = {}) {
-  const dialogMode = opts.dialogMode === true;
-  const session = agentBridgeSessionForProject(task?.projectKey);
-  const statusEl = session ? node('p', '', 'build-error-bridge-status') : null;
-  if (statusEl) statusEl.hidden = true;
+function appendAgentPromptControls(container, opts) {
+  const projectKey = opts.projectKey || '';
+  const session = projectKey ? agentBridgeSessionForProject(projectKey) : null;
+  const copyBtn = opts.copyButton;
+  if (!session) {
+    if (copyBtn) container.append(copyBtn);
+    return null;
+  }
+  const statusEl = opts.statusEl || node('p', '', 'build-error-bridge-status');
+  statusEl.hidden = true;
   const setStatus = (msg, tone = '') => {
-    if (!statusEl) return;
     statusEl.textContent = msg;
     statusEl.className = 'build-error-bridge-status' + (tone ? ' is-' + tone : '');
     statusEl.hidden = !msg;
   };
+  const labelForSession = (target) => {
+    const hostTitle = agentHostTitle(target?.hostKind, target?.hostName);
+    const buttonLabel = typeof opts.sendLabel === 'function'
+      ? opts.sendLabel(hostTitle, text(target?.label, '当前对话'))
+      : '发送到 ' + hostTitle + ' · ' + text(target?.label, '当前对话');
+    return { hostTitle, buttonLabel };
+  };
+  let activeHostTitle = labelForSession(session).hostTitle;
+  const stateKey = opts.stateKey || '';
+  const applySharedState = (shared, fallbackLabel) => {
+    if (!shared) return;
+    const title = shared.hostTitle || activeHostTitle;
+    if (shared.status === 'sending') {
+      sendBtn.disabled = true;
+      sendBtn.textContent = '正在发送到 ' + title + '…';
+      setStatus(text(shared.message, '正在发送到 ' + title + '…'));
+    } else if (shared.status === 'sent') {
+      sendBtn.disabled = true;
+      sendBtn.classList?.add('is-copied');
+      sendBtn.textContent = '已发送到 ' + title + ' ✓';
+      setStatus(text(shared.message, '已发送到 ' + title + '，请回到对话查看进度。'), 'ok');
+    } else if (shared.status === 'uncertain') {
+      sendBtn.disabled = true;
+      sendBtn.textContent = '发送状态未确认（请核对 ' + title + '）';
+      setStatus(
+        text(
+          shared.message,
+          '发送结果未确认，请先在 ' + title + ' 对话核对是否已收到，避免重复发送。'
+        ),
+        'warn'
+      );
+    } else if (shared.status === 'rejected') {
+      sendBtn.disabled = false;
+      const latest = agentBridgeSessionForProject(projectKey) || session;
+      sendBtn.textContent = labelForSession(latest).buttonLabel || fallbackLabel;
+      setStatus(text(shared.message, opts.rejectedFallback || '发送被拒绝，可直接复制内容。'), 'err');
+    }
+  };
+  const markUncertain = (message, title = activeHostTitle) => {
+    const msg = text(
+      message,
+      '发送结果未确认，请先在 ' + title + ' 对话核对是否已收到，避免重复发送。'
+    );
+    const shared = { status: 'uncertain', hostTitle: title, message: msg };
+    setBridgeDispatchState(stateKey, shared);
+    applySharedState(shared);
+    notify('发送状态未确认，请先在 ' + title + ' 对话核对，避免重复发送。', 'warning');
+  };
+  const sendBtn = button(labelForSession(session).buttonLabel, async () => {
+    const existing = getBridgeDispatchState(stateKey);
+    if (
+      offline ||
+      disposed ||
+      (existing && (existing.status === 'sending' || existing.status === 'sent' || existing.status === 'uncertain'))
+    ) {
+      applySharedState(existing);
+      return;
+    }
+    const current = agentBridgeSessionForProject(projectKey);
+    if (!current) {
+      const msg = '当前项目未连接在线的 ' + activeHostTitle + ' 对话，请先确认连接或直接复制内容。';
+      setStatus(msg, 'err');
+      notify(msg, 'warning');
+      if (!polling) void pollState().catch(() => {});
+      return;
+    }
+    const { hostTitle, buttonLabel } = labelForSession(current);
+    activeHostTitle = hostTitle;
+    const sendingMsg = typeof opts.sendingMessage === 'function'
+      ? opts.sendingMessage(hostTitle)
+      : '正在发送到 ' + hostTitle + '…';
+    const sendingState = { status: 'sending', hostTitle, message: sendingMsg };
+    setBridgeDispatchState(stateKey, sendingState);
+    applySharedState(sendingState, buttonLabel);
+    try {
+      const payloadBody = typeof opts.body === 'function' ? opts.body() : (opts.body || {});
+      const res = await api('/api/agent-bridge/dispatch', {
+        method: 'POST',
+        body: {
+          ...payloadBody,
+          projectKey,
+          sessionId: current.sessionId,
+          requestKey: newBridgeRequestKey(opts.requestPrefix || opts.action || 'dispatch', opts.requestSubject || 'prompt'),
+          action: opts.action,
+        },
+      });
+      if (res?.status === 'accepted') {
+        const defaultSent = typeof opts.sentMessage === 'function'
+          ? opts.sentMessage(hostTitle)
+          : '已发送到 ' + hostTitle + '，请回到对话查看进度。';
+        const sentState = {
+          status: 'sent',
+          hostTitle,
+          message: text(res.message, defaultSent),
+        };
+        setBridgeDispatchState(stateKey, sentState);
+        applySharedState(sentState, buttonLabel);
+        notify(
+          typeof opts.notifySent === 'function' ? opts.notifySent(hostTitle) : '已发送到 ' + hostTitle + '。',
+          'success'
+        );
+      } else if (res?.status === 'rejected') {
+        const msg = text(res.message, opts.rejectedFallback || '发送被拒绝，可直接复制内容。');
+        const rejectedState = { status: 'rejected', hostTitle, message: msg };
+        setBridgeDispatchState(stateKey, rejectedState);
+        applySharedState(rejectedState, buttonLabel);
+        notify(msg, 'warning');
+        if (!polling) void pollState().catch(() => {});
+      } else {
+        markUncertain(res?.message, hostTitle);
+      }
+    } catch (_) {
+      markUncertain(undefined, hostTitle);
+    }
+  }, {
+    className: opts.sendClassName || 'primary',
+  });
+  subscribeBridgeDispatchState(stateKey, sendBtn, (shared) => {
+    applySharedState(shared, labelForSession(session).buttonLabel);
+  });
+  applySharedState(getBridgeDispatchState(stateKey), labelForSession(session).buttonLabel);
+  container.append(sendBtn);
+  if (copyBtn) container.append(copyBtn);
+  if (!opts.statusEl) {
+    if (opts.statusHost) opts.statusHost.append(statusEl);
+    else container.append(statusEl);
+  }
+  return { sendBtn, statusEl };
+}
+function appendBuildErrorAiControls(container, task, opts = {}) {
+  const dialogMode = opts.dialogMode === true;
+  const session = agentBridgeSessionForProject(task?.projectKey);
   const copyBtn = button(
     dialogMode ? '一键复制报错日志（发给 AI 修复）' : '复制报错日志给 AI',
     () => {
@@ -1154,128 +1463,32 @@ function appendBuildErrorAiControls(container, task, opts = {}) {
     container.append(copyBtn);
     return;
   }
-  const labelForSession = (target) => {
-    const title = target?.hostKind === 'cindy' ? 'Cindy' : text(target?.hostKind, 'AI');
-    return {
-      hostTitle: title,
-      buttonLabel: (dialogMode ? '一键发送到 ' : '发送到 ') + title + ' · ' + text(target?.label, '当前对话'),
-    };
-  };
-  let activeHostTitle = labelForSession(session).hostTitle;
-  const applySharedState = (shared, fallbackLabel) => {
-    if (!shared) return;
-    const title = shared.hostTitle || activeHostTitle;
-    if (shared.status === 'sending') {
-      sendBtn.disabled = true;
-      sendBtn.textContent = '正在发送到 ' + title + '…';
-      setStatus(text(shared.message, '正在将构建报错上下文发送到 ' + title + '…'));
-    } else if (shared.status === 'sent') {
-      sendBtn.disabled = true;
-      sendBtn.classList?.add('is-copied');
-      sendBtn.textContent = '已发送到 ' + title + ' ✓';
-      setStatus(text(shared.message, '已发送到 ' + title + '，请回到对话查看修复进度。'), 'ok');
-    } else if (shared.status === 'uncertain') {
-      sendBtn.disabled = true;
-      sendBtn.textContent = '发送状态未确认（请核对 ' + title + '）';
-      setStatus(
-        text(
-          shared.message,
-          '发送结果未确认，请先在 ' + title + ' 对话核对是否已收到，避免重复发送。'
-        ),
-        'warn'
-      );
-    } else if (shared.status === 'rejected') {
-      sendBtn.disabled = false;
-      const latest = agentBridgeSessionForProject(task?.projectKey) || session;
-      sendBtn.textContent = labelForSession(latest).buttonLabel || fallbackLabel;
-      setStatus(text(shared.message, '发送被拒绝，可直接复制报错日志。'), 'err');
-    }
-  };
-  const markUncertain = (message, title = activeHostTitle) => {
-    const msg = text(
-      message,
-      '发送结果未确认，请先在 ' + title + ' 对话核对是否已收到，避免重复发送。'
-    );
-    const shared = { status: 'uncertain', hostTitle: title, message: msg };
-    setBuildBridgeState(task, shared);
-    applySharedState(shared);
-    notify('发送状态未确认，请先在 ' + title + ' 对话核对，避免重复发送。', 'warning');
-  };
-  const sendBtn = button(labelForSession(session).buttonLabel, async () => {
-    const existing = getBuildBridgeState(task);
-    if (
-      offline ||
-      disposed ||
-      (existing && (existing.status === 'sending' || existing.status === 'sent' || existing.status === 'uncertain'))
-    ) {
-      applySharedState(existing);
-      return;
-    }
-    const current = agentBridgeSessionForProject(task?.projectKey);
-    if (!current) {
-      const msg = '当前项目未连接在线的 ' + activeHostTitle + ' 对话，请先确认连接或直接复制报错日志。';
-      setStatus(msg, 'err');
-      notify(msg, 'warning');
-      if (!polling) void pollState().catch(() => {});
-      return;
-    }
-    const { hostTitle, buttonLabel } = labelForSession(current);
-    activeHostTitle = hostTitle;
-    const sendingState = {
-      status: 'sending',
-      hostTitle,
-      message: '正在将构建报错上下文发送到 ' + hostTitle + '…',
-    };
-    setBuildBridgeState(task, sendingState);
-    applySharedState(sendingState, buttonLabel);
-    try {
-      const res = await api('/api/agent-bridge/dispatch', {
-        method: 'POST',
-        body: {
-          projectKey: task.projectKey,
-          sessionId: current.sessionId,
-          requestKey: newBridgeRequestKey('fix_build_failure', task.id),
-          action: 'fix_build_failure',
-          taskId: task.id,
-        },
-      });
-      if (res?.status === 'accepted') {
-        const sentState = {
-          status: 'sent',
-          hostTitle,
-          message: text(res.message, '已发送到 ' + hostTitle + '，请回到对话查看修复进度。'),
-        };
-        setBuildBridgeState(task, sentState);
-        applySharedState(sentState, buttonLabel);
-        notify('已将构建报错发送到 ' + hostTitle + '。', 'success');
-      } else if (res?.status === 'rejected') {
-        const msg = text(res.message, '发送被拒绝，可直接复制报错日志。');
-        const rejectedState = { status: 'rejected', hostTitle, message: msg };
-        setBuildBridgeState(task, rejectedState);
-        applySharedState(rejectedState, buttonLabel);
-        notify(msg, 'warning');
-        if (!polling) void pollState().catch(() => {});
-      } else {
-        markUncertain(res?.message, hostTitle);
-      }
-    } catch (_) {
-      markUncertain(undefined, hostTitle);
-    }
-  }, {
-    className: dialogMode ? 'primary build-error-copy-btn' : 'primary',
+  const targetContainer = dialogMode ? node('div', undefined, 'build-error-actions') : container;
+  const statusEl = node('p', '', 'build-error-bridge-status');
+  statusEl.hidden = true;
+  appendAgentPromptControls(targetContainer, {
+    projectKey: task.projectKey,
+    stateKey: buildBridgeStateKey(task),
+    requestPrefix: 'fix_build_failure',
+    requestSubject: task.id,
+    action: 'fix_build_failure',
+    body: { taskId: task.id },
+    copyButton: copyBtn,
+    statusEl,
+    sendClassName: dialogMode ? 'primary build-error-copy-btn' : 'primary',
+    sendLabel: (hostTitle, sessionLabel) =>
+      (dialogMode ? '一键发送到 ' : '发送到 ') + hostTitle + ' · ' + sessionLabel,
+    sendingMessage: (hostTitle) => '正在将构建报错上下文发送到 ' + hostTitle + '…',
+    sentMessage: (hostTitle) => '已发送到 ' + hostTitle + '，请回到对话查看修复进度。',
+    notifySent: (hostTitle) => '已将构建报错发送到 ' + hostTitle + '。',
+    rejectedFallback: '发送被拒绝，可直接复制报错日志。',
   });
-  subscribeBuildBridgeState(task, sendBtn, (shared) => {
-    applySharedState(shared, labelForSession(session).buttonLabel);
-  });
-  applySharedState(getBuildBridgeState(task), labelForSession(session).buttonLabel);
   if (dialogMode) {
-    const actions = node('div', undefined, 'build-error-actions');
-    actions.append(sendBtn, copyBtn);
-    container.append(actions, statusEl);
+    container.append(targetContainer, statusEl);
+  } else if (opts.statusHost) {
+    opts.statusHost.append(statusEl);
   } else {
-    container.append(sendBtn, copyBtn);
-    if (opts.statusHost) opts.statusHost.append(statusEl);
-    else container.append(statusEl);
+    container.append(statusEl);
   }
 }
 function showBuildFailureDialog(task) {
@@ -1297,8 +1510,11 @@ function showBuildFailureDialog(task) {
       handledBuildErrorTasks.delete(handledBuildErrorTasks.values().next().value);
     }
   }
+  const isLuaCheck = task?.action === 'lua-lsp.check';
   const title = buildFailureTitle(task);
-  const details = trimBuildErrorLog(buildFailureDetails(task) || text(task?.error, '构建失败，未返回详细错误日志。'));
+  const details = trimBuildErrorLog(
+    buildFailureDetails(task) || text(task?.error, isLuaCheck ? 'Lua 检查未通过，未返回详细诊断日志。' : '构建失败，未返回详细错误日志。')
+  );
   const body = node('div', undefined, 'build-error-dialog-body');
   const summary = node('p', title, 'build-error-summary');
   const logPre = node('pre', details, 'build-error-log');
@@ -1307,10 +1523,14 @@ function showBuildFailureDialog(task) {
   const hasBridge = Boolean(agentBridgeSessionForProject(task.projectKey));
   void openConsoleDialog({
     mode: 'alert',
-    title: '构建失败',
+    title: isLuaCheck ? 'Lua 检查未通过' : '构建失败',
     message: hasBridge
-      ? '可直接将下方报错发给已连接的 AI 对话，或复制后手动粘贴：'
-      : '复制下方报错日志发给 AI，可快速定位并修复问题：',
+      ? (isLuaCheck
+          ? 'Lua 检查发现报错（已阻止构建），可直接发给已连接的 AI 对话修复，或复制后手动粘贴：'
+          : '可直接将下方报错发给已连接的 AI 对话，或复制后手动粘贴：')
+      : (isLuaCheck
+          ? 'Lua 检查发现报错（已阻止构建），复制下方诊断日志发给 AI 可快速修复：'
+          : '复制下方报错日志发给 AI，可快速定位并修复问题：'),
     content: body,
     confirmText: '关闭',
   });
@@ -1336,8 +1556,9 @@ function rememberTask(task) {
     .filter(item => item.projectKey === task.projectKey)
     .sort((a,b) => String(b.startedAt).localeCompare(String(a.startedAt)));
   projectTasks.slice(10).forEach(item => { if (item.status !== 'running') acceptedTasks.delete(item.id); });
-  if (task.projectKey === selected && task.status === 'failed' && previous?.status !== 'failed') {
-    if (task.action === 'build') {
+  const becameLuaFailure = isLuaCheckFailure(task) && !isLuaCheckFailure(previous);
+  if (task.projectKey === selected && ((task.status === 'failed' && previous?.status !== 'failed') || becameLuaFailure)) {
+    if (task.action === 'build' || isLuaCheckFailure(task)) {
       showBuildFailureDialog(task);
     } else if (task.action === 'preview.start' || task.action === 'preview.refresh') {
       notify(text(nestedResult(task)?.error || task.error,'本地预览启动失败，请查看运行日志。'));
@@ -1538,6 +1759,7 @@ function dispose() {
   offline = true;
   disposed = true;
   clearTimeout(pollTimer);
+  clearAgentConnectGrace();
   clearTimeout(validationTimer); validationTimer = undefined;
   validationImageObserver?.disconnect(); validationImages.length = 0;
   clearInterval(activityTimer);
@@ -1690,6 +1912,7 @@ function chooseProject(key, updateUrl = true) {
     if (state.agentBridge && state.agentBridge.projectKey !== key) {
       state.agentBridge = null;
     }
+    bridgeSyncingProject = key || '';
   }
   selected = key;
   if (!project?.valid && !['projects','documents','other','svg-editor'].includes(page)) page = 'projects';
@@ -1723,6 +1946,7 @@ function updateChrome() {
   picker.disabled = !loaded || offline;
   $('context').textContent = currentProject() ? text(page === 'git' && git ? git.branch : detail?.git?.branch, '分支未提供') : '本地项目';
   $('context').title = currentProject()?.name || '本地项目';
+  renderConnectionBadge();
   const shutdownButton = $('console-shutdown');
   if (shutdownButton) shutdownButton.disabled = !loaded || offline || shutdownPending;
   $('footer-path').textContent = currentProject()?.path || '';
@@ -2414,9 +2638,14 @@ function nestedResult(task) {
 }
 function buildFailureTitle(task) {
   const error = text(task?.error,'');
+  const result = nestedResult(task);
+  if (task?.action === 'lua-lsp.check') {
+    const summary = text(result?.summary, '').trim();
+    if (summary) return summary;
+    return error.split('\n').find(line => line.trim()) || 'Lua 检查未通过。';
+  }
   if (/BLACKLISTED|Account restricted|账号受到限制/i.test(error))
     return 'Maker 账号受到限制。请联系管理员核实账号状态，解除限制后再构建。';
-  const result = nestedResult(task);
   const failure = result?.submitResult?.failure;
   if (failure?.classification === 'auth' || /returned error: (401|403)/i.test(error))
     return '项目同步被拒绝，远端构建未启动。请核对当前 Maker 账号、项目访问权限和登录凭证。';
@@ -2438,6 +2667,16 @@ function buildFailureDetails(task) {
   const result = nestedResult(task);
   const lines = [];
   const error = text(task?.error,'');
+  if (task?.action === 'lua-lsp.check') {
+    const issues = Array.isArray(result?.issues)
+      ? result.issues.map(item => valueText(item).trim()).filter(Boolean)
+      : [];
+    if (issues.length) lines.push(issues.join('\n'));
+    if (error && !lines.some(line => line.includes(error))) lines.push(error);
+    const output = text(task?.output, '').trim();
+    if (output && !lines.some(line => line.includes(output))) lines.push(output);
+    return lines.join('\n\n').trim();
+  }
   if (error) lines.push(error);
   const submit = result?.submitResult;
   const gitFailure = submit?.failure;
@@ -2760,10 +2999,9 @@ async function shutdownConsole() {
   try {
     if (!await confirmAction('console.shutdown') || shutdownBlocked()) return;
     await api('/api/shutdown',{method:'POST',body:{}});
+    consoleClosing = true;
     dispose();
     updateChrome();
-    $('connection').textContent = '正在关闭';
-    $('connection').className = 'muted';
     for (const id of ['other-view','plugin-views','canvas-views','ui-editor-view','svg-editor-view']) $(id).hidden = true;
     const view = $('view');
     view.hidden = false;
@@ -2779,6 +3017,7 @@ async function shutdownConsole() {
   } finally {
     shutdownPending = false;
     shutdownButton.disabled = !loaded || offline;
+    renderConnectionBadge();
   }
 }
 function luaLspPresentation(status) {
@@ -3034,8 +3273,8 @@ function taskBlock(task, open = false) {
     d.append(node('p',task.recovery.message,'pending'));
   if (task.action === 'qrcode' && task.status === 'unknown' && !task.interaction)
     d.append(node('p','远端可能已完成上传。请先核实结果；再次生成可能上传新版本。','pending'));
-  if (failed) {
-    if (task.action === 'build') {
+  if (failed || isLuaCheckFailure(task)) {
+    if (task.action === 'build' || isLuaCheckFailure(task)) {
       d.append(failureBanner(buildFailureTitle(task), buildFailureDetails(task)));
       const copyRow = node('div', undefined, 'build-error-inline-actions');
       d.append(copyRow);
@@ -3376,6 +3615,30 @@ async function refreshPreview(options = {}) {
       previewLoading = false;
       if (page === 'build') updateBuild();
     }
+  }
+}
+async function loadConsoleLogs() {
+  const key = selected, epoch = selectionEpoch, view = viewEpoch;
+  const entry = logView();
+  if (entry.consoleLoading) return;
+  entry.consoleLoading = true;
+  renderConsoleLogs();
+  try {
+    const query = key ? '?project=' + encodeURIComponent(key) : '';
+    const logs = await api('/api/console-logs' + query);
+    entry.consoleId = String(logs.id || 'console');
+    entry.consoleNotice = logs.truncated ? '仅保留最近 300 条控制台诊断日志。' : '';
+    const extra = requestedAgentHost ? ['[INFO] [ui] 页面传入客户端参数 agent_host=' + requestedAgentHost] : [];
+    const serverLines = Array.isArray(logs.lines)
+      ? logs.lines.map(line => text(line, ''))
+      : [text(logs.text, '')];
+    entry.console = [...extra, ...serverLines].filter(Boolean).join('\n');
+  } catch (error) {
+    entry.console = '';
+    entry.consoleNotice = '控制台日志读取失败：' + error.message;
+  } finally {
+    entry.consoleLoading = false;
+    if (selectionMatches(key,epoch) && view === viewEpoch) renderConsoleLogs();
   }
 }
 async function loadLogs() {
@@ -3985,7 +4248,24 @@ function renderGitPullNote() {
     box.readOnly = true;
     box.value = gitPull.prompt;
     box.setAttribute('aria-label','交给 AI 的提示词');
-    note.append(box,button('复制给 AI',() => void copyGitPrompt(gitPull.prompt),{icon:'copy'}));
+    const actions = node('div', undefined, 'actions');
+    const status = node('p', '', 'build-error-bridge-status');
+    status.hidden = true;
+    const copyBtn = button('复制给 AI',() => void copyGitPrompt(gitPull.prompt),{icon:'copy'});
+    appendAgentPromptControls(actions, {
+      projectKey: selected,
+      stateKey: 'git_pull:' + selected + ':' + stablePromptDigest(gitPull.prompt),
+      requestPrefix: 'git_prompt',
+      action: 'git_prompt',
+      body: { prompt: gitPull.prompt, title: 'Git 拉取与冲突处理' },
+      copyButton: copyBtn,
+      statusEl: status,
+      sendingMessage: title => '正在将 Git 处理提示发送到 ' + title + '…',
+      sentMessage: title => '已发送到 ' + title + '，请回到对话查看处理进度。',
+      notifySent: title => '已将 Git 处理提示发送到 ' + title + '。',
+      rejectedFallback: '发送被拒绝，可直接复制提示词。',
+    });
+    note.append(box, actions, status);
   }
   if (Array.isArray(gitPull.cloudUncommittedFiles) && gitPull.cloudUncommittedFiles.length > 0) {
     const details = node('details');
@@ -4021,6 +4301,28 @@ function showGitPullDialog(result) {
   if (!dialog || !result?.prompt || consoleDialogOpen()) return;
   $('git-pull-conflict-summary').textContent = result.message;
   $('git-pull-conflict-prompt').value = result.prompt;
+  const actions = $('git-pull-conflict-actions');
+  const statusEl = $('git-pull-conflict-status');
+  if (actions && statusEl) {
+    actions.replaceChildren();
+    statusEl.textContent = '';
+    statusEl.hidden = true;
+    const copyBtn = button('复制给 AI', () => void copyGitPrompt(result.prompt), { icon: 'copy' });
+    copyBtn.id = 'git-pull-conflict-copy';
+    appendAgentPromptControls(actions, {
+      projectKey: selected,
+      stateKey: 'git_pull:' + selected + ':' + stablePromptDigest(result.prompt),
+      requestPrefix: 'git_prompt',
+      action: 'git_prompt',
+      body: { prompt: result.prompt, title: 'Git 冲突处理' },
+      copyButton: copyBtn,
+      statusEl,
+      sendingMessage: title => '正在将冲突处理提示发送到 ' + title + '…',
+      sentMessage: title => '已发送到 ' + title + '，请回到对话查看处理进度。',
+      notifySent: title => '已将冲突处理提示发送到 ' + title + '。',
+      rejectedFallback: '发送被拒绝，可直接复制提示词。',
+    });
+  }
   dialog.showModal();
 }
 // 与 webStyles 中 .git-row / .git-row.is-folded 的 height 保持一致，否则流线会错位。
@@ -5214,20 +5516,37 @@ async function pollState() {
   showPendingIssueReport();
   $('version').textContent = 'Maker ' + text(state.version) + ' · ' + text(state.distribution,'独立发行') + ' · ' + text(state.platform);
   renderVersionPicker();
-  $('connection').textContent = '已连接';
-  $('connection').title = '最近连接：' + new Date().toLocaleTimeString('zh-CN');
-  $('connection').className = 'good';
+  connectionState = 'good';
+  connectionLastAt = new Date().toLocaleTimeString('zh-CN');
+  const needsImmediateBridgeSync = Boolean(first && selected && projectHint !== selected);
+  if (projectHint && projectHint === selected) {
+    bridgeSyncingProject = '';
+  } else if (needsImmediateBridgeSync) {
+    bridgeSyncingProject = selected;
+  } else if (!selected) {
+    bridgeSyncingProject = '';
+  }
+  if (selected && !agentBridgeSessionForProject(selected)) {
+    scheduleAgentConnectGraceIfNeeded();
+  }
+  renderConnectionBadge();
   lastStateError = '';
   if (selected && !currentProject()?.valid && !['projects','documents','settings','other','svg-editor'].includes(page)) page = 'projects';
   let projectChanged = false;
   if (first && projectNotice === '') projectNotice = currentProjectNotice();
   else projectChanged = publishProjectChange();
+  const bridgeChanged = priorBridge !== JSON.stringify(state.agentBridge || null);
   if (projectChanged || (first && ['canvas', 'build', 'git', 'project-assets', 'particles', 'ui-editor', 'svg-editor', 'documents', 'settings', 'other'].includes(page))) render();
   else {
     updateChrome();
     if (page === 'projects' && (first || priorProjects !== JSON.stringify(state.projects))) renderProjects();
-    if (page === 'build' && (priorTasks !== JSON.stringify(tasksFor(selected)) || priorBridge !== JSON.stringify(state.agentBridge || null))) updateBuild();
+    if (page === 'build' && (priorTasks !== JSON.stringify(tasksFor(selected)) || bridgeChanged)) updateBuild();
+    if (page === 'git' && bridgeChanged) renderGit();
+    if (page === 'other' && otherTab === 'architecture' && bridgeChanged && !consoleDialogOpen()) renderProjectCheck();
     if (page === 'overview' && detail && priorLua !== JSON.stringify(state.luaLsp)) renderOverview();
+  }
+  if (needsImmediateBridgeSync && !offline && !disposed) {
+    void pollState().catch(() => {});
   }
   for (const task of settled) await refreshSettledTask(task);
 }
@@ -5247,7 +5566,9 @@ async function poll() {
       await pollTask(task.id,selected,selectionEpoch);
     }
   } catch (error) {
-    $('connection').textContent = offline ? '已离线' : '连接失败'; $('connection').className = 'bad';
+    connectionState = 'bad';
+    bridgeSyncingProject = '';
+    renderConnectionBadge();
     if (lastStateError !== error.message) { notify(error.message); lastStateError = error.message; }
   } finally {
     polling = false;
@@ -5294,7 +5615,7 @@ onProjectChange(() => {
 });
 document.addEventListener('DOMContentLoaded',async () => {
   window.addEventListener('beforeunload', protectUiEditorUnload);
-  $('git-pull-conflict-copy')?.addEventListener('click',() => void copyGitPrompt($('git-pull-conflict-prompt').value));
+  renderConnectionBadge();
   let makerMarkClicks = 0;
   let makerMarkTimer;
   $('maker-mark').addEventListener('click',() => {

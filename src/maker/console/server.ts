@@ -254,11 +254,39 @@ export async function startConsoleServer(options: {
     settingsFile: options.workbenchSettingsFile,
     openGuardFile: options.openGuardFile,
   });
+  const CONSOLE_LOG_LIMIT = 300;
+  const consoleLogEntries: Array<{ line: string; projectKey?: string }> = [];
+  let consoleLogsTruncated = false;
+  const appendConsoleLog = (
+    level: 'info' | 'warn' | 'error',
+    scope: string,
+    message: string,
+    projectKey?: string
+  ) => {
+    const tag = level === 'error' ? 'ERROR' : level === 'warn' ? 'WARN' : 'INFO';
+    const d = new Date(now());
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    const safeMsg = String(sanitizeDiagnosticValue(message))
+      .replace(/[\r\n]+/g, ' ')
+      .trim();
+    if (!safeMsg) return;
+    consoleLogEntries.push({
+      line: `[${hh}:${mm}:${ss}] [${tag}] [${scope}] ${safeMsg.slice(0, 500)}`,
+      ...(projectKey ? { projectKey } : {}),
+    });
+    if (consoleLogEntries.length > CONSOLE_LOG_LIMIT) {
+      consoleLogEntries.shift();
+      consoleLogsTruncated = true;
+    }
+  };
   const agentBridge = new ConsoleAgentBridge({
     instanceId: options.instanceId,
     registry: options.registry,
     tasks,
     onActivity: touch,
+    onLog: (level, message, projectKey) => appendConsoleLog(level, 'bridge', message, projectKey),
     ipcPath: options.agentBridgeIpcPath,
     bridgeDir: options.agentBridgeDir,
     ackTimeoutMs: options.agentBridgeAckTimeoutMs,
@@ -700,6 +728,43 @@ export async function startConsoleServer(options: {
         });
         return;
       }
+      if (request.method === 'GET' && url.pathname === '/api/console-logs') {
+        // Read-only diagnostic view: never reset 2h meaningful inactivity timer.
+        const projectKey = url.searchParams.get('project') || undefined;
+        let resolvedProjectKey: string | undefined;
+        let boundLine = '[INFO] [bridge] 当前未选择项目';
+        if (projectKey) {
+          try {
+            const proj = options.registry.resolve(projectKey);
+            resolvedProjectKey = proj.key;
+            const view = agentBridge.getSessionForProject(proj.key);
+            boundLine = view.session
+              ? `[INFO] [bridge] 当前项目绑定：${view.session.hostName}（${view.session.label}）`
+              : '[WARN] [bridge] 当前项目未绑定在线 AI 对话（若从 Cindy 打开仍未连接，请检查下方桥接日志或确认无旧控制台进程冲突）';
+          } catch {
+            boundLine = '[WARN] [bridge] 当前项目未登记或已失效';
+          }
+        }
+        const summaryLines = [
+          `[INFO] [console] 实例：${options.instanceId || 'unknown'} · 版本：${options.version} · 发行版：${options.distribution || '独立发行'} · 端口：${origin.replace(/^https?:\/\/[^:]+:/, '')}`,
+          agentBridge.ipcPath
+            ? `[INFO] [bridge] IPC 管道：${agentBridge.ipcPath}`
+            : '[WARN] [bridge] IPC 管道未启用或已降级',
+          boundLine,
+        ];
+        const scopedLines = consoleLogEntries
+          .filter((entry) => !entry.projectKey || entry.projectKey === resolvedProjectKey)
+          .map((entry) => entry.line);
+        const lines = [...summaryLines, ...scopedLines];
+        json(200, {
+          ok: true,
+          id: options.instanceId || 'console',
+          truncated: consoleLogsTruncated,
+          lines,
+          text: lines.join('\n'),
+        });
+        return;
+      }
       if (request.method === 'GET' && url.pathname === '/api/presence') {
         // Strictly read-only: never call touch() so status probes cannot prevent idle shutdown.
         const projectKey = url.searchParams.get('project') || undefined;
@@ -1018,6 +1083,9 @@ export async function startConsoleServer(options: {
           requestKey: body.requestKey,
           action: body.action,
           taskId: body.taskId,
+          mode: body.mode,
+          prompt: body.prompt,
+          title: body.title,
         });
         touch();
         json(200, result);
@@ -1520,6 +1588,11 @@ export async function startConsoleServer(options: {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Console failed to bind loopback.');
   origin = `http://127.0.0.1:${address.port}`;
+  appendConsoleLog(
+    'info',
+    'console',
+    `Maker工作台已启动（version=${options.version}, distribution=${options.distribution || 'standalone'}, port=${address.port}）`
+  );
   await agentBridge.start();
   const idleTimer = setInterval(
     () => {
