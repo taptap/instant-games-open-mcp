@@ -1702,6 +1702,7 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
       /\}\)\(\);\s*$/,
       `return {
         renderConnectionBadge,
+        renderProjectCheck,
         projectCheckPrompt,
         setEnv: (opts) => {
           selected = opts.selected ?? selected;
@@ -1712,6 +1713,12 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
           if ('requestedAgentHost' in opts) requestedAgentHost = sanitizeAgentHostName(opts.requestedAgentHost);
           if ('requestedAgentSupport' in opts) requestedAgentSupport = String(opts.requestedAgentSupport || '').toLowerCase();
           if (opts.clearKnownHosts) knownAgentHosts.clear();
+          if ('assetCheckRevision' in opts) {
+            assetChecks.set(selected || 'proj-ui', {
+              result: opts.assetCheckRevision ? { resultRevision: opts.assetCheckRevision } : null,
+              error: '',
+            });
+          }
           state = {
             projects: [{ key: 'proj-ui', name: 'UI测试项目', path: '/tmp/ui-test', valid: true }],
             tasks: [],
@@ -1774,9 +1781,12 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
       window: win,
     }) as {
       renderConnectionBadge: () => void;
+      renderProjectCheck: () => void;
       projectCheckPrompt: (hasResult: boolean) => MockEl;
       setEnv: (opts: Record<string, unknown>) => void;
     };
+    expect(typeof api.renderProjectCheck).toBe('function');
+    expect(consoleScript).not.toContain('renderAssetCheck(');
 
     // 1. Connecting -> both Maker工作台 and parameterized Cindy show yellow pending
     api.setEnv({ selected: 'proj-ui', connectionState: 'pending', agentBridge: null });
@@ -1837,6 +1847,7 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
       selected: 'proj-ui',
       connectionState: 'good',
       requestedAgentHost: 'Cindy',
+      assetCheckRevision: 'rev-1',
       agentBridge: {
         projectKey: 'proj-ui',
         session: {
@@ -1875,7 +1886,7 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
     await rerenderedSendBtn.listeners.click[0]();
     expect(dispatchedBodies).toHaveLength(1);
 
-    // Settling the inflight dispatch updates the re-rendered button to sent and keeps it locked
+    // Settling the inflight dispatch updates the re-rendered button to sent and keeps it locked for the same resultRevision
     releaseProjectCheckDispatch({
       ok: true,
       status: 200,
@@ -1886,6 +1897,36 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
     expect(rerenderedSendBtn.textContent).toContain('已发送到 Cindy');
     await rerenderedSendBtn.listeners.click[0]();
     expect(dispatchedBodies).toHaveLength(1);
+
+    // Once AI publishes a newer project-check resultRevision, reopening the prompt unlocks a fresh dispatch
+    api.setEnv({
+      selected: 'proj-ui',
+      connectionState: 'good',
+      requestedAgentHost: 'Cindy',
+      assetCheckRevision: 'rev-2',
+      agentBridge: {
+        projectKey: 'proj-ui',
+        session: {
+          sessionId: 'sess-cindy',
+          label: '铁壁要塞开发',
+          hostKind: 'cindy',
+          hostName: 'Cindy',
+        },
+      },
+    });
+    const nextRevisionGuide = api.projectCheckPrompt(true);
+    const nextRevisionActions = nextRevisionGuide.children.find((c) => c.className === 'actions')!;
+    const nextRevisionSendBtn = nextRevisionActions.children[0];
+    expect(nextRevisionSendBtn.disabled).toBe(false);
+    expect(nextRevisionSendBtn.textContent).toContain('发送到 Cindy');
+    const secondSend = nextRevisionSendBtn.listeners.click[0]();
+    expect(dispatchedBodies).toHaveLength(2);
+    releaseProjectCheckDispatch({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, status: 'accepted', message: '已发送到 Cindy 对话' }),
+    });
+    await secondSend;
 
     // 4. Cindy disconnected after previously connected -> Maker工作台 green, Cindy red
     api.setEnv({

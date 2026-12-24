@@ -104,7 +104,7 @@ function projectCheckPrompt(hasResult) {
   }, { icon: 'copy' });
   const bridgeStatus = node('p','','build-error-bridge-status');
   bridgeStatus.hidden = true;
-  const checkRevision = text(assetChecks.get(project?.key)?.result?.generatedAt, 'none');
+  const checkRevision = text(assetChecks.get(project?.key)?.result?.resultRevision, 'none');
   appendAgentPromptControls(actionRow, {
     projectKey: project?.key || '',
     stateKey: 'project_check:' + (project?.key || '') + ':' + (hasResult ? 'update' : 'initial') + ':' + checkRevision,

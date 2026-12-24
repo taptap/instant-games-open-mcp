@@ -5542,7 +5542,7 @@ async function pollState() {
     if (page === 'projects' && (first || priorProjects !== JSON.stringify(state.projects))) renderProjects();
     if (page === 'build' && (priorTasks !== JSON.stringify(tasksFor(selected)) || bridgeChanged)) updateBuild();
     if (page === 'git' && bridgeChanged) renderGit();
-    if (page === 'other' && otherTab === 'architecture' && bridgeChanged && !consoleDialogOpen()) renderAssetCheck();
+    if (page === 'other' && otherTab === 'architecture' && bridgeChanged && !consoleDialogOpen()) renderProjectCheck();
     if (page === 'overview' && detail && priorLua !== JSON.stringify(state.luaLsp)) renderOverview();
   }
   if (needsImmediateBridgeSync && !offline && !disposed) {
