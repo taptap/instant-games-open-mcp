@@ -1076,6 +1076,7 @@ function newBridgeRequestKey(prefix, taskId) {
   return prefix + ':' + safeTask + ':' + rand;
 }
 const buildBridgeDispatchStates = new Map();
+const buildBridgeStateListeners = new Map();
 function buildBridgeStateKey(task) {
   if (!task?.projectKey || !task?.id) return '';
   return String(task.projectKey) + '\0' + String(task.id);
@@ -1083,6 +1084,39 @@ function buildBridgeStateKey(task) {
 function getBuildBridgeState(task) {
   const key = buildBridgeStateKey(task);
   return key ? buildBridgeDispatchStates.get(key) || null : null;
+}
+function notifyBuildBridgeListeners(key, nextState) {
+  const listeners = buildBridgeStateListeners.get(key);
+  if (!listeners) return;
+  for (const listener of Array.from(listeners)) {
+    if (listener.button && listener.button.isConnected === false) {
+      listeners.delete(listener);
+      continue;
+    }
+    listener.update(nextState);
+  }
+  if (listeners.size === 0) buildBridgeStateListeners.delete(key);
+}
+function subscribeBuildBridgeState(task, sendBtn, update) {
+  const key = buildBridgeStateKey(task);
+  if (!key) return;
+  let listeners = buildBridgeStateListeners.get(key);
+  if (!listeners) {
+    listeners = new Set();
+    buildBridgeStateListeners.set(key, listeners);
+  }
+  for (const listener of Array.from(listeners)) {
+    if (listener.button && listener.button.isConnected === false) {
+      listeners.delete(listener);
+    }
+  }
+  listeners.add({ button: sendBtn, update });
+  while (listeners.size > 8) {
+    listeners.delete(listeners.values().next().value);
+  }
+  while (buildBridgeStateListeners.size > 100) {
+    buildBridgeStateListeners.delete(buildBridgeStateListeners.keys().next().value);
+  }
 }
 function setBuildBridgeState(task, nextState) {
   const key = buildBridgeStateKey(task);
@@ -1092,6 +1126,7 @@ function setBuildBridgeState(task, nextState) {
   while (buildBridgeDispatchStates.size > 100) {
     buildBridgeDispatchStates.delete(buildBridgeDispatchStates.keys().next().value);
   }
+  notifyBuildBridgeListeners(key, nextState);
 }
 function appendBuildErrorAiControls(container, task, opts = {}) {
   const dialogMode = opts.dialogMode === true;
@@ -1227,6 +1262,9 @@ function appendBuildErrorAiControls(container, task, opts = {}) {
     }
   }, {
     className: dialogMode ? 'primary build-error-copy-btn' : 'primary',
+  });
+  subscribeBuildBridgeState(task, sendBtn, (shared) => {
+    applySharedState(shared, labelForSession(session).buttonLabel);
   });
   applySharedState(getBuildBridgeState(task), labelForSession(session).buttonLabel);
   if (dialogMode) {
@@ -4801,6 +4839,22 @@ function leaveUiEditor() {
   uiEditorProject = '';
   return true;
 }
+function bindEmbeddedFrameActivity(frame) {
+  if (!frame || typeof frame.addEventListener !== 'function') return;
+  const attach = () => {
+    try {
+      const doc = frame.contentDocument;
+      if (!doc || doc.__makerActivityBound) return;
+      doc.__makerActivityBound = true;
+      const onInput = event => { if (event?.isTrusted) void sendActivity(); };
+      doc.addEventListener('pointerdown', onInput, { passive: true });
+      doc.addEventListener('keydown', onInput, { passive: true });
+      doc.addEventListener('wheel', onInput, { passive: true });
+    } catch (_) {}
+  };
+  frame.addEventListener('load', attach);
+  attach();
+}
 function renderUiEditor() {
   const host = $('ui-editor-view');
   if (!currentProject()?.valid) return;
@@ -4816,6 +4870,7 @@ function renderUiEditor() {
     uiEditorFrame = node('iframe', undefined, 'canvas-frame');
     uiEditorFrame.title = 'UI 编辑器';
     uiEditorFrame.referrerPolicy = 'origin';
+    bindEmbeddedFrameActivity(uiEditorFrame);
     const query = new URLSearchParams({project:selected});
     const requested = pendingUiFile;
     pendingUiFile = '';
@@ -4924,6 +4979,7 @@ function renderCanvas() {
     frame = node('iframe', undefined, 'canvas-frame');
     frame.title = '自由画布';
     frame.referrerPolicy = 'origin';
+    bindEmbeddedFrameActivity(frame);
     const canvasQuery = new URLSearchParams({ project: key });
     if (templateHint?.category) canvasQuery.set('category', templateHint.category);
     if (templateHint?.q) canvasQuery.set('template_q', templateHint.q);
@@ -5009,6 +5065,7 @@ function renderSvgEditor() {
   const frame = node('iframe', undefined, 'canvas-frame');
   frame.title = 'SVG 编辑器';
   frame.allow = 'cross-origin-isolated';
+  bindEmbeddedFrameActivity(frame);
   frame.referrerPolicy = 'origin';
   frame.src = activeKey ? '/svg-editor/?project=' + encodeURIComponent(activeKey) : '/svg-editor/';
   svgEditorFrame = frame;

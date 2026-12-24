@@ -1313,4 +1313,210 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
       await server.close();
     }
   });
+
+  test('updates rebuilt send button when an inflight dispatch settles and forwards embedded iframe activity', async () => {
+    interface MockEl {
+      tagName: string;
+      textContent: string;
+      className: string;
+      hidden: boolean;
+      disabled: boolean;
+      isConnected?: boolean;
+      dataset: Record<string, string>;
+      children: MockEl[];
+      listeners: Record<string, Array<(ev?: unknown) => Promise<void> | void>>;
+      contentDocument?: {
+        __makerActivityBound?: boolean;
+        listeners: Record<string, Array<(ev?: unknown) => void>>;
+        addEventListener: (event: string, fn: (ev?: unknown) => void) => void;
+      };
+      classList: { add: (cls: string) => void; remove: (cls: string) => void };
+      append: (...items: MockEl[]) => void;
+      prepend: (...items: MockEl[]) => void;
+      replaceChildren: (...items: MockEl[]) => void;
+      setAttribute: () => void;
+      addEventListener: (event: string, fn: (ev?: unknown) => Promise<void> | void) => void;
+      querySelectorAll: () => MockEl[];
+    }
+    const makeEl = (tag: string): MockEl => {
+      const el: MockEl = {
+        tagName: tag,
+        textContent: '',
+        className: '',
+        hidden: false,
+        disabled: false,
+        isConnected: true,
+        dataset: {},
+        children: [],
+        listeners: {},
+        classList: {
+          add: (cls: string) => {
+            el.className = `${el.className} ${cls}`.trim();
+          },
+          remove: () => {},
+        },
+        append: (...items: MockEl[]) => {
+          el.children.push(...items);
+        },
+        prepend: (...items: MockEl[]) => {
+          el.children.unshift(...items);
+        },
+        replaceChildren: (...items: MockEl[]) => {
+          el.children = [...items];
+        },
+        setAttribute: () => {},
+        addEventListener: (event, fn) => {
+          (el.listeners[event] ||= []).push(fn);
+        },
+        querySelectorAll: () => [],
+      };
+      return el;
+    };
+
+    let releaseFirstDispatch!: (value: unknown) => void;
+    let dispatchCount = 0;
+    const activityBodies: Array<Record<string, unknown>> = [];
+    const fetchMock = jest.fn(async (url: string, init?: { body?: string }) => {
+      if (url === '/api/activity') {
+        activityBodies.push(JSON.parse(init?.body || '{}') as Record<string, unknown>);
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (url === '/api/agent-bridge/dispatch') {
+        dispatchCount++;
+        if (dispatchCount === 1) {
+          return await new Promise((resolve) => {
+            releaseFirstDispatch = resolve;
+          });
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, status: 'accepted', message: '重试成功' }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ projects: [], tasks: [] }) };
+    });
+
+    const exposed = consoleScript.replace(
+      /\}\)\(\);\s*$/,
+      `return {
+        appendBuildErrorAiControls,
+        bindEmbeddedFrameActivity,
+        setBridgeState: (projectKey, session) => {
+          state = {
+            projects: [{ key: projectKey, name: 'TestGame', valid: true }],
+            tasks: [],
+            agentBridge: { projectKey, session },
+          };
+          notify = () => {};
+        },
+      };})();`
+    );
+    const win: Record<string, unknown> = {
+      setTimeout,
+      clearTimeout,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    };
+    win.parent = win;
+    const api = runInNewContext(exposed, {
+      Date,
+      URL,
+      URLSearchParams,
+      TextDecoder,
+      Event,
+      AbortController,
+      matchMedia: jest.fn(() => ({ matches: false, addEventListener: jest.fn() })),
+      requestAnimationFrame: jest.fn(() => 0),
+      cancelAnimationFrame: jest.fn(),
+      setTimeout,
+      clearTimeout,
+      setInterval: jest.fn(() => 1),
+      clearInterval: jest.fn(),
+      console,
+      fetch: fetchMock,
+      location: { hash: '', search: '', href: 'http://127.0.0.1:1234/' },
+      history: { replaceState: jest.fn() },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        hidden: false,
+        documentElement: { dataset: { theme: 'dark' } },
+        addEventListener: jest.fn(),
+        createElement: makeEl,
+        createElementNS: (_ns: string, tag: string) => makeEl(tag),
+        createTextNode: (v: string) => ({ textContent: v }),
+        createDocumentFragment: () => makeEl('fragment'),
+        getElementById: () => makeEl('div'),
+        querySelectorAll: () => [],
+      },
+      window: win,
+    }) as {
+      appendBuildErrorAiControls: (
+        container: MockEl,
+        task: Record<string, unknown>,
+        opts?: Record<string, unknown>
+      ) => void;
+      bindEmbeddedFrameActivity: (frame: MockEl) => void;
+      setBridgeState: (
+        projectKey: string,
+        session: { sessionId: string; label: string; hostKind: string }
+      ) => void;
+    };
+
+    api.setBridgeState('proj-rebuild', { sessionId: 'sess-1', label: '主对话', hostKind: 'cindy' });
+    const task = {
+      id: 'task-rebuild-1',
+      projectKey: 'proj-rebuild',
+      action: 'build',
+      status: 'failed',
+      error: 'err',
+    };
+
+    // 1. Start dispatch on button 1 (inflight)
+    const firstRow = makeEl('div');
+    api.appendBuildErrorAiControls(firstRow, task, { dialogMode: false });
+    const firstBtn = firstRow.children[0];
+    const inflightClick = firstBtn.listeners.click[0]();
+    expect(firstBtn.disabled).toBe(true);
+
+    // 2. Detach button 1 and rebuild button 2 while inflight -> button 2 starts in sending state
+    firstBtn.isConnected = false;
+    const secondRow = makeEl('div');
+    api.appendBuildErrorAiControls(secondRow, task, { dialogMode: false });
+    const secondBtn = secondRow.children[0];
+    expect(secondBtn.disabled).toBe(true);
+    expect(secondBtn.textContent).toContain('正在发送');
+
+    // 3. Inflight request resolves rejected -> rebuilt button 2 automatically unlocks for retry
+    releaseFirstDispatch({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: false, status: 'rejected', message: '会话已变更，请重试' }),
+    });
+    await inflightClick;
+    expect(secondBtn.disabled).toBe(false);
+
+    // 4. Retrying on rebuilt button 2 succeeds and locks as sent
+    await secondBtn.listeners.click[0]();
+    expect(dispatchCount).toBe(2);
+    expect(secondBtn.disabled).toBe(true);
+    expect(secondBtn.textContent).toContain('已发送');
+
+    // 5. Trusted input inside embedded editor iframe forwards kind='user' activity
+    const iframe = makeEl('iframe');
+    const frameDoc = {
+      listeners: {} as Record<string, Array<(ev?: unknown) => void>>,
+      addEventListener(event: string, fn: (ev?: unknown) => void) {
+        (this.listeners[event] ||= []).push(fn);
+      },
+    };
+    iframe.contentDocument = frameDoc;
+    api.bindEmbeddedFrameActivity(iframe);
+    frameDoc.listeners.pointerdown[0]({ isTrusted: true });
+    await Promise.resolve();
+    expect(activityBodies).toHaveLength(1);
+    expect(activityBodies[0].kind).toBe('user');
+  });
 });

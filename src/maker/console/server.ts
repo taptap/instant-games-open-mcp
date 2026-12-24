@@ -1164,10 +1164,7 @@ export async function startConsoleServer(options: {
             () => handleUiEditorRoute(request, response, options.registry, key, suffix, uiRender),
             !isStaticRead
           );
-          if (suffix !== 'ui-editor/watch') {
-            if (request.method !== 'GET' && request.method !== 'HEAD') touch();
-            else touchHeartbeat();
-          }
+          if (suffix !== 'ui-editor/watch') touch();
         } finally {
           release?.();
         }
