@@ -14,6 +14,12 @@ main[data-view="project-assets"]{max-width:none;padding:0;height:100%;min-height
 .pa-tree-row{display:flex;align-items:center;gap:4px;min-height:28px;padding:3px 8px 3px 4px;border-radius:6px;cursor:pointer;user-select:none;color:var(--text);font-size:13px;line-height:1.35;white-space:nowrap}
 .pa-tree-row:hover{background:var(--soft)}
 .pa-tree-row.is-active{background:color-mix(in srgb,var(--primary) 16%,var(--soft));color:var(--text);font-weight:600}
+.pa-tree-row.is-readonly{color:var(--muted)}
+.pa-tree-row.is-readonly .pa-tree-label{color:var(--muted);opacity:.62}
+.pa-tree-row.is-readonly .pa-icon{color:var(--muted)!important;opacity:.5;filter:grayscale(1)}
+.pa-tree-row.is-readonly .pa-tree-chevron{opacity:.5}
+.pa-tree-row.is-readonly:hover .pa-tree-label,.pa-tree-row.is-readonly.is-active .pa-tree-label{opacity:.85}
+.pa-tree-row.is-readonly:hover .pa-icon,.pa-tree-row.is-readonly.is-active .pa-icon{opacity:.72}
 .pa-tree-chevron{width:18px;height:18px;min-height:18px;padding:0;border:0;background:transparent;color:var(--muted);display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:4px}
 .pa-tree-chevron:hover:not(:disabled){background:var(--soft-hover);color:var(--text)}
 .pa-tree-chevron.is-empty{visibility:hidden;pointer-events:none}
@@ -35,6 +41,10 @@ main[data-view="project-assets"]{max-width:none;padding:0;height:100%;min-height
 .pa-top-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .pa-top-actions button{min-height:28px;padding:4px 10px;font-size:12px}
 .pa-top-actions button.is-active{background:color-mix(in srgb,var(--primary) 16%,var(--soft));border-color:color-mix(in srgb,var(--primary) 48%,transparent);color:var(--primary)}
+.pa-top-check{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 10px;border:1px solid var(--border);border-radius:var(--radius-xs);background:var(--bg);color:var(--muted);font-size:12px;cursor:pointer;user-select:none;transition:border-color .12s ease,background .12s ease,color .12s ease}
+.pa-top-check:hover{border-color:var(--border-strong);color:var(--text)}
+.pa-top-check.is-active{background:color-mix(in srgb,var(--primary) 12%,var(--soft));border-color:color-mix(in srgb,var(--primary) 42%,transparent);color:var(--text)}
+.pa-top-check input{width:14px;height:14px;margin:0;accent-color:var(--primary);cursor:pointer}
 .pa-filterbar{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border);flex:none;flex-wrap:wrap}
 .pa-search{flex:1;min-width:160px;max-width:300px;height:30px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);color:var(--text);font-size:12px}
 .pa-select{height:30px;padding:0 8px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);color:var(--text);font-size:12px}
@@ -71,8 +81,17 @@ main[data-view="project-assets"]{max-width:none;padding:0;height:100%;min-height
 .pa-list-thumb img{width:100%;height:100%;object-fit:contain}
 .pa-list-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:6px}
 .pa-meta-pill{display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;font-size:10px;background:var(--soft);color:var(--muted);flex:none}
-.pa-ro-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:600;background:color-mix(in srgb,var(--warning) 16%,var(--soft));color:var(--warning);flex:none}
-.pa-card-ro{position:absolute;top:7px;right:7px;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:600;background:rgba(0,0,0,.62);color:#f3c873;letter-spacing:.02em}
+.pa-card.is-readonly{background:color-mix(in srgb,var(--bg) 72%,var(--surface));border-color:color-mix(in srgb,var(--border) 82%,transparent)}
+.pa-card.is-readonly .pa-card-thumb .pa-big-icon,.pa-card.is-readonly .pa-card-thumb img{color:var(--muted)!important;opacity:.46;filter:grayscale(1)}
+.pa-card.is-readonly .pa-card-name{color:var(--muted);opacity:.68}
+.pa-card.is-readonly .pa-card-meta{opacity:.58}
+.pa-card.is-readonly:hover .pa-card-thumb .pa-big-icon,.pa-card.is-readonly:hover .pa-card-thumb img{opacity:.68}
+.pa-card.is-readonly:hover .pa-card-name{opacity:.86}
+.pa-list-row.is-readonly .pa-list-thumb .pa-icon,.pa-list-row.is-readonly .pa-list-thumb img{color:var(--muted)!important;opacity:.46;filter:grayscale(1)}
+.pa-list-row.is-readonly .pa-list-name,.pa-list-row.is-readonly .pa-list-cell{color:var(--muted);opacity:.66}
+.pa-list-row.is-readonly:hover .pa-list-name,.pa-list-row.is-readonly:hover .pa-list-cell{opacity:.86}
+.pa-ro-badge{display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:500;border:1px solid var(--border);background:var(--soft);color:var(--muted);opacity:.82;flex:none}
+.pa-card-ro{position:absolute;top:7px;right:7px;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:500;border:1px solid var(--border);background:color-mix(in srgb,var(--surface-solid) 86%,transparent);color:var(--muted);letter-spacing:.02em}
 .pa-ro-banner{display:flex;align-items:center;gap:8px;padding:6px 14px;border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--warning) 10%,var(--surface));font-size:12px;color:var(--text);flex:none}
 .pa-list-cell{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .pa-more-wrap{display:flex;justify-content:center;padding:16px 0 6px}
@@ -175,6 +194,7 @@ const pa = {
   order: 'asc',
   showMeta: false,
   showHidden: false,
+  showAll: false,
   selecting: false,
   selectedPaths: new Set(),
   lastClickedPath: '',
@@ -408,6 +428,7 @@ async function paFetchList(dir, opts = {}) {
   if (opts.order) params.set('order', opts.order);
   if (opts.showMeta) params.set('showMeta', '1');
   if (opts.showHidden) params.set('showHidden', '1');
+  if (opts.showReadOnly) params.set('showReadOnly', '1');
   if (opts.dirsOnly) params.set('dirsOnly', '1');
   return api(projectPath(selected, '/assets/list') + '?' + params.toString());
 }
@@ -428,6 +449,7 @@ async function paLoadTreeDir(dir, append = false) {
       order: 'asc',
       showMeta: pa.showMeta,
       showHidden: pa.showHidden,
+      showReadOnly: pa.showAll,
     });
     if (epoch !== pa.treeEpoch || key !== selected || page !== 'project-assets') return;
     const merged = append && cached ? cached.items.concat(res.items) : res.items;
@@ -458,6 +480,7 @@ async function paLoadCurrentDir(append = false) {
       order: pa.order,
       showMeta: pa.showMeta,
       showHidden: pa.showHidden,
+      showReadOnly: pa.showAll,
     });
     if (reqId !== pa.dirRequest || key !== selected || page !== 'project-assets') return;
     pa.dirItems = append ? pa.dirItems.concat(res.items) : res.items;
@@ -542,7 +565,7 @@ function paOpenFile(entry) {
     pa.selecting = false;
     const reqId = ++pa.dirRequest;
     const key = selected;
-    void paFetchList(parent, { offset: 0, limit: PA_PAGE_LIMIT, sort: pa.sort, order: pa.order, showMeta: pa.showMeta, showHidden: pa.showHidden })
+    void paFetchList(parent, { offset: 0, limit: PA_PAGE_LIMIT, sort: pa.sort, order: pa.order, showMeta: pa.showMeta, showHidden: pa.showHidden, showReadOnly: pa.showAll })
       .then(res => {
         if (reqId === pa.dirRequest && key === selected && page === 'project-assets' && pa.dir === parent) {
           pa.dirItems = res.items;
@@ -1056,7 +1079,7 @@ function paRenderTree() {
     cached.items.forEach(entry => {
       const active = pa.previewFile ? pa.previewFile.path === entry.path : pa.dir === entry.path && entry.isDir;
       const open = entry.isDir && pa.expanded.has(entry.path);
-      const row = node('div', undefined, 'pa-tree-row' + (active ? ' is-active' : ''));
+      const row = node('div', undefined, 'pa-tree-row' + (active ? ' is-active' : '') + (entry.readonly ? ' is-readonly' : ''));
       row.style.paddingLeft = (6 + depth * 14) + 'px';
       row.title = entry.path;
       const chev = node('button', undefined, 'pa-tree-chevron' + (open ? ' is-open' : '') + (!entry.isDir || entry.hasChildren === false ? ' is-empty' : ''));
@@ -1514,7 +1537,7 @@ function paRenderDirectory(mainHost) {
     const grid = node('div', undefined, 'pa-grid');
     pa.dirItems.forEach(entry => {
       const isSel = pa.selectedPaths.has(entry.path);
-      const card = node('div', undefined, 'pa-card' + (isSel ? ' is-selected' : ''));
+      const card = node('div', undefined, 'pa-card' + (isSel ? ' is-selected' : '') + (entry.readonly ? ' is-readonly' : ''));
       card.title = entry.path;
 
       const check = node('input', undefined, 'pa-card-check');
@@ -1572,7 +1595,7 @@ function paRenderDirectory(mainHost) {
     list.append(head);
     pa.dirItems.forEach(entry => {
       const isSel = pa.selectedPaths.has(entry.path);
-      const row = node('div', undefined, 'pa-list-row' + (isSel ? ' is-selected' : ''));
+      const row = node('div', undefined, 'pa-list-row' + (isSel ? ' is-selected' : '') + (entry.readonly ? ' is-readonly' : ''));
       row.title = entry.path;
 
       const check = node('input', undefined, 'pa-list-check');
@@ -1700,6 +1723,37 @@ function paRenderMain() {
   paRenderBreadcrumb(crumbWrap);
 
   const topActions = node('div', undefined, 'pa-top-actions');
+  const showAllLabel = node('label', undefined, 'pa-top-check' + (pa.showAll ? ' is-active' : ''));
+  showAllLabel.title = '开启后显示 AI Dev Kit 及远端忽略的只读文件与目录';
+  const showAllCheck = node('input');
+  showAllCheck.type = 'checkbox';
+  showAllCheck.checked = pa.showAll;
+  showAllCheck.setAttribute('aria-label', '显示全部（含只读文件）');
+  showAllCheck.addEventListener('change', () => {
+    pa.showAll = showAllCheck.checked;
+    if (!pa.showAll) {
+      if (pa.previewFile && pa.previewFile.readonly) {
+        paStopActiveMedia();
+        pa.previewFile = null;
+      }
+      if (pa.dirReadOnly) {
+        pa.dir = '';
+        pa.dirReadOnly = false;
+        pa.selectedPaths.clear();
+        pa.selecting = false;
+      } else {
+        pa.dirItems.forEach(it => {
+          if (it.readonly) pa.selectedPaths.delete(it.path);
+        });
+      }
+    }
+    pa.treeCache.clear();
+    pa.expanded.forEach(d => void paLoadTreeDir(d, false));
+    void paLoadCurrentDir(false);
+    if (pa.previewFile) paRenderMain();
+  });
+  showAllLabel.append(showAllCheck, node('span', '显示全部'));
+  topActions.append(showAllLabel);
   if (!pa.previewFile) {
     const mkdirBtn = button('新建文件夹', () => paOpenMkdirDialog(pa.dir), { disabled: pa.dirReadOnly });
     if (pa.dirReadOnly) mkdirBtn.title = '当前为只读目录，不允许新建文件夹';

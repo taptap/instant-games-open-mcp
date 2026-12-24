@@ -227,15 +227,25 @@ test('blocks .project and .project/ subpaths across all read and write operation
   fs.rmSync(path.join(root, '.project'), { force: true });
   fs.mkdirSync(path.join(root, '.project'), { recursive: true });
   fs.writeFileSync(path.join(root, '.project', 'config.json'), '{"secret":true}');
+  fs.mkdirSync(path.join(root, '.custom-hidden'), { recursive: true });
   fs.mkdirSync(path.join(root, '.maker'), { recursive: true });
 
   const defaultRoot = listProjectAssets(root, new URLSearchParams('dir='));
+  expect(defaultRoot.items.map((i) => i.name)).not.toContain('.custom-hidden');
   expect(defaultRoot.items.map((i) => i.name)).not.toContain('.maker');
   expect(defaultRoot.items.map((i) => i.name)).not.toContain('.project');
 
   const withHidden = listProjectAssets(root, new URLSearchParams('dir=&showHidden=1'));
-  expect(withHidden.items.map((i) => i.name)).toContain('.maker');
+  expect(withHidden.items.map((i) => i.name)).toContain('.custom-hidden');
+  expect(withHidden.items.map((i) => i.name)).not.toContain('.maker');
   expect(withHidden.items.map((i) => i.name)).not.toContain('.project');
+
+  const withHiddenAndReadOnly = listProjectAssets(
+    root,
+    new URLSearchParams('dir=&showHidden=1&showReadOnly=1')
+  );
+  expect(withHiddenAndReadOnly.items.map((i) => i.name)).toContain('.maker');
+  expect(withHiddenAndReadOnly.items.map((i) => i.name)).not.toContain('.project');
 
   expect(() => listProjectAssets(root, new URLSearchParams('dir=.project'))).toThrow();
   expect(() => readProjectAssetText(root, '.project/config.json')).toThrow();
@@ -279,7 +289,16 @@ test('marks ai-dev-kit and .gitignore directories read-only and blocks all mutat
   fs.writeFileSync(path.join(root, 'AGENTS.md'), '# agents');
   fs.writeFileSync(path.join(root, '.gitignore'), 'custom-ignored/\n*.log\n');
 
-  const rootList = listProjectAssets(root, new URLSearchParams('dir='));
+  const defaultRoot = listProjectAssets(root, new URLSearchParams('dir='));
+  expect(defaultRoot.dirReadOnly).toBe(false);
+  const defaultNames = defaultRoot.items.map((item) => item.name);
+  expect(defaultNames).toContain('assets');
+  expect(defaultNames).toContain('scripts');
+  expect(defaultNames).not.toContain('urhox-libs');
+  expect(defaultNames).not.toContain('custom-ignored');
+  expect(defaultNames).not.toContain('AGENTS.md');
+
+  const rootList = listProjectAssets(root, new URLSearchParams('dir=&showReadOnly=1'));
   expect(rootList.dirReadOnly).toBe(false);
   const byName = new Map(rootList.items.map((item) => [item.name, item]));
   expect(byName.get('assets')?.readonly).toBe(false);

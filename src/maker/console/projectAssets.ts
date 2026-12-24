@@ -336,11 +336,14 @@ function pathExists(abs: string): boolean {
 function peekFolderHasChildren(
   absDir: string,
   dirRel: string,
+  readOnlyPrefixes: ReadonlySet<string>,
   showMeta: boolean,
   showHidden: boolean,
+  showReadOnly: boolean,
   dirsOnly: boolean
 ): boolean {
   let handle: fs.Dir | undefined;
+  const dirReadOnly = isReadOnlyAssetPath(dirRel, readOnlyPrefixes);
   try {
     handle = fs.opendirSync(absDir);
     let dirent: fs.Dirent | null;
@@ -349,6 +352,8 @@ function peekFolderHasChildren(
       const childRel = dirRel ? dirRel + '/' + dirent.name : dirent.name;
       if (isBlockedSystemPath(childRel)) continue;
       if (!showHidden && dirent.name.startsWith('.')) continue;
+      if (!showReadOnly && !dirReadOnly && isReadOnlyAssetPath(childRel, readOnlyPrefixes))
+        continue;
       if (dirsOnly && !dirent.isDirectory()) continue;
       if (!showMeta && !dirent.isDirectory() && dirent.name.toLowerCase().endsWith('.meta'))
         continue;
@@ -374,6 +379,7 @@ function inspectEntry(
   readOnlyPrefixes: ReadonlySet<string>,
   showMeta: boolean,
   showHidden: boolean,
+  showReadOnly: boolean,
   dirsOnly: boolean,
   preStat?: fs.Stats
 ): ProjectAssetEntry {
@@ -432,7 +438,16 @@ function inspectEntry(
     readonly: isReadOnlyAssetPath(rel, readOnlyPrefixes),
     previewable,
   };
-  if (isDir) entry.hasChildren = peekFolderHasChildren(abs, rel, showMeta, showHidden, dirsOnly);
+  if (isDir)
+    entry.hasChildren = peekFolderHasChildren(
+      abs,
+      rel,
+      readOnlyPrefixes,
+      showMeta,
+      showHidden,
+      showReadOnly,
+      dirsOnly
+    );
   if (width !== undefined && height !== undefined) {
     entry.width = width;
     entry.height = height;
@@ -464,7 +479,10 @@ export function listProjectAssets(root: string, params: URLSearchParams): Projec
   const order = (params.get('order') ?? 'asc').trim().toLowerCase() === 'desc' ? -1 : 1;
   const showMeta = params.get('showMeta') === '1';
   const showHidden = params.get('showHidden') === '1';
+  const showReadOnly = params.get('showReadOnly') === '1';
   const dirsOnly = params.get('dirsOnly') === '1';
+  const readOnlyPrefixes = loadReadOnlyPrefixes(rootReal);
+  const dirReadOnly = isReadOnlyAssetPath(dir, readOnlyPrefixes);
 
   const dirents: fs.Dirent[] = [];
   let truncated = false;
@@ -499,6 +517,7 @@ export function listProjectAssets(root: string, params: URLSearchParams): Projec
     const childRel = dir ? dir + '/' + dirent.name : dirent.name;
     if (isBlockedSystemPath(childRel)) continue;
     if (!showHidden && dirent.name.startsWith('.')) continue;
+    if (!showReadOnly && !dirReadOnly && isReadOnlyAssetPath(childRel, readOnlyPrefixes)) continue;
     const isDir = dirent.isDirectory();
     if (dirsOnly && !isDir) continue;
     if (!showMeta && !isDir && dirent.name.toLowerCase().endsWith('.meta')) continue;
@@ -547,7 +566,6 @@ export function listProjectAssets(root: string, params: URLSearchParams): Projec
 
   const total = candidates.length;
   const page = candidates.slice(offset, offset + limit);
-  const readOnlyPrefixes = loadReadOnlyPrefixes(rootReal);
   const items = page.map((item) =>
     inspectEntry(
       absDir,
@@ -557,6 +575,7 @@ export function listProjectAssets(root: string, params: URLSearchParams): Projec
       readOnlyPrefixes,
       showMeta,
       showHidden,
+      showReadOnly,
       dirsOnly,
       item.stat
     )
@@ -564,7 +583,7 @@ export function listProjectAssets(root: string, params: URLSearchParams): Projec
 
   return {
     dir,
-    dirReadOnly: isReadOnlyAssetPath(dir, readOnlyPrefixes),
+    dirReadOnly,
     total,
     offset,
     limit,
