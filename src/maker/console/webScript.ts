@@ -1021,17 +1021,28 @@ function trimBuildErrorLog(rawText, maxChars = 12000) {
   const tail = normalized.slice(-Math.floor(maxChars * 0.6)).trimStart();
   return head + '\n\n...（中间日志已省略，共 ' + normalized.length + ' 字符）...\n\n' + tail;
 }
+function isLuaCheckFailure(task) {
+  if (!task || task.action !== 'lua-lsp.check') return false;
+  const result = nestedResult(task);
+  if (result?.ready === false) return false;
+  return task.status === 'failed' || (result?.errorCount || 0) > 0;
+}
 function buildErrorCopyPayload(task) {
+  const isLuaCheck = task?.action === 'lua-lsp.check';
   const project = state.projects.find(item => item.key === task?.projectKey);
   const title = buildFailureTitle(task);
-  const details = trimBuildErrorLog(buildFailureDetails(task) || text(task?.error, '未知构建错误'));
+  const details = trimBuildErrorLog(
+    buildFailureDetails(task) || text(task?.error, isLuaCheck ? 'Lua 检查未通过，未返回详细诊断。' : '未知构建错误')
+  );
   const lines = [
-    '我在 TapTap 制造工作台执行构建时报错，请帮我定位原因并修复：',
+    isLuaCheck
+      ? '我在 TapTap 制造工作台执行 Lua 检查时报错，请帮我定位原因并修复：'
+      : '我在 TapTap 制造工作台执行构建时报错，请帮我定位原因并修复：',
     '',
     '项目：' + text(project?.name || project?.path, '当前项目'),
     '摘要：' + title,
     '',
-    '报错日志：',
+    isLuaCheck ? 'Lua 诊断日志：' : '报错日志：',
     details,
   ];
   return lines.join('\n');
@@ -1479,8 +1490,11 @@ function showBuildFailureDialog(task) {
       handledBuildErrorTasks.delete(handledBuildErrorTasks.values().next().value);
     }
   }
+  const isLuaCheck = task?.action === 'lua-lsp.check';
   const title = buildFailureTitle(task);
-  const details = trimBuildErrorLog(buildFailureDetails(task) || text(task?.error, '构建失败，未返回详细错误日志。'));
+  const details = trimBuildErrorLog(
+    buildFailureDetails(task) || text(task?.error, isLuaCheck ? 'Lua 检查未通过，未返回详细诊断日志。' : '构建失败，未返回详细错误日志。')
+  );
   const body = node('div', undefined, 'build-error-dialog-body');
   const summary = node('p', title, 'build-error-summary');
   const logPre = node('pre', details, 'build-error-log');
@@ -1489,10 +1503,14 @@ function showBuildFailureDialog(task) {
   const hasBridge = Boolean(agentBridgeSessionForProject(task.projectKey));
   void openConsoleDialog({
     mode: 'alert',
-    title: '构建失败',
+    title: isLuaCheck ? 'Lua 检查未通过' : '构建失败',
     message: hasBridge
-      ? '可直接将下方报错发给已连接的 AI 对话，或复制后手动粘贴：'
-      : '复制下方报错日志发给 AI，可快速定位并修复问题：',
+      ? (isLuaCheck
+          ? 'Lua 检查发现报错（已阻止构建），可直接发给已连接的 AI 对话修复，或复制后手动粘贴：'
+          : '可直接将下方报错发给已连接的 AI 对话，或复制后手动粘贴：')
+      : (isLuaCheck
+          ? 'Lua 检查发现报错（已阻止构建），复制下方诊断日志发给 AI 可快速修复：'
+          : '复制下方报错日志发给 AI，可快速定位并修复问题：'),
     content: body,
     confirmText: '关闭',
   });
@@ -1518,8 +1536,9 @@ function rememberTask(task) {
     .filter(item => item.projectKey === task.projectKey)
     .sort((a,b) => String(b.startedAt).localeCompare(String(a.startedAt)));
   projectTasks.slice(10).forEach(item => { if (item.status !== 'running') acceptedTasks.delete(item.id); });
-  if (task.projectKey === selected && task.status === 'failed' && previous?.status !== 'failed') {
-    if (task.action === 'build') {
+  const becameLuaFailure = isLuaCheckFailure(task) && !isLuaCheckFailure(previous);
+  if (task.projectKey === selected && ((task.status === 'failed' && previous?.status !== 'failed') || becameLuaFailure)) {
+    if (task.action === 'build' || isLuaCheckFailure(task)) {
       showBuildFailureDialog(task);
     } else if (task.action === 'preview.start' || task.action === 'preview.refresh') {
       notify(text(nestedResult(task)?.error || task.error,'本地预览启动失败，请查看运行日志。'));
@@ -2596,9 +2615,14 @@ function nestedResult(task) {
 }
 function buildFailureTitle(task) {
   const error = text(task?.error,'');
+  const result = nestedResult(task);
+  if (task?.action === 'lua-lsp.check') {
+    const summary = text(result?.summary, '').trim();
+    if (summary) return summary;
+    return error.split('\n').find(line => line.trim()) || 'Lua 检查未通过。';
+  }
   if (/BLACKLISTED|Account restricted|账号受到限制/i.test(error))
     return 'Maker 账号受到限制。请联系管理员核实账号状态，解除限制后再构建。';
-  const result = nestedResult(task);
   const failure = result?.submitResult?.failure;
   if (failure?.classification === 'auth' || /returned error: (401|403)/i.test(error))
     return '项目同步被拒绝，远端构建未启动。请核对当前 Maker 账号、项目访问权限和登录凭证。';
@@ -2620,6 +2644,16 @@ function buildFailureDetails(task) {
   const result = nestedResult(task);
   const lines = [];
   const error = text(task?.error,'');
+  if (task?.action === 'lua-lsp.check') {
+    const issues = Array.isArray(result?.issues)
+      ? result.issues.map(item => valueText(item).trim()).filter(Boolean)
+      : [];
+    if (issues.length) lines.push(issues.join('\n'));
+    if (error && !lines.some(line => line.includes(error))) lines.push(error);
+    const output = text(task?.output, '').trim();
+    if (output && !lines.some(line => line.includes(output))) lines.push(output);
+    return lines.join('\n\n').trim();
+  }
   if (error) lines.push(error);
   const submit = result?.submitResult;
   const gitFailure = submit?.failure;
@@ -3216,8 +3250,8 @@ function taskBlock(task, open = false) {
     d.append(node('p',task.recovery.message,'pending'));
   if (task.action === 'qrcode' && task.status === 'unknown' && !task.interaction)
     d.append(node('p','远端可能已完成上传。请先核实结果；再次生成可能上传新版本。','pending'));
-  if (failed) {
-    if (task.action === 'build') {
+  if (failed || isLuaCheckFailure(task)) {
+    if (task.action === 'build' || isLuaCheckFailure(task)) {
       d.append(failureBanner(buildFailureTitle(task), buildFailureDetails(task)));
       const copyRow = node('div', undefined, 'build-error-inline-actions');
       d.append(copyRow);

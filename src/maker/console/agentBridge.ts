@@ -177,12 +177,27 @@ function formatValueText(value: unknown): string {
   return String(value);
 }
 
+function isDispatchableLuaCheckFailure(task: ConsoleTask): boolean {
+  if (task.action !== 'lua-lsp.check') return false;
+  const result = nestedTaskResult(task);
+  if (result?.ready === false) return false;
+  return (
+    task.status === 'failed' || (typeof result?.errorCount === 'number' && result.errorCount > 0)
+  );
+}
+
 function buildFailureSummary(task: ConsoleTask): string {
   const error = typeof task.error === 'string' ? task.error.trim() : '';
+  const result = nestedTaskResult(task);
+  if (task.action === 'lua-lsp.check') {
+    const summary = typeof result?.summary === 'string' ? result.summary.trim() : '';
+    if (summary) return summary;
+    const firstLine = error.split('\n').find((line) => line.trim());
+    return firstLine || 'Lua 检查未通过。';
+  }
   if (/BLACKLISTED|Account restricted|账号受到限制/i.test(error)) {
     return 'Maker 账号受到限制，请联系管理员核实账号状态。';
   }
-  const result = nestedTaskResult(task);
   const submit = result?.submitResult as Record<string, unknown> | undefined;
   const failure = submit?.failure as Record<string, unknown> | undefined;
   if (failure?.classification === 'auth' || /returned error: (401|403)/i.test(error)) {
@@ -206,6 +221,16 @@ function buildFailureDetails(task: ConsoleTask): string {
   const result = nestedTaskResult(task);
   const lines: string[] = [];
   const error = typeof task.error === 'string' ? task.error.trim() : '';
+  if (task.action === 'lua-lsp.check') {
+    const issues = Array.isArray(result?.issues)
+      ? result.issues.map((item) => formatValueText(item).trim()).filter(Boolean)
+      : [];
+    if (issues.length > 0) lines.push(issues.join('\n'));
+    if (error && !lines.some((line) => line.includes(error))) lines.push(error);
+    const output = typeof task.output === 'string' ? task.output.trim() : '';
+    if (output && !lines.some((line) => line.includes(output))) lines.push(output);
+    return lines.join('\n\n').trim();
+  }
   if (error) lines.push(error);
 
   const submit = result?.submitResult as Record<string, unknown> | undefined;
@@ -270,25 +295,31 @@ export function buildFixBuildFailurePayload(
   task: ConsoleTask,
   projectName: string
 ): { text: string; context: string } {
+  const isLuaCheck = task.action === 'lua-lsp.check';
   const safeProject = sanitizeShortLabel(projectName, '当前项目');
   const rawSummary = String(sanitizeDiagnosticValue(buildFailureSummary(task))).trim();
-  const shortSummary = rawSummary.replace(/\s+/g, ' ').slice(0, 180) || '构建失败';
-  const text =
-    `我在 TapTap 制造工作台执行构建失败（${safeProject}：${shortSummary}），请帮我定位原因并修复。`.slice(
-      0,
-      MAX_BRIDGE_TEXT_CHARS
-    );
+  const shortSummary =
+    rawSummary.replace(/\s+/g, ' ').slice(0, 180) || (isLuaCheck ? 'Lua 检查未通过' : '构建失败');
+  const text = (
+    isLuaCheck
+      ? `我在 TapTap 制造工作台执行 Lua 检查未通过（${safeProject}：${shortSummary}），请帮我定位原因并修复。`
+      : `我在 TapTap 制造工作台执行构建失败（${safeProject}：${shortSummary}），请帮我定位原因并修复。`
+  ).slice(0, MAX_BRIDGE_TEXT_CHARS);
 
   const rawDetails = String(
-    sanitizeDiagnosticValue(buildFailureDetails(task) || task.error || '未知构建错误')
+    sanitizeDiagnosticValue(
+      buildFailureDetails(task) ||
+        task.error ||
+        (isLuaCheck ? 'Lua 检查未通过，未返回详细诊断。' : '未知构建错误')
+    )
   ).trim();
   const header = [
-    '来源：TapTap 制造工作台（构建失败）',
+    isLuaCheck ? '来源：TapTap 制造工作台（Lua 检查报错）' : '来源：TapTap 制造工作台（构建失败）',
     `项目：${safeProject}`,
     `任务 ID：${task.id}`,
     `摘要：${shortSummary}`,
     '',
-    '报错日志：',
+    isLuaCheck ? 'Lua 诊断日志：' : '报错日志：',
   ].join('\n');
   return fitContextPayload(text, header, rawDetails);
 }
@@ -710,8 +741,10 @@ export class ConsoleAgentBridge {
       if (task.projectKey !== project.key) {
         throw new ConsoleError('任务不属于当前项目。', 400);
       }
-      if (task.action !== 'build' || task.status !== 'failed') {
-        throw new ConsoleError('仅支持发送失败的构建任务。', 400);
+      const allowedBuild = task.action === 'build' && task.status === 'failed';
+      const allowedLua = isDispatchableLuaCheckFailure(task);
+      if (!allowedBuild && !allowedLua) {
+        throw new ConsoleError('仅支持发送失败的构建或 Lua 检查任务。', 400);
       }
       payload = buildFixBuildFailurePayload(task, project.name || project.path);
       frameTaskId = task.id;

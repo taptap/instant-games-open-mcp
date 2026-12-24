@@ -1907,4 +1907,225 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
     expect(agentConnectionEl.textContent).toBe('Cindy');
     expect(agentConnectionEl.className).toBe('bad');
   });
+
+  test('dispatches failed lua-lsp.check diagnostics and opens Lua error dialog only for real code errors', async () => {
+    const root = createTempRoot();
+    const projectDir = makeFakeMakerProject(root, 'game-lua', 'proj_lua');
+    const registry = new ConsoleProjects(path.join(root, 'projects.json'));
+    const project = registry.add(projectDir);
+
+    let mode: 'code_error' | 'not_ready' = 'code_error';
+    const server = await startConsoleServer({
+      registry,
+      execute: async ({ action }) => {
+        if (action === 'lua-lsp.check' && mode === 'code_error') {
+          return {
+            ok: false,
+            error: 'Lua 检查发现 1 个错误',
+            result: {
+              ready: true,
+              errorCount: 1,
+              summary: 'Lua 检查发现 1 个错误',
+              issues: ['scripts/main.lua:12: unexpected symbol near "="'],
+            },
+          };
+        }
+        return {
+          ok: false,
+          error: '未检测到 maker-lua-lsp',
+          result: { ready: false, status: 'missing' },
+        };
+      },
+      html: '<!doctype html><html><body>ok</body></html>',
+      version: '0.0.48-test',
+      instanceId: 'inst-lua-1',
+      agentBridgeDir: path.join(root, 'bridge'),
+    });
+
+    const client = await connectIpc(server.agentBridge.ipcPath!);
+    try {
+      await client.nextMessage((m) => m.type === 'hello');
+      client.send({
+        type: 'register',
+        sessionId: 'sess-lua',
+        projectKey: project.key,
+        label: 'Lua 修复对话',
+        hostKind: 'cindy',
+        hostName: 'Cindy',
+      });
+      await client.nextMessage((m) => m.type === 'registered');
+
+      // 1. Real Lua diagnostic failure -> allowed and carries issues in context
+      const taskRes = await fetch(`${server.origin}/api/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({ projectKey: project.key, action: 'lua-lsp.check' }),
+      });
+      const luaTask = (await taskRes.json()) as { id: string };
+      await waitForTaskSettled(server.origin, luaTask.id);
+
+      const dispatchPromise = fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-lua',
+          requestKey: 'req-lua-1',
+          action: 'fix_build_failure',
+          taskId: luaTask.id,
+        }),
+      });
+      const ipcMsg = await client.nextMessage((m) => m.type === 'dispatch');
+      expect(String(ipcMsg.text)).toContain('Lua 检查未通过');
+      expect(String(ipcMsg.context)).toContain('scripts/main.lua:12: unexpected symbol near "="');
+      client.send({ type: 'ack', requestKey: 'req-lua-1', status: 'accepted' });
+      const resBody = (await (await dispatchPromise).json()) as { ok: boolean; status: string };
+      expect(resBody.ok).toBe(true);
+      expect(resBody.status).toBe('accepted');
+
+      // 2. ready === false (LSP missing) -> rejected with 400
+      mode = 'not_ready';
+      const missingRes = await fetch(`${server.origin}/api/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({ projectKey: project.key, action: 'lua-lsp.check' }),
+      });
+      const missingTask = (await missingRes.json()) as { id: string };
+      await waitForTaskSettled(server.origin, missingTask.id);
+      const badDispatch = await fetch(`${server.origin}/api/agent-bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.origin },
+        body: JSON.stringify({
+          projectKey: project.key,
+          sessionId: 'sess-lua',
+          requestKey: 'req-lua-missing',
+          action: 'fix_build_failure',
+          taskId: missingTask.id,
+        }),
+      });
+      expect(badDispatch.status).toBe(400);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+
+    // 3. Frontend rememberTask opens dialog for real Lua failure and skips ready=false
+    const dialogs: Array<Record<string, unknown>> = [];
+    const makeEl = (tag: string): Record<string, unknown> => {
+      const el: Record<string, unknown> = {
+        tagName: tag,
+        textContent: '',
+        className: '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        dataset: {},
+        children: [] as unknown[],
+        classList: { add: () => {}, remove: () => {} },
+        append: (...items: unknown[]) => {
+          (el.children as unknown[]).push(...items);
+        },
+        prepend: (...items: unknown[]) => {
+          (el.children as unknown[]).unshift(...items);
+        },
+        replaceChildren: (...items: unknown[]) => {
+          el.children = [...items];
+        },
+        setAttribute: () => {},
+        addEventListener: () => {},
+        querySelectorAll: () => [],
+      };
+      return el;
+    };
+    const exposed = consoleScript.replace(
+      /\}\)\(\);\s*$/,
+      `return {
+        rememberTask,
+        setup: () => {
+          selected = 'proj-lua-ui';
+          state = {
+            projects: [{ key: 'proj-lua-ui', name: 'Lua项目', valid: true }],
+            tasks: [],
+            agentBridge: {
+              projectKey: 'proj-lua-ui',
+              session: { sessionId: 'sess-lua', label: '主对话', hostKind: 'cindy', hostName: 'Cindy' },
+            },
+          };
+          notify = () => {};
+          openConsoleDialog = (opts) => { dialogs.push(opts); return Promise.resolve(true); };
+        },
+      };})();`
+    );
+    const win: Record<string, unknown> = {
+      setTimeout,
+      clearTimeout,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    };
+    win.parent = win;
+    const vmApi = runInNewContext(exposed, {
+      Date,
+      URL,
+      URLSearchParams,
+      TextDecoder,
+      Event,
+      AbortController,
+      dialogs,
+      matchMedia: jest.fn(() => ({ matches: false, addEventListener: jest.fn() })),
+      requestAnimationFrame: jest.fn(() => 0),
+      cancelAnimationFrame: jest.fn(),
+      setTimeout,
+      clearTimeout,
+      setInterval: jest.fn(() => 1),
+      clearInterval: jest.fn(),
+      console,
+      fetch: jest.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })),
+      location: { hash: '', search: '', href: 'http://127.0.0.1:1234/' },
+      history: { replaceState: jest.fn() },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        hidden: false,
+        documentElement: { dataset: { theme: 'dark' } },
+        addEventListener: jest.fn(),
+        createElement: makeEl,
+        createElementNS: (_ns: string, tag: string) => makeEl(tag),
+        createTextNode: (v: string) => ({ textContent: v }),
+        createDocumentFragment: () => makeEl('fragment'),
+        getElementById: () => makeEl('dialog'),
+        querySelectorAll: () => [],
+      },
+      window: win,
+    }) as { setup: () => void; rememberTask: (task: Record<string, unknown>) => void };
+
+    vmApi.setup();
+    vmApi.rememberTask({
+      id: 'lua-not-ready',
+      projectKey: 'proj-lua-ui',
+      action: 'lua-lsp.check',
+      status: 'failed',
+      startedAt: '2026-12-24T08:00:00Z',
+      error: '未检测到 maker-lua-lsp',
+      result: { ready: false, status: 'missing' },
+    });
+    expect(dialogs).toHaveLength(0);
+
+    vmApi.rememberTask({
+      id: 'lua-real-err',
+      projectKey: 'proj-lua-ui',
+      action: 'lua-lsp.check',
+      status: 'failed',
+      startedAt: '2026-12-24T08:00:01Z',
+      error: 'Lua 检查发现 1 个错误',
+      result: {
+        ready: true,
+        errorCount: 1,
+        summary: 'Lua 检查发现 1 个错误',
+        issues: ['scripts/main.lua:12: unexpected symbol near "="'],
+      },
+    });
+    expect(dialogs).toHaveLength(1);
+    expect(dialogs[0].title).toBe('Lua 检查未通过');
+  });
 });
