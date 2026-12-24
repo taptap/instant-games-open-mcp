@@ -1075,6 +1075,24 @@ function newBridgeRequestKey(prefix, taskId) {
   const safeTask = String(taskId || 'task').replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 48) || 'task';
   return prefix + ':' + safeTask + ':' + rand;
 }
+const buildBridgeDispatchStates = new Map();
+function buildBridgeStateKey(task) {
+  if (!task?.projectKey || !task?.id) return '';
+  return String(task.projectKey) + '\0' + String(task.id);
+}
+function getBuildBridgeState(task) {
+  const key = buildBridgeStateKey(task);
+  return key ? buildBridgeDispatchStates.get(key) || null : null;
+}
+function setBuildBridgeState(task, nextState) {
+  const key = buildBridgeStateKey(task);
+  if (!key) return;
+  buildBridgeDispatchStates.delete(key);
+  buildBridgeDispatchStates.set(key, nextState);
+  while (buildBridgeDispatchStates.size > 100) {
+    buildBridgeDispatchStates.delete(buildBridgeDispatchStates.keys().next().value);
+  }
+}
 function appendBuildErrorAiControls(container, task, opts = {}) {
   const dialogMode = opts.dialogMode === true;
   const session = agentBridgeSessionForProject(task?.projectKey);
@@ -1108,22 +1126,55 @@ function appendBuildErrorAiControls(container, task, opts = {}) {
     };
   };
   let activeHostTitle = labelForSession(session).hostTitle;
+  const applySharedState = (shared, fallbackLabel) => {
+    if (!shared) return;
+    const title = shared.hostTitle || activeHostTitle;
+    if (shared.status === 'sending') {
+      sendBtn.disabled = true;
+      sendBtn.textContent = '正在发送到 ' + title + '…';
+      setStatus(text(shared.message, '正在将构建报错上下文发送到 ' + title + '…'));
+    } else if (shared.status === 'sent') {
+      sendBtn.disabled = true;
+      sendBtn.classList?.add('is-copied');
+      sendBtn.textContent = '已发送到 ' + title + ' ✓';
+      setStatus(text(shared.message, '已发送到 ' + title + '，请回到对话查看修复进度。'), 'ok');
+    } else if (shared.status === 'uncertain') {
+      sendBtn.disabled = true;
+      sendBtn.textContent = '发送状态未确认（请核对 ' + title + '）';
+      setStatus(
+        text(
+          shared.message,
+          '发送结果未确认，请先在 ' + title + ' 对话核对是否已收到，避免重复发送。'
+        ),
+        'warn'
+      );
+    } else if (shared.status === 'rejected') {
+      sendBtn.disabled = false;
+      const latest = agentBridgeSessionForProject(task?.projectKey) || session;
+      sendBtn.textContent = labelForSession(latest).buttonLabel || fallbackLabel;
+      setStatus(text(shared.message, '发送被拒绝，可直接复制报错日志。'), 'err');
+    }
+  };
   const markUncertain = (message, title = activeHostTitle) => {
-    uncertain = true;
-    sendBtn.disabled = true;
-    sendBtn.textContent = '发送状态未确认（请核对 ' + title + '）';
     const msg = text(
       message,
       '发送结果未确认，请先在 ' + title + ' 对话核对是否已收到，避免重复发送。'
     );
-    setStatus(msg, 'warn');
+    const shared = { status: 'uncertain', hostTitle: title, message: msg };
+    setBuildBridgeState(task, shared);
+    applySharedState(shared);
     notify('发送状态未确认，请先在 ' + title + ' 对话核对，避免重复发送。', 'warning');
   };
-  let sending = false;
-  let sent = false;
-  let uncertain = false;
   const sendBtn = button(labelForSession(session).buttonLabel, async () => {
-    if (sending || sent || uncertain || offline || disposed) return;
+    const existing = getBuildBridgeState(task);
+    if (
+      offline ||
+      disposed ||
+      (existing && (existing.status === 'sending' || existing.status === 'sent' || existing.status === 'uncertain'))
+    ) {
+      applySharedState(existing);
+      return;
+    }
     const current = agentBridgeSessionForProject(task?.projectKey);
     if (!current) {
       const msg = '当前项目未连接在线的 ' + activeHostTitle + ' 对话，请先确认连接或直接复制报错日志。';
@@ -1134,10 +1185,13 @@ function appendBuildErrorAiControls(container, task, opts = {}) {
     }
     const { hostTitle, buttonLabel } = labelForSession(current);
     activeHostTitle = hostTitle;
-    sending = true;
-    sendBtn.disabled = true;
-    sendBtn.textContent = '正在发送到 ' + hostTitle + '…';
-    setStatus('正在将构建报错上下文发送到 ' + hostTitle + '…');
+    const sendingState = {
+      status: 'sending',
+      hostTitle,
+      message: '正在将构建报错上下文发送到 ' + hostTitle + '…',
+    };
+    setBuildBridgeState(task, sendingState);
+    applySharedState(sendingState, buttonLabel);
     try {
       const res = await api('/api/agent-bridge/dispatch', {
         method: 'POST',
@@ -1150,17 +1204,19 @@ function appendBuildErrorAiControls(container, task, opts = {}) {
         },
       });
       if (res?.status === 'accepted') {
-        sent = true;
-        sendBtn.classList?.add('is-copied');
-        sendBtn.textContent = '已发送到 ' + hostTitle + ' ✓';
-        setStatus(text(res.message, '已发送到 ' + hostTitle + '，请回到对话查看修复进度。'), 'ok');
+        const sentState = {
+          status: 'sent',
+          hostTitle,
+          message: text(res.message, '已发送到 ' + hostTitle + '，请回到对话查看修复进度。'),
+        };
+        setBuildBridgeState(task, sentState);
+        applySharedState(sentState, buttonLabel);
         notify('已将构建报错发送到 ' + hostTitle + '。', 'success');
       } else if (res?.status === 'rejected') {
-        sendBtn.disabled = false;
-        const latest = agentBridgeSessionForProject(task?.projectKey) || current;
-        sendBtn.textContent = labelForSession(latest).buttonLabel || buttonLabel;
         const msg = text(res.message, '发送被拒绝，可直接复制报错日志。');
-        setStatus(msg, 'err');
+        const rejectedState = { status: 'rejected', hostTitle, message: msg };
+        setBuildBridgeState(task, rejectedState);
+        applySharedState(rejectedState, buttonLabel);
         notify(msg, 'warning');
         if (!polling) void pollState().catch(() => {});
       } else {
@@ -1168,12 +1224,11 @@ function appendBuildErrorAiControls(container, task, opts = {}) {
       }
     } catch (_) {
       markUncertain(undefined, hostTitle);
-    } finally {
-      sending = false;
     }
   }, {
     className: dialogMode ? 'primary build-error-copy-btn' : 'primary',
   });
+  applySharedState(getBuildBridgeState(task), labelForSession(session).buttonLabel);
   if (dialogMode) {
     const actions = node('div', undefined, 'build-error-actions');
     actions.append(sendBtn, copyBtn);

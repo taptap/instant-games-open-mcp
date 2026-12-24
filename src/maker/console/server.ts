@@ -817,7 +817,8 @@ export async function startConsoleServer(options: {
             pathname: url.pathname,
           })
         ) {
-          touch();
+          if (request.method !== 'GET' && request.method !== 'HEAD') touch();
+          else touchHeartbeat();
           return;
         }
         throw new ConsoleError('Not found.', 404);
@@ -1147,7 +1148,8 @@ export async function startConsoleServer(options: {
             registry: options.registry,
           })
         ) {
-          touch();
+          if (request.method !== 'GET' && request.method !== 'HEAD') touch();
+          else touchHeartbeat();
           return;
         }
         throw new ConsoleError('Not found.', 404);
@@ -1162,7 +1164,10 @@ export async function startConsoleServer(options: {
             () => handleUiEditorRoute(request, response, options.registry, key, suffix, uiRender),
             !isStaticRead
           );
-          if (suffix !== 'ui-editor/watch') touch();
+          if (suffix !== 'ui-editor/watch') {
+            if (request.method !== 'GET' && request.method !== 'HEAD') touch();
+            else touchHeartbeat();
+          }
         } finally {
           release?.();
         }

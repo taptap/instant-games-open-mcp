@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import { sanitizeDiagnosticValue } from '../server/diagnosticRedaction.js';
 import { getMakerHome } from '../storage.js';
 import type { ConsoleProjects } from './projects.js';
@@ -721,13 +720,32 @@ export class ConsoleAgentBridge {
       protocol: 1,
     });
 
-    const rl = readline.createInterface({ input: socket, crlfDelay: Infinity });
-    rl.on('line', (line) => {
-      if (!line.trim()) return;
-      if (Buffer.byteLength(line, 'utf8') > MAX_IPC_LINE_BYTES) {
-        this.writeJson(socket, { type: 'error', code: 'FRAME_TOO_LARGE' });
-        return;
+    const pendingChunks: Buffer[] = [];
+    let pendingBytes = 0;
+    let terminated = false;
+
+    const failOversizedFrame = () => {
+      terminated = true;
+      pendingChunks.length = 0;
+      pendingBytes = 0;
+      socket.pause();
+      try {
+        socket.end(`${JSON.stringify({ type: 'error', code: 'FRAME_TOO_LARGE' })}\n`);
+      } catch {
+        socket.destroy();
       }
+      const forceClose = setTimeout(() => {
+        if (!socket.destroyed) socket.destroy();
+      }, 200);
+      forceClose.unref?.();
+    };
+
+    const processLineBuffer = (lineBuffer: Buffer) => {
+      let end = lineBuffer.length;
+      if (end > 0 && lineBuffer[end - 1] === 0x0d) end -= 1;
+      if (end === 0) return;
+      const line = lineBuffer.subarray(0, end).toString('utf8');
+      if (!line.trim()) return;
       let msg: Record<string, unknown>;
       try {
         const parsed = JSON.parse(line);
@@ -738,10 +756,43 @@ export class ConsoleAgentBridge {
         return;
       }
       this.handleHostMessage(conn, msg);
+    };
+
+    socket.on('data', (raw: Buffer | string) => {
+      if (terminated) return;
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
+      let offset = 0;
+      while (offset < chunk.length && !terminated) {
+        const nlIndex = chunk.indexOf(0x0a, offset);
+        if (nlIndex === -1) {
+          const remaining = chunk.length - offset;
+          if (pendingBytes + remaining > MAX_IPC_LINE_BYTES) {
+            failOversizedFrame();
+            return;
+          }
+          pendingChunks.push(offset === 0 ? chunk : chunk.subarray(offset));
+          pendingBytes += remaining;
+          return;
+        }
+        const segLen = nlIndex - offset;
+        if (pendingBytes + segLen > MAX_IPC_LINE_BYTES) {
+          failOversizedFrame();
+          return;
+        }
+        const segment = chunk.subarray(offset, nlIndex);
+        const lineBuffer =
+          pendingChunks.length > 0 ? Buffer.concat([...pendingChunks, segment]) : segment;
+        pendingChunks.length = 0;
+        pendingBytes = 0;
+        offset = nlIndex + 1;
+        processLineBuffer(lineBuffer);
+      }
     });
 
     const cleanup = () => {
-      rl.close();
+      terminated = true;
+      pendingChunks.length = 0;
+      pendingBytes = 0;
       if (!this.connections.delete(epoch)) return;
       for (const projectKey of conn.projects) {
         const existing = this.bindings.get(projectKey);

@@ -1074,4 +1074,243 @@ describe('ConsoleAgentBridge (1-project-1-session Cindy IPC & 2h idle reclaim)',
       await server.close();
     }
   });
+
+  test('shares uncertain and accepted dispatch locks across dialog, inline card, and re-renders', async () => {
+    interface MockEl {
+      tagName: string;
+      textContent: string;
+      className: string;
+      hidden: boolean;
+      disabled: boolean;
+      dataset: Record<string, string>;
+      children: MockEl[];
+      listeners: Record<string, Array<() => Promise<void> | void>>;
+      classList: { add: (cls: string) => void; remove: (cls: string) => void };
+      append: (...items: MockEl[]) => void;
+      prepend: (...items: MockEl[]) => void;
+      replaceChildren: (...items: MockEl[]) => void;
+      setAttribute: () => void;
+      addEventListener: (event: string, fn: () => Promise<void> | void) => void;
+      querySelectorAll: () => MockEl[];
+    }
+    const makeEl = (tag: string): MockEl => {
+      const el: MockEl = {
+        tagName: tag,
+        textContent: '',
+        className: '',
+        hidden: false,
+        disabled: false,
+        dataset: {},
+        children: [],
+        listeners: {},
+        classList: {
+          add: (cls: string) => {
+            el.className = `${el.className} ${cls}`.trim();
+          },
+          remove: () => {},
+        },
+        append: (...items: MockEl[]) => {
+          el.children.push(...items);
+        },
+        prepend: (...items: MockEl[]) => {
+          el.children.unshift(...items);
+        },
+        replaceChildren: (...items: MockEl[]) => {
+          el.children = [...items];
+        },
+        setAttribute: () => {},
+        addEventListener: (event, fn) => {
+          (el.listeners[event] ||= []).push(fn);
+        },
+        querySelectorAll: () => [],
+      };
+      return el;
+    };
+
+    const fetchMock = jest.fn(async (url: string) => {
+      if (url === '/api/agent-bridge/dispatch') {
+        throw new Error('response dropped after dispatch');
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    });
+    const exposed = consoleScript.replace(
+      /\}\)\(\);\s*$/,
+      `return {
+        appendBuildErrorAiControls,
+        setBridgeState: (projectKey, session) => {
+          state = {
+            projects: [{ key: projectKey, name: 'TestGame', valid: true }],
+            tasks: [],
+            agentBridge: { projectKey, session },
+          };
+          notify = () => {};
+        },
+      };})();`
+    );
+    const win: Record<string, unknown> = {
+      setTimeout,
+      clearTimeout,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    };
+    win.parent = win;
+    const api = runInNewContext(exposed, {
+      Date,
+      URL,
+      URLSearchParams,
+      TextDecoder,
+      Event,
+      AbortController,
+      matchMedia: jest.fn(() => ({ matches: false, addEventListener: jest.fn() })),
+      requestAnimationFrame: jest.fn(() => 0),
+      cancelAnimationFrame: jest.fn(),
+      setTimeout,
+      clearTimeout,
+      setInterval: jest.fn(() => 1),
+      clearInterval: jest.fn(),
+      console,
+      fetch: fetchMock,
+      location: { hash: '', search: '', href: 'http://127.0.0.1:1234/' },
+      history: { replaceState: jest.fn() },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        hidden: false,
+        documentElement: { dataset: { theme: 'dark' } },
+        addEventListener: jest.fn(),
+        createElement: makeEl,
+        createElementNS: (_ns: string, tag: string) => makeEl(tag),
+        createTextNode: (v: string) => ({ textContent: v }),
+        createDocumentFragment: () => makeEl('fragment'),
+        getElementById: () => makeEl('div'),
+        querySelectorAll: () => [],
+      },
+      window: win,
+    }) as {
+      appendBuildErrorAiControls: (
+        container: MockEl,
+        task: Record<string, unknown>,
+        opts?: Record<string, unknown>
+      ) => void;
+      setBridgeState: (
+        projectKey: string,
+        session: { sessionId: string; label: string; hostKind: string }
+      ) => void;
+    };
+
+    api.setBridgeState('proj-shared', { sessionId: 'sess-1', label: '主对话', hostKind: 'cindy' });
+    const task = {
+      id: 'task-shared-1',
+      projectKey: 'proj-shared',
+      action: 'build',
+      status: 'failed',
+      error: 'err',
+    };
+
+    // 1. Dialog button triggers dispatch and hits uncertain transport failure
+    const dialogBody = makeEl('div');
+    api.appendBuildErrorAiControls(dialogBody, task, { dialogMode: true });
+    const dialogSendBtn = dialogBody.children[0].children[0];
+    await dialogSendBtn.listeners.click[0]();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(dialogSendBtn.disabled).toBe(true);
+
+    // 2. Inline build card rendered/rebuilt later for the SAME task inherits the uncertain lock
+    const inlineRow = makeEl('div');
+    const inlineHost = makeEl('div');
+    api.appendBuildErrorAiControls(inlineRow, task, { dialogMode: false, statusHost: inlineHost });
+    const inlineSendBtn = inlineRow.children[0];
+    expect(inlineSendBtn.disabled).toBe(true);
+    expect(inlineSendBtn.textContent).toContain('未确认');
+    await inlineSendBtn.listeners.click[0]();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('reclaims after maxInactiveMs despite repeated SVG editor GET /canvases polling', async () => {
+    const root = createTempRoot();
+    const projectDir = makeFakeMakerProject(root, 'game-svg-idle', 'proj_svg_idle');
+    const registry = new ConsoleProjects(path.join(root, 'projects.json'));
+    const project = registry.add(projectDir);
+    let clock = 3_000_000;
+
+    const server = await startConsoleServer({
+      registry,
+      execute: async () => ({ ok: true }),
+      html: '<!doctype html><html><body>ok</body></html>',
+      version: '0.0.48-test',
+      instanceId: 'inst-svg-idle-1',
+      agentBridgeDir: path.join(root, 'bridge'),
+      now: () => clock,
+      idleMs: 250,
+      maxInactiveMs: 600,
+    });
+
+    try {
+      for (const delta of [150, 150, 150, 200]) {
+        clock += delta;
+        const projRes = await fetch(
+          `${server.origin}/api/projects/${project.key}/svg-editor/canvases`
+        );
+        expect(projRes.status).toBe(200);
+      }
+      await waitWithTimeout(
+        server.closed,
+        2000,
+        'Expected server to reclaim despite SVG editor GET polling'
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('disconnects immediately on oversized unterminated IPC input without waiting for newline', async () => {
+    const root = createTempRoot();
+    const registry = new ConsoleProjects(path.join(root, 'projects.json'));
+    const server = await startConsoleServer({
+      registry,
+      execute: async () => ({ ok: true }),
+      html: '<!doctype html><html><body>ok</body></html>',
+      version: '0.0.48-test',
+      instanceId: 'inst-oversize-1',
+      agentBridgeDir: path.join(root, 'bridge'),
+    });
+
+    try {
+      const rawSocket = await new Promise<net.Socket>((resolve, reject) => {
+        const s = net.createConnection({ path: server.agentBridge.ipcPath! });
+        s.once('connect', () => resolve(s));
+        s.once('error', reject);
+      });
+      const received: string[] = [];
+      rawSocket.on('data', (chunk) => {
+        received.push(chunk.toString('utf8'));
+      });
+      const closedPromise = new Promise<void>((resolve) => {
+        rawSocket.once('close', () => resolve());
+      });
+
+      // Wait briefly for hello, then send > 256 KiB WITHOUT any newline
+      await new Promise((r) => setTimeout(r, 30));
+      rawSocket.write('a'.repeat(300 * 1024));
+
+      await waitWithTimeout(
+        closedPromise,
+        2000,
+        'Expected server to disconnect oversized unterminated IPC frame'
+      );
+      expect(received.join('')).toContain('FRAME_TOO_LARGE');
+
+      // Console bridge remains healthy for normal clients afterward
+      const goodClient = await connectIpc(server.agentBridge.ipcPath!);
+      try {
+        const hello = await goodClient.nextMessage((m) => m.type === 'hello');
+        expect(hello.instanceId).toBe('inst-oversize-1');
+      } finally {
+        await goodClient.close();
+      }
+    } finally {
+      await server.close();
+    }
+  });
 });
