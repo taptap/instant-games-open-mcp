@@ -22,7 +22,11 @@ import {
 import { syncWorkBuddyProjectSkills } from '../maker/cli/workBuddyProjectSkills';
 import { pullMakerUserSkills } from '../maker/cli/userSkills';
 import { formatMakerPackageUpdateStatus, getMakerPackageUpdateStatus } from '../maker/versionCheck';
-import { runMakerCli } from '../maker/cli/commands';
+import {
+  runLegacyUpgradeRedirect,
+  runMakerCli,
+  shouldRedirectLegacyUpgrade,
+} from '../maker/cli/commands';
 import { runQrcodeCli } from '../maker/cli/qrcode';
 import {
   materializeMakerSelfLauncher,
@@ -2091,6 +2095,90 @@ describe('Maker CLI commands', () => {
     expect(config.mcpServers['taptap-maker']).not.toHaveProperty('cwd');
   });
 
+  test('published legacy upgrade redirects to @taptap/maker-mcp@latest and handles --json failures safely', () => {
+    expect(shouldRedirectLegacyUpgrade('0.0.49', undefined, {})).toBe(true);
+    expect(shouldRedirectLegacyUpgrade('dev', undefined, {})).toBe(false);
+    expect(
+      shouldRedirectLegacyUpgrade('0.0.49', undefined, { TAPTAP_MAKER_UPGRADE_NO_REDIRECT: '1' })
+    ).toBe(false);
+    expect(
+      shouldRedirectLegacyUpgrade('0.0.49', undefined, {
+        TAPTAP_MAKER_DISTRIBUTION: 'cindy_plugin',
+      })
+    ).toBe(false);
+    expect(shouldRedirectLegacyUpgrade('0.0.49', true, {})).toBe(false);
+
+    const expectedLauncher = resolveMakerMcpLauncher({ packageName: '@taptap/maker-mcp@latest' });
+    spawnSyncMock.mockReturnValueOnce({
+      status: 0,
+      stdout: `npm warn progress\n${JSON.stringify({ ok: true, upgraded: '@taptap/maker-mcp@1.0.0' })}\n`,
+      stderr: '',
+    } as ReturnType<typeof spawnSync>);
+
+    runLegacyUpgradeRedirect(['upgrade', '--target-dir', tempDir, '--ide', 'workbuddy', '--json'], {
+      json: true,
+    });
+
+    expect(spawnSyncMock).toHaveBeenCalledWith(
+      expectedLauncher.command,
+      [
+        ...expectedLauncher.args,
+        'upgrade',
+        '--target-dir',
+        tempDir,
+        '--ide',
+        'workbuddy',
+        '--json',
+      ],
+      expect.objectContaining({
+        shell: false,
+        env: expect.objectContaining({
+          TAPTAP_MAKER_UPGRADE_NO_REDIRECT: '1',
+        }),
+      })
+    );
+    expect(materializeMakerSelfLauncherMock).not.toHaveBeenCalled();
+    expect(JSON.parse(stdoutSpy.mock.calls.join(''))).toEqual({
+      ok: true,
+      upgraded: '@taptap/maker-mcp@1.0.0',
+    });
+
+    stdoutSpy.mockClear();
+    process.exitCode = undefined;
+    spawnSyncMock.mockReturnValueOnce({
+      status: 1,
+      stdout: `${JSON.stringify({ ok: true })}\nnpm ERR! truncated non-json output`,
+      stderr: 'network error',
+    } as ReturnType<typeof spawnSync>);
+
+    runLegacyUpgradeRedirect(['upgrade', '--json'], { json: true });
+
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(stdoutSpy.mock.calls.join(''))).toEqual({
+      ok: false,
+      migrated_package: '@taptap/maker-mcp@latest',
+      error: 'Upgrade process exited with code 1.',
+    });
+
+    stdoutSpy.mockClear();
+    process.exitCode = undefined;
+    spawnSyncMock.mockReturnValueOnce({
+      status: 0,
+      stdout: '["not-an-object"]\n',
+      stderr: '',
+    } as ReturnType<typeof spawnSync>);
+
+    runLegacyUpgradeRedirect(['upgrade', '--json'], { json: true });
+
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(stdoutSpy.mock.calls.join(''))).toEqual({
+      ok: false,
+      migrated_package: '@taptap/maker-mcp@latest',
+      error: 'Upgrade process did not return valid JSON output.',
+    });
+    process.exitCode = undefined;
+  });
+
   test('init treats the token after command as positional app id', async () => {
     await runMakerCli([
       'init',
@@ -3613,7 +3701,7 @@ describe('Maker CLI commands', () => {
     expect(payload).toEqual(
       expect.objectContaining({
         status: 'manual_required',
-        issue_url: 'https://github.com/taptap/instant-games-open-mcp/issues/new',
+        issue_url: 'https://github.com/taptap/maker-mcp/issues/new',
         title: '[Maker MCP] MCP launcher unavailable',
         body: expect.stringContaining('Maker MCP 本地诊断'),
       })

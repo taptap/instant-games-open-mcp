@@ -16,8 +16,7 @@ const pluginVersionPolicy = JSON.parse(
   fs.readFileSync(path.join(projectRoot, 'config', 'maker-plugin-version.json'), 'utf8')
 ) as { version: string };
 const pluginVersion = pluginVersionPolicy.version;
-const pluginSourceUrl =
-  'https://github.com/taptap/instant-games-open-mcp/tree/main/plugins/taptap-maker';
+const pluginSourceUrl = 'https://github.com/taptap/maker-mcp/tree/main/plugins/taptap-maker';
 
 describe('TapTap Maker Codex plugin package', () => {
   let tempDir: string;

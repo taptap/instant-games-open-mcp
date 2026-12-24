@@ -28,7 +28,7 @@ const defaultPluginRoot = join(projectRoot, 'plugins', 'workbuddy', 'taptap-make
 const workBuddySourceRoot = join(projectRoot, 'plugins', 'sources', 'workbuddy');
 const localMarketplacePath = join(projectRoot, '.codebuddy-plugin', 'marketplace.json');
 const PLUGIN_SOURCE_URL =
-  'https://github.com/taptap/instant-games-open-mcp/tree/main/plugins/workbuddy/taptap-maker';
+  'https://github.com/taptap/maker-mcp/tree/main/plugins/workbuddy/taptap-maker';
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const SHARED_SKILLS = [
   'maker-ui-workflow',

@@ -6,8 +6,8 @@ description: Use when users ask to update, refresh, or upgrade the local TapTap 
 # TapTap Maker MCP Upgrade Workflow
 
 Use the CLI upgrade entry instead of hand-writing npm cache or client-config scripts. Maker local
-development is published by `@taptap/maker`; do not update the legacy main Open API package for
-Maker workflows.
+development has migrated to `@taptap/maker-mcp` (replacing legacy `@taptap/maker`); do not update
+the legacy main Open API package for Maker workflows.
 
 ## Scope
 
@@ -41,15 +41,19 @@ This workflow upgrades only the current machine and the current Maker project di
    version for the confirmed project:
 
 ```bash
-npx -y -p @taptap/maker@<TARGET_VERSION> taptap-maker upgrade --target-dir <PROJECT_DIR>
+npx -y -p "@taptap/maker-mcp@<TARGET_VERSION>" taptap-maker upgrade --target-dir "<PROJECT_DIR>"
 ```
+
+Always keep `"@taptap/maker-mcp@<TARGET_VERSION>"` and `"<PROJECT_DIR>"` double-quoted so the
+command works identically in Windows PowerShell (preventing `@` splatting), Windows CMD, macOS zsh,
+and Linux bash.
 
 If the user only wants one client, pass `--ide codex`, `--ide cursor`, or `--ide claude`.
 
 If the user only wants to refresh the machine-level MCP command and no Maker project directory is
 confirmed, explain that this refresh will not update project `AGENTS.md`, then run
-`npx -y -p @taptap/maker@<TARGET_VERSION> taptap-maker upgrade` without `--target-dir` only after the
-user agrees.
+`npx -y -p "@taptap/maker-mcp@<TARGET_VERSION>" taptap-maker upgrade` without `--target-dir` only
+after the user agrees.
 
 5. Tell the user that the current MCP session remains available and continues using the existing
    version and proxy tools. The updated package and `AGENTS.md` take effect on the next MCP start or
@@ -110,7 +114,7 @@ When a user upgrades MCP and later opens an old Maker project:
 2. If the `AGENTS.md` section reports `missing_file`, `missing_block`, or `outdated`, run:
 
 ```bash
-npx -y -p @taptap/maker@<TARGET_VERSION> taptap-maker agents update --target-dir <PROJECT_DIR>
+npx -y -p "@taptap/maker-mcp@<TARGET_VERSION>" taptap-maker agents update --target-dir "<PROJECT_DIR>"
 ```
 
 3. Tell the user the current session remains usable. The updated `AGENTS.md` instructions load on the

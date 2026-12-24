@@ -23,8 +23,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const projectRoot = join(__dirname, '..');
 const defaultPluginRoot = join(projectRoot, 'plugins', 'taptap-maker');
-const PLUGIN_SOURCE_URL =
-  'https://github.com/taptap/instant-games-open-mcp/tree/main/plugins/taptap-maker';
+const PLUGIN_SOURCE_URL = 'https://github.com/taptap/maker-mcp/tree/main/plugins/taptap-maker';
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const REQUIRED_SKILLS = [
   'maker-ui-workflow',
@@ -39,13 +38,7 @@ const REQUIRED_SKILLS = [
   'taptap-maker-plugin-lifecycle',
 ];
 const CODEX_PLUGIN_SKILLS = ['update-taptap-mcp'];
-const CODEX_PLUGIN_SKILLS_ROOT = join(
-  projectRoot,
-  'plugins',
-  'sources',
-  'codex',
-  'skills'
-);
+const CODEX_PLUGIN_SKILLS_ROOT = join(projectRoot, 'plugins', 'sources', 'codex', 'skills');
 
 function parseArgs(argv) {
   let pluginVersion;

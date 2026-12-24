@@ -299,7 +299,7 @@ describe('Maker public documentation', () => {
 
     expect(skill).toContain('never contains a project `cwd`');
     expect(skill).toContain('only selects the project whose managed `AGENTS.md` policy is updated');
-    expect(skill).toContain('@taptap/maker@<TARGET_VERSION>');
+    expect(skill).toContain('@taptap/maker-mcp@<TARGET_VERSION>');
     expect(skill).toContain('stable self runtime');
     expect(skill).toContain('`--launcher npx`');
     expect(skill).not.toContain('Refreshes AI client MCP config to launch `npx');

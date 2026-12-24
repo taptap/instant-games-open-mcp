@@ -153,9 +153,7 @@ export class ConsoleTasks {
           result.ok &&
           result.status === 'created' &&
           typeof result.issue_url === 'string' &&
-          /^https:\/\/github\.com\/taptap\/instant-games-open-mcp\/issues\/\d+$/.test(
-            result.issue_url
-          );
+          /^https:\/\/github\.com\/taptap\/maker-mcp\/issues\/\d+$/.test(result.issue_url);
         task.report = created
           ? { status: 'created', issue_url: result.issue_url as string }
           : { status: result.unknown ? 'unknown' : 'unavailable' };

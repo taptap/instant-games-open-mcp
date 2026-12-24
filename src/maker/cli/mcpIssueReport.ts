@@ -25,7 +25,7 @@ import {
 } from './mcpLauncher.js';
 
 const MAKER_MCP_NAME = 'taptap-maker';
-const GITHUB_REPOSITORY = 'taptap/instant-games-open-mcp';
+const GITHUB_REPOSITORY = 'taptap/maker-mcp';
 const GITHUB_NEW_ISSUE_URL = `https://github.com/${GITHUB_REPOSITORY}/issues/new`;
 
 export const MAKER_ISSUE_CATEGORIES = {

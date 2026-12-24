@@ -75,7 +75,7 @@ describe('Maker console CLI adapters', () => {
         if (context.source !== 'console' || context.error_message !== 'supervisor timeout' ||
           args.includes('supervisor timeout') || args.slice(0,4).join(' ') !== 'mcp report --context-stdin --consent')
           process.exit(1);
-        console.log(JSON.stringify({status:${JSON.stringify(status)},issue_url:'https://github.com/taptap/instant-games-open-mcp/issues/123'}));
+        console.log(JSON.stringify({status:${JSON.stringify(status)},issue_url:'https://github.com/taptap/maker-mcp/issues/123'}));
       });
     `
       );

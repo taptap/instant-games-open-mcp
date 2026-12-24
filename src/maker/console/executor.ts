@@ -279,9 +279,7 @@ export function createConsoleExecutor(options: {
               code === 0 &&
               result?.status === 'created' &&
               typeof result.issue_url === 'string' &&
-              /^https:\/\/github\.com\/taptap\/instant-games-open-mcp\/issues\/\d+$/.test(
-                result.issue_url
-              );
+              /^https:\/\/github\.com\/taptap\/maker-mcp\/issues\/\d+$/.test(result.issue_url);
             resolve({
               ok: created,
               status: created ? 'created' : 'unavailable',

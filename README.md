@@ -1,3 +1,5 @@
+> **迁移公告**：当前仓库计划于 **2026 年 12 月 30 日** 停止维护，TapTap Maker MCP 已迁移至新仓库 [taptap/maker-mcp](https://github.com/taptap/maker-mcp)（新 npm 包 `@taptap/maker-mcp`，独立 npm 安装用户可执行 `npx -y "@taptap/maker-mcp" upgrade` 平滑升级；插件用户请沿用对应客户端市场更新）。
+
 # TapTap Maker
 
 TapTap Maker 的本地开发工具链：一条命令把线上 Maker 游戏拉到本机，在本机用 AI Agent 改玩法、
@@ -25,7 +27,7 @@ Agent 插件（Codex / WorkBuddy / DSH）的源码所在地。旧版 TapTap 小�
 
 ```bash
 # 首次配置（Claude Code / Codex / Cursor / Trae / OpenCode / WorkBuddy 通用）
-npx -y @taptap/maker init
+npx -y "@taptap/maker-mcp" init
 
 # 日常高频命令（本地与画布操作优先 CLI；支持 --json）
 taptap-maker console open --target-dir "<游戏项目绝对路径>" --json          # 打开制造工作台
