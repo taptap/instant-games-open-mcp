@@ -272,7 +272,7 @@ function M.register(UI, resolveImage)
     local Widget = require("urhox-libs/UI/Core/Widget")
     local Vector = Widget:Extend("NanoVG")
     function Vector:Render(ctx)
-        local layout = self:GetAbsoluteLayout()
+        local x, y, w, h = self:GetAbsoluteRect()
         local data = { type = "NanoVG", commands = self.props.commands, viewBox = self.props.viewBox }
         local opacity, widget = 1, self
         while widget do
@@ -280,7 +280,7 @@ function M.register(UI, resolveImage)
             opacity = opacity * math.max(0, math.min(1, a))
             widget = widget.parent
         end
-        M.draw(ctx, data, layout.x, layout.y, layout.w, layout.h, resolveImage, opacity)
+        M.draw(ctx, data, x, y, w, h, resolveImage, opacity)
     end
     UI.NanoVG = Vector
     return Vector

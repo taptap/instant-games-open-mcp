@@ -17,8 +17,8 @@ function Layer:Render(nvg)
     local p = self.progress or 0
     if p <= 0 or p >= 1 then return end
     local poses = self.player:Sample(p)
-    local l = self:GetAbsoluteLayout()
-    nvgSave(nvg); nvgTranslate(nvg, l.x, l.y); nvgScale(nvg, l.w / 2048, l.h / 1152)
+    local left, top, width, height = self:GetAbsoluteRect()
+    nvgSave(nvg); nvgTranslate(nvg, left, top); nvgScale(nvg, width / 2048, height / 1152)
     if self.transitionId == "T01" then
         local x = poses.mask.x
         polygon(nvg, {x, 0, x + 3000, 0, x + 2300, 1152, x - 700, 1152}, nvgRGBA(7, 5, 14, 255))
