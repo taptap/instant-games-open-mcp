@@ -25,17 +25,17 @@ function Feedback:Render(nvg)
     if not self.outline and self:GetProp("shape") ~= "circle" then
         return UI.Panel.Render(self, nvg)
     end
-    local l = self:GetAbsoluteLayout()
+    local x, y, w, h = self:GetAbsoluteRect()
     nvgSave(nvg)
     nvgBeginPath(nvg)
     if self.outline then
-        nvgMoveTo(nvg, l.x + self.outline[1] * l.w, l.y + self.outline[2] * l.h)
+        nvgMoveTo(nvg, x + self.outline[1] * w, y + self.outline[2] * h)
         for i = 3, #self.outline, 2 do
-            nvgLineTo(nvg, l.x + self.outline[i] * l.w, l.y + self.outline[i + 1] * l.h)
+            nvgLineTo(nvg, x + self.outline[i] * w, y + self.outline[i + 1] * h)
         end
         nvgClosePath(nvg)
     else
-        nvgCircle(nvg, l.x + l.w / 2, l.y + l.h / 2, math.min(l.w, l.h) / 2 - 4)
+        nvgCircle(nvg, x + w / 2, y + h / 2, math.min(w, h) / 2 - 4)
     end
     local fill = self:GetProp("backgroundColor")
     nvgFillColor(nvg, nvgRGBA(fill[1], fill[2], fill[3], fill[4])); nvgFill(nvg)

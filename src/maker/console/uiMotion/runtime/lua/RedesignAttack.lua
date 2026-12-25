@@ -46,10 +46,11 @@ end
 
 function Attack:Render(nvg)
     if not self.active then return end
-    local l, data = self:GetAbsoluteLayout(), self.definition
+    local x, y, w, h = self:GetAbsoluteRect()
+    local data = self.definition
     local t = self.time or 0
     local state = self.sampler:Sample(t)
-    nvgSave(nvg); nvgTranslate(nvg, l.x, l.y); nvgScale(nvg, l.w / 1280, l.h / 720)
+    nvgSave(nvg); nvgTranslate(nvg, x, y); nvgScale(nvg, w / 1280, h / 720)
     local pose = data.poses[1]
     for _, candidate in ipairs(data.poses) do if t >= candidate.at then pose = candidate end end
     local image = Images.Get(pose.image)

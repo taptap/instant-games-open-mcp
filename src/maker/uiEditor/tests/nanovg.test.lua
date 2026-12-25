@@ -113,7 +113,7 @@ package.loaded["urhox-libs/UI/Core/Widget"] = { Extend = function() return {} en
 local UI = {}
 local Widget = M.register(UI)
 local widget = setmetatable({ props = { commands = node.commands, viewBox = node.viewBox, opacity = 0.4 },
-    parent = { props = { opacity = 0.5 } }, GetAbsoluteLayout = function() return { x = 10, y = 20, w = 240, h = 160 } end }, { __index = Widget })
+    parent = { props = { opacity = 0.5 } }, GetAbsoluteRect = function() return 10, 20, 240, 160 end }, { __index = Widget })
 before = #calls
 widget:Render(ctx)
 local alpha
