@@ -165,11 +165,43 @@ test('prepares missing config only in the managed copy with official source defa
     sources: {
       engine: { tag: 'stable' },
       'engine-res': { tag: 'stable' },
+      'urhox-libs': { tag: 'next' },
       'official-res': { tag: 'stable' },
     },
     build: { asset_dirs: ['../assets', '../scripts'] },
   });
   expect(fs.existsSync(path.join(project, '.project'))).toBe(false);
+});
+
+test.each([
+  ['undeclared', {}],
+  ['stable', { 'urhox-libs': { tag: 'stable' } }],
+  ['release line', { 'urhox-libs': { tag: '1.0' } }],
+])('keeps the project selection of urhox-libs when settings exist: %s', async (_, libs) => {
+  const project = path.join(root, 'existing-game');
+  fs.mkdirSync(path.join(project, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(project, '.maker-mcp'));
+  fs.mkdirSync(path.join(project, '.project'));
+  fs.writeFileSync(path.join(project, 'scripts/main.lua'), 'print("hello")');
+  fs.writeFileSync(path.join(project, '.maker-mcp/config.json'), '{"project_id":"bound-game"}');
+  const sources = { engine: { tag: 'stable' }, ...libs };
+  const settings = path.join(project, '.project/settings.json');
+  const original = JSON.stringify({ sources });
+  fs.writeFileSync(settings, original);
+  jest.mocked(checkMakerPythonEnvironmentAsync).mockResolvedValue({
+    ready: true,
+    python: '/python',
+  } as Awaited<ReturnType<typeof checkMakerPythonEnvironmentAsync>>);
+  jest.mocked(execFile).mockImplementation((...args: unknown[]) => {
+    (args[args.length - 1] as (error: Error) => void)(new Error('fixture builder reached'));
+    return {} as ReturnType<typeof execFile>;
+  });
+  await expect(preparePreviewProject(project, path.join(root, 'output'))).rejects.toThrow(
+    'fixture builder reached'
+  );
+  const copy = path.join(project, '.maker-preview/source/.project/settings.json');
+  expect(JSON.parse(fs.readFileSync(copy, 'utf8')).sources).toEqual(sources);
+  expect(fs.readFileSync(settings, 'utf8')).toBe(original);
 });
 
 test('validation entry overrides only the managed copy and rejects outside scripts', async () => {

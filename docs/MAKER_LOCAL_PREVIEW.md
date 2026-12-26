@@ -90,7 +90,8 @@ taptap-maker preview stop --target-dir <PROJECT> --json
 单独排查产物可运行 `preview prepare --target-dir <PROJECT> --json`。
 新项目缺少 `.project` 配置时，prepare 仅在受管理副本补齐 project/resources/settings，
 无需先远端构建或生成二维码。入口缺省 `scripts/main.lua`，不存在时明确提示；
-缺省版本 `1.0.0`，资源扫描 scripts/assets，公共来源使用官方 stable 配置。
+缺省版本 `1.0.0`，资源扫描 scripts/assets，公共来源使用官方 stable 配置；`urhox-libs` 使用 `next`，
+与首次远端构建为新项目选择的版本一致。
 临时项目标识优先使用本地绑定 ID，临时作者标识为 `local-preview`，不代表 TapTap 平台身份。
 已有配置及资源元数据保持优先；配置损坏不以默认值掩盖。
 不支持 JSONC/旧根目录配置或外部 `asset_dirs`。
