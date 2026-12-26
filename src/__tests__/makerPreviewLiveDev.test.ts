@@ -91,9 +91,11 @@ function createMinimalWebDistProject(root: string): { source: string } {
 
 describe('Maker preview live UI & hot reload', () => {
   const dirs: string[] = [];
-  afterEach(() => {
+  afterEach(async () => {
     for (const dir of dirs.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true });
+      // Chrome can still write to its profile after closing. Unlike rmSync, each rm retry
+      // removes newly created files.
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
