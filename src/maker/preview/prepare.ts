@@ -486,6 +486,9 @@ async function prepareProjectCopy(
         sources: {
           engine: { tag: 'stable' },
           'engine-res': { tag: 'stable' },
+          // Without this entry the Runtime loads the legacy 1.0 line, while the first remote
+          // build pins a new project to the release line that `next` points to.
+          'urhox-libs': { tag: 'next' },
           'official-res': { tag: 'stable' },
         },
         build: { asset_dirs: ['../assets', '../scripts'], generate_fs_path: true },
