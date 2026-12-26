@@ -151,17 +151,35 @@ describe('Maker cloud workspace push repair', () => {
   }
 
   test('classifies the cloud workspace rejections', () => {
+    const fullRealPreReceiveRejection = [
+      'remote: [pre-receive] 推送被拒：本次推送要修改的路径在云端工作区有未提交改动或未跟踪文件：',
+      'remote:   scripts/main.lua',
+      'remote: [pre-receive] 这些改动只在云端，本地 git status / git fetch 看不到，直接重试不会成功。',
+      'remote: [pre-receive] 处理：先提交云端改动，再 git pull --rebase，然后重新 push。',
+      'remote: [pre-receive]   查看：GET  <git remote 的域名>/api/v1/apps/app-1/git/status',
+      'remote: [pre-receive]   提交：POST <git remote 的域名>/api/v1/apps/app-1/git/commit  {"message":"chore: commit cloud changes","paths":["<上面的路径>"]}',
+      'remote: [pre-receive]   请求头 Authorization: Bearer <与 git 相同的 PAT>；提交接口仅项目所有者可用，协作者请联系所有者在 Maker 网页端提交。',
+      ' ! [remote rejected] HEAD -> main (push-to-checkout hook declined)',
+      'error: failed to push some refs',
+    ].join('\n');
     for (const message of [
       ' ! [remote rejected] HEAD -> main (Working directory has unstaged changes)',
       ' ! [remote rejected] HEAD -> main (Working directory has staged changes)',
       ' ! [remote rejected] HEAD -> main (Could not update working tree to new HEAD)',
       'remote: [pre-receive] 推送被拒：本次推送要修改的路径在云端工作区有未提交改动或未跟踪文件：',
+      'remote: [push-to-checkout] 推送被拒：本次推送要修改的路径在云端工作区有未提交改动或未跟踪文件：',
+      fullRealPreReceiveRejection,
     ]) {
       expect(isCloudWorkspaceBlockedMessage(message)).toBe(true);
       expect(classifyGitFailure(`${message}\nerror: failed to push some refs`)).toBe(
         'cloud_workspace_blocked'
       );
     }
+    expect(
+      classifyGitFailure(
+        'remote: 拒绝推送：_uploads 是平台资源入口，不能新增跟踪、替换或删除；已有正确链接须原样保留（refs/heads/main）\n ! [remote rejected] HEAD -> main (pre-receive hook declined)'
+      )
+    ).toBe('forbidden_path');
     expect(classifyGitFailure(' ! [rejected] HEAD -> main (fetch first)')).toBe('remote_rejected');
   });
 
@@ -331,6 +349,28 @@ describe('Maker cloud workspace push repair', () => {
     });
     expect(git(local, ['rev-parse', 'HEAD'])).toBe(head);
     expect(fs.existsSync(path.join(local, '.git', 'MERGE_HEAD'))).toBe(false);
+  });
+
+  test('forwards explicit options.pat to cloud repair when env PAT and cached pat.json are absent', async () => {
+    delete process.env.PAT;
+    delete process.env.MAKER_PAT;
+    fs.rmSync(process.env.TAPTAP_MAKER_HOME!, { recursive: true, force: true });
+    fs.writeFileSync(path.join(server, 'scripts', 'main.lua'), '-- base\n-- cloud edit\n');
+    fs.writeFileSync(path.join(local, 'local.lua'), '-- local\n');
+
+    const result = await pushMakerProject({
+      cwd: local,
+      pat: 'tmpct_test_pat',
+      message: 'feat: push with explicit pat',
+    });
+
+    expect(result.failure).toBeUndefined();
+    expect(result).toMatchObject({
+      pushed: true,
+      status: 'pushed',
+      cloudRepair: { status: 'repaired' },
+    });
+    expect(cloudCalls).toEqual(['status', 'commit']);
   });
 
   test('sync fast-forwards or merges the remote main', async () => {

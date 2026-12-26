@@ -51,7 +51,10 @@ export class MakerGitError extends Error {
  * when the cloud workspace has uncommitted changes and cannot accept a push.
  */
 const CLOUD_WORKSPACE_BLOCKED_PATTERN =
-  /Working directory has (?:unstaged|staged) changes|Could not update working tree to new HEAD|\[pre-receive\][^\n]*云端工作区有未提交改动/i;
+  /Working directory has (?:unstaged|staged) changes|Could not update working tree to new HEAD|\[(?:pre-receive|push-to-checkout)\][^\n]*云端工作区有未提交改动/i;
+
+const FORBIDDEN_PATH_PATTERN =
+  /matches forbidden pattern|forbidden pattern|是平台资源入口，不能新增跟踪、替换或删除/i;
 
 /**
  * Git lock signals from the cloud repository or the cloud git API. A lock usually
@@ -138,8 +141,14 @@ export function classifyGitFailure(message: string): MakerGitFailure['classifica
     return 'branch_not_allowed';
   }
 
-  if (/matches forbidden pattern|forbidden pattern/i.test(message)) {
+  if (FORBIDDEN_PATH_PATTERN.test(message)) {
     return 'forbidden_path';
+  }
+
+  // Must run before `auth`: Maker's cloud-workspace rejection text includes
+  // `Authorization: Bearer <PAT>` usage hints for cloud-status/cloud-commit.
+  if (isCloudWorkspaceBlockedMessage(message)) {
+    return 'cloud_workspace_blocked';
   }
 
   if (
@@ -148,10 +157,6 @@ export function classifyGitFailure(message: string): MakerGitFailure['classifica
     )
   ) {
     return 'auth';
-  }
-
-  if (isCloudWorkspaceBlockedMessage(message)) {
-    return 'cloud_workspace_blocked';
   }
 
   if (getMakerGitRetryDecision(message).retry) {
@@ -221,7 +226,8 @@ export function getMakerGitRetryDecision(message: string): MakerGitRetryDecision
 function isNonRetryableGitFailure(message: string): boolean {
   return (
     isCloudWorkspaceBlockedMessage(message) ||
-    /authentication|authorization|401|403|forbidden|unauthorized|could not read username|repository not found|only refs\/heads\/main is accepted|matches forbidden pattern|forbidden pattern|not a git repository|not empty|already exists and is not an empty directory|permission denied|Operation not permitted|non-fast-forward|fetch first|rejected|failed to push some refs|would be overwritten|conflicting local files/i.test(
+    FORBIDDEN_PATH_PATTERN.test(message) ||
+    /authentication|authorization|401|403|forbidden|unauthorized|could not read username|repository not found|only refs\/heads\/main is accepted|not a git repository|not empty|already exists and is not an empty directory|permission denied|Operation not permitted|non-fast-forward|fetch first|rejected|failed to push some refs|would be overwritten|conflicting local files/i.test(
       message
     )
   );
