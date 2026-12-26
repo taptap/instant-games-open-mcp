@@ -226,6 +226,8 @@ export async function cloneMakerProject(
       `Local HEAD (${heads.localHead.slice(0, 7)}) differs from origin/${heads.branch || 'main'} (${heads.remoteHead.slice(0, 7)}).`
     );
   }
+  const lfsWarning = await inspectUnsmudgedLfsPointersWarning(target);
+  if (lfsWarning) warnings.push(lfsWarning);
   options.onProgress?.({
     progress: 100,
     total: 100,
@@ -527,8 +529,71 @@ function indentText(text: string): string {
     .join('\n');
 }
 
+const GIT_LFS_POINTER_MAX_BYTES = 512;
+const GIT_LFS_POINTER_RE =
+  /^version https:\/\/git-lfs\.github\.com\/spec\/v1\r?\noid sha256:[0-9a-f]{64}\r?\nsize \d+\r?\n?$/;
+const MAX_LFS_WARNING_SAMPLE = 5;
+
+async function inspectUnsmudgedLfsPointersWarning(target: string): Promise<string | null> {
+  const gitattributesPath = path.join(target, '.gitattributes');
+  if (!fs.existsSync(gitattributesPath)) {
+    return null;
+  }
+  let gitattributes = '';
+  try {
+    gitattributes = fs.readFileSync(gitattributesPath, 'utf8');
+  } catch {
+    return null;
+  }
+  if (!/\bfilter=lfs\b/.test(gitattributes)) {
+    return null;
+  }
+
+  let trackedRaw = '';
+  try {
+    trackedRaw = await readGit(['-c', 'core.quotepath=false', 'ls-files', '-z'], target);
+  } catch {
+    return null;
+  }
+
+  const pointerFiles: string[] = [];
+  for (const relPath of trackedRaw.split('\0')) {
+    if (!relPath || relPath === '.gitattributes') continue;
+    const fullPath = path.join(target, relPath);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size <= 0 || stat.size > GIT_LFS_POINTER_MAX_BYTES) {
+      continue;
+    }
+    try {
+      const text = fs.readFileSync(fullPath, 'utf8');
+      if (GIT_LFS_POINTER_RE.test(text)) {
+        pointerFiles.push(relPath);
+        if (pointerFiles.length > MAX_LFS_WARNING_SAMPLE) break;
+      }
+    } catch {
+      // Ignore unreadable files.
+    }
+  }
+
+  if (pointerFiles.length === 0) {
+    return null;
+  }
+
+  const preview = pointerFiles.slice(0, MAX_LFS_WARNING_SAMPLE).join(', ');
+  const more = pointerFiles.length > MAX_LFS_WARNING_SAMPLE ? ' 等文件' : '';
+  return `检测到 ${preview}${more} 当前仍是 Git LFS 指针文本而非真实资源文件（通常是因为本机未安装或未启用 git-lfs）。请先安装 Git LFS，再在项目目录执行 \`git lfs install && git lfs pull\` 拉取完整二进制资源。`;
+}
+
 async function assertNoCheckoutFileConflicts(cwd: string, branch: string): Promise<void> {
-  const remoteTree = await readGit(['ls-tree', '-r', '--name-only', `origin/${branch}`], cwd);
+  const remoteTree = await readGit(
+    ['-c', 'core.quotepath=false', 'ls-tree', '-r', '--name-only', `origin/${branch}`],
+    cwd
+  );
   const remoteFiles = new Set(
     remoteTree
       .split(/\r?\n/)

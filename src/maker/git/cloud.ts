@@ -52,8 +52,8 @@ export class CloudGitError extends Error {
   }
 }
 
-const READ_TIMEOUT_MS = 15_000;
-const PRECHECK_TIMEOUT_MS = 3_000;
+const READ_TIMEOUT_MS = 45_000;
+const PRECHECK_TIMEOUT_MS = 8_000;
 const COMMIT_TIMEOUT_MS = 60_000;
 
 export function resolveCloudAppId(projectRoot: string): string {

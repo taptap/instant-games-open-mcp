@@ -303,7 +303,11 @@ export async function pushMakerProject(
     const failure = toMakerGitFailure(error, 'push');
     if (failure.classification !== 'cloud_workspace_blocked') return failed(failure);
 
-    const cloudRepair = await repairCloudWorkspace(project.project_id, options.onProgress);
+    const cloudRepair = await repairCloudWorkspace(
+      project.project_id,
+      options.onProgress,
+      options.pat
+    );
     if (cloudRepair.status !== 'repaired') {
       return failed(
         {
@@ -432,7 +436,8 @@ async function mergeMakerRemote(
 /** Commits all cloud workspace changes. Never retries the commit request. */
 export async function repairCloudWorkspace(
   appId: string,
-  onProgress?: MakerProjectProgressHandler
+  onProgress?: MakerProjectProgressHandler,
+  pat?: string
 ): Promise<MakerCloudRepairResult> {
   onProgress?.({
     progress: 70,
@@ -442,17 +447,21 @@ export async function repairCloudWorkspace(
   });
   let status;
   try {
-    status = await getCloudGitStatus(appId);
+    status = await getCloudGitStatus(appId, { pat });
   } catch (error) {
     return { status: 'failed', message: error instanceof Error ? error.message : String(error) };
   }
   if (status.clean) return { status: 'cloud_clean' };
   try {
-    const result = await commitCloudGit(appId, {
-      message: CLOUD_REPAIR_COMMIT_MESSAGE,
-      all: true,
-      ...(status.head ? { expectedHead: status.head } : {}),
-    });
+    const result = await commitCloudGit(
+      appId,
+      {
+        message: CLOUD_REPAIR_COMMIT_MESSAGE,
+        all: true,
+        ...(status.head ? { expectedHead: status.head } : {}),
+      },
+      { pat }
+    );
     return {
       status: 'repaired',
       cloudCommitSha: result.commitSha,
@@ -461,7 +470,7 @@ export async function repairCloudWorkspace(
   } catch (error) {
     if (error instanceof CloudGitError && error.outcomeUnknown) {
       // The commit may have landed; decide from the current cloud state instead of retrying.
-      const after = await getCloudGitStatus(appId).catch(() => undefined);
+      const after = await getCloudGitStatus(appId, { pat }).catch(() => undefined);
       if (after?.clean) return { status: 'repaired', cloudCommitSha: after.head };
     }
     return { status: 'failed', message: error instanceof Error ? error.message : String(error) };
