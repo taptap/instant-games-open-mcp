@@ -4,12 +4,14 @@
  * Starts Maker MCP server mode.
  */
 
+import { fileURLToPath } from 'node:url';
 import { startMakerMcpServer } from './server/mcp.js';
 import { formatCliError, runMakerCli } from './cli/commands.js';
 import { runPreviewSupervisor } from './preview/session.js';
 import { runConsoleSupervisor } from './console/cli.js';
 import { previewProject } from './preview/protocol.js';
 import { appendMakerCrashLog } from './crashLog.js';
+import { maybeHandoffToInstalledMakerMcp } from './legacyHandoff.js';
 import { loadConfig } from '../mcp-proxy/config.js';
 import { TapTapMCPProxy } from '../mcp-proxy/proxy.js';
 import { MAKER_PROXY_RUNTIME_OPTIONS } from './proxyPolicy.js';
@@ -20,9 +22,41 @@ import {
   logLifecycleEvent,
 } from './lifecycle.js';
 
+declare const __MAKER_VERSION__: string | undefined;
+declare const __MAKER_BUNDLE_URL__: string | undefined;
+
+const VERSION = typeof __MAKER_VERSION__ !== 'undefined' ? __MAKER_VERSION__ : 'dev';
+
 installCrashLogging();
 
 async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  const currentEntries = [
+    typeof __MAKER_BUNDLE_URL__ !== 'undefined' ? fileURLToPath(__MAKER_BUNDLE_URL__) : undefined,
+    process.argv[1],
+  ];
+  const handoff = await maybeHandoffToInstalledMakerMcp({
+    argv,
+    version: VERSION,
+    currentEntries,
+  });
+  if (handoff.handedOff) {
+    if (handoff.signal) {
+      if (process.platform !== 'win32') {
+        try {
+          process.kill(process.pid, handoff.signal);
+          return;
+        } catch {
+          // Fall through to non-zero exit if self-signal fails.
+        }
+      }
+      process.exitCode = 1;
+      return;
+    }
+    process.exitCode = handoff.exitCode ?? 0;
+    return;
+  }
+
   const command = process.argv[2];
 
   if (command === '__maker-console-server') {

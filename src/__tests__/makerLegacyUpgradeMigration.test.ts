@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 import {
   checkMakerPackageUpdate,
   decideMakerPackageUpdate,
@@ -706,6 +707,213 @@ describe('Final legacy @taptap/maker -> @taptap/maker-mcp upgrade migration', ()
         true
       );
       expect(pattern.test('https://github.com/taptap/other-repo/issues/42')).toBe(false);
+    });
+  });
+
+  describe('0.0.48 console upgrade compatibility (--launcher self --json)', () => {
+    function createLegacySourcePackage(rootDir: string, version: string): string {
+      const pkgRoot = path.join(rootDir, `legacy-src-${version}`);
+      const requiredFiles = [
+        'dist/maker.js',
+        'docs/MAKER_MCP_CONNECTION_TROUBLESHOOTING.md',
+        'docs/MAKER_LOCAL_PREVIEW.md',
+        'docs/MAKER_CONSOLE.md',
+      ];
+      const requiredDirs = [
+        'skills/maker-ui-workflow',
+        'skills/maker-ui-bbox-workflow',
+        'skills/maker-scene-furniture-workflow',
+        'skills/maker-sprite-stack-workflow',
+        'skills/maker-hd2d-scene-workflow',
+        'skills/lua-ui-to-json',
+        'skills/maker-project-check',
+        'skills/taptap-maker-local',
+        'skills/taptap-maker-dev-kit-guide',
+        'skills/update-taptap-mcp',
+      ];
+      fs.mkdirSync(pkgRoot, { recursive: true });
+      fs.writeFileSync(
+        path.join(pkgRoot, 'package.json'),
+        JSON.stringify({ name: '@taptap/maker', version }, null, 2),
+        'utf8'
+      );
+      for (const rel of requiredFiles) {
+        const filePath = path.join(pkgRoot, rel);
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, `// fixture ${rel}\n`, 'utf8');
+      }
+      for (const rel of requiredDirs) {
+        const dirPath = path.join(pkgRoot, rel);
+        fs.mkdirSync(dirPath, { recursive: true });
+        fs.writeFileSync(path.join(dirPath, 'SKILL.md'), `# ${rel}\n`, 'utf8');
+      }
+      return pathToFileURL(path.join(pkgRoot, 'dist', 'maker.js')).href;
+    }
+
+    test('materializes mcp-runtime/<legacyVersion> on disk after successful --launcher self --json redirect without touching 1.x runtime', () => {
+      const bundleUrl = createLegacySourcePackage(tempDir, '0.0.49');
+      const newRuntimeDir = path.join(makerHome, 'mcp-runtime', '1.0.1');
+      fs.mkdirSync(path.join(newRuntimeDir, 'dist'), { recursive: true });
+      fs.writeFileSync(
+        path.join(newRuntimeDir, 'package.json'),
+        JSON.stringify({ name: '@taptap/maker-mcp', version: '1.0.1' }),
+        'utf8'
+      );
+      fs.writeFileSync(path.join(newRuntimeDir, 'dist', 'maker.js'), '// 1.0.1\n', 'utf8');
+
+      (spawnSync as jest.Mock).mockReturnValue({
+        status: 0,
+        stdout: 'npm warn deprecated\n{"ok":true,"migrated":"1.0.1"}\n',
+        stderr: '',
+      });
+
+      const stdoutChunks: string[] = [];
+      const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+        stdoutChunks.push(String(chunk));
+        return true;
+      });
+      try {
+        runLegacyUpgradeRedirect(
+          ['upgrade', '--launcher', 'self', '--json'],
+          { json: true, verbose: false },
+          { version: '0.0.49', bundleUrl }
+        );
+      } finally {
+        stdoutSpy.mockRestore();
+      }
+
+      expect(process.exitCode).toBeUndefined();
+      expect(stdoutChunks.join('')).toBe('{"ok":true,"migrated":"1.0.1"}\n');
+
+      // Satisfies 0.0.48 console/updates.ts hasInstalledRuntime(home, '0.0.49') check
+      const legacyRuntimeDir = path.join(makerHome, 'mcp-runtime', '0.0.49');
+      const legacyPkg = JSON.parse(
+        fs.readFileSync(path.join(legacyRuntimeDir, 'package.json'), 'utf8')
+      );
+      expect(legacyPkg.version).toBe('0.0.49');
+      expect(fs.statSync(path.join(legacyRuntimeDir, 'dist', 'maker.js')).isFile()).toBe(true);
+
+      // Existing 1.0.1 runtime remains intact
+      expect(fs.readFileSync(path.join(newRuntimeDir, 'dist', 'maker.js'), 'utf8')).toBe(
+        '// 1.0.1\n'
+      );
+    });
+
+    test('supports --launcher=self and skips materialization for non-self, non-json, failed, ok:false, or dev runs', () => {
+      const materializeSpy = jest.fn();
+      const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        // --launcher=self + ok:true + json -> materializes
+        (spawnSync as jest.Mock).mockReturnValue({
+          status: 0,
+          stdout: '{"ok":true}\n',
+          stderr: '',
+        });
+        runLegacyUpgradeRedirect(
+          ['upgrade', '--launcher=self', '--json'],
+          { json: true, verbose: false },
+          { version: '0.0.49', materializeLegacySelfRuntime: materializeSpy }
+        );
+        expect(materializeSpy).toHaveBeenCalledTimes(1);
+
+        // Non-JSON mode -> must NOT materialize
+        materializeSpy.mockClear();
+        runLegacyUpgradeRedirect(
+          ['upgrade', '--launcher', 'self'],
+          { json: false, verbose: false },
+          { version: '0.0.49', materializeLegacySelfRuntime: materializeSpy }
+        );
+        expect(materializeSpy).not.toHaveBeenCalled();
+
+        // JSON with ok:false -> must NOT materialize
+        (spawnSync as jest.Mock).mockReturnValue({
+          status: 0,
+          stdout: '{"ok":false,"error":"nope"}\n',
+          stderr: '',
+        });
+        runLegacyUpgradeRedirect(
+          ['upgrade', '--launcher', 'self', '--json'],
+          { json: true, verbose: false },
+          { version: '0.0.49', materializeLegacySelfRuntime: materializeSpy }
+        );
+        expect(materializeSpy).not.toHaveBeenCalled();
+
+        // Failed exit code -> must NOT materialize
+        (spawnSync as jest.Mock).mockReturnValue({
+          status: 1,
+          stdout: '{"ok":true}\n',
+          stderr: 'failed',
+        });
+        runLegacyUpgradeRedirect(
+          ['upgrade', '--launcher', 'self', '--json'],
+          { json: true, verbose: false },
+          { version: '0.0.49', materializeLegacySelfRuntime: materializeSpy }
+        );
+        expect(materializeSpy).not.toHaveBeenCalled();
+        process.exitCode = undefined;
+
+        // Last --launcher flag wins (--launcher self --launcher npx) -> must NOT materialize
+        (spawnSync as jest.Mock).mockReturnValue({
+          status: 0,
+          stdout: '{"ok":true}\n',
+          stderr: '',
+        });
+        runLegacyUpgradeRedirect(
+          ['upgrade', '--launcher', 'self', '--launcher', 'npx', '--json'],
+          { json: true, verbose: false },
+          { version: '0.0.49', materializeLegacySelfRuntime: materializeSpy }
+        );
+        expect(materializeSpy).not.toHaveBeenCalled();
+
+        // dev version -> must NOT materialize
+        runLegacyUpgradeRedirect(
+          ['upgrade', '--launcher', 'self', '--json'],
+          { json: true, verbose: false },
+          { version: 'dev', materializeLegacySelfRuntime: materializeSpy }
+        );
+        expect(materializeSpy).not.toHaveBeenCalled();
+      } finally {
+        stdoutSpy.mockRestore();
+        stderrSpy.mockRestore();
+      }
+    });
+
+    test('keeps redirected upgrade successful if best-effort legacy self-runtime materialization throws', () => {
+      (spawnSync as jest.Mock).mockReturnValue({
+        status: 0,
+        stdout: '{"ok":true,"migrated":"1.0.1"}\n',
+        stderr: '',
+      });
+      const stdoutChunks: string[] = [];
+      const stderrChunks: string[] = [];
+      const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+        stdoutChunks.push(String(chunk));
+        return true;
+      });
+      const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderrChunks.push(String(chunk));
+        return true;
+      });
+      try {
+        runLegacyUpgradeRedirect(
+          ['upgrade', '--launcher', 'self', '--json'],
+          { json: true, verbose: false },
+          {
+            version: '0.0.49',
+            materializeLegacySelfRuntime: () => {
+              throw new Error('disk full');
+            },
+          }
+        );
+      } finally {
+        stdoutSpy.mockRestore();
+        stderrSpy.mockRestore();
+      }
+
+      expect(process.exitCode).toBeUndefined();
+      expect(stdoutChunks.join('')).toBe('{"ok":true,"migrated":"1.0.1"}\n');
+      expect(stderrChunks.join('')).toContain('disk full');
     });
   });
 });

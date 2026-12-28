@@ -1814,7 +1814,35 @@ function extractTrailingFailedJsonLine(output: string): string | undefined {
   return parsed && parsed.ok === false ? lastLine : undefined;
 }
 
-export function runLegacyUpgradeRedirect(rawArgs: string[], ctx: CliContext): void {
+function requestsSelfLauncher(rawArgs: string[]): boolean {
+  let launcherValue: string | undefined;
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const arg = rawArgs[i];
+    if (arg === '--launcher') {
+      launcherValue = rawArgs[i + 1]?.trim().toLowerCase();
+      i += 1;
+    } else if (arg.startsWith('--launcher=')) {
+      launcherValue = arg.slice('--launcher='.length).trim().toLowerCase();
+    }
+  }
+  return launcherValue === 'self';
+}
+
+export interface RunLegacyUpgradeRedirectOptions {
+  version?: string;
+  bundleUrl?: string;
+  materializeLegacySelfRuntime?: (options: {
+    version: string;
+    bundleUrl: string;
+    makerHome: string;
+  }) => unknown;
+}
+
+export function runLegacyUpgradeRedirect(
+  rawArgs: string[],
+  ctx: CliContext,
+  options: RunLegacyUpgradeRedirectOptions = {}
+): void {
   const packageSpec = `${MAKER_MIGRATION_NPM_PACKAGE}@latest`;
   let launcher: MakerMcpLauncher;
   try {
@@ -1888,6 +1916,35 @@ export function runLegacyUpgradeRedirect(rawArgs: string[], ctx: CliContext): vo
     }
     const matched = result.stdout ? extractLastJsonObjectLine(result.stdout) : undefined;
     if (matched) {
+      // Legacy 0.0.48 console updater runs `upgrade --launcher self --json` and
+      // checks `~/.taptap-maker/mcp-runtime/<0.0.49>` on disk after exit 0.
+      // Materialize only the legacy runtime files without touching IDE MCP configs
+      // (which @taptap/maker-mcp@latest has already updated).
+      const effectiveVersion = options.version ?? VERSION;
+      if (
+        matched.value.ok === true &&
+        requestsSelfLauncher(rawArgs) &&
+        effectiveVersion !== 'dev'
+      ) {
+        try {
+          const materialize = options.materializeLegacySelfRuntime ?? materializeMakerSelfLauncher;
+          const bundleUrl =
+            options.bundleUrl ??
+            (typeof __MAKER_BUNDLE_URL__ !== 'undefined'
+              ? __MAKER_BUNDLE_URL__
+              : pathToFileURL(path.resolve(process.cwd(), 'dist', 'maker.js')).href);
+          materialize({
+            version: effectiveVersion,
+            bundleUrl,
+            makerHome: getMakerHome(),
+          });
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          process.stderr.write(
+            `Warning: upgraded to ${packageSpec}, but failed to materialize legacy self-runtime ${effectiveVersion}: ${detail}\n`
+          );
+        }
+      }
       process.stdout.write(`${matched.line}\n`);
       return;
     }
