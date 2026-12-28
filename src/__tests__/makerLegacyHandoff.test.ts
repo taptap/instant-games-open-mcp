@@ -120,12 +120,14 @@ describe('Legacy @taptap/maker -> installed @taptap/maker-mcp local handoff', ()
         ['upgrade'],
         ['upgrade', '--launcher', 'self', '--json'],
         ['--json', 'upgrade'],
-        ['--verbose', '--target-dir', '/tmp/game', 'upgrade'],
+        ['--skip-confirm', 'upgrade', '--launcher', 'self', '--json'],
+        ['--target-dir', '/tmp/game', 'upgrade'],
         ['__maker-console-server'],
         ['__maker-preview-supervisor', '/tmp/game'],
         ['__maker-proxy'],
         ['console', 'serve'],
-        ['--verbose', 'console', 'serve'],
+        ['--no-open', 'console', 'serve'],
+        ['-v', 'console', 'serve'],
       ];
       for (const argv of exemptArgvs) {
         expect(shouldAttemptLegacyHandoff({ argv, version: '0.0.49', env: {} })).toBe(false);

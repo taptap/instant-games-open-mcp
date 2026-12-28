@@ -586,6 +586,43 @@ function writePluginLifecycleResult(
   );
 }
 
+export function parseMakerCliCommandTokens(argv: string[]): string[] {
+  const command: string[] = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--') {
+      break;
+    }
+    if (arg.startsWith('--')) {
+      const equalIndex = arg.indexOf('=');
+      if (equalIndex > 0) {
+        continue;
+      }
+      const key = toOptionKey(arg.slice(2));
+      if (BOOLEAN_OPTIONS.has(key)) {
+        continue;
+      }
+      const next = argv[index + 1];
+      if (next && (!next.startsWith('-') || /^-\d/.test(next))) {
+        index += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith('-') && arg.length > 1) {
+      continue;
+    }
+    if (command.length === 0) {
+      command.push(arg);
+      continue;
+    }
+    if (command.length === 1 && TWO_PART_COMMANDS.has(command[0])) {
+      command.push(arg);
+    }
+    break;
+  }
+  return command;
+}
+
 function parseArgs(argv: string[]): ParsedArgs {
   const command: string[] = [];
   const positionals: string[] = [];

@@ -11,6 +11,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseMakerCliCommandTokens } from './cli/commands.js';
 import { hasMakerPluginDistribution } from './pluginDistribution.js';
 import { getMakerHome } from './storage.js';
 import { compareMakerVersionStrings } from './versionCheck.js';
@@ -24,36 +25,6 @@ const INTERNAL_DAEMON_COMMANDS = new Set([
   '__maker-preview-supervisor',
   '__maker-proxy',
 ]);
-const LEADING_BOOLEAN_FLAGS = new Set(['json', 'verbose', 'help', 'h', 'v']);
-
-function extractCliCommandTokens(argv: string[]): [string | undefined, string | undefined] {
-  const tokens: string[] = [];
-  for (let i = 0; i < argv.length && tokens.length < 2; i += 1) {
-    const arg = argv[i];
-    if (arg === '--') {
-      break;
-    }
-    if (arg.startsWith('--')) {
-      if (arg.includes('=')) {
-        continue;
-      }
-      const key = arg.slice(2).toLowerCase();
-      if (LEADING_BOOLEAN_FLAGS.has(key)) {
-        continue;
-      }
-      const next = argv[i + 1];
-      if (next && (!next.startsWith('-') || /^-\d/.test(next))) {
-        i += 1;
-      }
-      continue;
-    }
-    if (arg.startsWith('-') && arg.length > 1) {
-      continue;
-    }
-    tokens.push(arg);
-  }
-  return [tokens[0], tokens[1]];
-}
 
 export interface InstalledNewMakerRuntime {
   version: string;
@@ -139,7 +110,7 @@ export function shouldAttemptLegacyHandoff(options: LegacyHandoffPolicyOptions):
   if (rawFirst && INTERNAL_DAEMON_COMMANDS.has(rawFirst)) {
     return false;
   }
-  const [command, subcommand] = extractCliCommandTokens(options.argv);
+  const [command, subcommand] = parseMakerCliCommandTokens(options.argv);
   if (command === 'upgrade') {
     return false;
   }
