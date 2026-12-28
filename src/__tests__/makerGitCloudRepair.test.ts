@@ -175,11 +175,21 @@ describe('Maker cloud workspace push repair', () => {
         'cloud_workspace_blocked'
       );
     }
-    expect(
-      classifyGitFailure(
-        'remote: 拒绝推送：_uploads 是平台资源入口，不能新增跟踪、替换或删除；已有正确链接须原样保留（refs/heads/main）\n ! [remote rejected] HEAD -> main (pre-receive hook declined)'
-      )
-    ).toBe('forbidden_path');
+    const aliasRejection =
+      'remote: 拒绝推送：_uploads 是平台资源入口，不能新增跟踪、替换或删除；已有正确链接须原样保留（refs/heads/main）\n ! [remote rejected] HEAD -> main (pre-receive hook declined)';
+    expect(classifyGitFailure(aliasRejection)).toBe('forbidden_path');
+    const aliasFailure = createGitFailure({ stage: 'push', stderr: aliasRejection });
+    expect(aliasFailure.classification).toBe('forbidden_path');
+    expect(aliasFailure.nextAction).toContain('恢复为 origin/main 的原始状态');
+    expect(aliasFailure.nextAction).toContain('不要对远端原本已跟踪的合法入口执行取消跟踪');
+
+    const regularForbidden = createGitFailure({
+      stage: 'push',
+      stderr: 'remote: error: file matches forbidden pattern *.secret',
+    });
+    expect(regularForbidden.classification).toBe('forbidden_path');
+    expect(regularForbidden.nextAction).toContain('forbidden pattern');
+    expect(regularForbidden.nextAction).toContain('取消跟踪');
     expect(classifyGitFailure(' ! [rejected] HEAD -> main (fetch first)')).toBe('remote_rejected');
   });
 

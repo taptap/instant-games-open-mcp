@@ -533,22 +533,50 @@ const GIT_LFS_POINTER_MAX_BYTES = 512;
 const GIT_LFS_POINTER_RE =
   /^version https:\/\/git-lfs\.github\.com\/spec\/v1\r?\noid sha256:[0-9a-f]{64}\r?\nsize \d+\r?\n?$/;
 const MAX_LFS_WARNING_SAMPLE = 5;
+const CHECK_ATTR_MAX_BATCH_FILES = 50;
+const CHECK_ATTR_MAX_BATCH_CHARS = 4000;
+
+async function filterLfsTrackedPaths(target: string, candidates: string[]): Promise<string[]> {
+  const confirmed: string[] = [];
+  let index = 0;
+  while (index < candidates.length && confirmed.length <= MAX_LFS_WARNING_SAMPLE) {
+    const batch: string[] = [];
+    let chars = 0;
+    while (index < candidates.length && batch.length < CHECK_ATTR_MAX_BATCH_FILES) {
+      const next = candidates[index];
+      if (batch.length > 0 && chars + next.length + 1 > CHECK_ATTR_MAX_BATCH_CHARS) {
+        break;
+      }
+      batch.push(next);
+      chars += next.length + 1;
+      index += 1;
+    }
+
+    let raw = '';
+    try {
+      raw = await readGit(
+        ['-c', 'core.quotepath=false', 'check-attr', '-z', 'filter', '--', ...batch],
+        target
+      );
+    } catch {
+      return confirmed;
+    }
+
+    const tokens = raw.split('\0');
+    for (let i = 0; i + 2 < tokens.length; i += 3) {
+      const relPath = tokens[i];
+      const attr = tokens[i + 1];
+      const value = tokens[i + 2];
+      if (relPath && attr === 'filter' && value === 'lfs') {
+        confirmed.push(relPath);
+        if (confirmed.length > MAX_LFS_WARNING_SAMPLE) break;
+      }
+    }
+  }
+  return confirmed;
+}
 
 async function inspectUnsmudgedLfsPointersWarning(target: string): Promise<string | null> {
-  const gitattributesPath = path.join(target, '.gitattributes');
-  if (!fs.existsSync(gitattributesPath)) {
-    return null;
-  }
-  let gitattributes = '';
-  try {
-    gitattributes = fs.readFileSync(gitattributesPath, 'utf8');
-  } catch {
-    return null;
-  }
-  if (!/\bfilter=lfs\b/.test(gitattributes)) {
-    return null;
-  }
-
   let trackedRaw = '';
   try {
     trackedRaw = await readGit(['-c', 'core.quotepath=false', 'ls-files', '-z'], target);
@@ -556,9 +584,9 @@ async function inspectUnsmudgedLfsPointersWarning(target: string): Promise<strin
     return null;
   }
 
-  const pointerFiles: string[] = [];
+  const pointerCandidates: string[] = [];
   for (const relPath of trackedRaw.split('\0')) {
-    if (!relPath || relPath === '.gitattributes') continue;
+    if (!relPath || relPath === '.gitattributes' || relPath.endsWith('/.gitattributes')) continue;
     const fullPath = path.join(target, relPath);
     let stat: fs.Stats;
     try {
@@ -572,14 +600,18 @@ async function inspectUnsmudgedLfsPointersWarning(target: string): Promise<strin
     try {
       const text = fs.readFileSync(fullPath, 'utf8');
       if (GIT_LFS_POINTER_RE.test(text)) {
-        pointerFiles.push(relPath);
-        if (pointerFiles.length > MAX_LFS_WARNING_SAMPLE) break;
+        pointerCandidates.push(relPath);
       }
     } catch {
       // Ignore unreadable files.
     }
   }
 
+  if (pointerCandidates.length === 0) {
+    return null;
+  }
+
+  const pointerFiles = await filterLfsTrackedPaths(target, pointerCandidates);
   if (pointerFiles.length === 0) {
     return null;
   }

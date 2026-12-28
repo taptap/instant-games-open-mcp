@@ -16,6 +16,7 @@ export {
   MakerGitError,
   getMakerGitRetryDecision,
   isCloudWorkspaceBlockedMessage,
+  isPlatformResourceAliasRejection,
   toMakerGitFailure,
   type MakerGitFailure,
   type MakerGitRetryDecision,

@@ -345,9 +345,10 @@ describe('maker clone binding safety', () => {
     expect(fs.existsSync(path.join(process.env.TAPTAP_MAKER_HOME!, 'projects.json'))).toBe(false);
     expect(new MakerProjectRegistry().list()).toEqual([]);
   });
-  test('warns when cloned LFS-tracked files remain unsmudged Git LFS pointers', async () => {
+  test('warns only for LFS-tracked unsmudged pointers including subdirectory .gitattributes rules', async () => {
     const serverDir = path.join(tempDir, 'git-server', 'lfs-app.git');
     fs.mkdirSync(path.join(serverDir, 'assets', '角色'), { recursive: true });
+    fs.mkdirSync(path.join(serverDir, 'docs'), { recursive: true });
     const { spawnSync } = require('node:child_process');
     const runRealGit = (cwd: string, args: string[], envExtra?: Record<string, string>) => {
       const res = spawnSync('git', args, {
@@ -367,17 +368,30 @@ describe('maker clone binding safety', () => {
       });
       if (res.status !== 0) throw new Error(res.stderr || res.stdout);
     };
+    const samplePointer =
+      'version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsize 512000\n';
     runRealGit(serverDir, ['init', '-b', 'main']);
+    // Declare LFS ONLY in subdirectory assets/.gitattributes (no root .gitattributes)
     fs.writeFileSync(
-      path.join(serverDir, '.gitattributes'),
+      path.join(serverDir, 'assets', '.gitattributes'),
       '*.png filter=lfs diff=lfs merge=lfs -text\n'
     );
-    fs.writeFileSync(
-      path.join(serverDir, 'assets', '角色', '英雄.png'),
-      'version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsize 512000\n'
-    );
+    fs.writeFileSync(path.join(serverDir, 'assets', '角色', '英雄.png'), samplePointer);
+    // Pointer-formatted doc file NOT governed by filter=lfs must never trigger false warning
+    fs.writeFileSync(path.join(serverDir, 'docs', 'lfs-example.txt'), samplePointer);
     runRealGit(serverDir, ['add', '-A']);
-    runRealGit(serverDir, ['commit', '-m', 'lfs pointer']);
+    runRealGit(serverDir, ['commit', '-m', 'lfs pointer and non-lfs sample']);
+
+    const nonLfsServerDir = path.join(tempDir, 'git-server', 'non-lfs-app.git');
+    fs.mkdirSync(path.join(nonLfsServerDir, 'docs'), { recursive: true });
+    runRealGit(nonLfsServerDir, ['init', '-b', 'main']);
+    fs.writeFileSync(
+      path.join(nonLfsServerDir, '.gitattributes'),
+      '*.png filter=lfs diff=lfs merge=lfs -text\n'
+    );
+    fs.writeFileSync(path.join(nonLfsServerDir, 'docs', 'lfs-example.txt'), samplePointer);
+    runRealGit(nonLfsServerDir, ['add', '-A']);
+    runRealGit(nonLfsServerDir, ['commit', '-m', 'non-lfs pointer sample only']);
 
     process.env.TAPTAP_MAKER_GIT_BASE = path.join(tempDir, 'git-server');
     process.env.PAT = 'tmpct_test_pat';
@@ -392,7 +406,7 @@ describe('maker clone binding safety', () => {
         cloneMakerProject({ appId: 'lfs-app', targetDir: conflictDir, userId: 'user-1' })
       ).rejects.toThrow('assets/角色/英雄.png');
 
-      // 2. Clean clone with unsmudged pointer warns about Git LFS
+      // 2. Subdirectory .gitattributes catches unsmudged LFS file and ignores non-LFS example file
       const cleanDir = path.join(tempDir, 'clean-lfs');
       const result = await cloneMakerProject({
         appId: 'lfs-app',
@@ -402,6 +416,17 @@ describe('maker clone binding safety', () => {
       expect(result.status).toBe('cloned');
       expect(result.warnings.join('\n')).toMatch(/Git LFS/i);
       expect(result.warnings.join('\n')).toContain('assets/角色/英雄.png');
+      expect(result.warnings.join('\n')).not.toContain('docs/lfs-example.txt');
+
+      // 3. Repo with root .gitattributes LFS rule + only non-LFS pointer text file emits NO warning
+      const nonLfsDir = path.join(tempDir, 'clean-non-lfs');
+      const nonLfsResult = await cloneMakerProject({
+        appId: 'non-lfs-app',
+        targetDir: nonLfsDir,
+        userId: 'user-1',
+      });
+      expect(nonLfsResult.status).toBe('cloned');
+      expect(nonLfsResult.warnings.join('\n')).not.toMatch(/Git LFS/i);
     } finally {
       if (prevSkip === undefined) delete process.env.GIT_LFS_SKIP_SMUDGE;
       else process.env.GIT_LFS_SKIP_SMUDGE = prevSkip;

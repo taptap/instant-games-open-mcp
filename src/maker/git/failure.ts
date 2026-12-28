@@ -53,8 +53,14 @@ export class MakerGitError extends Error {
 const CLOUD_WORKSPACE_BLOCKED_PATTERN =
   /Working directory has (?:unstaged|staged) changes|Could not update working tree to new HEAD|\[(?:pre-receive|push-to-checkout)\][^\n]*云端工作区有未提交改动/i;
 
+const PLATFORM_RESOURCE_ALIAS_PATTERN = /是平台资源入口，不能新增跟踪、替换或删除/i;
+
 const FORBIDDEN_PATH_PATTERN =
   /matches forbidden pattern|forbidden pattern|是平台资源入口，不能新增跟踪、替换或删除/i;
+
+export function isPlatformResourceAliasRejection(message: string): boolean {
+  return PLATFORM_RESOURCE_ALIAS_PATTERN.test(message);
+}
 
 /**
  * Git lock signals from the cloud repository or the cloud git API. A lock usually
@@ -120,7 +126,7 @@ export function createGitFailure(input: {
     classification,
     retryable: retryDecision.retry,
     retryReason: retryDecision.reason,
-    nextAction: nextActionForFailure(classification) + gitLockGuidance(text),
+    nextAction: nextActionForFailure(classification, text) + gitLockGuidance(text),
   };
 }
 
@@ -233,7 +239,10 @@ function isNonRetryableGitFailure(message: string): boolean {
   );
 }
 
-export function nextActionForFailure(classification: MakerGitFailure['classification']): string {
+export function nextActionForFailure(
+  classification: MakerGitFailure['classification'],
+  message = ''
+): string {
   const remoteDiagnosis =
     '先把 failure.stderr/stdout 的远端报错原文如实告诉用户，并据此判断原因；原因不明确时，用 `taptap-maker git cloud-status --target-dir <项目目录>` 查看云端状态、`taptap-maker git cloud-diff --target-dir <项目目录>` 查看差异（不含未跟踪文件内容）。若确认需要提交云端改动以完成用户要求的推送，可用 `taptap-maker git cloud-commit --target-dir <项目目录> --message MSG --all`（仅项目 owner；协作者无权提交云端改动，请告知用户联系项目所有者或让塔拉拉在 Maker 网页端提交），再用 `taptap-maker git sync --target-dir <项目目录>` 合并并重试原提交/构建操作。云端干净或错误另有原因时按实际原因处理，不要反复 sync 或提交；若此前 cloud-commit 超时或结果未知，先查状态，不要盲目重试。';
   switch (classification) {
@@ -246,6 +255,9 @@ export function nextActionForFailure(classification: MakerGitFailure['classifica
     case 'branch_not_allowed':
       return '该项目的 Git 远端明确要求推送到 main。本地提交已保留，请查看 failure.stderr。如需提交构建，请将所需改动整合到 main 后重试 maker_build_current_directory。';
     case 'forbidden_path':
+      if (isPlatformResourceAliasRejection(message)) {
+        return '本地 commit 改动了 Maker 平台托管的资源入口路径（例如 `_uploads`、`resources` 等）。这不是鉴权问题，不要刷新 Maker PAT，也不要对远端原本已跟踪的合法入口执行取消跟踪（否则会提交删除并再次被拒）。请查看 failure.stderr 中的具体路径：若该入口是本地新增跟踪的，从本地 commit 中移除该新增跟踪；若远端原本已跟踪该入口链接，则将其恢复为 origin/main 的原始状态（例如 `git checkout origin/main -- <路径>`）后修正未推送 commit，再重试 maker_build_current_directory。';
+      }
       return '本地 commit 包含 Maker 远端禁止提交的路径或目录。远端 pre-receive hook 已返回具体 forbidden pattern；这不是鉴权问题，不要刷新 Maker PAT。请按 stderr 中的 pattern 找到对应文件，把这些路径从本地 commit 移除（例如保留工作区文件但取消跟踪后修正当前未推送 commit），确认 git status 不再包含这些路径后，再重试 maker_build_current_directory。';
     case 'cloud_workspace_blocked':
       return `云端工作区阻塞推送，自动恢复未完成。${remoteDiagnosis}`;

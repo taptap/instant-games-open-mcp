@@ -47,6 +47,7 @@ import {
 import {
   inspectMakerDirectoryGitStatus,
   inspectMakerRemoteSyncStatus,
+  isPlatformResourceAliasRejection,
   pushMakerProject,
   readMakerProjectLocalChanges,
   type PushMakerProjectOptions,
@@ -4785,6 +4786,9 @@ function pushRecoveryUserMessage(failure?: MakerGitFailure): string {
     case 'branch_not_allowed':
       return '该项目的 Git 远端拒绝了本次分支推送，本地提交已保留。请按 failure.next_action 处理后再重试。';
     case 'forbidden_path':
+      if (isPlatformResourceAliasRejection(gitFailureSearchText(failure))) {
+        return '本地提交已经保留，但改动了 Maker 平台资源入口路径；请按 failure.next_action 恢复该入口在远端的原始状态（新增的移除跟踪，已有链接恢复原样），再重试 Maker 提交/构建工具。';
+      }
       return '本地提交已经保留，但包含 Maker 远端禁止提交的路径或目录；请按 failure.stderr 中的 forbidden pattern 从未推送 commit 中移除这些路径，再重试 Maker 提交/构建工具。';
     case 'remote_transient':
       return '本地提交已经保留，但还没推送到 Maker 远端；远端临时异常恢复后，直接重试 Maker 提交/构建工具即可。';
